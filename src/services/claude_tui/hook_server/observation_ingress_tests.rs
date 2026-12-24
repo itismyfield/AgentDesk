@@ -24,6 +24,7 @@ use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::hook_server::{
     HookEvent, HookServerState, hook_receiver_router_with_state,
 };
+use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::{
     APPEND_FAULT, BindingEvent, BindingTarget, SourceId, binding_events_since,
     forget_channel_for_tests, log_path, set_test_root,
@@ -842,4 +843,189 @@ fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
     assert_eq!(bound.as_deref(), Some(b.as_str()));
     drop(ingress);
     drop(env_guard);
+}
+
+#[test]
+fn claude_stop_failure_closes_current_turn_once() {
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+    use crate::services::tui_o::store::{InitSource, restart_end};
+    use crate::services::tui_o::writer::binding::BindingLog;
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use crate::services::tui_o::writer::test_support::{Harness, append, halt, polls, spawn_with};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        CapturedContext, PreparedIncarnation, fixture_after_shared_test_env_lock,
+    };
+    use same_session_source_tests::{execution, launch, observe};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let _config = fixture_after_shared_test_env_lock();
+    let (channel, session) = (8_651_001, uuid());
+    let harness = Harness::before_adoption(channel);
+    let root = harness._runtime.path().to_path_buf();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        &root,
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(Default::default()),
+        ..Default::default()
+    });
+    crate::services::claude_tui::hook_server::install_failed_stop(
+        crate::services::tui_o::writer::physical_end::prepare_failure,
+    );
+    let ingress = Ingress::new();
+    let (tmux, previous) = execution(&ingress, channel, &session);
+    let owner = ingress.dir.path().parent().map(PathBuf::from);
+    let (pane, native) = (Some(channel), Some(session.as_str()));
+    let context = PreparedIncarnation::prepare_at("claude", &tmux, pane, native, false, owner)
+        .unwrap()
+        .context;
+    let marker = crate::services::session_host::session_temp_path(&tmux, "spawn_nonce");
+    fs::write(marker, &context.execution_nonce).unwrap();
+    let mut current = previous.clone();
+    current.context = CapturedContext::Captured(context.into());
+    launch(&ingress, &tmux, channel, &session);
+    let path = ingress.path(&session);
+    let mut payload = ingress.payload(&session, None);
+    observe(&session, "SessionStart", &payload, &current);
+    let source = source_id_for(&session, &path).unwrap();
+    let prefix = fs::read(&path).unwrap();
+    let harness = harness.initialize(|_| {
+        vec![InitSource {
+            source_id: source.clone(),
+            delivery_start: prefix.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(&prefix)),
+        }]
+    });
+    let pinned = events(channel).last().unwrap().seq;
+    harness.channel().set_binding_checkpoint(pinned).unwrap();
+    harness.gate.acquired();
+    let (stop, task) = ingress.runtime.block_on(async {
+        tokio::time::pause();
+        spawn_with(
+            harness.writer(),
+            ShadowProvider::Claude,
+            Arc::new(BindingLog),
+        )
+    });
+    let settle = || {
+        ingress.runtime.block_on(polls(8));
+        harness.port.posts()
+    };
+    let write = |mut row: Value| {
+        row["sessionId"] = json!(session);
+        row["timestamp"] = json!(chrono::Utc::now());
+        append(&path, format!("{row}\n").as_bytes());
+    };
+    let fail = |payload: &Value, id: &str, envelope: &HookBindingEnvelope| {
+        let uri = format!("/hooks/claude/StopFailure?session_id={session}");
+        let envelope = envelope.encode().unwrap();
+        ingress
+            .send_envelope(&uri, payload, Some(id), Some(&envelope))
+            .0
+    };
+    let mut posted = Vec::new();
+    for (turn, (error, cause, action)) in [
+        (
+            "rate_limit",
+            "계정 사용량 한도에 도달했어요.",
+            "다른 계정으로 전환",
+        ),
+        (
+            "model_not_found",
+            "선택한 모델을 사용할 수 없어요.",
+            "`/model`",
+        ),
+        (
+            "authentication_failed",
+            "계정 인증에 실패했어요.",
+            "다시 로그인",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        payload["error"] = json!(error);
+        write(json!({"type": "user", "uuid": format!("prompt-{turn}"),
+            "message": {"role": "user", "content": "question"}}));
+        let text = format!("API Error: {error}");
+        write(json!({"type": "assistant", "uuid": format!("error-{turn}"),
+            "isApiErrorMessage": true, "error": error, "message": {"id": format!("m-{turn}"),
+            "role": "assistant", "content": [{"type": "text", "text": text}]}}));
+        posted.push(text);
+        assert_eq!(
+            settle(),
+            posted,
+            "{error}: the error text is posted as it is"
+        );
+
+        fail(&payload, &uuid(), &previous);
+        assert_eq!(
+            settle(),
+            posted,
+            "{error}: a previous execution closes nothing"
+        );
+
+        let id = uuid();
+        assert_eq!(fail(&payload, &id, &current), 202, "{error}");
+        write(json!({"type": "last-prompt"}));
+        let posts = settle();
+        assert_eq!(posts.len(), posted.len() + 1, "{error}: {posts:?}");
+        let footer = posts.last().unwrap();
+        assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
+        assert!(
+            footer.contains(cause) && footer.contains(action),
+            "{footer}"
+        );
+        posted = posts;
+
+        let ends = restart_end::read(&root, channel).unwrap();
+        assert_eq!(ends.len(), turn + 1);
+        let bytes = fs::read(&path).unwrap();
+        let native = Projection::reopen_with_ends(
+            SourceBinding {
+                channel_id: channel,
+                provider: ShadowProvider::Claude,
+                source: source.clone(),
+            },
+            bytes.len() as u64,
+            &hex::encode(Sha256::digest(&bytes)),
+            ends.iter()
+                .map(|end| (end.open_after, end.cutoff))
+                .collect(),
+        );
+        assert!(native.unwrap().1.unwrap().idle(), "{error}");
+
+        assert_eq!(
+            fail(&payload, &uuid(), &current),
+            202,
+            "{error}: resent at once"
+        );
+        write(json!({"type": "user", "uuid": format!("next-{turn}"),
+            "message": {"role": "user", "content": "next question"}}));
+        let late = uuid();
+        let mut pin = ingress.pins.borrow()[&id].clone();
+        pin.2.insert(RELAY_REQUEST_ID_HEADER, late.parse().unwrap());
+        ingress.pins.borrow_mut().insert(late.clone(), pin);
+        assert_eq!(fail(&payload, &late, &current), 202, "{error}: resent late");
+        assert_eq!(settle(), posted, "{error}: the next turn stays open");
+        assert_eq!(restart_end::read(&root, channel).unwrap().len(), turn + 1);
+        write(
+            json!({"type": "assistant", "uuid": format!("answer-{turn}"), "apiBlockIndex": 0,
+            "message": {"id": format!("a-{turn}"), "role": "assistant",
+            "content": [{"type": "text", "text": "answer"}]}}),
+        );
+        write(json!({"type": "system", "subtype": "stop_hook_summary"}));
+        let posts = settle();
+        assert_eq!(posts.len(), posted.len() + 2, "{error}: {posts:?}");
+        assert!(posts.last().unwrap().starts_with("-# ⏱️"), "{posts:?}");
+        posted = posts;
+    }
+    assert_eq!(harness.alarms.taken(), []);
+    ingress.runtime.block_on(halt(stop, task));
 }

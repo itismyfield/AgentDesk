@@ -625,7 +625,10 @@ pub fn note_hook(
     if provider != "claude"
         || !matches!(
             kind,
-            HookEventKind::Stop | HookEventKind::SessionStart | HookEventKind::UserPromptSubmit
+            HookEventKind::Stop
+                | HookEventKind::StopFailure
+                | HookEventKind::SessionStart
+                | HookEventKind::UserPromptSubmit
         )
     {
         return;
@@ -811,7 +814,7 @@ pub fn note_hook(
             .insert(key.clone(), (stamp.len, published.unwrap_or_else(Utc::now)));
         state.final_stops.remove(&key);
     } else if let Some(tail) = evidence::read(&path)
-        && *kind == HookEventKind::Stop
+        && matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure)
         && !super::memento_feedback::stop_hook_active(payload)
         && context.is_some()
         && published.is_some_and(|at| tail.activity_at.is_some_and(|seen| seen <= at))

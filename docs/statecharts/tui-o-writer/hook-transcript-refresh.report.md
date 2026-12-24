@@ -36,8 +36,8 @@ stateDiagram-v2
 
 TLC 1.7.4 checks the refresh and first-pin configs. `Before` disables the original refresh and
 breaks `OwnedHookSettles`. `ReviewBefore` keeps refresh enabled and breaks
-`OldTicketSettles` and `BootStopApplied`. `After` checks six safety
-invariants and all five liveness properties.
+`OldTicketSettles` and `BootStopApplied`. `After` checks the original six safety
+invariants and five liveness properties, plus the failed-turn properties below.
 
 | Review case | ReviewBefore | After |
 | --- | --- | --- |
@@ -60,3 +60,50 @@ observation during that phase and requires one matching key whenever
 publication is complete. A restart before intent commit discards staged
 files. A restart after commit rolls forward the source and frontier, then
 the writer can advance the checkpoint. The model abstracts deduplication, storage layout and durable notice projection.
+
+## Failed turn
+
+Claude writes an API error row but no guaranteed native closer when a turn
+fails. `StopFailure` supplies the missing end. The `stopFailure` case adds a
+durable end to the source refresh above. Turns 1 and 2 share one execution and
+turn 3 follows a resume.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open
+    Open --> ErrorWritten: Claude writes the error row
+    ErrorWritten --> ErrorWritten: Hook from an earlier turn or execution
+    ErrorWritten --> EndDurable: Own StopFailure is accepted
+    EndDurable --> ClosedFailed: Writer reaches the end or reopens
+    ErrorWritten --> Superseded: Next prompt overtakes the hook
+    ClosedFailed --> ClosedFailed: Duplicate hook
+    Open --> Completed: Native closer without an error
+```
+
+| Transition | Code | Rule |
+| --- | --- | --- |
+| Hook registered | `src/services/claude_tui/hook_bundle.rs:23` | Claude only. |
+| `Hook` | `src/services/tui_prompt_dedupe/binding_events.rs:112` | `StopFailure` refreshes the source as `Stop` does. |
+| `WriteError` | Existing assistant output path | The error row is posted unchanged. |
+| `Receive` | `src/services/claude_tui/hook_server.rs:384`, `src/services/claude_tui/hook_server/observation_ingress.rs:283`, `src/services/tui_o/writer/physical_end.rs:127`, `src/services/tui_o/writer/physical_end.rs:85`, `src/services/tui_o/writer/physical_end.rs:140` | The pane, execution nonce, session, path, last root row and publish time must match an open turn. A missing row returns 425 for up to ten seconds. |
+| `CloseFailed` for output | `src/services/tui_o/writer/restart_end.rs:388`, `src/services/tui_o/writer/restart_end.rs:360`, `src/services/tui_o/writer/pieces.rs:452` | The turn footer is derived once from the durable end. |
+| `CloseFailed` for native input | `src/services/tui_o/writer/actor/publishing.rs:163`, `src/services/tui_o/writer/rotation/owe.rs:650`, `src/services/tui_o/writer/input_facts/native.rs:662` | The native projection closes after the error row. |
+| `Reopen` | `src/services/tui_o/writer/input_facts/native.rs:445`, `src/services/tui_o/writer/restart_end.rs:388` | A replay applies the same end at the same cutoff. Unit keys do not change. |
+| Korean cause and action | `src/services/turn_summary_line.rs:66` | Limit, model and authentication only. |
+
+Every entry point that can end the turn:
+
+| Entry point | Effect |
+| --- | --- |
+| Receiver mounted at `src/server/web_surface.rs:37` | Installs the recorder before the route can accept a hook. |
+| Native closer (`turn_duration`, `stop_hook_summary`) before the hook | The turn is already closed, so no end is recorded. |
+| Interrupt row | The turn is already closed, so no end is recorded. |
+| `StopFailure` with `agent_id` | Belongs to a subagent and leaves the parent turn open. |
+| `/effort` restart | Uses the same record without a failure. Its footer behavior is unchanged. |
+
+`After` also checks `FailureIsNotSuccess`, `OnlyOwnFailureCloses`,
+`OnePostPerFailure` and `FailureCloses`. `FailureIgnored` drops the hook and
+breaks `FailureCloses`. `FailureUnscoped` accepts any hook for the current
+turn and breaks `OnlyOwnFailureCloses`. When the next prompt is written before
+the hook is recorded, the failed turn is not closed by the hook. The model
+keeps that case as `turn # t`.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_prompt_dedupe::binding_events::refreshes_source;
 
 impl BindingEvent {
     pub fn source_refresh(&self) -> Option<(&SourceId, &SourceId)> {
@@ -12,7 +13,7 @@ impl BindingEvent {
             } if self.provider == ShadowProvider::Claude
                 && !self.tmux_session.is_empty()
                 && !self.execution_nonce.is_empty()
-                && matches!(evidence.hook_event.as_str(), "user_prompt_submit" | "stop") =>
+                && refreshes_source(&evidence.hook_event) =>
             {
                 Some((old.as_ref().unwrap_or(new), new))
             }

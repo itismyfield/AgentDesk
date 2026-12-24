@@ -18,7 +18,7 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+use crate::services::tui_o::store::restart_end::{self, RestartEnd, TurnFailure};
 use crate::services::tui_o::store::spool::{Cursor, SpoolFrame};
 
 pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
@@ -343,6 +343,7 @@ struct Window {
     native_id: Option<String>,
     keys: BTreeSet<UnitKey>,
     last: Option<CapturedRecord>,
+    settled: Range<u64>,
     idle: bool,
     prefix: Option<Sha256>,
     through: u64,
@@ -352,6 +353,25 @@ pub(super) struct Ended {
     pub source: SourceId,
     pub record: CapturedRecord,
     pub release: BTreeSet<UnitKey>,
+    pub failure: Option<(TurnFailure, Range<u64>)>,
+}
+
+impl Window {
+    fn ends_at(&self, end: &VerifiedEnd, source: &SourceId, through: u64) -> bool {
+        let captured = self.last.as_ref().is_some_and(|last| last.end == through);
+        let reached = match end.cutoff == through {
+            true => end.accepts_prefix(self.prefix.as_ref(), source),
+            false => {
+                end.failure.is_some()
+                    && (self.settled.end..through).contains(&end.cutoff)
+                    && (end.captured || end.snapshot.is_some())
+            }
+        };
+        captured
+            && reached
+            && self.open_after == Some(end.open_after)
+            && self.native_id == end.native_turn_id
+    }
 }
 
 #[derive(Default)]
@@ -369,29 +389,27 @@ impl Projection {
         if self.ends.is_empty() {
             return None;
         }
-        for end in &self.ends {
-            if same_source(&end.source, source)
-                && through > end.cutoff
-                && !self.applied.contains(&end.end_id)
-                && self.missed.insert(end.end_id.clone())
-            {
-                rejected(end, "capture passed the unapplied cutoff");
-            }
-        }
-        let window = self.windows.get_mut(key)?;
+        let window = self.windows.get_mut(key);
         let end = self.ends.iter().find(|end| {
             !self.applied.contains(&end.end_id)
                 && same_source(&end.source, source)
-                && end.cutoff == through
-                && end.accepts_prefix(window.prefix.as_ref(), source)
                 && window
-                    .last
                     .as_ref()
-                    .is_some_and(|record| record.end == end.cutoff)
-                && window.open_after == Some(end.open_after)
-                && window.native_id == end.native_turn_id
-        })?;
+                    .is_some_and(|window| window.ends_at(end, source, through))
+        });
+        for passed in &self.ends {
+            if same_source(&passed.source, source)
+                && through > passed.cutoff
+                && end.is_none_or(|end| end.end_id != passed.end_id)
+                && !self.applied.contains(&passed.end_id)
+                && self.missed.insert(passed.end_id.clone())
+            {
+                rejected(passed, "capture passed the unapplied cutoff");
+            }
+        }
+        let (window, end) = window.zip(end)?;
         let record = window.last.clone()?;
+        let failure = end.failure.clone().zip(Some(window.settled.clone()));
         self.applied.insert(end.end_id.clone());
         let keys = std::mem::take(&mut window.keys);
         window.tracker = TurnTracker::starting_at(0);
@@ -407,6 +425,7 @@ impl Projection {
             source: source.clone(),
             record,
             release,
+            failure,
         })
     }
 
@@ -427,12 +446,16 @@ impl Projection {
                 through: record.start,
                 keys: BTreeSet::new(),
                 last: None,
+                settled: record.start..record.start,
                 open_after: None,
                 native_id: None,
             });
         record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
             let row = row_key(value);
+            if !facts.is_empty() {
+                window.settled = record.start..record.end;
+            }
             for fact in facts {
                 if let RecordFact::Idle(Some(close)) = fact
                     && window.native_id.as_ref().is_some_and(|open| open != close)
@@ -483,6 +506,14 @@ impl Projection {
             }
         }
         window.last = Some(record.clone());
+    }
+
+    pub(super) fn failed_ends(&self) -> Vec<(SourceId, (u64, u64))> {
+        self.ends
+            .iter()
+            .filter(|end| end.failure.is_some())
+            .map(|end| (end.source.clone(), (end.open_after, end.cutoff)))
+            .collect()
     }
 
     pub(super) fn closed_at(&self, key: &str, through: u64) -> bool {

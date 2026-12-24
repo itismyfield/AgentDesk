@@ -20,6 +20,7 @@ pub mod late_adopt;
 pub mod local_retry;
 pub mod nightly_replay;
 pub mod owed;
+pub mod physical_end;
 pub mod pieces;
 pub mod progress;
 pub mod reply_anchor;
