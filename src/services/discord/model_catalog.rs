@@ -7,9 +7,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use crate::services::agy_acp::relay::launch::last_model_options;
 use crate::services::provider::ProviderKind;
 
-mod agy;
 mod bounded_cache_file;
 mod claude;
 pub(in crate::services::discord) mod effort;
@@ -183,7 +183,7 @@ pub(in crate::services::discord) fn model_hint(provider: &ProviderKind) -> Strin
             "default + models resolved from local Codex catalog + custom model id".to_string()
         }
         ProviderKind::Antigravity => {
-            "default + models listed by `agy models` + custom model id".to_string()
+            "default + models last advertised by agy + custom model id".to_string()
         }
         ProviderKind::Unsupported(_) => "모델 이름 또는 default".to_string(),
     }
@@ -193,20 +193,14 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
     match provider {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
-        ProviderKind::Antigravity => agy::resolved_models()
+        ProviderKind::Antigravity => last_model_options()
+            .map(|options| options.listed())
+            .unwrap_or_default()
             .into_iter()
-            .filter(|(value, _)| is_safe_model_selector(value))
             .map(|(value, name)| ModelCatalogEntry::owned(value.clone(), name, value))
             .collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }
-}
-
-pub(in crate::services::discord) use agy::supported_efforts as agy_supported_efforts;
-
-pub(in crate::services::discord) async fn load_known_models(provider: &ProviderKind) {
-    let provider = provider.clone();
-    let _ = tokio::task::spawn_blocking(move || known_models(&provider)).await;
 }
 
 pub(in crate::services::discord) fn record_current_claude_model_answer(

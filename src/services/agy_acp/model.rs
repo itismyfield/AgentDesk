@@ -7,14 +7,19 @@ const DEFAULT_MODEL: &str = "antigravity-default";
 const EFFORT_CONFIG: &str = "thought_level";
 
 #[derive(Default)]
-pub(super) struct ModelOptions {
+pub struct ModelOptions {
     advertised: Vec<Value>,
     opened: Vec<Value>,
+    variants: Vec<String>,
 }
 
 impl ModelOptions {
     /// Setup, config updates and successful writes can each replace the advertised options.
     pub(super) fn update(&mut self, payload: &Value) -> bool {
+        if let Some(models) = payload["models"]["availableModels"].as_array() {
+            let ids = models.iter().filter_map(|model| model["modelId"].as_str());
+            self.variants = ids.map(str::to_owned).collect();
+        }
         let Some(options) = payload.get("configOptions").and_then(Value::as_array) else {
             return false;
         };
@@ -52,14 +57,9 @@ impl ModelOptions {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Option<Value> {
-        let opened = || {
-            (self.current() == current(&self.opened, MODEL_CONFIG))
-                .then(|| current(&self.opened, EFFORT_CONFIG))
-                .flatten()
-        };
         let level = effort
             .or_else(|| effort_suffix(explicit(model)?))
-            .or_else(opened)?;
+            .or_else(|| current(&self.opened, EFFORT_CONFIG))?;
         if !self.choices(EFFORT_CONFIG).any(|o| o["value"] == level) {
             if effort.is_some() {
                 tracing::warn!(%level, model = self.current(), "agy session does not offer the channel effort");
@@ -111,6 +111,30 @@ impl ModelOptions {
         })
     }
 
+    pub fn listed(&self) -> Vec<(String, String)> {
+        self.choices(MODEL_CONFIG)
+            .filter_map(|option| {
+                let value = option["value"].as_str()?;
+                let name = option["name"].as_str().unwrap_or(value);
+                Some((value.to_owned(), name.to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn efforts(&self, model: Option<&str>) -> Vec<&str> {
+        let family = match explicit(model) {
+            Some(model) => self.resolve(model),
+            None => current(&self.opened, MODEL_CONFIG),
+        };
+        self.variants
+            .iter()
+            .filter_map(|id| {
+                let level = effort_suffix(id)?;
+                (id.strip_suffix(level)?.strip_suffix('-') == family).then_some(level)
+            })
+            .collect()
+    }
+
     fn values(&self) -> impl Iterator<Item = &str> {
         self.choices(MODEL_CONFIG)
             .filter_map(|option| option["value"].as_str())
@@ -153,7 +177,7 @@ fn config_write(session: &str, id: &str, value: &str) -> Value {
     json!({"sessionId": session, "configId": id, "value": value})
 }
 
-pub fn effort_suffix(model: &str) -> Option<&str> {
+fn effort_suffix(model: &str) -> Option<&str> {
     let (_, level) = model.rsplit_once('-')?;
     matches!(level, "low" | "medium" | "high" | "xhigh" | "max").then_some(level)
 }

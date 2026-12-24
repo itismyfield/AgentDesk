@@ -94,18 +94,15 @@ async fn persist_model_picker_notice(
         .await
         .channel_relaunch_pending
         .contains(&key);
-    let reset_pending = shared
-        .overrides
-        .model_session_reset_pending
-        .contains(&channel);
-    let mut notice = model_picker_change_notice(provider, saved, relaunch, reset_pending);
-    if matches!(provider, ProviderKind::Antigravity)
-        && let (_, Some(effort)) =
-            super::commands::channel_model_and_effort(shared, provider, channel).await
-    {
-        notice.push_str(&format!(" effort는 따로 설정한 `{effort}`로 적용됩니다."));
-    }
-    Ok(notice)
+    Ok(model_picker_change_notice(
+        provider,
+        saved,
+        relaunch,
+        shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel),
+    ))
 }
 
 fn model_picker_change_notice(
@@ -114,7 +111,7 @@ fn model_picker_change_notice(
     relaunch: bool,
     reset_pending: bool,
 ) -> String {
-    if matches!(provider, ProviderKind::Antigravity) && !reset_pending {
+    if *provider == ProviderKind::Antigravity && !reset_pending {
         return format!("{} 다음 턴부터 적용됩니다.", model_picker_saved(saved));
     }
     let mut notice = if relaunch {

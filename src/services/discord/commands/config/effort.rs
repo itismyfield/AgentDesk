@@ -62,6 +62,18 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
+#[cfg(test)]
+pub(in crate::services::discord) async fn channel_model_and_effort(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+) -> (Option<String>, Option<String>) {
+    channel_launch_settings(shared, channel)
+        .await
+        .model_and_effort(provider)
+        .await
+}
+
 pub(in crate::services::discord) async fn channel_effort_level(
     settings: ChannelLaunchSettings,
     provider: &ProviderKind,

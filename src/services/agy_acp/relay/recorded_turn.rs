@@ -903,12 +903,16 @@ impl super::Spec {
         idle::inspect_activity(&self.dir, &self.header, idle::unadmitted).unwrap_or(false)
     }
 
-    pub(crate) fn conversation(&self) -> Option<(String, String)> {
+    fn setup(&self) -> Option<ResidentSetup> {
         let mut scan = Scan::new();
         let mut prefix = Prefix::open(&self.dir, &self.header).ok()?;
         let end = prefix.durable_end().ok()?;
         scan.read(&mut prefix, end, Some("")).ok()?;
-        Some((scan.setup.session?, self.cwd.to_str()?.to_owned()))
+        Some(scan.setup)
+    }
+
+    pub(crate) fn conversation(&self) -> Option<(String, String)> {
+        Some((self.setup()?.session?, self.cwd.to_str()?.to_owned()))
     }
 
     pub(crate) fn report_ended(&self, expected: Option<&str>) {
@@ -920,6 +924,26 @@ impl super::Spec {
         }
         scan.report(&self.dir, &self.header, expected, "relay_ended");
     }
+}
+
+pub fn last_model_options() -> Option<ModelOptions> {
+    let relays = std::fs::read_dir(crate::config::runtime_root()?.join("ar")).ok()?;
+    let mut specs: Vec<_> = relays
+        .flatten()
+        .filter_map(|relay| {
+            let path = relay.path().join(super::SPEC);
+            Some((std::fs::metadata(&path).ok()?.modified().ok()?, path))
+        })
+        .collect();
+    specs.sort_unstable();
+    specs.into_iter().rev().find_map(|(_, path)| {
+        let file = super::open_private(&path).ok()?;
+        let spec: super::Spec = serde_json::from_reader(file).ok()?;
+        spec.setup()
+            .filter(|setup| setup.dialect == Dialect::Agy)
+            .map(|setup| setup.models)
+            .filter(|models| !models.listed().is_empty())
+    })
 }
 
 impl RelayLaunch {
