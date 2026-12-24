@@ -313,10 +313,11 @@ async fn create_forum_post(
     applied_tags: &[u64],
     auto_archive_minutes: u16,
 ) -> Result<serenity::GuildChannel, String> {
+    let flags = crate::services::discord::http::link_preview_flags(Some(parent_id));
     let body = serde_json::to_vec(&json!({
         "name": name,
         "auto_archive_duration": auto_archive_minutes,
-        "message": crate::services::message_outbox::mentions::relay_message_payload(starter),
+        "message": crate::services::message_outbox::mentions::relay_message_payload(starter, flags),
         "applied_tags": applied_tags.iter().map(u64::to_string).collect::<Vec<_>>(),
     }))
     .map_err(|err| format!("serialize forum post {name:?}: {err}"))?;

@@ -74,6 +74,24 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
     }
 }
 
+pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
+    use crate::services::tui_prompt_control as control;
+    let text = match record {
+        QueueRecord::Human(text) => text,
+        QueueRecord::Prompt(text)
+            if value["promptSource"] != "system"
+                && value["turnOrigin"] != "task_notification"
+                && value["origin"]["kind"] != "task-notification" =>
+        {
+            text
+        }
+        _ => return None,
+    };
+    control::classify_local_only_slash_control(text)
+        .is_none()
+        .then_some(text)
+}
+
 pub(super) fn exact_body(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
@@ -301,7 +319,7 @@ mod projection {
     use super::*;
     use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
     use crate::services::tui_o::shadow::capture::{
-        MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
+        MAX_CAPTURED_ROW_BYTES, PrefixConsumer, SourceCapture,
     };
     use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
@@ -340,6 +358,7 @@ mod projection {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        typed: bool,
         notification: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
@@ -358,6 +377,7 @@ mod projection {
         awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
+        closed_through: u64,
     }
     struct Decoder {
         projection: Projection,
@@ -392,6 +412,7 @@ mod projection {
                     awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
+                    closed_through: 0,
                 },
                 partial: Vec::new(),
                 error: None,
@@ -472,6 +493,7 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                typed: false,
                 notification: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
@@ -597,6 +619,9 @@ mod projection {
             }
             self.read(&record.line)
         }
+        pub(crate) fn closed_through(&self) -> u64 {
+            self.closed_through
+        }
         pub(crate) fn provider(&self) -> ShadowProvider {
             self.binding.provider
         }
@@ -688,6 +713,7 @@ mod projection {
                             })
                         }
                         _ if self.state != super::super::TurnState::Idle => {
+                            self.closed_through = range.1;
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, value),
@@ -700,6 +726,14 @@ mod projection {
                 }
             }
             let queued = (!strict).then(|| super::classify(value)).flatten();
+            let claude = ClaudeRecord::new(value);
+            let meta = claude.meta
+                || crate::services::tui_o::shadow::identity::record_is_compact_summary(value);
+            let typed = row.is_some()
+                && !meta
+                && queued
+                    .as_ref()
+                    .is_some_and(|queued| super::typed(queued, value).is_some());
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -716,7 +750,6 @@ mod projection {
                     followed_by_reply: false,
                 },
             });
-            let claude = ClaudeRecord::new(value);
             if (claude.assistant_reply()
                 || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
                 && let Some(start) = self.awaiting_first_reply.take()
@@ -754,10 +787,8 @@ mod projection {
                     interrupt: strict.then(|| terminal::interrupt_hashes(value)).flatten(),
                     event,
                     boundaries,
-                    meta: claude.meta
-                        || crate::services::tui_o::shadow::identity::record_is_compact_summary(
-                            value,
-                        ),
+                    meta,
+                    typed,
                     notification: claude.native_notification(),
                 });
             }
@@ -770,8 +801,8 @@ mod projection {
                 return;
             }
             for part in bytes.split_inclusive(|b| *b == b'\n') {
-                if self.partial.len() + part.len() > MAX_PARTIAL_BYTES {
-                    self.error = Some("native prefix record exceeds the partial cap".into());
+                if self.partial.len() + part.len() > MAX_CAPTURED_ROW_BYTES {
+                    self.error = Some("native prefix record exceeds the captured row limit".into());
                     self.partial.clear();
                     break;
                 }

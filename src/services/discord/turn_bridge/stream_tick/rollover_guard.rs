@@ -31,6 +31,7 @@ pub async fn guarded_bridge_rollover_edit<G: TurnGateway + ?Sized>(
                     channel_id,
                     message_id,
                     frozen_chunk,
+                    true,
                 ))
             };
             match Box::pin(claim_then_send_at(BodySite::BridgeRollover, claim, freeze)).await {
@@ -66,6 +67,7 @@ pub async fn guarded_bridge_rollover_edit<G: TurnGateway + ?Sized>(
                 channel_id,
                 message_id,
                 safe_blocked_body(kind),
+                false,
             ))
             .await
             .map(|()| GuardedRolloverEditOutcome::Blocked)

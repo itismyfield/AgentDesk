@@ -69,6 +69,7 @@ fn completion_footer_owner_is_newer_than(
 pub struct CompletionFooterEdit {
     pub(in crate::services::discord) message_id: MessageId,
     pub(in crate::services::discord) text: String,
+    pub(super) carries_body: bool,
     pub(in crate::services::discord) remove_after_edit: bool,
     owner: CompletionFooterOwner,
     pub(in crate::services::discord) completion_block: Option<String>,
@@ -426,6 +427,7 @@ pub fn completion_footer_edit_for_registered_target_at_for_owner(
     Some(CompletionFooterEdit {
         message_id: target.message_id,
         text,
+        carries_body: !target.base_body.trim().is_empty(),
         remove_after_edit,
         owner: target.owner,
         completion_block,
@@ -579,6 +581,7 @@ fn supersede_edit_from_registered_target(
     Some(CompletionFooterEdit {
         message_id: target.message_id,
         text,
+        carries_body: !target.base_body.trim().is_empty(),
         remove_after_edit: true,
         owner: target.owner,
         completion_block,

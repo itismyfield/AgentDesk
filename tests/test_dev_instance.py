@@ -123,7 +123,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(settings(), {**default, "enabled": True})
         self.assertEqual(settings()["dir"], str(root / "routines"))
 
-    def test_herdr_claude_test_profile_binds_only_declared_claude_channel(self):
+    def test_herdr_claude_binds_both_tui_channels(self):
         from scripts.dev_instance.config import build_config
 
         selected = profile()
@@ -135,9 +135,10 @@ class InstanceDeclarationTests(unittest.TestCase):
         validate_profile(selected)
         declared = config()
         self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
-                         {selected["channels"][0]: "test-" + self.instance_id})
+                         dict.fromkeys(selected["channels"], "test-" + self.instance_id))
         self.assertEqual(declared["runtime"], {
             "herdr_turn_enabled": True,
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         })

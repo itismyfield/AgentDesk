@@ -66,7 +66,7 @@ pub(super) async fn notify(
 ) {
     rate_limit_wait(shared, original).await;
     if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, original, &refusal).await
+        crate::services::discord::http::send_channel_message(http, original, &refusal, false).await
     {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
