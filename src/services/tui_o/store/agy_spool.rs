@@ -20,7 +20,7 @@ impl ImessageSource {
 
     pub fn from_card(origin: &str) -> Option<Self> {
         let parts: Vec<_> = origin.split(':').collect();
-        let ["a2ui", token, rev, index] = parts.as_slice() else {
+        let ["a2ui" | "a2ui-modal", token, rev, index] = parts.as_slice() else {
             return None;
         };
         if token.len() != 32

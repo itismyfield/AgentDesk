@@ -164,14 +164,14 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
 #[test]
 fn table_mobile_display_width_boundary() {
     for (headers, row, fixed) in [
-        (json!(["제목", "b"]), json!(["한글", "x".repeat(25)]), true),
-        (json!(["제목", "b"]), json!(["한글", "x".repeat(26)]), false),
+        (json!(["name", "b"]), json!(["test", "x".repeat(25)]), true),
+        (json!(["name", "b"]), json!(["test", "x".repeat(26)]), false),
         (json!(["제목", "b", "c"]), json!(["한글", "2", "3"]), false),
         (json!(["제목", "b"]), json!(["한글", "x\ny"]), false),
     ] {
         let output = super::render::table(&headers, &json!([row])).unwrap();
         assert_eq!(output.starts_with("```"), fixed, "{output}");
-        assert!(output.contains("한글"));
+        assert!(output.contains(row[0].as_str().unwrap()));
     }
 }
 
@@ -208,4 +208,16 @@ fn oversize_surface_posts_fallback() {
             )
         );
     }
+}
+
+#[test]
+fn korean_two_column_table_uses_mobile_labels() {
+    let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
+        "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
+    let rendered = card.card("t", 0, false).unwrap();
+    let msg = &rendered.message.components[0]["components"][0]["content"];
+    assert_eq!(
+        msg,
+        "- **ID**: A · **상태**: 완료\n- **ID**: 항목 · **상태**: OK"
+    );
 }

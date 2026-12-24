@@ -1,5 +1,6 @@
 //! Render the A2UI 1.0 Surface subset as Discord Components V2.
 
+mod chart;
 mod fallback;
 mod render;
 #[cfg(test)]
@@ -97,7 +98,14 @@ impl Surface {
         revision: i64,
         closed: bool,
     ) -> Result<RenderedSurface, SurfaceError> {
-        let id = |_: &Value, i| format!("a2c:{token}:{revision}:{i}");
+        let id = |node: &Value, i| {
+            let prefix = if node["component"] == "Modal" {
+                "a2m"
+            } else {
+                "a2c"
+            };
+            format!("{prefix}:{token}:{revision}:{i}")
+        };
         render::message(self, id, true, closed)
     }
 
