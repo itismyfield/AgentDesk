@@ -594,6 +594,18 @@ impl World {
         assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
     }
 
+    pub async fn report_as(&self, model: &str, turn: &Turn, report: Value) {
+        let run = turn.origin.trim_start_matches("project-run:");
+        let begun = |run: &Value| run["evidence"]["turn_id"] == *turn.origin;
+        let path = format!("/project-runs/{run}");
+        self.until(&path, "run", begun).await;
+        let said = "INSERT INTO session_transcripts (turn_id, events_json) VALUES ($1, $2)";
+        let said = sqlx::query(said).bind(&turn.origin);
+        let said = said.bind(json!([{"kind": "assistant", "model": model}]));
+        said.execute(&self.site.pool).await.unwrap();
+        self.report(turn, report).await;
+    }
+
     pub async fn write(&self, turn: &Turn) -> Value {
         let work = self.work(turn).await;
         let text = [vec!["초안"], reasons(&work)].concat().join(" ");

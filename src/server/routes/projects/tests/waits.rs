@@ -733,7 +733,8 @@ async fn an_agent_decides_about_a_stuck_run_only_after_its_evaluation_pg() {
         let turn = world.turn().await;
         let work = world.work(&turn).await;
         assert_eq!(work["why"], json!(["디스크가 찼습니다"]));
-        world.report(&turn, picks(&work["item"]["title"])).await;
+        let picked = picks(&work["item"]["title"]);
+        world.report_as("claude-opus-5-6", &turn, picked).await;
     }
     let passed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
     world.until(evals, "evals", passed).await;
@@ -841,6 +842,47 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     assert!(would.clone().all(|by| by["item_uid"] == fix["uid"]));
     let runs = world.site.get("/project-runs?stage=land").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
+    let rule = |source: &mut Value| source["projects"]["judge_eval"] = json!({"min_samples": 5});
+    let mut world = World::with(rule).await;
+    let server = world.serve(SOON);
+    let judged = |body: &mut Value| {
+        body["pipeline"]["roles"]["reviewer"] = json!([thread()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+    };
+    world.shaped("code", headless(), judged).await;
+    let marks = |pass: bool| {
+        let mark = json!({"id": "done", "pass": pass, "reason": "빠졌습니다"});
+        json!({"status": "ok", "criteria": [mark]})
+    };
+    let sample = json!({
+        "item": {"title": "제목", "acceptance": [{"id": "done", "text": "된다"}]},
+        "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
+        "expected": "fail"});
+    let asked = json!({"stage": "check", "candidate": thread(), "samples": vec![sample; 5]});
+    world.site.done("POST", "/projects/code/evals", asked).await;
+    for _ in 0..5 {
+        let turn = world.turn().await;
+        world.report_as("model-a", &turn, marks(false)).await;
+    }
+    let passed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
+    let evals = world.until("/projects/code/evals", "evals", passed).await;
+    for (id, model) in [("same", "model-a"), ("changed", "model-b")] {
+        world.add("code", id, "초안").await;
+        let turn = world.turn().await;
+        world.report_as(model, &turn, marks(true)).await;
+        world.status("code", id, "done").await;
+    }
+    world.add("code", "next", "초안").await;
+    world.waits("code", "next", "judge_not_evaluated").await;
+    assert!(world.quiet());
+    assert_eq!(evals[0]["payload"]["model"], "model-a");
     world.close(server).await;
 }
 
