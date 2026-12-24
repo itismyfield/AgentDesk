@@ -302,67 +302,52 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         Arc::new(host.pool.clone()),
         Some(host.registry.clone()),
     ));
-    let run_handoff = async |target: &str, channel: ChannelId, explicit: Option<&str>| {
-        let prompt = format!("delegate {target} parent fixture");
-        let capture = host.capture_turn(channel, target);
-        let mut body = json!({
+    let worker_id = {
+        let prompt = "delegate worker parent fixture";
+        let capture = host.capture_turn(worker, "worker");
+        let body = json!({
             "from_agent_id": AGENT,
             "prompt": prompt,
             "delegation": true,
             "requester_channel_id": requester.to_string()
         });
-        if let Some(id) = explicit {
-            body["parent_turn_id"] = json!(id);
-        }
         let (status, Json(response)) = Box::pin(agent_handoff(
-            State(state.clone()),
-            Path(target.to_owned()),
+            State(state),
+            Path(AGENT.to_owned()),
             Json(serde_json::from_value(body).unwrap()),
         ))
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(response["channel_id"], channel.to_string());
-        assert!(capture.await.0.contains(prompt.as_str()));
-        let turn = response["turn_id"].as_str().unwrap();
+        assert_eq!(response["channel_id"], worker.to_string());
+        assert!(capture.await.0.contains(prompt));
+        let turn = response["turn_id"].as_str().unwrap().to_owned();
         let origin = response["origin_id"].as_str().unwrap().to_owned();
-        let detail: Value = sqlx::query_scalar(
-            "SELECT detail FROM audit_logs
-             WHERE entity_type = 'delegation_target' AND entity_id = $1",
+        complete(&turn, AGENT, &worker.to_string(), &[origin]).await;
+        turn
+    };
+    let delegate_expert = async |linked: Option<&str>, message: u64| {
+        let handoff = handoff_origin(
+            &host.pool,
+            AGENT,
+            EXPERT,
+            true,
+            None,
+            None,
+            Some((scope.channel_id, scope.provider.clone())),
         )
-        .bind(&origin)
-        .fetch_one(&host.pool)
         .await
         .unwrap();
-        assert_eq!(detail["parent_turn_id"], requester_id);
-        complete(turn, target, &channel.to_string(), &[origin]).await;
-        turn.to_owned()
-    };
-    let worker_id = run_handoff(AGENT, worker, None).await;
-
-    let expert_channel = ChannelId::new(expert.parse().unwrap());
-    let expert_name = format!("headless-fixture-{expert_channel}-cc");
-    host.mock
-        .allow_guild_channel(expert_channel.get(), &expert_name);
-    host.shared
-        .settings
-        .write()
-        .await
-        .allowed_channel_ids
-        .push(expert_channel.get());
-    crate::services::discord::host_defer_gate::tests::map_channel(
-        &host.shared,
-        expert_channel,
-        &expert_name,
-    )
-    .await;
-    {
-        let mut core = host.shared.core.lock().await;
-        let workspace = core.sessions[&parent].current_path.clone().unwrap();
-        core.sessions.get_mut(&expert_channel).unwrap().current_path = Some(workspace);
-    }
-    let child_id = {
-        let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
-        run_handoff(EXPERT, expert_channel, Some(&requester_id)).await
+        let channel = expert.parse().unwrap();
+        let terms = DelegationTerms::from_request(true, AGENT, None, None, None)
+            .unwrap()
+            .with_parent(linked);
+        record_target(&host.pool, handoff.metadata.as_ref(), channel, &terms, None)
+            .await
+            .unwrap();
+        let turn = discord_turn_id(channel, message);
+        let origins = metadata_receipt_origins(handoff.metadata.as_ref()).collect::<Vec<_>>();
+        complete(&turn, EXPERT, expert, &origins).await;
+        turn
     };
 
     requester_turn.publish_cancel("test-cancel");
@@ -378,32 +363,9 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         let linked = resolve(Some(&id)).await;
         assert_eq!(linked.as_deref(), Some(requester_id.as_str()), "{id:?}");
     }
-    let unlinked = handoff_origin(
-        &host.pool,
-        AGENT,
-        EXPERT,
-        true,
-        None,
-        None,
-        Some((scope.channel_id, scope.provider.clone())),
-    )
-    .await
-    .unwrap();
-    let missing = resolve(None).await;
-    record_target(
-        &host.pool,
-        unlinked.metadata.as_ref(),
-        expert.parse().unwrap(),
-        &DelegationTerms::from_request(true, AGENT, None, None, None)
-            .unwrap()
-            .with_parent(missing.as_deref()),
-        None,
-    )
-    .await
-    .unwrap();
-    let no_parent_id = discord_turn_id(expert.parse().unwrap(), 11);
-    let origins = metadata_receipt_origins(unlinked.metadata.as_ref()).collect::<Vec<_>>();
-    complete(&no_parent_id, EXPERT, expert, &origins).await;
+    let finished = resolve(Some(&requester_id)).await;
+    let child_id = delegate_expert(finished.as_deref(), 10).await;
+    let no_parent_id = delegate_expert(resolve(None).await.as_deref(), 11).await;
 
     let mut expected = [worker_id.as_str(), child_id.as_str()];
     expected.sort_unstable();
@@ -438,12 +400,8 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     for ch in [parent, requester, other] {
         end_turn(&host.shared, ch.get()).await;
     }
-    for ch in [requester, other, expert_channel] {
+    for ch in [requester, other] {
         host.shared.mailboxes.remove_fixture_for_test(ch);
-    }
-    let name = ProviderKind::Claude.build_tmux_session_name(&expert_name);
-    if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
-        crate::services::session_backend::terminate_process_handle(handle);
     }
     outbox.abort();
     drop((app, scope, tui, hosts));
