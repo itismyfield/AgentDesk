@@ -197,7 +197,7 @@ pub(super) fn submit(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
 /// posts owed notices, then wakes its drive.

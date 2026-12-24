@@ -24,6 +24,22 @@ fn activate(shared: &Shared, root: &std::path::Path) {
     );
 }
 
+pub(in crate::services::discord) fn owned_for_test(
+    shared: &Shared,
+    claim: &FrontClaim,
+) -> Producer {
+    if shared.restart.native_channel_owners.get().is_none() {
+        activate(shared, &crate::config::runtime_root().unwrap());
+    }
+    let original = &claim.front().1;
+    let key = TurnKey::new(
+        ChannelId::new(original.channel_id.unwrap()),
+        original.message_id,
+        shared.restart.current_generation,
+    );
+    Producer::at(shared.clone(), key, None)
+}
+
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
@@ -73,7 +89,7 @@ fn row_for_test(
 }
 
 #[cfg(unix)]
-fn cold_attempt(
+pub(in crate::services::discord) fn cold_attempt(
     root: &std::path::Path,
     channel: u64,
 ) -> (serde_json::Value, std::path::PathBuf, String) {
