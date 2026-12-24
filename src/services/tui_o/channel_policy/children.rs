@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{Adoption, BootChannels, Candidate, Site};
 use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
+use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::{Initialized, OStore};
 
@@ -362,7 +363,7 @@ pub(super) fn seeded_from_store(
                     && let Some(parent) = init.policy_parent
                 {
                     if boot.site(parent) != &Site::Home {
-                        foreign.push(channel);
+                        foreign.push((channel, Arc::new(Once::new())));
                     }
                     boot.children.record(&boot, &init, state, None);
                     boot.children.rehydrate(channel, &store);
@@ -376,6 +377,7 @@ pub(super) fn seeded_from_store(
         Ok(states)
     };
     let mut seeded = boot.clone().seeded(config, states)?;
+    seeded.store_root = root.map(Path::to_path_buf);
     seeded.foreign_stores.extend(foreign);
     if let Some(root) = root {
         seeded.report_agy_conflicts(root);
@@ -384,6 +386,15 @@ pub(super) fn seeded_from_store(
 }
 
 impl BootChannels {
+    pub(super) fn foreign_output_settled(&self, channel: u64) -> Option<bool> {
+        let provider = self.kind(channel).and_then(|kind| match kind {
+            RuntimeHandoffKind::ClaudeTui => Some(ShadowProvider::Claude),
+            RuntimeHandoffKind::CodexTui => Some(ShadowProvider::Codex),
+            _ => None,
+        });
+        OStore::foreign_output_settled(self.store_root.as_deref()?, channel, provider)
+    }
+
     pub(in crate::services::tui_o) fn with_child_alarm<R>(
         &self,
         channel: u64,
