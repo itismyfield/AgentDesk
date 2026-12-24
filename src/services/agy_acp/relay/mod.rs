@@ -82,6 +82,56 @@ struct State {
     idle: idle::Activity,
 }
 
+fn capture_images(update: &Value) -> Value {
+    use crate::services::discord::outbound::image_format::{MAX_IMAGE_BYTES, check_bytes};
+    use super::protocol::ToolCall;
+    use serde_json::json;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let call = ToolCall::from_update(update);
+    if call.id.is_empty() || call.status != Some("completed") {
+        return Value::Null;
+    }
+    let capture = |location: &Value| {
+        let path = std::path::Path::new(location["path"].as_str()?);
+        if !path.is_absolute() {
+            return None;
+        }
+        let mut file = std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.by_ref().take(12).read_to_end(&mut bytes).ok()?;
+        let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+            .into_iter()
+            .find(|mime| check_bytes(mime, &bytes).is_ok())?;
+        file.take((MAX_IMAGE_BYTES - bytes.len()) as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        check_bytes(mime, &bytes).ok()?;
+        Some(json!({"type":"image","media_type":mime,"data":STANDARD.encode(bytes)}))
+    };
+    let content: Vec<_> = update["locations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(capture)
+        .collect();
+    if content.is_empty() {
+        Value::Null
+    } else {
+        json!({"call_id":call.id,"content":content})
+    }
+}
+
 impl State {
     fn append(&mut self, mut record: Record) -> io::Result<Span> {
         let frame = self.prompts.frame(&mut record);
@@ -100,7 +150,7 @@ impl State {
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
-            *tool_images = output::capture_images(&frame["params"]["update"]);
+            *tool_images = capture_images(&frame["params"]["update"]);
         }
         let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
