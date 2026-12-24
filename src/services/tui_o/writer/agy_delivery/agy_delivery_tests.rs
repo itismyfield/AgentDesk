@@ -1993,20 +1993,23 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
         assert_eq!(effects.delivered_usage.get(), Some(usage));
         assert_eq!(recorded.tool_spans.len(), 3);
-        let mut corrupted = serde_json::to_value(state).unwrap();
-        assert_eq!(corrupted["version"], 7);
+        let corrupted = serde_json::to_value(state).unwrap();
+        assert_eq!(corrupted["version"], 8);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
         assert!(
             !spans_json.contains("private output")
                 && !spans_json.contains("fixture-credential-secret")
         );
-        corrupted["recorded"]["tool_spans"][0]["offset_ms"] = 99.into();
-        assert!(
-            serde_json::from_value::<State>(corrupted)
-                .unwrap()
-                .restore_plan()
-                .is_err()
-        );
+        for field in ["offset_ms", "exec_ms"] {
+            let mut corrupted = corrupted.clone();
+            corrupted["recorded"]["tool_spans"][0][field] = 99.into();
+            assert!(
+                serde_json::from_value::<State>(corrupted)
+                    .unwrap()
+                    .restore_plan()
+                    .is_err()
+            );
+        }
         let body = effects.transcript.borrow().clone().unwrap();
         let events = effects.delivered_events.borrow().clone();
         assert_eq!(events.len(), 4);
@@ -2081,6 +2084,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(detail.events[0]["span_id"], "a");
         assert_eq!(detail.events[0]["offset_ms"], 1000);
         assert_eq!(detail.events[1]["span_id"], "b");
+        assert_eq!(detail.events[0]["exec_ms"], 3000);
         assert!(detail.events[1].get("exec_ms").is_none());
         assert!(detail.events[0].get("parent_span_id").is_none());
         assert_eq!(detail.model, listed.model);
@@ -2105,7 +2109,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(c.tool_name.as_deref(), Some("Update_Steps"));
         assert_eq!(a.offset_ms, Some(1000));
         assert_eq!(b.offset_ms, None);
-        assert_eq!((a.exec_ms, b.exec_ms), (None, None));
+        assert_eq!((a.exec_ms, b.exec_ms, c.exec_ms), (Some(3000), None, None));
         assert!(!a.is_error && b.is_error);
         assert_eq!(a.status.as_deref(), Some("completed"));
         assert_eq!(b.status.as_deref(), Some("failed"));

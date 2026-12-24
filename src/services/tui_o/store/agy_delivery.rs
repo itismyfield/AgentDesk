@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
+pub const READABLE_VERSIONS: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -243,7 +243,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=7) && self.receipts.is_empty()
+                matches!(self.version, 2..=8) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -303,7 +303,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4..=7)
+        matches!(self.version, 4..=8)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
                     && self.attempt.is_none()
@@ -352,6 +352,7 @@ impl State {
             | (4 | 5, 5, Some(source))
             | (6, 6, Some(source))
             | (7, 7, Some(source))
+            | (8, 8, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -612,7 +613,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5..=7) || !state.valid_live() {
+        if !matches!(state.version, 5..=8) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
