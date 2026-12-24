@@ -257,12 +257,7 @@ pub struct HerdrLaunchCommand {
 
 impl HerdrLaunchCommand {
     pub fn with_exit_status(mut self, context: &Path) -> Self {
-        let path = crate::services::process::shell_escape(
-            &context.with_extension("status").to_string_lossy(),
-        );
-        self.command.push_str(&format!(
-            r#"; (adk_rc=$?; set -C; printf '%s' "$adk_rc" > {path}; exit "$adk_rc")"#
-        ));
+        self.command.push_str(&crate::services::tui_prompt_dedupe::binding_context::exit_status_suffix(context));
         self
     }
 }

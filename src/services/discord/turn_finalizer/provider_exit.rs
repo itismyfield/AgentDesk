@@ -1,4 +1,5 @@
-use super::{AttemptId, AttemptPhase, SharedData, Ticket, cancel_locked};
+use super::super::{SharedData, native_control::cancel_ended};
+use crate::domain::human_input::native_source::Ticket;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedObservation};
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::discord::herdr_terminate::{read_end, retire_confirmed};
@@ -7,7 +8,7 @@ use crate::services::discord::queue_io::retained_notice;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_o::writer::host::no_debt;
-use crate::services::turn_orchestrator::native_settlement::OriginalGroup;
+use crate::services::turn_orchestrator::native_settlement::{AttemptId, AttemptPhase, OriginalGroup};
 use poise::serenity_prelude::ChannelId;
 
 pub(super) async fn end_exited(
@@ -71,7 +72,7 @@ pub(super) async fn end_exited(
     retire_confirmed(pool, row, record)
         .await
         .map_err(|error| format!("{error:?}"))?;
-    cancel_locked(&mut state, &shared.provider, channel.get(), &id, true).await?;
+    cancel_ended(&mut state, &shared.provider, channel.get(), &id).await?;
     let process = record
         .expected
         .as_ref()

@@ -349,58 +349,12 @@ pub async fn cancel_captured(
     id: &AttemptId,
     ended: bool,
 ) -> Result<(), String> {
-    cancel_locked(&mut *store.lock().await, provider, channel, id, ended).await
-}
-
-async fn cancel_locked(
-    store: &mut ChannelStore,
-    provider: &ProviderKind,
-    channel: u64,
-    id: &AttemptId,
-    ended: bool,
-) -> Result<(), String> {
-    let ticket = store
-        .native_ticket(id)
-        .ok_or("native control ticket missing")?;
-    let row = if ended
-        && let Some(episode) = ticket
-            .owning_episode
-            .as_ref()
-            .filter(|e| !e.extra.contains_key("execution"))
-    {
-        let source = ticket.source.as_ref();
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            channel,
-            None,
-            0,
-            episode.user_message_id,
-            0,
-            String::new(),
-            source.map(|s| s.session_id.clone()),
-            ticket.key.owner().map(str::to_owned),
-            source.map(|s| s.transcript.display().to_string()),
-            None,
-            0,
-        );
-        row.born_generation = episode.generation;
-        row.turn_nonce = Some(episode.turn_nonce.clone());
-        let nonce = ticket
-            .key
-            .execution_nonce()
-            .ok_or("native execution missing")?
-            .to_owned();
-        match ticket.key.host() {
-            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
-            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
-            _ => return Err("native execution unknown".into()),
-        }
-        Some(row)
-    } else {
-        capture_row(provider, channel, &ticket)?
-    };
-    use super::native_control::{Settle, settle_owned};
-    settle_owned(store, id, row.as_ref(), Settle::Cancelled).await
+    if ended {
+        return super::native_control::cancel_ended(&mut *store.lock().await, provider, channel, id).await;
+    }
+    let ticket = store.lock().await.native_ticket(id).ok_or("native control ticket missing")?;
+    let row = capture_row(provider, channel, &ticket)?;
+    super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
 
 pub(super) fn capture_row(

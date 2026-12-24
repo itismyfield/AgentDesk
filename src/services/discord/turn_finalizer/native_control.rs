@@ -1,4 +1,5 @@
 use super::SharedData;
+use crate::domain::provider::ProviderKind;
 use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
@@ -31,7 +32,55 @@ pub async fn cancel_owned<'a>(
     settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
 }
 
-pub(super) enum Settle {
+pub(super) async fn cancel_ended(
+    store: &mut ChannelStore,
+    provider: &ProviderKind,
+    channel: u64,
+    id: &AttemptId,
+) -> Result<(), String> {
+    let ticket = store
+        .native_ticket(id)
+        .ok_or("native control ticket missing")?;
+    let row = if let Some(episode) = ticket
+            .owning_episode
+            .as_ref()
+            .filter(|e| !e.extra.contains_key("execution"))
+    {
+        let source = ticket.source.as_ref();
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            None,
+            0,
+            episode.user_message_id,
+            0,
+            String::new(),
+            source.map(|s| s.session_id.clone()),
+            ticket.key.owner().map(str::to_owned),
+            source.map(|s| s.transcript.display().to_string()),
+            None,
+            0,
+        );
+        row.born_generation = episode.generation;
+        row.turn_nonce = Some(episode.turn_nonce.clone());
+        let nonce = ticket
+            .key
+            .execution_nonce()
+            .ok_or("native execution missing")?
+            .to_owned();
+        match ticket.key.host() {
+            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
+            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
+            _ => return Err("native execution unknown".into()),
+        }
+        Some(row)
+    } else {
+        None
+    };
+    settle_owned(store, id, row.as_ref(), Settle::Cancelled).await
+}
+
+enum Settle {
     Cancelled,
     Closed([u64; 2]),
 }
@@ -63,7 +112,7 @@ pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Resu
     serde_json::to_value(row)
 }
 
-pub(super) async fn settle_owned(
+async fn settle_owned(
     state: &mut ChannelStore,
     id: &AttemptId,
     row: Option<&InflightTurnState>,
