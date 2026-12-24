@@ -3,7 +3,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const OWNER: &str = "u_owner";
+use super::dashboard_users::{OWNER, seat_owner};
+
 const PAIRING_LIMIT: i64 = 3;
 
 pub struct Secret {
@@ -70,26 +71,28 @@ pub enum Opened {
     Created(Pairing),
     Waiting(Pairing),
     Limited { retry_after: i64 },
+    UnknownUser,
 }
 
 pub async fn open_pairing(
     pool: &PgPool,
     owner: u64,
+    user_id: Option<&str>,
     held: Option<&str>,
     binding_hash: &str,
     browser: &str,
 ) -> Result<Opened, sqlx::Error> {
-    let owner = owner.to_string();
+    let user_id = user_id.unwrap_or(OWNER);
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "UPDATE dashboard_users
-         SET revision = revision + (discord_user_id IS DISTINCT FROM $2)::INT, discord_user_id = $2
-         WHERE id = $1",
-    )
-    .bind(OWNER)
-    .bind(&owner)
-    .execute(&mut *tx)
-    .await?;
+    seat_owner(&mut tx, &owner.to_string()).await?;
+    let approver: Option<String> =
+        sqlx::query_scalar("SELECT discord_user_id FROM dashboard_users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(approver) = approver else {
+        return Ok(Opened::UnknownUser);
+    };
     sqlx::query("DELETE FROM user_sessions WHERE expires_at <= NOW()")
         .execute(&mut *tx)
         .await?;
@@ -112,7 +115,7 @@ pub async fn open_pairing(
          WHERE binding_hash = $1 AND discord_user_id = $2 AND state IN ('pending', 'approved') FOR UPDATE"
     ))
     .bind(held)
-    .bind(&owner)
+    .bind(&approver)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(waiting) = waiting {
@@ -132,7 +135,7 @@ pub async fn open_pairing(
                WHERE discord_user_id = $1 AND created_at > NOW() - INTERVAL '10 minutes'
                ORDER BY created_at DESC LIMIT $2) recent",
     )
-    .bind(&owner)
+    .bind(&approver)
     .bind(PAIRING_LIMIT)
     .fetch_one(&mut *tx)
     .await?;
@@ -153,8 +156,8 @@ pub async fn open_pairing(
     .bind(Uuid::new_v4())
     .bind(binding_hash)
     .bind(browser)
-    .bind(OWNER)
-    .bind(&owner)
+    .bind(user_id)
+    .bind(&approver)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query("SELECT pg_notify('adk_user_pairing', '')")
@@ -186,6 +189,7 @@ pub struct ClaimedPairing {
     pub display_code: String,
     pub browser: String,
     pub created_at: DateTime<Utc>,
+    pub discord_user_id: String,
 }
 
 pub async fn claim_dm(
@@ -197,13 +201,15 @@ pub async fn claim_dm(
         "UPDATE user_session_pairings SET button_hash = $2, dm_claimed_at = NOW()
          WHERE pairing_id = (
              SELECT pairing_id FROM user_session_pairings
-             WHERE discord_user_id = $1 AND state = 'pending' AND dm_claimed_at IS NULL
+             WHERE (user_id <> $3 OR discord_user_id = $1) AND state = 'pending' AND dm_claimed_at IS NULL
                AND expires_at > NOW()
              ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-         RETURNING pairing_id, display_code::TEXT AS display_code, browser, created_at",
+         RETURNING pairing_id, display_code::TEXT AS display_code, browser, created_at,
+                   discord_user_id",
     )
     .bind(owner.to_string())
     .bind(button_hash)
+    .bind(OWNER)
     .fetch_optional(pool)
     .await
 }
@@ -215,6 +221,24 @@ pub async fn settle_dm(pool: &PgPool, pairing_id: Uuid, sent: bool) -> Result<()
         .execute(pool)
         .await
         .map(drop)
+}
+
+pub async fn may_press(
+    pool: &PgPool,
+    button_hash: &str,
+    owner: u64,
+    presser: u64,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT discord_user_id = $2 AND (user_id <> $3 OR discord_user_id = $4)
+         FROM user_session_pairings WHERE button_hash = $1",
+    )
+    .bind(button_hash)
+    .bind(presser.to_string())
+    .bind(OWNER)
+    .bind(owner.to_string())
+    .fetch_optional(pool)
+    .await
 }
 
 pub enum Press {
@@ -273,10 +297,12 @@ pub async fn redeem(
     let owner = owner.to_string();
     let issued = sqlx::query_as(
         "WITH consumed AS (
-             UPDATE user_session_pairings SET state = 'consumed'
-             WHERE pairing_id = $1 AND binding_hash = $2 AND discord_user_id = $3
-               AND state = 'approved' AND expires_at > NOW()
-             RETURNING user_id, discord_user_id
+             UPDATE user_session_pairings p SET state = 'consumed'
+             FROM dashboard_users u
+             WHERE p.pairing_id = $1 AND p.binding_hash = $2 AND u.id = p.user_id
+               AND p.discord_user_id = CASE u.role WHEN 'owner' THEN $3 ELSE u.discord_user_id END
+               AND p.state = 'approved' AND p.expires_at > NOW()
+             RETURNING p.user_id, p.discord_user_id
          ), issued AS (
              INSERT INTO user_sessions (token_hash, user_id, discord_user_id, secure, expires_at)
              SELECT $4, user_id, discord_user_id, $5, NOW() + INTERVAL '90 days' FROM consumed
@@ -298,14 +324,17 @@ pub async fn redeem(
     let Some(held) = pairing(pool, pairing_id, binding_hash).await? else {
         return Ok(Redemption::BrowserMismatch);
     };
-    let asked: Option<String> = sqlx::query_scalar(
-        "SELECT discord_user_id FROM user_session_pairings WHERE pairing_id = $1",
+    let same_person: Option<bool> = sqlx::query_scalar(
+        "SELECT p.discord_user_id = CASE u.role WHEN 'owner' THEN $2 ELSE u.discord_user_id END
+         FROM user_session_pairings p JOIN dashboard_users u ON u.id = p.user_id
+         WHERE p.pairing_id = $1",
     )
     .bind(pairing_id)
+    .bind(&owner)
     .fetch_optional(pool)
     .await?;
     let live = matches!(held.state, PairingState::Pending | PairingState::Approved);
-    Ok(if live && asked != Some(owner) {
+    Ok(if live && same_person != Some(true) {
         Redemption::OwnerChanged
     } else {
         Redemption::Unfinished(held.state)

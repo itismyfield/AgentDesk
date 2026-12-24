@@ -1,7 +1,7 @@
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    middleware::map_response,
+    middleware::{from_fn, from_fn_with_state, map_response},
     routing::{get, patch, post, put},
 };
 
@@ -9,6 +9,10 @@ use super::super::projects::{self, Site};
 use super::super::{
     ApiRouter, AppState, campaigns, protected_api_domain, release_notes, settings, stats,
 };
+use crate::server::dashboard_reads::{ONLY_WHILE_READING, Topic, Topics, count_own_writes, shared};
+
+const PROJECT: Topics = &[Topic::Project, Topic::User];
+const PROJECT_ITEMS: Topics = &[Topic::Project, Topic::Agent];
 
 // Category: admin
 
@@ -48,29 +52,48 @@ fn release_notes_router() -> ApiRouter {
 
 fn project_router() -> Router<Site> {
     Router::new()
-        .route("/workspaces", get(projects::workspaces))
+        .route(
+            "/workspaces",
+            get(projects::workspaces).layer(from_fn_with_state(PROJECT, shared)),
+        )
         .route("/workspaces/{id}/tools", get(projects::tools))
-        .route("/projects", get(projects::list).post(projects::create))
-        .route("/projects/{id}", get(projects::get).patch(projects::patch))
+        .route(
+            "/projects",
+            get(projects::list)
+                .post(projects::create)
+                .layer(from_fn_with_state(PROJECT, shared)),
+        )
+        .route(
+            "/projects/{id}",
+            get(projects::get)
+                .patch(projects::patch)
+                .layer(from_fn_with_state(PROJECT, shared)),
+        )
         .route(
             "/projects/{id}/pipeline",
-            get(projects::pipeline).put(projects::save),
+            get(projects::pipeline)
+                .put(projects::save)
+                .layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}/pipeline/revisions",
-            get(projects::revisions),
+            get(projects::revisions).layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}/pipeline/revisions/{revision}",
-            get(projects::revision),
+            get(projects::revision).layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}/items",
-            get(projects::items::list).post(projects::items::create),
+            get(projects::items::list)
+                .post(projects::items::create)
+                .layer(from_fn_with_state(PROJECT_ITEMS, shared)),
         )
         .route(
             "/projects/{id}/items/{item}",
-            get(projects::items::get).patch(projects::items::patch),
+            get(projects::items::get)
+                .patch(projects::items::patch)
+                .layer(from_fn_with_state(ONLY_WHILE_READING, shared)),
         )
         .route(
             "/projects/{id}/items/{item}/move",
@@ -102,6 +125,7 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))
         .route("/projects/{id}/shadow", get(projects::shadow))
         .route("/projects/{id}/next", get(projects::runs::next))
+        .route_layer(from_fn(count_own_writes))
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {

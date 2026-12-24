@@ -12,6 +12,7 @@ use super::request_actor::{
     session_token, set_cookie, signed_in,
 };
 use super::respond::{database_unavailable, refusal, strict_body};
+use super::users;
 use crate::db::user_sessions::{self, Opened, PairingState, Redemption, Secret, UserSession};
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -110,7 +111,7 @@ pub(super) async fn show(
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let current = signed_in(&state, &headers).await?;
-    Ok(match current.filter(|current| current.is_owner) {
+    Ok(match current.filter(|current| current.is_connected) {
         Some(current) => {
             let body = session_body(Some(&current.user)).into_response();
             current.answer(body)
@@ -121,7 +122,9 @@ pub(super) async fn show(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct OpenPairing {}
+pub(super) struct OpenPairing {
+    user_id: Option<String>,
+}
 
 pub(super) async fn open_pairing(
     State(state): State<DashboardState>,
@@ -144,7 +147,7 @@ async fn open(
     secure: bool,
     body: Result<Json<OpenPairing>, JsonRejection>,
 ) -> AppResult<Response> {
-    strict_body(body)?;
+    let asked = strict_body(body)?;
     let owner = configured_owner(state)?;
     let pool = state.pool()?;
     let held = cookie(headers, PAIRING_COOKIE).map(user_sessions::hash);
@@ -152,6 +155,7 @@ async fn open(
     let opened = user_sessions::open_pairing(
         pool,
         owner,
+        asked.user_id.as_deref(),
         held.as_deref(),
         &binding.hash,
         &browser(headers),
@@ -163,6 +167,7 @@ async fn open(
             let body = Json(PairingResponse { pairing });
             (StatusCode::CREATED, [(header::SET_COOKIE, cookie)], body).into_response()
         }
+        Opened::UnknownUser => return Err(users::not_found()),
         Opened::Waiting(pairing) => Json(PairingResponse { pairing }).into_response(),
         Opened::Limited { retry_after } => (
             [(header::RETRY_AFTER, retry_after.to_string())],
@@ -234,7 +239,7 @@ pub(super) async fn issue(
                 StatusCode::FORBIDDEN,
                 ErrorCode::Policy,
                 "owner_required",
-                "the owner changed after this pairing request",
+                "the owner or this user's Discord account changed after this pairing request",
             ));
         }
         Redemption::Unfinished(state) => return Err(unfinished(state)),
@@ -255,7 +260,7 @@ fn unfinished(state: PairingState) -> AppError {
             StatusCode::FORBIDDEN,
             ErrorCode::Policy,
             "pairing_rejected",
-            "the owner rejected this device",
+            "the approver rejected this device",
         ),
         PairingState::Expired => (
             StatusCode::GONE,
@@ -273,7 +278,7 @@ fn unfinished(state: PairingState) -> AppError {
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
             "pairing_pending",
-            "the owner has not approved this device yet",
+            "this device is not approved yet",
         ),
     };
     refusal(status, code, reason, message)
