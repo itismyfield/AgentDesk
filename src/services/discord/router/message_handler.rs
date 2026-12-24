@@ -12,7 +12,7 @@ use super::turn_start::{
     refresh_session_strategy_after_pending_reset, try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
+use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::provider::CancelToken;
