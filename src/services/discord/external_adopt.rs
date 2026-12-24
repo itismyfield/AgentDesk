@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -201,7 +202,7 @@ pub(super) struct Place {
 }
 
 async fn guild_channel(http: &Arc<Http>, channel: ChannelId) -> Result<GuildChannel, Refusal> {
-    adk_runtime::services::discord_http::admitted(channel.to_channel(http))
+    admitted(channel.to_channel(http))
         .await
         .map_err(|error| Refusal::new(409, "channel_unreadable", error))?
         .guild()
@@ -262,10 +263,9 @@ async fn place(
     let builder = CreateThread::new(name.chars().take(100).collect::<String>())
         .kind(ChannelType::PublicThread)
         .auto_archive_duration(AutoArchiveDuration::OneWeek);
-    let thread =
-        adk_runtime::services::discord_http::admitted(parent.id.create_thread(&http, builder))
-            .await
-            .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
+    let thread = admitted(parent.id.create_thread(&http, builder))
+        .await
+        .map_err(|error| Refusal::new(502, "thread_create_failed", error))?;
     Ok(Place {
         shared,
         http,
@@ -319,11 +319,7 @@ impl Place {
     async fn discard(self) {
         if self.created {
             let archived = EditThread::new().archived(true).locked(true);
-            if let Err(error) = adk_runtime::services::discord_http::admitted(
-                self.thread.id.edit_thread(&self.http, archived),
-            )
-            .await
-            {
+            if let Err(error) = admitted(self.thread.id.edit_thread(&self.http, archived)).await {
                 tracing::warn!(thread = %self.thread.id, %error, "unused adoption thread not archived");
             }
         }

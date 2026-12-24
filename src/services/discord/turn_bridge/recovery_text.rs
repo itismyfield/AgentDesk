@@ -534,9 +534,11 @@ pub async fn auto_retry_with_history(
     tracing::info!("  [{ts}] ↻ auto-retry: fetching last 10 messages for channel {channel_id}");
 
     // Fetch last 10 messages from Discord
-    let recovery_context = match channel_id
-        .messages(http, serenity::builder::GetMessages::new().limit(10))
-        .await
+    let page = serenity::builder::GetMessages::new().limit(10);
+    let recovery_context = match adk_runtime::services::discord_http::admitted(
+        channel_id.messages(http, page),
+    )
+    .await
     {
         Ok(msgs) => build_discord_recent_recovery_context_from_parts(
             msgs.iter()

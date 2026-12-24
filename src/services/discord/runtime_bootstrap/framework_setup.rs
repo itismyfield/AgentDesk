@@ -1,4 +1,5 @@
 use super::*;
+use adk_runtime::services::discord_http::admitted;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_framework_setup(
@@ -21,10 +22,7 @@ pub(super) async fn run_bot_framework_setup(
         .known_slash_commands
         .set(cmd_names.clone());
     for guild in &ready.guilds {
-        if let Err(e) = adk_runtime::services::discord_http::admitted(
-            poise::builtins::register_in_guild(ctx, commands, guild.id),
-        )
-        .await
+        if let Err(e) = admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
         {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
@@ -150,7 +148,7 @@ async fn audit_or_prune_global_slash_commands(
     ctx: &serenity::Context,
     current_guild_command_names: std::collections::HashSet<String>,
 ) {
-    let globals = match serenity::Command::get_global_commands(ctx).await {
+    let globals = match admitted(serenity::Command::get_global_commands(ctx)).await {
         Ok(commands) => commands,
         Err(error) => {
             tracing::warn!("failed to list global slash commands for pruning: {error}");

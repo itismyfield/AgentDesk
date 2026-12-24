@@ -68,19 +68,19 @@ pub(super) async fn open(
         if runtime.shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        let http = runtime.http;
-        #[cfg(test)]
-        let http = host.rest.clone().unwrap_or(http);
-        let bot = identity(permit.identity.provider(), &http).await?;
-        let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
-            pool: permit.pool.clone(),
-            provider: permit.identity.provider().into(),
-        });
-        Ok(Arc::new(port))
+        Ok::<_, String>(runtime.http)
     };
-    tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
+    let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
-        .map_err(|_| "owner REST preparation timed out".to_string())?
+        .map_err(|_| "owner REST preparation timed out".to_string())??;
+    #[cfg(test)]
+    let http = host.rest.clone().unwrap_or(http);
+    let bot = identity(permit.identity.provider(), &http).await?;
+    let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
+        pool: permit.pool.clone(),
+        provider: permit.identity.provider().into(),
+    });
+    Ok(Arc::new(port))
 }
 
 pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {

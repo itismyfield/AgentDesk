@@ -11,7 +11,6 @@ use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, Not
 
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
-/// Bounds each read, rate-limit wait and body decode included.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounds a whole settlement, so it ends inside the delivery lease held over the POST.
 pub const SETTLE_DEADLINE: Duration = Duration::from_secs(110);
@@ -38,10 +37,9 @@ pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> 
 
 /// A read that fails or outlasts `READ_TIMEOUT` is an error, never an empty answer.
 pub async fn bounded<T>(read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    let late = |_| Err(format!("read exceeded {READ_TIMEOUT:?}"));
-    crate::services::discord_http::admitted(tokio::time::timeout(READ_TIMEOUT, read))
+    crate::services::discord_http::within(READ_TIMEOUT, read)
         .await
-        .unwrap_or_else(late)
+        .unwrap_or_else(|| Err(format!("read exceeded {READ_TIMEOUT:?}")))
 }
 
 pub(super) async fn same_post<P: DiscordPort>(port: &P, channel: u64, id: u64, body: &str) -> bool {

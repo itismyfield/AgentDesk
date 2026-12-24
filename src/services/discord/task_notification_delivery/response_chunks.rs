@@ -1,5 +1,6 @@
 //! Bounded durable delivery for task-response chunks (#4446).
 
+use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -108,7 +109,7 @@ impl<'a> DiscordResponseChunkTransport<'a> {
 
 impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
     async fn bot_user_id(&self) -> Result<u64, String> {
-        adk_runtime::services::discord_http::admitted(self.http.get_current_user())
+        admitted(self.http.get_current_user())
             .await
             .map(|user| user.id.get())
             .map_err(|error| format!("resolve response bot identity: {error}"))
@@ -164,36 +165,35 @@ impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
         if let Some(before) = before_message_id {
             builder = builder.before(MessageId::new(before));
         }
-        adk_runtime::services::discord_http::admitted(
-            ChannelId::new(channel_id).messages(self.http, builder),
-        )
-        .await
-        .map_err(classify_serenity_history_error)?
-        .into_iter()
-        .map(|message| {
-            let created_at = DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
-                .ok_or_else(|| {
-                    ResponseChunkHistoryError::Permanent(
-                        "Discord history contained an invalid timestamp".to_string(),
-                    )
-                })?;
-            Ok(ResponseChunkHistoryMessage {
-                channel_id: message.channel_id.get(),
-                message_id: message.id.get(),
-                author_id: message.author.id.get(),
-                nonce: message.nonce.map(|nonce| match nonce {
-                    serenity::model::channel::Nonce::String(value) => value,
-                    serenity::model::channel::Nonce::Number(value) => value.to_string(),
-                }),
-                content_hash: content_hash(&message.content),
-                referenced_message_id: message
-                    .message_reference
-                    .and_then(|reference| reference.message_id)
-                    .map(MessageId::get),
-                created_at,
+        admitted(ChannelId::new(channel_id).messages(self.http, builder))
+            .await
+            .map_err(classify_serenity_history_error)?
+            .into_iter()
+            .map(|message| {
+                let created_at =
+                    DateTime::from_timestamp_millis(message.timestamp.timestamp_millis())
+                        .ok_or_else(|| {
+                            ResponseChunkHistoryError::Permanent(
+                                "Discord history contained an invalid timestamp".to_string(),
+                            )
+                        })?;
+                Ok(ResponseChunkHistoryMessage {
+                    channel_id: message.channel_id.get(),
+                    message_id: message.id.get(),
+                    author_id: message.author.id.get(),
+                    nonce: message.nonce.map(|nonce| match nonce {
+                        serenity::model::channel::Nonce::String(value) => value,
+                        serenity::model::channel::Nonce::Number(value) => value.to_string(),
+                    }),
+                    content_hash: content_hash(&message.content),
+                    referenced_message_id: message
+                        .message_reference
+                        .and_then(|reference| reference.message_id)
+                        .map(MessageId::get),
+                    created_at,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 

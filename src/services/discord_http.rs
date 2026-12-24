@@ -11,7 +11,7 @@ use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 pub mod raw_message;
 mod rest_admission;
 
-pub use rest_admission::admitted;
+pub use rest_admission::{admitted, within};
 
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 

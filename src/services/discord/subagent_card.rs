@@ -1,6 +1,7 @@
 //! Best-effort Discord status for native Claude background runs. The transcript
 //! observer and the click handler share only process-local card bindings.
 
+use adk_runtime::services::discord_http::admitted;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -668,7 +669,7 @@ async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: sereni
     crate::services::channel_roles::config_projection::remember_thread_parent(thread, id.0);
     let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
     let joined = async {
-        adk_runtime::services::discord_http::admitted(thread.add_thread_member(http, user)).await?;
+        admitted(thread.add_thread_member(http, user)).await?;
         if let Some(view) = view {
             let mut view = view.lock().await;
             view.connected = Some(true);
@@ -728,12 +729,10 @@ async fn existing_thread(
     parent: ChannelId,
     message: MessageId,
 ) -> Option<ChannelId> {
-    let thread = adk_runtime::services::discord_http::admitted(
-        http.get_channel(ChannelId::new(message.get())),
-    )
-    .await
-    .ok()?
-    .guild()?;
+    let thread = admitted(http.get_channel(ChannelId::new(message.get())))
+        .await
+        .ok()?
+        .guild()?;
     (thread.parent_id == Some(parent)
         && matches!(
             thread.kind,
@@ -767,11 +766,7 @@ pub(super) async fn connect_card(
     let name = view.lock().await.title.replace('\\', "");
     let name: String = name.chars().take(100).collect();
     let builder = serenity::CreateThread::new(name);
-    let thread = match adk_runtime::services::discord_http::admitted(
-        channel.create_thread_from_message(http, message, builder),
-    )
-    .await
-    {
+    let thread = match admitted(channel.create_thread_from_message(http, message, builder)).await {
         Ok(thread) => thread.id,
         Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,
     };

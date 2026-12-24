@@ -3,6 +3,7 @@
 //! (content → target → source label → role-map binding → bot resolution;
 //! #2047 Findings 7/9/10) and the caller-class source-label gate.
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 use sqlx::PgPool;
@@ -125,7 +126,7 @@ pub async fn resolve_original_bot_http(
                 let matches = if let Some(ctx) = cached {
                     ctx.cache.current_user().id.get() == bot
                 } else {
-                    adk_runtime::services::discord_http::admitted(http.get_current_user())
+                    admitted(http.get_current_user())
                         .await
                         .is_ok_and(|user| user.id.get() == bot)
                 };
@@ -142,7 +143,7 @@ pub async fn resolve_original_bot_http(
                 .ok_or("503 Service Unavailable")
         };
         let (http, _) = select_ok([named.boxed(), provider.boxed()]).await?;
-        match adk_runtime::services::discord_http::admitted(channel.to_channel(&http)).await {
+        match admitted(channel.to_channel(&http)).await {
             Ok(serenity::Channel::Guild(verified))
                 if verified.id == channel
                     && verified.guild_id.get() == guild

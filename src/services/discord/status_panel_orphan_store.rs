@@ -24,6 +24,7 @@
 //! Path resolution is split into `*_in_root` helpers so tests inject an explicit
 //! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
 
+use adk_runtime::services::discord_http::admitted;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -477,7 +478,7 @@ pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> Disc
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
         Some(ctx) => Some(ctx.cache.current_user().id),
-        None => adk_runtime::services::discord_http::admitted(http.get_current_user())
+        None => admitted(http.get_current_user())
             .await
             .ok()
             .map(|bot| bot.id),
@@ -902,7 +903,7 @@ async fn drain_one(
         let Some(bot) = bot_id(http, shared).await else {
             return false;
         };
-        let msg = match channel.message(http, message).await {
+        let msg = match admitted(channel.message(http, message)).await {
             Ok(msg) if msg.channel_id == channel && msg.id == message => msg,
             Err(err) if super::http::is_unknown_message(&err) => {
                 remove(provider, token_hash, channel_id, panel_msg_id);
@@ -940,8 +941,7 @@ async fn drain_one(
     ) {
         return false;
     }
-    let delete_result =
-        adk_runtime::services::discord_http::admitted(channel.delete_message(http, message)).await;
+    let delete_result = admitted(channel.delete_message(http, message)).await;
     let terminal = terminal_delete_outcome(&delete_result, native);
     emit_orphan_drain_delete(
         provider,

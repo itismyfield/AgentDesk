@@ -328,8 +328,7 @@ async fn kickoff_queue_channel_inner(
 pub async fn queued_owner_name(http: &serenity::Http, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
-        id => author
-            .to_user(http)
+        id => adk_runtime::services::discord_http::admitted(author.to_user(http))
             .await
             .map_or_else(|_| format!("user-{id}"), |u| u.name),
     }

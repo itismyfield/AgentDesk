@@ -7,6 +7,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{
     Evidence, Piece, Post, Transport, hash, hash_echo,
 };
+use adk_runtime::services::discord_http::admitted;
 use serenity::{
     Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
 };
@@ -126,21 +127,17 @@ impl Transport for GatewayPort {
         if let Some(before) = before {
             page = page.before(before);
         }
-        let messages = adk_runtime::services::discord_http::admitted(
-            ChannelId::new(channel).messages(&*self.http, page),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let messages = admitted(ChannelId::new(channel).messages(&*self.http, page))
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(messages.into_iter().map(evidence).collect())
     }
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
         let http = &*self.http;
-        let mut channel = match adk_runtime::services::discord_http::admitted(
-            http.get_channel(ChannelId::new(channel)),
-        )
-        .await
-        .map_err(|error| error.to_string())?
+        let mut channel = match admitted(http.get_channel(ChannelId::new(channel)))
+            .await
+            .map_err(|error| error.to_string())?
         {
             Channel::Private(_) => return Ok(()),
             Channel::Guild(channel) => channel,
@@ -151,17 +148,15 @@ impl Transport for GatewayPort {
             ChannelType::NewsThread | ChannelType::PublicThread | ChannelType::PrivateThread
         ) {
             let parent = channel.parent_id.ok_or("agy thread has no parent")?;
-            channel = adk_runtime::services::discord_http::admitted(http.get_channel(parent))
+            channel = admitted(http.get_channel(parent))
                 .await
                 .map_err(|error| error.to_string())?
                 .guild()
                 .ok_or("agy thread parent is not a guild channel")?;
         }
         let (guild, member) = tokio::try_join!(
-            adk_runtime::services::discord_http::admitted(http.get_guild(channel.guild_id)),
-            adk_runtime::services::discord_http::admitted(
-                http.get_member(channel.guild_id, UserId::new(self.bot_id))
-            ),
+            admitted(http.get_guild(channel.guild_id)),
+            admitted(http.get_member(channel.guild_id, UserId::new(self.bot_id))),
         )
         .map_err(|error| error.to_string())?;
         if !guild
@@ -178,11 +173,7 @@ impl Transport for GatewayPort {
 impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
-        match adk_runtime::services::discord_http::admitted(
-            self.http.get_message(ChannelId::new(channel), id.into()),
-        )
-        .await
-        {
+        match admitted(self.http.get_message(ChannelId::new(channel), id.into())).await {
             Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
