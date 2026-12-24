@@ -101,3 +101,5 @@ stateDiagram-v2
 ## 크기 추정
 
 기존 `/turn/deliver` 인수 저장소와 409 fallback을 재사용하는 안은 prod 16–22파일 / 순 코드 +650~1050으로 추정한다. 중간 추정은 HTTP 분기·증거 배선 +230, exact queue/inflight handoff·복원 +360, typed spool 원본·검증 +160, 범위·실패 처분 +150이다. 1,000줄이 넘는 intake/headless 본체는 호출 지점만 고치고 새 책임은 child 모듈에 둔다. +1200 정지선 이전에 설계 델타를 확인한다. 별도 origin 스키마나 worker 프로토콜 확장을 승인 범위에 넣으면 다시 추정한다. 실측은 구현 후 WSL의 `pr_cap_prod.py <조각 1 head> HEAD`로 한다.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->

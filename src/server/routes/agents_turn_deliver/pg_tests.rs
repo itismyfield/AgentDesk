@@ -848,9 +848,7 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
-    use crate::services::turn_orchestrator::{
-        ChannelMailboxRegistry, QueueIdentity, QueuePersistenceContext, QueuedHeadClaim,
-    };
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -873,7 +871,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
 
     let channel = poise::serenity_prelude::ChannelId::new(cc);
     let handle = ChannelMailboxRegistry::global_handle(channel).expect("intake mailbox");
-    let mut queue = handle.snapshot().await.intervention_queue;
+    let queue = handle.snapshot().await.intervention_queue;
     assert_eq!(queue.len(), 2);
     for (item, result) in queue.iter().zip([first, second]) {
         assert_eq!(item.source_message_ids, [item.message_id]);
@@ -882,13 +880,6 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
             format!("discord:{cc}:{}", item.message_id)
         );
     }
-    let head = queue.remove(0);
-    let persistence =
-        QueuePersistenceContext::new(&ProviderKind::Claude, shared.queue_fixture_parts().1, None);
-    let claim = handle
-        .claim_queued_head(QueueIdentity::of(&head), persistence)
-        .await;
-    assert!(matches!(claim, QueuedHeadClaim::Reserved(_)));
 }
 
 #[cfg(unix)]
@@ -941,61 +932,10 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     db.drop().await;
 }
 
-/// The route reaches a scripted pane only when switched on; a pane veto hands the input back to
-/// the queue front and names itself.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn the_route_injects_into_a_busy_tui_direct_turn_only_when_switched_on_pg() {
-    super::tests::assert_busy_tui_delivery_audit().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn the_route_appends_once_to_an_attached_composer_pg() {
-    use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let agents = [("attached-composer", 6_845_612)];
-    for (agent, channel) in agents {
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            agent,
-            Some(&channel.to_string()),
-            None,
-        )
-        .await;
-    }
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = register_inject_runtime(
-        &registry,
-        &agents.map(|(_, channel)| channel),
-        Some(pool.clone()),
-    )
-    .await;
-    let draft = "  사람 초안 첫 줄\n\n  둘째 줄 — 그대로 보존";
-    let mut outside = InjectPane::new(agents[0].1, "external");
-    outside.bind_hosted(&pool, &shared.token_hash).await;
-    outside.set("composer", draft);
-    let app = router(Some(pool), Some(registry));
-    let input = json!({
-        "text": "status?", "author_discord_user_id": "200",
-        "source": "imessage", "origin_id": "attached-http",
-    })
-    .to_string();
-    let (status, body) = deliver(&app, agents[0].0, &input).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "unconfirmed", "{body}");
-    assert_eq!(body["reason"], "inject_unconfirmed", "{body}");
-    assert_eq!(body["detail"], "contaminated_submit", "{body}");
-    assert!(queue_texts(&shared, agents[0].1).await.is_empty());
-    assert_eq!(outside.keys(), ["paste-buffer", "send-keys"]);
-    assert_eq!(outside.tmux_calls(), 0);
-    let records = outside.records();
-    assert_eq!(records.len(), 1);
-    let buffer = outside.read("buffer").unwrap();
-    assert_eq!(buffer.matches("status?").count(), 1);
-    assert_eq!(records[0], format!("{draft}{buffer}"));
+async fn a_delivery_is_audited_once_through_insert_failures_pg() {
+    super::tests::assert_delivery_audit_survives_insert_failures().await;
 }
 
 #[cfg(unix)]
@@ -1189,7 +1129,7 @@ mod s1a {
     use crate::db::imsg_reply::{Obligation, read_obligation};
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
-        BusyChannel, HealthRegistry, InjectPane, hold_busy_channel, inject_hook, queue_texts,
+        BusyChannel, HealthRegistry, hold_busy_channel, inject_hook, queue_texts,
         register_inject_runtime, set_human_input_auth_for_tests, test_support,
     };
     use crate::services::provider::ProviderKind;
@@ -1257,16 +1197,6 @@ mod s1a {
 
         async fn busy(&self) -> BusyChannel {
             hold_busy_channel(&self.shared, self.channel).await
-        }
-
-        async fn pane(&self) -> InjectPane {
-            InjectPane::hosted(
-                self.channel,
-                "external",
-                &self.pool,
-                &self.shared.token_hash,
-            )
-            .await
         }
 
         async fn call(&self, enabled: bool, body: Value) -> Answer {
@@ -1526,27 +1456,6 @@ mod s1a {
         assert_eq!(f.call(true, known).await, refused);
         f.assert_calls(1);
 
-        let pane = f.pane().await;
-        let _composer = pane.hold_composer();
-        inject_hook::fault_handback(f.channel, inject_hook::HandbackFault::AnswerLost);
-        let lost = input(
-            Some("lost-handback"),
-            "effect persisted but answer lost",
-            200,
-        );
-        let response = f.call(false, lost).await;
-        assert_eq!(
-            response.0,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{}",
-            response.1
-        );
-        assert_eq!(response.1["error"], "queue_refused");
-        assert_eq!(
-            queue_texts(&f.shared, f.channel).await,
-            ["effect persisted but answer lost"]
-        );
-
         let _busy = f.busy().await;
         let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
         crate::services::turn_orchestrator::test_support::fail_queue_saves(
@@ -1577,9 +1486,8 @@ mod s1a {
             queued,
             "the unknown retry adds no second effect"
         );
-        f.assert_calls(3);
-        assert_eq!(f.counts().await, (3, 0));
-        drop(pane);
+        f.assert_calls(2);
+        assert_eq!(f.counts().await, (2, 0));
         f.close().await;
     }
 

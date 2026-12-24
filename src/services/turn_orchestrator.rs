@@ -90,11 +90,6 @@ pub use headless_start::{
 use inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER;
 pub use inbound_order::TurnAdmissionOrder;
 use inbound_order::{claim_yields, pause_inbound_stall_for_turn};
-#[cfg(any(test, feature = "test-support"))]
-pub use injected_inputs::SettleOutcome;
-pub use injected_inputs::{
-    ExpectedClaim, HANDBACK_NOT_WRITTEN, InjectionSettlement, ReserveOutcome,
-};
 pub use intervention::{Intervention, InterventionMode, SourceMessageTextSegment};
 use lease_release::release_active_turn_anchor;
 use overflow::drain_head_overflow;
@@ -134,6 +129,7 @@ pub use queued_head::BindingIntent;
 pub use queued_head::HandoffHeld;
 #[cfg(unix)]
 pub use queued_head::PreKeyPin;
+pub use queued_head::QueueIdentity;
 #[cfg(unix)]
 pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -142,7 +138,6 @@ pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
     SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
 };
-pub use queued_head::{HeadOutcome, HeadSettle, QueueIdentity, QueuedHeadClaim, prefix};
 #[cfg(unix)]
 pub mod restart_operation;
 /// An owner's queue front: its slot's ticket and the original.
@@ -344,8 +339,6 @@ pub struct ChannelMailboxSnapshot {
     pub pending_user_dispatch_source_ids: Vec<MessageId>,
     /// #6035 — see the same-named field on `ChannelMailboxState`.
     pub active_absorbed_source_ids: Vec<MessageId>,
-    /// Whether a `Preserve` clear would discard the busy-injection reservation, judged in the actor.
-    pub clear_takes_injection_reservation: bool,
     pub claim_observation: ClaimObservation,
     pub pending_user_dispatch_since: Option<Instant>,
     pub pending_user_dispatch_lease_held_by_caller: bool,
@@ -1248,8 +1241,6 @@ struct ChannelMailboxState {
     recovery_started_at: Option<Instant>,
     /// #3297 r2 — purge tombstone set by `CloseIfIdle`; see `registry_purge.rs`.
     closed: bool,
-    /// A busy-turn injection's order reservation and its owner's lease; see `injected_inputs.rs`.
-    injection_reserved: Option<(Option<MessageId>, Arc<injected_inputs::InjectionLease>)>,
     /// #1031: see `ChannelMailboxSnapshot::turn_started_at`. Mirrors the
     /// `cancel_token.is_some()` lifetime so the idle-detector freshness
     /// anchor is always source-of-truth from the mailbox actor itself.
@@ -1776,10 +1767,6 @@ fn input_mailbox_step(
             reply,
         } => {
             state.last_persistence = Some(persistence.clone());
-            if injected_inputs::holds_order(&mut state) {
-                let _ = reply.send(injected_inputs::head_withheld(&state));
-                return state;
-            }
             if let Some(withheld) = queued_head::withhold_take(&mut state, channel_id, &persistence)
             {
                 let _ = reply.send(withheld);

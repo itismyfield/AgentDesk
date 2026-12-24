@@ -1,4 +1,4 @@
-//! Request, result, and dedupe ledger shared by the human-input paths.
+//! Request and dedupe ledger shared by the human-input paths.
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -13,53 +13,6 @@ pub struct HumanInputRequest {
     pub source: String,
     pub metadata: Option<serde_json::Value>,
     pub channel_name_hint: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InjectAttempt {
-    /// Nothing was reserved or sent; the caller's own start or queue follows.
-    NotSent(&'static str),
-    Injected {
-        turn_id: Option<String>,
-    },
-    Unconfirmed {
-        turn_id: Option<String>,
-        detail: &'static str,
-    },
-    /// The pane vetoed after the reservation; the input took the queue front as `turn_id`.
-    HandedBack {
-        turn_id: String,
-        veto: &'static str,
-    },
-    /// The pane vetoed or an admitted GUID stayed unbound, and the queue front was not written
-    /// or its result is unknown.
-    HandbackFailed(&'static str),
-    /// The owner died outside the pane effect: nothing was recorded and the paste is unknown.
-    OwnerFailed {
-        turn_id: Option<String>,
-    },
-}
-
-/// The head was left Unknown by an earlier attempt; nothing types it again.
-pub const HEAD_UNKNOWN: &str = "queued_head_unknown";
-/// The Unknown head was consumed on transcript proof alone; nothing was typed for it.
-pub const RECONCILED: &str = "queued_head_reconciled";
-
-impl InjectAttempt {
-    /// `(outcome, reason, head_state)` of a finished attempt: `terminal`, or `queued` for a
-    /// handed-back NotSent, only where the actor committed it; otherwise unknown or unavailable.
-    pub fn queued_report(&self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Injected { .. } => ("injected", "", "terminal"),
-            Self::NotSent(RECONCILED) => ("reconciled", RECONCILED, "terminal"),
-            Self::NotSent(veto) => ("not_sent", veto, "unavailable"),
-            Self::HandbackFailed(HEAD_UNKNOWN) => ("blocked", HEAD_UNKNOWN, "unknown"),
-            Self::HandbackFailed(detail) => ("blocked", detail, "unavailable"),
-            Self::Unconfirmed { detail, .. } => ("unconfirmed", detail, "unknown"),
-            Self::HandedBack { veto, .. } => ("not_sent", veto, "queued"),
-            Self::OwnerFailed { .. } => ("unconfirmed", "owner_failed", "unavailable"),
-        }
-    }
 }
 
 /// Tells the dedupe observers the nonce is this Discord message, aimed at the target turn.

@@ -30,9 +30,8 @@ def profile():
         "channels": ["900004", "900005"],
         "features": {
             "env": {
-                "ADK_BUSY_INJECT": "all",
                 "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-                "ADK_QUEUED_HEAD_INJECT": "1", "ADK_TURN_PRESENCE_TAIL": "1",
+                "ADK_TURN_PRESENCE_TAIL": "1",
                 "ADK_INTAKE_ROUTING_MODE": "enforce", "ADK_IMSG_OBLIGATIONS": "0",
             },
             "tui_writer": True, "tui_turn": True,
@@ -802,7 +801,7 @@ allowed_bot_ids: [900003]
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
             lambda p: p["features"]["env"].update({"ADK_*": "1"}),
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
-            lambda p: p["features"]["env"].update(ADK_BUSY_INJECT=SENTINEL),
+            lambda p: p["features"]["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),
             lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_DISCORD_CHANNELS=["*"]),
         ]
         for index, mutate in enumerate(mutations):
@@ -867,7 +866,7 @@ allowed_bot_ids: [900003]
             self.assertNotIn(key, observed)
         self.assertEqual(observed["AGENTDESK_API_URL"], manifest["api"]["self_url"])
         self.assertEqual(observed["ADK_API_URL"], observed["AGENTDESK_API_URL"])
-        self.assertEqual(observed["ADK_BUSY_INJECT"], "all")
+        self.assertEqual(observed["ADK_TURN_PRESENCE_TAIL"], "1")
         self.assertEqual(argv, ["-c"])
         for key in ("DATABASE_URL", "PGHOST"):
             with self.assertRaisesRegex(InstanceError, "inherited database"):
@@ -1025,8 +1024,7 @@ allowed_bot_ids: [900003]
             disabled["profile"]["features"][key] = False
             with self.subTest(disabled=key), self.assertRaises(Unevaluable):
                 require_preconditions(disabled, self.witness(disabled))
-        for key, value in (("ADK_BUSY_INJECT", "off"), ("ADK_INTAKE_ROUTING_MODE", "observe"),
-                           ("ADK_QUEUED_HEAD_INJECT", "0"), ("ADK_TURN_PRESENCE_TAIL", "0"),
+        for key, value in (("ADK_INTAKE_ROUTING_MODE", "observe"), ("ADK_TURN_PRESENCE_TAIL", "0"),
                            ("ADK_BUSY_INJECT_DISCORD_CHANNELS", "")):
             disabled = copy.deepcopy(manifest)
             disabled["applied_env"][key] = value

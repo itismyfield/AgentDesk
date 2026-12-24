@@ -304,7 +304,7 @@ r2c-2 §6의 RED·GREEN 표가 정본이다. 시험 이름과 위치는 다음�
 | 10 | `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` (삭제됨, #8339), `…/runtime_bootstrap/o_writer_host.rs:549` | 부팅 shadow, writer host | 부팅 shadow는 삭제했다. writer host는 유지 |
 | 11 | `src/services/imsg_reply/agy_input.rs:52-142`, `src/server/routes/agents_turn_deliver.rs:255`, `…/agents_turn_deliver/agy_input.rs:28`, `…/router/intake_dispatch/queued.rs:102,248,407`, `…/headless_turn/replay_start.rs:72-87`, `…/recovery_engine/restore_inflight.rs:139` | iMessage custody, 큐, 복구 보류 | 유지 |
 | 12 | `src/services/discord/router/intake_gate.rs`의 `handle_event` → `busy_inject::offered`, `IntakeQueueCommitSource::BusyActiveTurn` | **실행 중 Discord 입력** | 유지(giant, 손대지 않음) |
-| 13 | `src/services/discord/router/intake_gate/busy_inject.rs:283-298`(`offered`), T3 이전 311–357행(`attempt`), (`settle`: ➕ 반응, 핸드백 시 큐 앞자리와 checkpoint 전진) | busy inject | **보강**. Antigravity ACP 턴이면 `covers` 앞에서 `acp_steer::offer`를 부른다. 핸드백 경로는 쓰지 않는다. 본체는 새 child `intake_gate/busy_inject/acp_steer.rs`(부모 `busy_inject.rs`의 `mod` 한 줄)에 둔다 |
+| 13 | `src/services/discord/router/intake_gate/busy_inject.rs`(`offered`), T3 이전 311–357행(`attempt`), (`settle`: ➕ 반응, 핸드백 시 큐 앞자리와 checkpoint 전진) | busy inject | **보강**. Antigravity ACP 턴이면 `covers` 앞에서 `acp_steer::offer`를 부른다. 핸드백 경로는 쓰지 않는다. 본체는 새 child `intake_gate/busy_inject/acp_steer.rs`(부모 `busy_inject.rs`의 `mod` 한 줄)에 둔다 |
 | 14 | `src/services/discord/health/turn_deliver/inject.rs:342-367`(`has_inject_turn`), `:399-410`(`resolve`: Claude/Codex 외에는 `provider_unsupported`) | 주입 대상 판정 | 유지. ACP 분기는 13에서 먼저 처리한다 |
 | 15 | `src/services/discord/health/turn_deliver/prepared.rs:75`, `src/services/discord/health/turn_deliver.rs:322-355` | HTTP 입력. agy 선택 채널은 주입하지 않는다 | 유지(iMessage는 큐에 남긴다, 6.5절) |
 | 16 | `src/services/discord/commands/control.rs:76-97,544,670,831`, `src/services/turn_lifecycle.rs:98`, `src/server/routes/queue_api.rs:209`, `src/server/routes/kanban.rs:147` | clear·stop·API 취소 | **보강**(clear/reset 때 자식을 닫고 세션을 지운다). 취소는 CancelToken을 통한다 |
@@ -737,3 +737,5 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
 <!-- doc-path-refs: removed agent_executor/launch.rs src/services/routines/agent_executor/launch.rs -->
 
 <!-- doc-path-refs: removed agy_acp/turn.rs health/recovery/runtime_stop/agy_acp_stop_tests.rs src/services/agy_acp/actor.rs src/services/agy_acp/turn.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->

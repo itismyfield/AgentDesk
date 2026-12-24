@@ -1,70 +1,11 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-use super::InjectMode;
-use super::settings::{Channel, Overrides, Readers};
+use super::super::{HumanInputRequest, StartAttempt};
 
-static CHANNELS: LazyLock<Mutex<HashMap<u64, Overrides>>> = LazyLock::new(Mutex::default);
-static FINAL_LOOKUP: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
-type Park = (Arc<Notify>, Arc<Notify>);
-static BEFORE_RESERVE: Mutex<Option<HashMap<u64, Park>>> = Mutex::new(None);
-static QUEUED_PHASE: Mutex<Option<HashMap<(u64, &'static str), Park>>> = Mutex::new(None);
 static GATEWAYLESS: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
-static OWNER_CRASHING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-static HANDBACK_FAULTS: Mutex<Vec<(u64, HandbackFault)>> = Mutex::new(Vec::new());
-
-/// How the channel's next handback answer is lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HandbackFault {
-    /// The actor wrote the queue front but its answer never came back.
-    AnswerLost,
-    /// The settle never reached the actor; the ticket is gone with it.
-    Dropped,
-}
-
-pub(crate) fn fault_handback(channel_id: u64, fault: HandbackFault) {
-    let mut faults = HANDBACK_FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-    faults.push((channel_id, fault));
-}
-
-/// The handback as the channel's scripted fault leaves it.
-pub(super) async fn hand_back<T>(
-    channel_id: u64,
-    handed: impl std::future::Future<Output = Result<T, &'static str>>,
-) -> Result<T, &'static str> {
-    let fault = {
-        let mut faults = HANDBACK_FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-        let at = faults
-            .iter()
-            .position(|(channel, _)| *channel == channel_id);
-        at.map(|at| faults.remove(at).1)
-    };
-    match fault {
-        None => handed.await,
-        Some(HandbackFault::AnswerLost) => {
-            assert!(handed.await.is_ok(), "the scripted handback lands");
-            Err("handback_unknown")
-        }
-        // Never polled, so the settle and its ticket go nowhere.
-        Some(HandbackFault::Dropped) => Err("handback_unknown"),
-    }
-}
-
-/// Makes the channel's owner panic after its reservation, outside the pane effect.
-pub(crate) fn crash_owner(channel_id: u64) {
-    let mut crashing = OWNER_CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    crashing.push(channel_id);
-}
-
-pub(super) fn owner_crash(channel_id: u64) {
-    let crashing = OWNER_CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    let crash = crashing.contains(&channel_id);
-    drop(crashing);
-    assert!(!crash, "scripted owner crash");
-}
 
 /// Lets the channel's deliver start run without a gateway context: the headless start's own
 /// transition wait and mailbox claim, nothing after. The signal fires as each start begins.
@@ -76,11 +17,10 @@ pub(crate) fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
 
 pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
     shared: &'a crate::services::discord::SharedData,
-    request: &'a super::HumanInputRequest,
+    request: &'a HumanInputRequest,
     reservation: &'a crate::services::discord::router::HeadlessTurnReservation,
     metadata: &'a Option<serde_json::Value>,
-) -> Option<impl std::future::Future<Output = super::super::StartAttempt> + 'a> {
-    use super::super::StartAttempt;
+) -> Option<impl std::future::Future<Output = StartAttempt> + 'a> {
     let starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     let begun = starts.as_ref()?.get(&request.channel_id.get())?.clone();
     Some(async move {
@@ -107,7 +47,7 @@ static STARTS_SEEN: Mutex<Vec<(u64, StartSeen, String)>> = Mutex::new(Vec::new()
 
 async fn see_start(
     shared: &crate::services::discord::SharedData,
-    request: &super::HumanInputRequest,
+    request: &HumanInputRequest,
     metadata: &Option<serde_json::Value>,
 ) {
     let origin = metadata
@@ -142,108 +82,7 @@ pub(crate) fn started_inputs(channel_id: u64) -> Vec<String> {
         .collect()
 }
 
-/// Parks the channel's next owner before its reservation: `(reached, resume)`.
-pub(crate) fn park_before_reserve(channel_id: u64) -> Park {
-    let park: Park = Default::default();
-    let mut parks = BEFORE_RESERVE.lock().unwrap_or_else(|e| e.into_inner());
-    parks
-        .get_or_insert_with(HashMap::new)
-        .insert(channel_id, park.clone());
-    park
-}
-
-pub(crate) fn park_queued(channel: u64, stage: &'static str) -> Park {
-    let park: Park = Default::default();
-    QUEUED_PHASE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert((channel, stage), park.clone());
-    park
-}
-
-pub(super) async fn before_queued(channel: u64, stage: &'static str) {
-    let park = QUEUED_PHASE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|parks| parks.remove(&(channel, stage)));
-    if let Some((reached, resume)) = park {
-        reached.notify_one();
-        resume.notified().await;
-    }
-}
-
-pub(super) async fn before_reserve(channel_id: u64) {
-    let park = {
-        let mut parks = BEFORE_RESERVE.lock().unwrap_or_else(|e| e.into_inner());
-        parks.as_mut().and_then(|parks| parks.remove(&channel_id))
-    };
-    if let Some((reached, resume)) = park {
-        reached.notify_one();
-        resume.notified().await;
-    }
-}
-
-/// Fires when the channel's resolve is about to take the core lock for its final name lookup.
-pub(crate) fn final_lookup_signal(channel_id: u64) -> Arc<Notify> {
-    let mut signals = FINAL_LOOKUP.lock().unwrap_or_else(|e| e.into_inner());
-    let signals = signals.get_or_insert_with(HashMap::new);
-    signals.entry(channel_id).or_default().clone()
-}
-
-pub(super) fn final_name_lookup(channel_id: u64) {
-    final_lookup_signal(channel_id).notify_one();
-}
-
-fn channels() -> std::sync::MutexGuard<'static, HashMap<u64, Overrides>> {
-    CHANNELS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub(super) fn isolate(channel: Channel) -> Channel {
-    Channel {
-        settings: channels().get(&channel.id).cloned().unwrap_or_default(),
-        program: fixture_program,
-        ..channel
-    }
-}
-
-fn fixture_program(path: Option<PathBuf>) -> PathBuf {
-    let Some(program) = path else {
-        return "agentdesk-no-tmux".into();
-    };
-    #[cfg(unix)]
-    let program =
-        crate::services::platform::tmux::session_identity_tests::managed_fixture_program(program);
-    program
-}
-
-pub(super) fn set_readers(channel: u64, readers: Arc<Readers>) {
-    channels().entry(channel).or_default().readers = Some(readers);
-}
-
-pub(crate) fn set_pane_program(channel_id: u64, program: PathBuf) {
-    set(channel_id, InjectMode::All, program);
-}
-
-pub(crate) fn set(channel_id: u64, mode: InjectMode, program: PathBuf) {
-    channels().entry(channel_id).or_default().forced = Some((mode, program));
-}
-
-pub(crate) fn set_queued_head(channel_id: u64, open: bool) {
-    channels().entry(channel_id).or_default().queued_head = Some(open);
-}
-
-pub(crate) fn enable_codex(channel_id: u64) {
-    channels().entry(channel_id).or_default().codex = true;
-}
-
 pub(crate) fn clear(channel_id: u64) {
-    channels().remove(&channel_id);
-    let mut crashing = OWNER_CRASHING.lock().unwrap_or_else(|e| e.into_inner());
-    crashing.retain(|channel| *channel != channel_id);
-    let mut faults = HANDBACK_FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-    faults.retain(|(channel, _)| *channel != channel_id);
     let mut starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(starts) = starts.as_mut() {
         starts.remove(&channel_id);

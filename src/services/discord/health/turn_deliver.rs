@@ -3,7 +3,12 @@
 
 mod decision_ports;
 mod decision_target;
-pub(in crate::services) mod inject;
+#[cfg(test)]
+pub(in crate::services) mod inject {
+    #[cfg(unix)]
+    pub(in crate::services) mod first_input;
+    pub(crate) mod test_hook;
+}
 #[cfg(all(test, unix))]
 mod inject_codex_tests;
 #[cfg(all(test, unix))]
@@ -23,7 +28,6 @@ use serenity::{ChannelId, UserId};
 use super::HealthRegistry;
 use super::runtime_resolve::resolve_direct_channel_shared;
 use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(in crate::services::discord) use crate::services::discord::queue_io::human_input::CodexLedger;
 pub use crate::services::discord::queue_io::human_input::HumanInputRequest;
 use crate::services::discord::{SharedData, router};
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
@@ -31,10 +35,6 @@ use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration,
-};
-use inject::InjectMode;
-pub(crate) use inject::{
-    InjectAttempt, Origin as InjectOrigin, SOURCE_OWNED, attempt as inject_human_input,
 };
 
 /// Applies the existing remote-author rule before reply-obligation admission.
@@ -83,15 +83,12 @@ enum StartAttempt {
 }
 
 impl StartAttempt {
-    fn delivery(
-        self,
-        inject_veto: &mut Option<String>,
-    ) -> Option<Result<HumanInputDelivery, HumanInputError>> {
+    fn delivery(self) -> Option<Result<HumanInputDelivery, HumanInputError>> {
         Some(match self {
             Self::Accepted(turn_id) => Ok(HumanInputDelivery::Queued {
                 turn_id,
                 reason: "accepted".to_string(),
-                inject_veto: inject_veto.take(),
+                inject_veto: None,
             }),
             Self::Started(turn_id) => Ok(HumanInputDelivery::Started { turn_id }),
             Self::Unavailable(error) => Err(HumanInputError::RuntimeUnavailable(error)),
@@ -152,9 +149,7 @@ trait DeliveryPorts: Send + Sync {
     fn try_start(&self) -> BoxFuture<'_, StartAttempt>;
     fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder>;
     fn enqueue(&self) -> BoxFuture<'_, Result<String, String>>;
-    fn inject_mode(&self) -> InjectMode;
-    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt>;
-    /// Whether the channel's input owner takes this input; then no pane is written here.
+    /// Whether the channel's input owner takes this input.
     fn owner_takes(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move { false })
     }
@@ -163,39 +158,9 @@ trait DeliveryPorts: Send + Sync {
 async fn deliver_with_ports<P: DeliveryPorts>(
     ports: &P,
 ) -> Result<HumanInputDelivery, HumanInputError> {
-    // A busy TUI pane takes the input whoever holds it; a veto keeps the start-or-queue below.
-    let mut inject_veto = None;
     let owner_takes = ports.owner_takes().await;
-    if ports.inject_mode() != InjectMode::Off && !owner_takes {
-        match ports.try_inject().await {
-            InjectAttempt::NotSent(veto) => inject_veto = Some(veto.to_string()),
-            InjectAttempt::Injected { turn_id } => {
-                return Ok(HumanInputDelivery::Injected { turn_id });
-            }
-            InjectAttempt::Unconfirmed { turn_id, detail } => {
-                let detail = detail.to_string();
-                return Ok(HumanInputDelivery::Unconfirmed { turn_id, detail });
-            }
-            InjectAttempt::OwnerFailed { turn_id } => {
-                let detail = "executor_failed".to_string();
-                return Ok(HumanInputDelivery::Unconfirmed { turn_id, detail });
-            }
-            // Ahead of anything sent after the reservation; only a written queue front is Queued.
-            InjectAttempt::HandedBack { turn_id, veto } => {
-                let (reason, inject_veto) = ("handed_back".to_string(), Some(veto.to_string()));
-                return Ok(HumanInputDelivery::Queued {
-                    turn_id,
-                    reason,
-                    inject_veto,
-                });
-            }
-            InjectAttempt::HandbackFailed(reason) => {
-                return Err(HumanInputError::QueueRefused(reason.to_string()));
-            }
-        }
-    }
     if owner_takes || ports.external_hold().await.is_none() {
-        if let Some(delivery) = ports.try_start().await.delivery(&mut inject_veto) {
+        if let Some(delivery) = ports.try_start().await.delivery() {
             return delivery;
         }
         if owner_takes {
@@ -216,7 +181,7 @@ async fn deliver_with_ports<P: DeliveryPorts>(
         // A refused start with an empty slot is a session transition or a turn
         // that just ended; one more start attempt avoids queueing behind nothing.
         (MailboxHolder::Nothing, None) => {
-            if let Some(delivery) = ports.try_start().await.delivery(&mut inject_veto) {
+            if let Some(delivery) = ports.try_start().await.delivery() {
                 return delivery;
             }
             "session_transition"
@@ -226,7 +191,7 @@ async fn deliver_with_ports<P: DeliveryPorts>(
         Ok(turn_id) => Ok(HumanInputDelivery::Queued {
             turn_id,
             reason: reason.to_string(),
-            inject_veto,
+            inject_veto: None,
         }),
         Err(refusal) => Err(HumanInputError::QueueRefused(refusal)),
     }
@@ -237,24 +202,21 @@ struct LivePorts {
     /// Gateway context and bot token; only a start needs them, a queued delivery does not.
     runtime: Result<(serenity::Context, String), String>,
     request: HumanInputRequest,
-    /// What a pane injection reported, kept apart from the final delivery for its log.
-    inject_observed: std::sync::Mutex<InjectObservation>,
     reply: Option<ReplyObligation>,
     /// Host admission completed before this delivery future acquired origin custody.
     prepared_herdr: bool,
 }
 
-/// Whether a pane injection was asked for and the veto it answered, whatever came after.
-#[derive(Default)]
-struct InjectObservation {
-    attempted: bool,
-    veto: Option<&'static str>,
+#[cfg(unix)]
+fn agy_turn_recorded(provider: &ProviderKind, channel: u64) -> bool {
+    *provider == ProviderKind::Antigravity
+        && (crate::services::agy_acp::recorded_steering::active(channel).is_some()
+            || crate::services::tui_o::writer::agy_delivery::custody_open(channel))
 }
 
-#[cfg(unix)]
-fn agy_turn_recorded(channel: u64) -> bool {
-    crate::services::agy_acp::recorded_steering::active(channel).is_some()
-        || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+#[cfg(not(unix))]
+fn agy_turn_recorded(_: &ProviderKind, _: u64) -> bool {
+    false
 }
 
 impl DeliveryPorts for LivePorts {
@@ -268,12 +230,12 @@ impl DeliveryPorts for LivePorts {
     fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
         Box::pin(async move {
             let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
-            // With injection on, human input claims behind input queued or reserved before it.
-            let reservation = match self.inject_mode() {
-                InjectMode::Off => router::reserve_headless_turn(),
-                InjectMode::External | InjectMode::All => {
-                    router::reserve_headless_turn().behind_queue()
-                }
+            let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
+            let reservation = router::reserve_headless_turn();
+            let reservation = if agy.is_some() || agy_turn_recorded(provider, channel) {
+                reservation
+            } else {
+                reservation.behind_queue()
             };
             let reservation = if agy.is_some() || self.owner_takes().await {
                 reservation.for_input(
@@ -291,7 +253,6 @@ impl DeliveryPorts for LivePorts {
             else {
                 return self.start_reserved(reservation).await;
             };
-            let (provider, channel) = (&self.request.provider, self.request.channel_id.get());
             let episode = episode::turn(provider, channel, reservation.user_msg_id().get());
             if !reply.bind_episode(&episode, None).await {
                 return StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string());
@@ -354,50 +315,12 @@ impl DeliveryPorts for LivePorts {
         })
     }
 
-    fn inject_mode(&self) -> InjectMode {
-        if ADMITTED_DELIVERY.try_with(|_| ()).is_ok() {
-            return InjectMode::Off;
-        }
-        #[cfg(unix)]
-        if self.request.provider == ProviderKind::Antigravity
-            && agy_turn_recorded(self.request.channel_id.get())
-        {
-            return InjectMode::Off;
-        }
-        inject::mode(self.request.channel_id.get())
-    }
-
     fn owner_takes(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             let (provider, channel) = (&self.request.provider, self.request.channel_id);
             super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel)
                 .await
                 != Ok(false)
-        })
-    }
-
-    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
-        Box::pin(async move {
-            let origin = match &self.reply {
-                Some(_) => inject::Origin::Obligated,
-                None => inject::Origin::External,
-            };
-            let attempt = inject::attempt(&self.shared, &self.request, origin).await;
-            let veto = match &attempt {
-                InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } => {
-                    Some(*veto)
-                }
-                _ => None,
-            };
-            let observed = InjectObservation {
-                attempted: true,
-                veto,
-            };
-            *self
-                .inject_observed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = observed;
-            attempt
         })
     }
 }
@@ -544,11 +467,7 @@ impl DeliveryLog {
         }
     }
 
-    fn record(
-        self,
-        result: &Result<HumanInputDelivery, HumanInputError>,
-        inject: InjectObservation,
-    ) {
+    fn record(self, result: &Result<HumanInputDelivery, HumanInputError>) {
         let Self {
             channel_id,
             provider,
@@ -574,8 +493,6 @@ impl DeliveryLog {
             turn_id = turn_id.as_deref(),
             outcome,
             reason = reason.as_deref(),
-            inject_veto = inject.veto,
-            inject_attempted = inject.attempted,
             "human_input_delivery"
         );
     }
@@ -587,8 +504,8 @@ async fn deliver_logged(
     reply: Option<ReplyObligation>,
 ) -> Result<HumanInputDelivery, HumanInputError> {
     let log = DeliveryLog::new(&request);
-    let (result, inject) = deliver_resolved(registry, request, reply).await;
-    log.record(&result, inject);
+    let result = deliver_resolved(registry, request, reply).await;
+    log.record(&result);
     result
 }
 
@@ -596,54 +513,26 @@ async fn deliver_resolved(
     registry: &HealthRegistry,
     request: HumanInputRequest,
     reply: Option<ReplyObligation>,
-) -> (
-    Result<HumanInputDelivery, HumanInputError>,
-    InjectObservation,
-) {
+) -> Result<HumanInputDelivery, HumanInputError> {
     if blocks_remote_channel(request.channel_id) {
-        return (
-            Err(HumanInputError::RuntimeUnavailable(
-                crate::config::remote_agents::LOCAL_BLOCKED.into(),
-            )),
-            Default::default(),
-        );
+        return Err(HumanInputError::RuntimeUnavailable(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
     }
-    let shared = match resolve_direct_channel_shared(
-        registry,
-        request.channel_id,
-        &request.provider,
-    )
-    .await
-    {
-        Ok(shared) => shared,
-        Err(error) => {
-            let unavailable = HumanInputError::RuntimeUnavailable(error);
-            return (Err(unavailable), InjectObservation::default());
-        }
-    };
-    if let Err(error) = authorize_on_shared(&shared, request.author_id).await {
-        return (Err(error), Default::default());
-    }
-    let prepared_herdr = match preflight::host(&shared, &request.provider, request.channel_id).await
-    {
-        Ok(prepared) => prepared,
-        Err(error) => return (Err(error), Default::default()),
-    };
+    let shared = resolve_direct_channel_shared(registry, request.channel_id, &request.provider)
+        .await
+        .map_err(HumanInputError::RuntimeUnavailable)?;
+    authorize_on_shared(&shared, request.author_id).await?;
+    let prepared_herdr = preflight::host(&shared, &request.provider, request.channel_id).await?;
     let runtime = HealthRegistry::live_delivery_runtime(&shared).map_err(str::to_owned);
     let ports = LivePorts {
         shared,
         runtime,
         request,
-        inject_observed: Default::default(),
         reply,
         prepared_herdr,
     };
-    let result = deliver_with_ports(&ports).await;
-    let observed = ports.inject_observed.into_inner();
-    (
-        result,
-        observed.unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    deliver_with_ports(&ports).await
 }
 
 /// Registers a bot runtime bound to `channel_id` with the given auth settings.
@@ -683,96 +572,7 @@ pub(crate) async fn set_human_input_auth_for_tests(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
-
-    struct FakePorts {
-        starts: Mutex<VecDeque<StartAttempt>>,
-        holder: MailboxHolder,
-        enqueues: AtomicUsize,
-        mode: InjectMode,
-        injects: AtomicUsize,
-        owner: bool,
-    }
-
-    fn ports(starts: Vec<StartAttempt>, holder: MailboxHolder) -> FakePorts {
-        FakePorts {
-            starts: Mutex::new(starts.into()),
-            holder,
-            enqueues: AtomicUsize::new(0),
-            mode: InjectMode::Off,
-            injects: AtomicUsize::new(0),
-            owner: false,
-        }
-    }
-
-    impl DeliveryPorts for FakePorts {
-        fn external_hold(&self) -> BoxFuture<'_, Option<ExternalHold>> {
-            Box::pin(async move { None })
-        }
-        fn try_start(&self) -> BoxFuture<'_, StartAttempt> {
-            Box::pin(async move {
-                let next = self.starts.lock().unwrap().pop_front();
-                next.unwrap_or(StartAttempt::Busy)
-            })
-        }
-        fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder> {
-            Box::pin(async move { self.holder })
-        }
-        fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
-            Box::pin(async move {
-                self.enqueues.fetch_add(1, Ordering::SeqCst);
-                Ok("discord:7:900".to_string())
-            })
-        }
-        fn inject_mode(&self) -> InjectMode {
-            self.mode
-        }
-        fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
-            Box::pin(async move {
-                self.injects.fetch_add(1, Ordering::SeqCst);
-                InjectAttempt::Injected { turn_id: None }
-            })
-        }
-        fn owner_takes(&self) -> BoxFuture<'_, bool> {
-            Box::pin(async move { self.owner })
-        }
-    }
-
-    /// A channel its input owner holds takes no health pane write: the input goes to the start,
-    /// which the owner admits.
-    #[tokio::test]
-    async fn an_owner_channel_skips_the_pane_injection() {
-        let accepted = StartAttempt::Accepted("discord:7:2".into());
-        let mut fake = ports(vec![accepted], MailboxHolder::Turn);
-        (fake.mode, fake.owner) = (InjectMode::All, true);
-        assert_eq!(run(&fake).await, "queued discord:7:2 accepted enqueue=0");
-        assert_eq!(fake.injects.load(Ordering::SeqCst), 0);
-    }
-
-    /// `<delivery> <turn_id> [reason] [veto=..] enqueue=N` for compact expectations.
-    async fn run(fake: &FakePorts) -> String {
-        let outcome = match deliver_with_ports(fake).await {
-            Ok(HumanInputDelivery::Started { turn_id }) => format!("started {turn_id}"),
-            Ok(HumanInputDelivery::Queued {
-                turn_id,
-                reason,
-                inject_veto,
-            }) => {
-                let veto = inject_veto.map(|veto| format!(" veto={veto}"));
-                format!("queued {turn_id} {reason}{}", veto.unwrap_or_default())
-            }
-            Ok(HumanInputDelivery::Injected { turn_id }) => format!("injected {turn_id:?}"),
-            Ok(HumanInputDelivery::Unconfirmed { turn_id, detail }) => {
-                format!("unconfirmed {turn_id:?} {detail}")
-            }
-            Err(error) => format!("{error:?}"),
-        };
-        format!("{outcome} enqueue={}", fake.enqueues.load(Ordering::SeqCst))
-    }
 
     async fn deliver_as(registry: &HealthRegistry, author_id: u64) -> String {
         let request = HumanInputRequest {

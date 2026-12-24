@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::root_test_support::{human, root, run as block_on};
+use super::root_test_support::{human, hydrate, plant_head, root, run as block_on};
 use super::*;
 use crate::services::turn_orchestrator::test_support::fail_queue_saves;
 
@@ -22,60 +22,6 @@ fn queue_path(channel: ChannelId) -> PathBuf {
 fn disk(channel: ChannelId) -> serde_json::Value {
     let content = std::fs::read_to_string(queue_path(channel)).unwrap_or_else(|_| "null".into());
     serde_json::from_str(&content).unwrap()
-}
-
-fn label(claim: &QueuedHeadClaim) -> &'static str {
-    match claim {
-        QueuedHeadClaim::Reserved(_) => "reserved",
-        QueuedHeadClaim::NotEligible => "not_eligible",
-        QueuedHeadClaim::Contended => "contended",
-        QueuedHeadClaim::BlockedUnknown => "blocked_unknown",
-        QueuedHeadClaim::PersistenceFailed(error) => {
-            assert!(!error.is_empty());
-            "persistence_failed"
-        }
-    }
-}
-
-async fn reserve(handle: &ChannelMailboxHandle, head: &Intervention) -> HeadTicket {
-    match handle
-        .claim_queued_head(QueueIdentity::of(head), ctx())
-        .await
-    {
-        QueuedHeadClaim::Reserved(ticket) => ticket,
-        other => panic!("claim of {} was {}", head.message_id, label(&other)),
-    }
-}
-
-async fn settle(
-    handle: &ChannelMailboxHandle,
-    ticket: HeadTicket,
-    outcome: HeadOutcome,
-) -> &'static str {
-    match handle.settle_queued_head(ticket, outcome, ctx()).await {
-        HeadSettle::Committed(_) => "committed",
-        HeadSettle::NotCommitted(_ticket, error) => {
-            assert!(!error.is_empty());
-            "not_committed"
-        }
-        HeadSettle::Unknown => "unknown",
-        HeadSettle::Stale => "stale",
-    }
-}
-
-/// Claims `head`, marks it possibly sent and records it submitted.
-async fn submit(handle: &ChannelMailboxHandle, head: &Intervention) {
-    let ticket = reserve(handle, head).await;
-    let HeadSettle::Committed(Some(ticket)) = handle
-        .settle_queued_head(ticket, HeadOutcome::MayHaveSent, ctx())
-        .await
-    else {
-        panic!("MayHaveSent was not committed");
-    };
-    assert_eq!(
-        settle(handle, ticket, HeadOutcome::Injected).await,
-        "committed"
-    );
 }
 
 async fn queued(handle: &ChannelMailboxHandle) -> Vec<(u64, Vec<u64>, String)> {
@@ -113,31 +59,29 @@ fn a_possibly_sent_head_found_by_a_restart_is_unknown_and_never_resubmitted() {
     block_on(async {
         for (channel, id, may_have_sent) in [(6_813_012, 12, false), (6_813_013, 13, true)] {
             let channel = ChannelId::new(channel);
+            let phase = match may_have_sent {
+                true => HeadPhase::MayHaveSent,
+                false => HeadPhase::Reserved,
+            };
             let head = human(id, 7, "status?");
-            let live = ChannelMailboxRegistry::default();
-            let handle = live.handle(channel);
-            assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-            let ticket = reserve(&handle, &head).await;
             if !may_have_sent {
-                let restart = ChannelMailboxRegistry::default();
-                assert_eq!(taken(&restart.handle(channel)).await, Some(id));
-                assert!(disk(channel).is_null(), "an unsent head is released");
+                plant_head(&ctx(), channel, &[head, human(14, 8, "next")], phase, &[]);
+                let restart = ChannelMailboxRegistry::default().handle(channel);
+                hydrate(&restart, ctx()).await;
+                assert_eq!(ids(queued(&restart).await), [id, 14]);
+                let released = restart.take_next_soft(ctx()).await.intervention;
+                let released = released.map(|item| (item.message_id.get(), item.text));
+                assert_eq!(released, Some((id, "status?".into())));
+                assert!(disk(channel).is_array(), "an unsent head is released");
                 continue;
             }
-            let marked = handle
-                .settle_queued_head(ticket, HeadOutcome::MayHaveSent, ctx())
-                .await;
-            assert!(matches!(marked, HeadSettle::Committed(Some(_))));
+            plant_head(&ctx(), channel, &[head], phase, &[]);
             assert_eq!(disk(channel)["head_injection"]["phase"], "may_have_sent");
 
             let restart = ChannelMailboxRegistry::default().handle(channel);
             assert!(restart.enqueue(human(14, 8, "next"), ctx()).await.enqueued);
             assert_eq!(disk(channel)["head_injection"]["phase"], "unknown");
             assert_eq!(taken(&restart).await, None);
-            let claim = restart
-                .claim_queued_head(QueueIdentity::of(&head), ctx())
-                .await;
-            assert_eq!(label(&claim), "blocked_unknown");
             assert!(!starts(&restart, 15, TurnAdmissionOrder::Immediate).await);
             assert_eq!(ids(queued(&restart).await), [id, 14]);
         }
@@ -152,17 +96,13 @@ fn a_clear_discards_an_unknown_head_from_disk_even_when_its_writes_fail() {
     let _root = root();
     block_on(async {
         let channel = ChannelId::new(6_995_001);
-        let handle = ChannelMailboxRegistry::default().handle(channel);
         let done = human(30, 6, "done");
-        assert!(handle.enqueue(done.clone(), ctx()).await.enqueued);
-        submit(&handle, &done).await;
-        let head = human(31, 7, "status?");
-        assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-        let ticket = reserve(&handle, &head).await;
-        let settled = settle(&handle, ticket, HeadOutcome::Unconfirmed).await;
-        assert_eq!(settled, "unknown");
-        assert!(handle.enqueue(human(32, 8, "b"), ctx()).await.enqueued);
-        assert!(handle.enqueue(human(33, 9, "c"), ctx()).await.enqueued);
+        let items = [
+            human(31, 7, "status?"),
+            human(32, 8, "b"),
+            human(33, 9, "c"),
+        ];
+        plant_head(&ctx(), channel, &items, HeadPhase::Unknown, &[done]);
 
         let restart = ChannelMailboxRegistry::default().handle(channel);
         let hydrated = restart.hydrate_pending_queue_from_disk(ctx()).await;
@@ -214,9 +154,6 @@ async fn restarted(channel: ChannelId) -> Vec<u64> {
     ids(queued(&fresh).await)
 }
 
-#[path = "queued_head_prefix_tests.rs"]
-mod prefix;
-
 #[path = "clear_trust_tests.rs"]
 mod clear_trust;
 
@@ -228,9 +165,9 @@ fn a_namespace_conflict_is_not_a_queue_read_failure() {
     block_on(async {
         let channel = ChannelId::new(6_709_901);
         let head = human(6_709_911, 7, "head");
+        plant_head(&ctx(), channel, &[head], HeadPhase::Unknown, &[]);
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-        let _ticket = reserve(&handle, &head).await;
+        hydrate(&handle, ctx()).await;
         let other = QueuePersistenceContext::new(&ProviderKind::Claude, "other-namespace", None);
         let merged = handle
             .merge_restored_queue_items(vec![human(6_709_912, 7, "restored")], other)

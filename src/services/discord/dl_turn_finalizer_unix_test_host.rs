@@ -9,9 +9,6 @@ mod owned_backstop_tests;
 #[path = "queue_io/input_owner/ingress_tests.rs"]
 mod ingress_tests;
 
-#[path = "queue_io/queued_head_inject_tests.rs"]
-mod queued_head_inject_tests;
-
 #[path = "turn_finalizer/native_input_tests.rs"]
 mod native_input_tests;
 

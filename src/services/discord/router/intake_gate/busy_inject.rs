@@ -8,22 +8,21 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use crate::services::discord::health::turn_deliver::inject::record_observed;
-use crate::services::discord::health::{InjectAttempt, SOURCE_OWNED};
 use crate::services::discord::inject_disposition;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::HANDBACK_NOT_WRITTEN;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
-const INJECTED_REACTION: char = '➕';
-const UNCONFIRMED_REACTION: char = '❓';
 const UNCONFIRMED_NOTICE: &str = "❓ 터미널 입력을 확인하지 못했습니다. 중복이면 무시하세요.";
-const QUEUE_UNKNOWN_NOTICE: &str = "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.";
+
+enum BusyOffer {
+    Joined,
+    Held,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
@@ -189,82 +188,33 @@ fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
     )
 }
 
-/// True when the message reached the pane, its handback, or another owner.
+/// True when the open agy turn took the message or may have.
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
     #[cfg(unix)]
-    if let Some(attempt) = acp_steer::offer(data, live).await {
-        return settle(ctx, data, live, attempt).await;
+    if let Some(offer) = acp_steer::offer(data, live).await {
+        settle(ctx, data, live, offer).await;
+        return true;
     }
     false
 }
 
-async fn settle(
-    ctx: &serenity::Context,
-    data: &Data,
-    live: &LiveText<'_>,
-    attempt: InjectAttempt,
-) -> bool {
+async fn settle(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
     let shared = &data.shared;
     let (channel, message) = (live.channel_id, live.message.id);
-    let reaction = match attempt {
-        InjectAttempt::NotSent(veto) => {
-            tracing::info!(
-                channel_id = channel.get(),
-                message_id = message.get(),
-                veto,
-                "discord input injection declined"
-            );
-            return veto == SOURCE_OWNED;
-        }
-        InjectAttempt::Injected { .. } => {
-            record_observed(&data.provider, channel, message).await;
-            INJECTED_REACTION
-        }
-        InjectAttempt::Unconfirmed { .. } => UNCONFIRMED_REACTION,
-        // The message waits at the queue front, marked as queued input is, and the checkpoint moves
-        // past it as a queue commit's does, so catch-up never replays it once the queue ran it.
-        InjectAttempt::HandedBack { .. } => {
-            let queued =
-                crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
-            let mark = super::queue_effects::add_queue_pending_reaction_self_healing;
-            mark(ctx, data, channel, message, queued).await;
+    match offer {
+        BusyOffer::Held => say(ctx, shared, channel, UNCONFIRMED_NOTICE).await,
+        BusyOffer::Joined => {
+            inject_disposition::record_observed(&data.provider, channel, message).await;
             let advance = crate::services::discord::advance_last_message_checkpoint;
             advance(shared, &data.provider, channel, message);
-            return true;
+            let target = TurnViewTarget::intake_user_message(channel, message);
+            let identity = TurnViewIdentity::IntakeHttp(ctx.http.clone());
+            shared
+                .turn_view_reconciler
+                .note_confirmed_injection(shared, &data.provider, target, identity)
+                .await;
         }
-        // The owner already answered a failed write; an unknown one may have landed.
-        InjectAttempt::HandbackFailed(reason) => {
-            if reason != HANDBACK_NOT_WRITTEN {
-                say(ctx, shared, channel, QUEUE_UNKNOWN_NOTICE).await;
-            }
-            return true;
-        }
-        // Nothing was recorded; the checkpoint stays so catch-up can judge the message.
-        InjectAttempt::OwnerFailed { .. } => {
-            say(ctx, shared, channel, UNCONFIRMED_NOTICE).await;
-            return true;
-        }
-    };
-    // The live checkpoint moves past the message as for any handled one.
-    let advance = crate::services::discord::advance_last_message_checkpoint;
-    advance(shared, &data.provider, channel, message);
-    let target = TurnViewTarget::intake_user_message(channel, message);
-    let identity = TurnViewIdentity::IntakeHttp(ctx.http.clone());
-    let reconciler = &shared.turn_view_reconciler;
-    let source = "busy_inject_reaction";
-    if reaction == INJECTED_REACTION {
-        reconciler
-            .note_confirmed_injection(shared, &data.provider, target, identity)
-            .await;
-    } else {
-        reconciler
-            .note_untracked_reaction_added(shared, target, identity, reaction, source)
-            .await;
     }
-    if reaction == UNCONFIRMED_REACTION {
-        say(ctx, shared, channel, UNCONFIRMED_NOTICE).await;
-    }
-    true
 }
 
 async fn say(

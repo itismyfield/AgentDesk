@@ -360,7 +360,7 @@ fn delivery_response(
     result: Result<HumanInputDelivery, HumanInputError>,
 ) -> RouteResponse {
     let channel = channel_id.to_string();
-    // `inject_veto` and `detail` are omitted when unset; with injection off only the base fields remain.
+    // `inject_veto` and `detail` are omitted when unset.
     let ok = |delivery: &str, turn_id: Option<String>, reason: Option<&str>, extra: Value| {
         let mut body = json!({
             "ok": true,
@@ -610,12 +610,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    pub(super) async fn assert_busy_tui_delivery_audit() {
+    pub(super) async fn assert_delivery_audit_survives_insert_failures() {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::health::{
-            InjectPane, hold_busy_channel, queue_texts, register_inject_runtime,
+            hold_busy_channel, queue_texts, register_inject_runtime, start_without_gateway,
+            test_support::gateway_ready_for_tests,
         };
         use crate::services::provider::ProviderKind;
 
@@ -623,28 +624,37 @@ mod tests {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let agents = [
-            ("inject-on", 6_245_121_u64, "external"),
-            ("inject-off", 6_245_122, "off"),
-            ("inject-held", 6_245_123, "external"),
-            ("inject-unconfirmed", 6_245_124, "external"),
+            ("audit-started", 6_245_121_u64),
+            ("audit-deferred", 6_245_122),
+            ("audit-queued", 6_245_123),
         ];
-        let channels = agents.map(|(_, channel, _)| channel);
-        for (agent, channel, _) in agents {
+        for (agent, channel) in agents {
             let seed = crate::db::agents::insert_agent_channels_for_tests;
             seed(&pool, agent, Some(&channel.to_string()), None).await;
         }
         let registry = Arc::new(HealthRegistry::new());
-        let (hosted, off_only) = ([channels[0], channels[2], channels[3]], [channels[1]]);
-        let shared = register_inject_runtime(&registry, &hosted, Some(pool.clone())).await;
-        let off_shared = register_inject_runtime(&registry, &off_only, Some(pool.clone())).await;
-        let _busy = hold_busy_channel(&off_shared, channels[1]).await;
-        let [mut on, mut off, mut held, mut unconfirmed] =
-            agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-        let _composer = held.hold_composer();
+        let mut runtimes = Vec::new();
+        for (_, channel) in agents {
+            runtimes.push(register_inject_runtime(&registry, &[channel], Some(pool.clone())).await);
+        }
+        let _gateway = gateway_ready_for_tests(&runtimes[0], &[agents[0].1]).await;
+        start_without_gateway(agents[0].1);
+        let _deferred = hold_busy_channel(&runtimes[1], agents[1].1).await;
+        let _queued = hold_busy_channel(&runtimes[2], agents[2].1).await;
+        let token_hash = &runtimes[0].token_hash;
         let session_key =
-            build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &on.session());
+            build_namespaced_session_key(token_hash, &ProviderKind::Claude, "audit-started");
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
+             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)",
+        )
+        .bind(&session_key)
+        .bind(token_hash)
+        .bind(agents[0].1.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
 
-        // Fail the first pane audit once, then both attempts for the next queued delivery.
         sqlx::raw_sql(
             "CREATE SEQUENCE turn_audit_attempt;
              CREATE FUNCTION reject_turn_audit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -671,28 +681,23 @@ mod tests {
 
         let input = json!({"text": text, "author_discord_user_id": "200", "source": "imessage"});
         let mut observed = Vec::new();
-        let panes = [&mut on, &mut off, &mut held, &mut unconfirmed];
-        for ((agent, channel, mode), pane) in agents.iter().zip(panes) {
-            if *mode != "off" {
-                pane.bind_hosted(&pool, &shared.token_hash).await;
-            }
-            if *agent == "inject-unconfirmed" {
-                pane.set("fail_paste", "");
-            }
+        for ((agent, channel), shared) in agents.iter().zip(&runtimes) {
+            let deferred = *channel == agents[1].1;
             let request = Request::builder()
                 .method(Method::POST)
                 .uri(format!("/agents/{agent}/turn/deliver"))
                 .header("content-type", "application/json")
                 .header("x-agent-id", claimed_agent)
                 .extension(crate::server::routes::auth::loopback_peer());
-            let request = if *channel == channels[1] {
+            let request = if deferred {
                 request.header("origin", origin.as_str())
             } else {
                 request.header("authorization", format!("Bearer {token}"))
             };
             let (status, body) =
                 answer(&app, request.body(Body::from(input.to_string())).unwrap()).await;
-            if *channel == channels[1] {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            if deferred {
                 let audits: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM audit_logs WHERE detail->>'channel_id' = $1",
                 )
@@ -702,49 +707,23 @@ mod tests {
                 .unwrap();
                 assert_eq!(audits, 0, "the next request must flush this deferred audit");
             }
-            let field = |name: &str| match body.get(name) {
-                None => "-".to_string(),
-                Some(value) => value.as_str().unwrap_or("null").to_string(),
-            };
-            let runtime = if *mode == "off" { &off_shared } else { &shared };
-            let queued = queue_texts(runtime, *channel).await.len();
-            // A queued reply names a fresh reservation id on this channel.
-            let prefix = format!("discord:{channel}:");
-            let turn = field("turn_id");
-            let turn = if turn.starts_with(&prefix) {
-                format!("{prefix}*")
-            } else {
-                turn
-            };
-            observed.push(format!(
-                "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} host={} queued={queued}",
-                status.as_u16(),
-                field("delivery"),
-                field("reason"),
-                field("inject_veto"),
-                field("detail"),
-                pane.keys(),
-                pane.host_calls() > 0,
+            let turn = body["turn_id"].as_str().unwrap();
+            assert!(turn.starts_with(&format!("discord:{channel}:")), "{body}");
+            assert!(body.get("inject_veto").is_none(), "{body}");
+            observed.push((
+                body["delivery"].as_str().unwrap().to_string(),
+                body["reason"].as_str().map(str::to_string),
+                queue_texts(shared, *channel).await.len(),
             ));
-            pane.release_host();
         }
         assert_eq!(
             observed,
             [
-                "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] host=true queued=0",
-                "inject-off: 200 queued turn=discord:6245122:* reason=turn_active veto=- detail=- keys=[] host=false queued=1",
-                "inject-held: 200 queued turn=discord:6245123:* reason=handed_back veto=lock_contended detail=- keys=[] host=false queued=1",
-                "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] host=true queued=0",
+                ("started".into(), None, 0),
+                ("queued".into(), Some("turn_active".into()), 1),
+                ("queued".into(), Some("turn_active".into()), 1),
             ]
         );
-        assert!(on.transcript_recorded_the_paste());
-        let alerts = crate::services::observability::events::recent(10_000);
-        let alerted = |channel: u64| {
-            alerts.iter().any(|event| {
-                event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(channel)
-            })
-        };
-        assert_eq!(channels.map(alerted), [false, false, false, true]);
 
         let rows: Vec<(String, String, String, String, Value)> = sqlx::query_as(
             "SELECT entity_type, entity_id, action, actor, detail FROM audit_logs ORDER BY id",
@@ -752,60 +731,37 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(
-            rows.iter()
-                .filter(|(_, _, _, _, detail)| detail["outcome"] == "injected")
-                .count(),
-            1,
-            "confirmed pane injection must produce one audit row"
-        );
-        let [on_channel, off_channel, held_channel, _] = channels.map(|id| id.to_string());
-        let expected = [
-            (
-                "session",
-                &session_key,
-                "api:server-admin",
-                &on_channel,
-                "injected",
-            ),
-            (
-                "channel",
-                &off_channel,
-                "api:unauthenticated",
-                &off_channel,
-                "queued",
-            ),
-            (
-                "channel",
-                &held_channel,
-                "api:server-admin",
-                &held_channel,
-                "queued",
-            ),
+        let callers = [
+            ("started", "api:server-admin"),
+            ("queued", "api:unauthenticated"),
+            ("queued", "api:server-admin"),
         ];
-        assert_eq!(rows.len(), expected.len());
+        assert_eq!(rows.len(), callers.len());
         for (
-            (entity_type, entity_id, action, actor, detail),
-            (kind, id, caller, channel, outcome),
-        ) in rows.iter().zip(expected)
+            ((entity_type, entity_id, action, actor, mut detail), (_, channel)),
+            (outcome, caller),
+        ) in rows.into_iter().zip(agents).zip(callers)
         {
+            let channel = channel.to_string();
+            let mut expected = json!({"channel_id": channel, "outcome": outcome});
+            let entity = if outcome == "started" {
+                expected["session_key"] = json!(session_key);
+                ("session", &session_key)
+            } else {
+                ("channel", &channel)
+            };
             assert_eq!(
                 (
                     entity_type.as_str(),
-                    entity_id,
+                    &entity_id,
                     action.as_str(),
                     actor.as_str()
                 ),
-                (kind, id, "inject", caller)
+                (entity.0, entity.1, "inject", caller)
             );
-            let mut expected = json!({"channel_id": channel, "outcome": outcome});
-            if kind == "session" {
-                expected["session_key"] = json!(id);
-            }
             if caller == "api:unauthenticated" {
                 expected["auth_strength"] = json!("none");
             }
-            let mut detail = detail.clone();
             let audit_id = detail.as_object_mut().unwrap().remove("audit_id").unwrap();
             assert!(uuid::Uuid::parse_str(audit_id.as_str().unwrap()).is_ok());
             assert_eq!(detail, expected);

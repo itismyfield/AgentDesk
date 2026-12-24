@@ -166,7 +166,16 @@ pub struct InputAttempt {
     pub(crate) preparation_hold: Option<serde_json::Value>,
     /// The attempt a legacy snapshot recorded, kept verbatim because it names no provider or target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) legacy_attempt: Option<super::mend::HeadAttempt>,
+    pub(crate) legacy_attempt: Option<HeadAttempt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadAttempt {
+    pub nonce: String,
+    pub transcript: String,
+    pub session_id: String,
+    pub file: (u64, u64),
+    pub offset: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

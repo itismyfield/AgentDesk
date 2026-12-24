@@ -185,3 +185,5 @@ provider's own row alone proves the receipt.
 not readable, or the execution cannot be confirmed. The model has 34 configs, all as expected (TLC 1.7.4). The rules for
 a permission or question window, an uncertain Enter and the text it may leave behind are in
 [claude-input-signal.report.md](claude-input-signal.report.md).
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/queue_io/queued_head_inject_tests.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->
