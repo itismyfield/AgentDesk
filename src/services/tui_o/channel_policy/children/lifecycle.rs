@@ -34,7 +34,6 @@ impl Default for Lifecycle {
     }
 }
 
-/// What thread_gc pinned before its row delete; it names one generation and input epoch only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RetirementTicket {
     channel: u64,
