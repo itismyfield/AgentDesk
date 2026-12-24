@@ -1929,6 +1929,7 @@ mod dashboard_response_types {
         bindings.response::<campaigns::CampaignDeleteResponse>();
         bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
         bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
+        bindings.visit::<crate::db::projects::runs::ItemView>();
         bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
         bindings.response::<super::super::projects::ProjectListResponse>();
         bindings.response::<super::super::projects::ProjectResponse>();

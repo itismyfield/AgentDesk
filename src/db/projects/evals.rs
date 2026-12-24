@@ -106,7 +106,7 @@ pub async fn create(
             level: input.candidate.level.clone(),
             ..sample.item
         };
-        let item = items::add(&mut tx, &project, item, actor)
+        let item = items::add(&mut tx, &project, item, actor, false)
             .await
             .map_err(at)?;
         let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
