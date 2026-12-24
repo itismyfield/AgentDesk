@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts.prompt_eval import adapters, assembler, extract_candidates, pr_watch, run_eval
-from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset
+from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset, parse_case
 
 EXAMPLES = (
     dict(id="case-a", surface="system_prompt", input="Return a shape label.", user_correction="Use only the requested label.",
@@ -168,6 +168,20 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual((draft["source_turn_id"], draft["must_follow"]), ("original", ["use circles"]))
         self.assertNotIn("fixture@example.invalid", str(decide.call_args) + str(draft))
 
+    def test_promoted_draft_is_judged_with_its_correction_and_criteria(self):
+        event = dict(session_key="one", provider="claude", channel_context=True, user_message="ask",
+                     assistant_message="reply", turn_id="original")
+        corrected = event | {"turn_id": "correction", "user_message": "use circles"}
+        draft, = extract_candidates.extract_candidates([event, corrected], decide=Mock(return_value=True))
+        promoted = {key: value for key, value in draft.items() if key not in ("status", "correction_turn_id")}
+        case = parse_case(promoted | dict(surface="system_prompt", tags=[]), 1)
+        api = Mock()
+        api.post.return_value = dict(answer=True, confidence=.9)
+        run_eval.compare([case], ["before"], ["after"], generator=lambda **_: "reply",
+                         judge=adapters.DecisionApiJudge(api))
+        state = api.post.call_args.args[1]["state"]
+        self.assertEqual((state.get("must_follow"), state.get("user_correction")), (["use circles"], "use circles"))
+
     def dry_watch(self, *diffs):
         repo, base = "fixture/source", "a" * 40
         pulls = []
@@ -254,6 +268,23 @@ class PromptEvalTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual([command[command.index(flag) + 1] for flag in ("--model", "--effort")],
                          ["claude-opus-5-6", "medium"])
+
+    def test_generator_prices_usage_when_the_cli_reports_no_cost(self):
+        usage = dict.fromkeys(("input_tokens", "output_tokens", "cache_read_input_tokens",
+                               "cache_creation_input_tokens"), 1_000_000)
+        done = subprocess.CompletedProcess([], 0, json.dumps(dict(result="ok", usage=usage)), "")
+        subject = adapters.ClaudeCliGenerator()
+        with patch("subprocess.run", return_value=done):
+            subject(prompt="p", input_text="i")
+        self.assertEqual(subject.cost_usd, 29.2)
+
+    def test_private_terms_file_must_stay_outside_git_and_may_use_home(self):
+        (self.root / "terms").write_text("Fixture Name\n")
+        with patch.dict(os.environ, {"HOME": str(self.root), "ADK_PROMPT_EVAL_PRIVATE_TERMS": "~/terms"}):
+            self.assertEqual(adapters.private_terms(), ("Fixture Name",))
+        with patch.dict(os.environ, {"ADK_PROMPT_EVAL_PRIVATE_TERMS": str(Path(__file__).resolve())}):
+            with self.assertRaises(EvalError):
+                adapters.private_terms()
 
     def test_skill_case_carries_its_skill_body(self):
         write_cases(self.dataset, [EXAMPLES[0], dict(EXAMPLES[1], skill="example")])
