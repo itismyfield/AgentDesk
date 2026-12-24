@@ -1292,6 +1292,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
+                let notice_after = Duration::from_secs(16);
+                router::boot_probe::set_custody_notice_after(
+                    serenity::ChannelId::new(f.channel),
+                    notice_after,
+                );
                 prepare_gateway(f).await;
                 // A definite rejection, followed by an unknown outcome with empty history.
                 f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
@@ -1409,7 +1414,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             .then_some(())
                             .ok_or_else(|| "waiting for the custody notice".into())
                     },
-                    Duration::from_secs(40),
+                    notice_after + Duration::from_secs(10),
                     "one notice despite a ready writer and a healthy SQL ping",
                 )
                 .await
@@ -1461,6 +1466,8 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     &restored,
                     restart_root.path(),
                 );
+                let restarted_notice_after = Duration::from_secs(4);
+                router::boot_probe::set_custody_notice_after(channel, restarted_notice_after);
                 assert_eq!(restored.token_hash, f.shared.token_hash);
                 *restored.settings.write().await = f.shared.settings.read().await.clone();
                 crate::services::discord::host_defer_gate::tests::map_channel(
@@ -1521,12 +1528,13 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     || {
                         let retried = attempts() >= resumed + 2;
                         async move {
-                            (retried && restarted.elapsed() >= Duration::from_secs(32))
+                            (retried
+ && restarted.elapsed() >= restarted_notice_after + Duration::from_secs(2))
                                 .then_some(())
                                 .ok_or_else(|| "waiting past the restarted notice deadline".into())
                         }
                     },
-                    Duration::from_secs(37),
+                    restarted_notice_after + Duration::from_secs(7),
                     "keep retrying past a fresh notice deadline",
                 )
                 .await
