@@ -16,8 +16,6 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     )
     .await;
     let pool = db.connect_and_migrate().await;
-    // Labels ride in `result`, `verdict` and `writer_agent_id`. Rows of one statement
-    // share `NOW()`, so equal ages tie exactly.
     exec(
         &pool,
         "INSERT INTO agent_recovery_channel_state \
