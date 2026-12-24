@@ -1144,7 +1144,7 @@ mixed-version 금지 문서 계약은 필요 없다. 다만 그 PR이 남긴 회
 고정했다. 잔여는 이 항목 밖이며 이미 별도로 기록돼 있다: whole-`Config` `save_to_path` writer
 는 A6 당시 **프로덕션 8곳**이었다. `server/routes/voice_config.rs:151`·`server/routes/agents_crud.rs`·
 `server/routes/agents_setup.rs:530`·`services/discord_config_audit.rs` (`write_runtime_config`)·
-`runtime_layout/config_merge.rs:38`·`cli/migrate/apply.rs:638` (삭제됨)·
+`runtime_layout/config_merge.rs:38` (삭제됨)·`cli/migrate/apply.rs:638` (삭제됨)·
 `services/onboarding/mod.rs:1331`·`services/onboarding/mod.rs:1805`.
 이전 기록의 "4곳"은 뒤 4곳을 누락한 과소 계수였다(`onboarding/mod.rs` 의 두 곳은 같은 파일의
 `#[cfg(test)]` 블록이 1180-1214·1236-1259·2916-2930 로 모두 작아 프로덕션 함수

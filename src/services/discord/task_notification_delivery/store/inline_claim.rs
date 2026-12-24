@@ -6,62 +6,36 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     pool: Option<&PgPool>,
     event: &TaskCardEvent,
     bot: &str,
-    metadata: Option<
-        &crate::services::discord::completion_footer_metadata::CompletionFooterMetadata,
-    >,
 ) -> Result<CardClaim, String> {
+    let pool = required_store(pool)?;
     if event.payload.is_monitor() {
-        return match required_store(pool)? {
-            Store::Postgres(pool) => monitor::claim(pool, event, bot).await,
-            #[cfg(any(test, feature = "test-support"))]
-            Store::Memory => monitor::claim_memory(event, bot),
-        };
+        return monitor::claim(pool, event, bot).await;
     }
-    let content = metadata.map_or_else(
-        || event.payload.render(1),
-        |metadata| event.payload.render_with_completion_metadata(1, metadata),
-    );
+    let content = event.payload.render(1);
     let hash = content_hash(&content);
-    if let Some(pool) = pool {
+    if let Some((message_id, bot_key)) =
+        find_terminal_delivery_pg(pool, &event.scope, &hash).await?
+    {
+        return Ok(CardClaim::Existing {
+            message_id,
+            bot_key,
+        });
+    }
+    if event.scope.terminal_delivery_fingerprint.is_some() {
+        let legacy_hash = content_hash(&event.payload.legacy_render(1));
         if let Some((message_id, bot_key)) =
-            find_terminal_delivery_pg(pool, &event.scope, &hash).await?
+            find_terminal_delivery_pg(pool, &event.scope, &legacy_hash).await?
         {
             return Ok(CardClaim::Existing {
                 message_id,
                 bot_key,
             });
         }
-        if event.scope.terminal_delivery_fingerprint.is_some() {
-            let legacy_hash = content_hash(&event.payload.legacy_render(1));
-            if let Some((message_id, bot_key)) =
-                find_terminal_delivery_pg(pool, &event.scope, &legacy_hash).await?
-            {
-                return Ok(CardClaim::Existing {
-                    message_id,
-                    bot_key,
-                });
-            }
-        }
-        if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
-            return Ok(claim);
-        }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    if pool.is_none() {
-        if event.scope.terminal_delivery_fingerprint.is_some() {
-            let legacy_hash = content_hash(&event.payload.legacy_render(1));
-            if let Some((message_id, bot_key)) =
-                find_terminal_delivery_memory(&event.scope, &legacy_hash)?
-            {
-                return Ok(CardClaim::Existing {
-                    message_id,
-                    bot_key,
-                });
-            }
-        }
-        repin_memory(event, bot, &content, &hash);
+    if let Some(claim) = repin(pool, event, bot, &content, &hash).await? {
+        return Ok(claim);
     }
-    claim_card(pool, &event.scope, bot, &content, &hash).await
+    claim_card(Some(pool), &event.scope, bot, &content, &hash).await
 }
 
 async fn repin(
@@ -130,38 +104,4 @@ async fn repin(
     claim.new_terminal_completion = next;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(Some(CardClaim::Owned(Box::new(claim))))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn repin_memory(event: &TaskCardEvent, bot: &str, content: &str, hash: &str) {
-    let Ok(mut rows) = MEMORY_STORE.lock() else {
-        return;
-    };
-    let Some(row) = rows.get_mut(&event.scope) else {
-        return;
-    };
-    if row.lease_owner.is_some() && row.lease_expires_at.is_some_and(|t| t > Instant::now()) {
-        return;
-    }
-    let same = event.scope.terminal_delivery_fingerprint.is_some()
-        && event.scope.terminal_delivery_fingerprint == row.terminal_delivery_fingerprint;
-    let can_change_owner = !event.payload.is_completion_card()
-        || super::super::super::session_notice::is_inline(&row.rendered_content);
-    if row.state == MemoryState::CardPosted && row.bot_key != bot && can_change_owner && !same {
-        row.revision = row.revision.saturating_add(1);
-        row.nonce = stable_nonce(&event.scope, row.revision);
-        row.state = MemoryState::Posting;
-        row.message_id = None;
-        row.post_started_at = None;
-        row.terminal_delivery_fingerprint = event.scope.terminal_delivery_fingerprint.clone();
-        row.update_count = 1;
-    }
-    if row.state != MemoryState::CardPosted && row.post_started_at.is_none() {
-        row.state = MemoryState::Posting;
-        if can_change_owner || row.bot_key.is_empty() {
-            row.bot_key = bot.to_string();
-        }
-        row.rendered_content = content.to_string();
-        row.content_hash = hash.to_string();
-    }
 }
