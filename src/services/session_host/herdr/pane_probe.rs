@@ -364,7 +364,7 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
 fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
     use crate::services::process;
     use std::process::{Command, Stdio};
-    let mut command = Command::new("lsof");
+    let mut command = Command::new("/usr/sbin/lsof");
     command
         .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
         .args(extra)
