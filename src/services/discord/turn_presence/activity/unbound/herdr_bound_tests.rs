@@ -392,7 +392,6 @@ async fn seed_legacy(rig: &Rig, name: &str) -> String {
             model: None,
             tokens: None,
             cwd: None,
-            active_dispatch_id: None,
             thread_channel_id: None,
             channel_id: Some(&channel),
             claude_session_id: None,
@@ -515,22 +514,18 @@ async fn restarted_herdr_legacy_row_holds_only_while_it_may_run_pg() {
     rig.history(&name);
     let key = seed_legacy(&rig, &name).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
-    for (status, dispatch, expected) in [
-        ("idle", None, Activity::Idle),
-        ("aborted", None, Activity::Idle),
-        ("turn_active", None, Activity::Unknown),
-        ("idle", Some("dispatch"), Activity::Unknown),
+    for (status, expected) in [
+        ("idle", Activity::Idle),
+        ("aborted", Activity::Idle),
+        ("turn_active", Activity::Unknown),
     ] {
-        sqlx::query(
-            "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
-        )
-        .bind(&key)
-        .bind(status)
-        .bind(dispatch)
-        .execute(rig.pool())
-        .await
-        .unwrap();
-        assert_eq!(tick(&rig).await.activity, expected, "{status} {dispatch:?}");
+        sqlx::query("UPDATE sessions SET status = $2 WHERE session_key = $1")
+            .bind(&key)
+            .bind(status)
+            .execute(rig.pool())
+            .await
+            .unwrap();
+        assert_eq!(tick(&rig).await.activity, expected, "{status}");
     }
 }
 

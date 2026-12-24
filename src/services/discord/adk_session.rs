@@ -9,23 +9,6 @@ use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
 
-/// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
-pub fn parse_dispatch_id(text: &str) -> Option<String> {
-    // Search each line for "DISPATCH:" prefix (the message may have a
-    // decorative header line like "── implementation dispatch ──" before it).
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("DISPATCH:") {
-            let rest = rest.trim();
-            let id = rest.split_whitespace().next().unwrap_or(rest).trim();
-            if !id.is_empty() {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
-}
-
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
     super::session_canonical_identity::thread_channel_id(channel_name)
 }
@@ -194,7 +177,6 @@ pub async fn record_turn_start_origin(
         model: None,
         tokens: None,
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: None,
         claude_session_id: None,
         session_id: None,
@@ -586,22 +568,6 @@ mod session_key_basis_tests {
         assert_ne!(
             channel_key, snapshot_key,
             "a snapshot turn must derive a session_key distinct from the channel's live session"
-        );
-    }
-}
-
-#[cfg(test)]
-mod parse_dispatch_id_tests {
-    use super::parse_dispatch_id;
-
-    #[test]
-    fn parse_dispatch_id_strips_profile_label() {
-        let result = parse_dispatch_id(
-            "DISPATCH:550e8400-e29b-41d4-a716-446655440000 [review] - #2762 Review",
-        );
-        assert_eq!(
-            result,
-            Some("550e8400-e29b-41d4-a716-446655440000".to_string())
         );
     }
 }

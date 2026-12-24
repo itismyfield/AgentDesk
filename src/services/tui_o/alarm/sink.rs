@@ -42,7 +42,6 @@ impl AlarmRouter {
                     provider: Some("antigravity".into()),
                     channel_id: Some(channel.to_string()),
                     card_id: None,
-                    dispatch_id: None,
                     event_type: AGY_POST.into(),
                     payload: serde_json::json!({
                         "serial": post.serial, "is_card": post.is_card,

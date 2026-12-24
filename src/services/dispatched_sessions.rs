@@ -60,7 +60,6 @@ pub struct HookSessionBody {
     pub model: Option<String>,
     pub tokens: Option<u64>,
     pub cwd: Option<String>,
-    pub dispatch_id: Option<String>,
     pub thread_channel_id: Option<String>,
     pub claude_session_id: Option<String>,
     pub session_id: Option<String>,

@@ -27,7 +27,7 @@ pub mod resume_plan;
 pub use record::*;
 
 pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'aborted')
-    AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
+    AND COALESCE(s.active_children, 0) = 0
     AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
 pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
@@ -387,7 +387,7 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
-/// Locks a channel's current records and dispatch markers for an idle workspace close.
+/// Locks a channel's current records for an idle workspace close.
 #[cfg(unix)]
 pub async fn lock_idle_workspace_channel(
     connection: &mut sqlx::PgConnection,
@@ -395,7 +395,7 @@ pub async fn lock_idle_workspace_channel(
 ) -> Result<(Vec<(HostedRecord, bool)>, bool), sqlx::Error> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
-                active_dispatch_id IS NOT NULL AS dispatch_in_flight, {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
+                {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
                 ({UNOCCUPIED}) IS TRUE AS unoccupied
          FROM sessions s WHERE channel_id = $1 OR thread_channel_id = $1
          ORDER BY id FOR UPDATE OF s NOWAIT"
@@ -407,8 +407,7 @@ pub async fn lock_idle_workspace_channel(
     let mut records = Vec::new();
     for row in &rows {
         let routine = row.try_get("routine")?;
-        busy |= row.try_get::<bool, _>("dispatch_in_flight")?
-            || (routine && !row.try_get::<bool, _>("unoccupied")?);
+        busy |= routine && !row.try_get::<bool, _>("unoccupied")?;
         records.push((observe_listed(row)?.record, routine));
     }
     Ok((records, busy))

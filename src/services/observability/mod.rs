@@ -69,7 +69,6 @@ pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
         None,
         None,
         None,
-        None,
         Some("warn"),
         CounterDelta::default(),
         serde_json::json!({
@@ -211,7 +210,6 @@ pub(super) struct QueuedEvent {
     pub(super) event_type: String,
     pub(super) provider: Option<String>,
     pub(super) channel_id: Option<String>,
-    pub(super) dispatch_id: Option<String>,
     pub(super) session_key: Option<String>,
     pub(super) turn_id: Option<String>,
     pub(super) status: Option<String>,
@@ -226,7 +224,6 @@ pub(super) struct QueuedQualityEvent {
     pub(super) provider: Option<String>,
     pub(super) channel_id: Option<String>,
     pub(super) card_id: Option<String>,
-    pub(super) dispatch_id: Option<String>,
     pub(super) event_type: String,
     pub(super) payload_json: String,
 }
@@ -269,7 +266,6 @@ pub(super) struct SnapshotRow {
 pub struct InvariantViolation<'a> {
     pub provider: Option<&'a str>,
     pub channel_id: Option<u64>,
-    pub dispatch_id: Option<&'a str>,
     pub session_key: Option<&'a str>,
     pub turn_id: Option<&'a str>,
     pub invariant: &'a str,
@@ -286,7 +282,6 @@ pub struct AgentQualityEvent {
     pub provider: Option<String>,
     pub channel_id: Option<String>,
     pub card_id: Option<String>,
-    pub dispatch_id: Option<String>,
     pub event_type: String,
     pub payload: Value,
 }

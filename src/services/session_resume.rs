@@ -207,8 +207,7 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
     // An alias names the row; the rebind and its teardown follow the row's current primary.
     let session_key = current_key.as_str();
     let tmux_name = tmux_name_from_session_key(session_key).unwrap_or(tmux_name);
-    let (_active_dispatch_id, _agent_id, runtime_channel_id, session_provider, owner_instance_id) =
-        session;
+    let (_agent_id, runtime_channel_id, session_provider, owner_instance_id) = session;
 
     let is_forwarded =
         request_headers.is_some_and(crate::services::session_forwarding::is_forwarded_request);
@@ -332,7 +331,6 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
     let Some(SessionRebindContext {
         resolved_session_key: _,
         session_id: row_id,
-        active_dispatch_id,
         cwd: current_cwd,
         claude_session_id: current_session_id,
     }) = load_session_rebind_context_pg(pool, session_key)
@@ -350,11 +348,7 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         return Err(ResumeRebindError::HostUnsupported(EXTERNAL_OWNED.into()));
     }
 
-    // Guard 1: an attached dispatch owns this session's lifecycle.
-    if active_dispatch_id.is_some() {
-        return Err(ResumeRebindError::ActiveTurn);
-    }
-    // Guard 2: a live interactive turn (no dispatch) is still writing output.
+    // A live interactive turn is still writing output.
     if let (Some(registry), Some(provider), Some(channel_id)) =
         (registry, provider.as_ref(), channel_id)
         && registry

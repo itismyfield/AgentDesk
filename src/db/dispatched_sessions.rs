@@ -39,14 +39,12 @@ async fn resolve_session_locator_pg(
 }
 
 /// Current provider-binding context for a session row, used by the
-/// `/resume` rebind path. Returns the row's `active_dispatch_id` (so the caller
-/// can refuse to rebind a channel with in-flight dispatch work), plus the
-/// currently-bound `cwd` and `claude_session_id` that the rebind will replace.
+/// `/resume` rebind path: the currently-bound `cwd` and `claude_session_id`
+/// that the rebind will replace.
 /// `Ok(None)` means no session row exists for `session_key`.
 pub struct SessionRebindContext {
     pub resolved_session_key: String,
     pub session_id: i64,
-    pub active_dispatch_id: Option<String>,
     pub cwd: Option<String>,
     pub claude_session_id: Option<String>,
 }
@@ -60,8 +58,8 @@ pub async fn load_session_rebind_context_pg(
     let Some(resolved_session_key) = resolved_session_key else {
         return Ok(None);
     };
-    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>, Option<String>)>(
-        "SELECT id, active_dispatch_id, cwd, claude_session_id
+    let row = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+        "SELECT id, cwd, claude_session_id
          FROM sessions
          WHERE session_key = $1",
     )
@@ -76,10 +74,9 @@ pub async fn load_session_rebind_context_pg(
     })?;
 
     Ok(row.map(
-        |(session_id, active_dispatch_id, cwd, claude_session_id)| SessionRebindContext {
+        |(session_id, cwd, claude_session_id)| SessionRebindContext {
             resolved_session_key,
             session_id,
-            active_dispatch_id,
             cwd,
             claude_session_id,
         },
@@ -109,7 +106,7 @@ const TRANSCRIPT_RETAINED: &str =
     "(GREATEST(last_heartbeat, last_tool_at, claude_session_id_recorded_at, created_at)
         < NOW() - make_interval(secs => $1::FLOAT8)
     AND LOWER(BTRIM(status)) IN ('idle', 'disconnected', 'aborted')
-    AND active_dispatch_id IS NULL AND active_children = 0
+    AND active_children = 0
     AND agentdesk_hosted_execution_deletable(hosted_execution)
     AND NOT EXISTS (SELECT 1 FROM sessions child
         WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL)) IS NOT TRUE";
@@ -648,7 +645,6 @@ struct SessionEventRow {
     agent_id: Option<String>,
     provider: Option<String>,
     status: Option<String>,
-    active_dispatch_id: Option<String>,
     model: Option<String>,
     tokens: i64,
     cwd: Option<String>,
@@ -671,7 +667,6 @@ pub async fn load_session_event_payload_pg(
             s.agent_id,
             s.provider,
             s.status,
-            s.active_dispatch_id,
             s.model,
             s.tokens,
             s.cwd,
@@ -698,7 +693,6 @@ pub async fn load_session_event_payload_pg(
             "linked_agent_id": row.agent_id,
             "provider": row.provider,
             "status": row.status,
-            "active_dispatch_id": row.active_dispatch_id,
             "model": row.model,
             "tokens": row.tokens,
             "cwd": row.cwd,
@@ -847,9 +841,6 @@ pub struct HookSessionUpsert<'a> {
     /// "really zero" and silently zeroed out real values.
     pub tokens: Option<i64>,
     pub cwd: Option<&'a str>,
-    /// Candidate link for a live report. On disconnect or abort, identifies the dispatch
-    /// releasing the link. A release without an ID needs an actor fence to clear an occupied link.
-    pub active_dispatch_id: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     /// #3207 (part 2) P0: the unique Discord channel the turn runs in (thread id
     /// for threads, channel id for ordinary channels). Persisted so worktree
@@ -1055,8 +1046,7 @@ pub async fn clear_session_id_by_key_pg<'a>(
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
                  raw_provider_transcript_growth_proven = FALSE,
-                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
-                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END
              FROM prior WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])

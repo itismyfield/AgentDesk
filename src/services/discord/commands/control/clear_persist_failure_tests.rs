@@ -498,7 +498,6 @@ async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
         agent_id: None,
         provider: Some("claude".into()),
         session_id: Some("native".into()),
-        dispatch_id: None,
         started_at: Some(at(7)),
         finished_at: Some(at(8)),
         duration_ms: Some(60_000),

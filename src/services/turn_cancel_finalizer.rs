@@ -11,7 +11,6 @@ pub(crate) const CANCELLED_TURN_STATUS: &str = "cancelled";
 pub struct TurnCancelCorrelation {
     pub provider: Option<ProviderKind>,
     pub channel_id: Option<ChannelId>,
-    pub dispatch_id: Option<String>,
     pub session_key: Option<String>,
     pub turn_id: Option<String>,
 }
@@ -61,7 +60,6 @@ impl FinalizeTurnCancelRequest {
             correlation: TurnCancelCorrelation {
                 provider: Some(provider),
                 channel_id: Some(channel_id),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
             },
@@ -120,7 +118,6 @@ pub fn finalize_turn_cancel(request: FinalizeTurnCancelRequest) -> FinalizedTurn
             .correlation
             .channel_id
             .map(|channel_id| channel_id.get()),
-        request.correlation.dispatch_id.as_deref(),
         request.correlation.session_key.as_deref(),
         request.correlation.turn_id.as_deref(),
         details.clone(),
@@ -189,7 +186,6 @@ mod tests {
                 TurnCancelCorrelation {
                     provider: Some(ProviderKind::Codex),
                     channel_id: Some(ChannelId::new(1900000000000847601)),
-                    dispatch_id: Some("dispatch-1633".to_string()),
                     session_key: Some("codex/session".to_string()),
                     turn_id: Some("turn-1633".to_string()),
                 },
@@ -206,10 +202,6 @@ mod tests {
         assert_eq!(result.details.surface, "text_stop");
         assert_eq!(result.details.lifecycle_path, "mailbox_canonical");
         assert_eq!(result.details.queue_depth, Some(3));
-        assert_eq!(
-            result.correlation.dispatch_id.as_deref(),
-            Some("dispatch-1633")
-        );
 
         let event = crate::services::observability::events::test_capture::one("turn_cancelled");
         assert!(
@@ -224,7 +216,6 @@ mod tests {
         assert_eq!(event.payload["queueDepth"], 3);
         assert_eq!(event.payload["queuePreserved"], true);
         assert_eq!(event.payload["terminationRecorded"], true);
-        assert_eq!(event.payload["dispatch_id"], "dispatch-1633");
         assert_eq!(event.payload["session_key"], "codex/session");
         assert_eq!(event.payload["turn_id"], "turn-1633");
     }
@@ -297,7 +288,6 @@ mod tests {
             TurnCancelCorrelation {
                 provider: Some(ProviderKind::Codex),
                 channel_id: None,
-                dispatch_id: None,
                 session_key: Some("malformed-session-key".to_string()),
                 turn_id: None,
             },
@@ -318,7 +308,6 @@ mod tests {
         assert_eq!(event.payload["lifecyclePath"], "direct-fallback");
         assert_eq!(event.payload["emittedNoOp"], true);
         assert_eq!(event.payload["session_key"], "malformed-session-key");
-        assert!(event.payload["dispatch_id"].is_null());
     }
 
     #[tokio::test]
@@ -358,7 +347,6 @@ mod tests {
                 true,
                 None,
                 None,
-                None,
                 FinalizeTurnCancelRequest::from_text_stop(
                     ProviderKind::Codex,
                     channel_id,
@@ -371,7 +359,6 @@ mod tests {
                 "!cc stop",
                 "text_cc_stop",
                 false,
-                None,
                 None,
                 None,
                 FinalizeTurnCancelRequest::from_text_stop(
@@ -387,13 +374,11 @@ mod tests {
                 "queue_cancel_preserve",
                 true,
                 Some(1),
-                None,
                 Some("mac-mini:AgentDesk-codex-adk-cdx"),
                 FinalizeTurnCancelRequest::from_lifecycle_result(
                     TurnCancelCorrelation {
                         provider: Some(ProviderKind::Codex),
                         channel_id: Some(channel_id),
-                        dispatch_id: None,
                         session_key: Some("mac-mini:AgentDesk-codex-adk-cdx".to_string()),
                         turn_id: None,
                     },
@@ -408,13 +393,11 @@ mod tests {
                 "queue_cancel_preserve",
                 true,
                 Some(1),
-                Some("dispatch-1636"),
                 Some("mac-mini:AgentDesk-codex-dispatch-1636"),
                 FinalizeTurnCancelRequest::from_lifecycle_result(
                     TurnCancelCorrelation {
                         provider: Some(ProviderKind::Codex),
                         channel_id: Some(channel_id),
-                        dispatch_id: Some("dispatch-1636".to_string()),
                         session_key: Some("mac-mini:AgentDesk-codex-dispatch-1636".to_string()),
                         turn_id: None,
                     },
@@ -431,7 +414,6 @@ mod tests {
             surface,
             expected_termination_recorded,
             expected_queue_depth,
-            dispatch_id,
             session_key,
             request,
         ) in cases
@@ -452,11 +434,6 @@ mod tests {
             );
             assert_eq!(
                 finalized.details.termination_recorded, expected_termination_recorded,
-                "{reason}"
-            );
-            assert_eq!(
-                finalized.correlation.dispatch_id.as_deref(),
-                dispatch_id,
                 "{reason}"
             );
             assert_eq!(

@@ -23,7 +23,6 @@ describe("SessionPanelModel", () => {
     expect(canCleanupStaleIdleSession(row("old", "idle", 9 * DAY), NOW)).toBe(true);
     expect(canCleanupStaleIdleSession(row("unkeyed-idle", "idle", 9 * DAY, ""), NOW)).toBe(false);
     expect(canReconcileStaleSession(row("unkeyed-active", "turn_active", 7 * 3_600_000, ""), NOW)).toBe(false);
-    expect(canCleanupStaleIdleSession({ ...row("old-dispatched", "idle", 9 * DAY), active_dispatch_id: "d-1" }, NOW)).toBe(false);
     expect(canCleanupStaleIdleSession(row("fresh", "idle", DAY), NOW)).toBe(false);
     expect(isStaleIdleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);
     expect(canReconcileStaleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);

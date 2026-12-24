@@ -168,7 +168,6 @@ pub(crate) fn provider_is_claude(provider_name: Option<&str>) -> bool {
 pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT status IN ('idle', 'disconnected', 'aborted')
-             AND active_dispatch_id IS NULL
              AND COALESCE(active_children, 0) = 0
              AND NOT EXISTS (
                  SELECT 1 FROM sessions child
