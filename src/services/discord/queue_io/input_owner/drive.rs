@@ -610,10 +610,7 @@ async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
             } else {
                 None
             };
-            let regrant = deadline
-                || claimed
-                    .as_ref()
-                    .is_none_or(|claim| claim.modal.is_none() && !claim.delivered);
+            let regrant = deadline || claimed.as_ref().is_none_or(|claim| !claim.delivered);
             Ok((claimed, regrant))
         })
         .await?;

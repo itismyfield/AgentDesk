@@ -168,7 +168,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2853 — adk-cc relay "stuck on missing expected rollout session file"
 
-- `expected_rollout_path_for(session)` (cluster `session_matcher.rs:425`) always
+- `expected_rollout_path_for(session)` (cluster `session_matcher.rs`) always
   returns `session_temp_path(session, "jsonl")` — the **codex-wrapper** rollout
   convention.
 - **claude-TUI sessions never write that `.jsonl`.** On disk the adk-cc session
@@ -194,7 +194,8 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
   (`runtime_bootstrap/queued_recovery.rs`, `restore_and_hold`), emitting
   `recovery_fired reason=restore_inflight` (`recovery_engine/restore_inflight.rs`).
 - **Note:** the filename host segment is `unknown-host` because `HOSTNAME` /
-  `COMPUTERNAME` are unset in the dcserver process (`tmux_common.rs:294`). This
+  `COMPUTERNAME` are unset in the dcserver process
+  (`src/services/session_host/source_fence.rs`, `host_temp_namespace`). This
   is *consistent* (all files use `unknown-host`), so it is **not** a host
   mismatch — the file is genuinely absent because claude-TUI never emits it.
 - **Proposed fix direction:** make the cluster matcher / health reporting

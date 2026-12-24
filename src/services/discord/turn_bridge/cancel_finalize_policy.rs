@@ -202,7 +202,7 @@ mod cancel_recv_toctou_tests {
                 "error",
                 Some(StreamMessage::Error {
                     message: "provider rpc failed".to_string(),
-                    stdout: String::new(),
+                    recorded_limit: None,
                     stderr: String::new(),
                     exit_code: None,
                 }),
@@ -272,7 +272,7 @@ mod cancel_recv_toctou_tests {
         }));
         assert!(is_done_setting_terminal_frame(&StreamMessage::Error {
             message: String::new(),
-            stdout: String::new(),
+            recorded_limit: None,
             stderr: String::new(),
             exit_code: None,
         }));

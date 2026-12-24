@@ -26,7 +26,8 @@ VARIABLES
     restarts,   \* server restarts left
     comp,       \* what the composer shows: subset of {0} \cup Ids
     humanLeft,  \* human drafts left to type
-    modal,      \* a modal is open
+    modal,      \* a refusal before the first key is on: a held lock, an unproven start, a Codex approval
+                \* window. A Claude window is none (#8081, ClaudeInputSignal.tla).
     modalLeft,
     prov,       \* idle or busy
     provQ,      \* prompts Claude queued while busy (sequence of sets)
@@ -470,8 +471,6 @@ BootHeldEventuallyExecutes == \A i \in Ids : (i \in biHeld /\ biReady) ~> (i \in
 \* Readiness-only refinement holds the older custody/lifecycle state fixed.
 ReadinessNext == Readiness!Next /\ UNCHANGED <<vars, legacyBootIngressVars>>
 ReadinessSpec == Init /\ [][ReadinessNext]_<<vars, bootIngressVars>> /\ Readiness!Fairness
-ReadyNoModalOpenWake == Readiness!NoModalOpenWake
-ReadyModalCloseEventuallySends == Readiness!ModalCloseEventuallySends
 ReadyTypeOK == Readiness!TypeOK
 ReadyNoDuplicate == Readiness!NoDuplicate
 ReadyNoSilentLoss == Readiness!NoSilentLoss
@@ -492,7 +491,6 @@ ReadyRetainedOnce == Readiness!RetainedOnce
 ReadyExpiryOnlyUnproven == Readiness!ExpiryOnlyUnproven
 ReadyPendingEventuallySettles == Readiness!PendingEventuallySettles
 ReadyNoStaleReservationKey == Readiness!NoStaleReservationKey
-ReadyNoModalKey == Readiness!NoModalKey
 ReadySharedExpiryPreservesHolds == Readiness!SharedExpiryPreservesHolds
 ReadySharedExpiryReleasesFront == Readiness!SharedExpiryReleasesFront
 

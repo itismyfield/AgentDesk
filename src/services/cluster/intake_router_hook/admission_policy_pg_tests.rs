@@ -1,4 +1,3 @@
-//! Admission policy reads go through the production router, including its owner and O fences.
 use super::pg_tests::{ctx_for_channel, seed_agent_with_preference, seed_session_owner};
 use super::*;
 use crate::db::pg_wire_proxy::PgWireProxy;

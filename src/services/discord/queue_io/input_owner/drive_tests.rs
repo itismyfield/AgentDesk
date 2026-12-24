@@ -431,7 +431,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
                 }
             }),
         );
-        Completion::Held(NoKey::new(Cause::CopyMode, "CopyMode"))
+        Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     // A pass ends after the drive handed its held front to the watch.
@@ -708,7 +708,6 @@ async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
     for (channel, cause, reason) in [
         (7_272_704, Cause::Modal, MODAL),
         (7_272_714, Cause::ComposerUnread, "ScreenUnread"),
-        (7_272_724, Cause::CopyMode, "CopyMode"),
         (7_272_734, Cause::PaneUnavailable, "PaneUnavailable"),
         (7_272_744, Cause::WriterBusy, "LockContended"),
     ] {

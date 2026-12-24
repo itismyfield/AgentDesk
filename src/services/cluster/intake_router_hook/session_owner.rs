@@ -23,11 +23,6 @@ pub enum SessionOwnerResolution {
     },
 }
 
-/// Resolve the durable tmux owner for one Discord intake identity.
-///
-/// Session heartbeats are deliberately not used as a lease: an idle tmux may
-/// be healthy without emitting output. Foreign-owner liveness comes from the
-/// existing worker-node heartbeat and provider-specific intake capability.
 pub async fn resolve_session_owner(
     pool: &PgPool,
     provider: &str,

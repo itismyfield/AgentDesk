@@ -1,4 +1,3 @@
-//! Replay authority remains in PostgreSQL when a worker or its in-memory runtime is replaced.
 use crate::config::Config;
 use crate::db::intake_outbox::{
     InsertPendingPayload, claim_pending_for_target_except, insert_pending,
