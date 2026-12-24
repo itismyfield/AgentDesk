@@ -804,6 +804,7 @@ allowed_bot_ids: [900003]
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
+            lambda p: p["features"].update(capacity_aware={"token": SENTINEL}),
             lambda p: p["features"]["env"].update({"ADK_*": "1"}),
             lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
             lambda p: p["features"]["env"].update(ADK_BUSY_INJECT=SENTINEL),
