@@ -3,7 +3,7 @@ use super::*;
 use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, Snapshot, Terminal},
+    actor::native_input::{EvidencePort, NativePort, ReceiptReply, Snapshot, Terminal},
     input_facts::native::{
         Barrier, Evidence, Projection, Registration, registrations_fingerprint,
         terminal::{RawWitness, Tail},
@@ -873,7 +873,7 @@ impl EvidencePort for PollProbe {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<bool, String>> {
+    ) -> PortReply<'_, Result<ReceiptReply, String>> {
         self.port.receipt(observed, current, origin)
     }
 
@@ -2057,6 +2057,69 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         } else {
             assert_eq!(notices, ["입력이 실행 전에 철회되었습니다."]);
         }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_another_source_pg() {
+    use super::native_redesign_red::{r3_boot, r3_poll};
+    use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 84_680_047;
+    let frames = root.join("runtime/moved.json");
+    let target = effect_target(&root);
+    let (f, id, _owner) = effect_fixture(&shared, &frames, channel, false, target).await;
+    let row = |id: &str, text: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"type":"user","uuid":id,"message":{"content":text}})
+        )
+    };
+    let transcript = &f.ticket.source.as_ref().unwrap().transcript;
+    fs::write(transcript, row("own", "한국어 원본 입력")).unwrap();
+    commit_cancel(&shared, channel, &id).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("moved-store"), true);
+    r3_poll(&mut capture, &shared).await;
+    r3_poll(&mut capture, &shared).await;
+    assert!(capture.sources.native_state().1, "same source");
+
+    let next = root.join("runtime/next.jsonl");
+    fs::write(&next, row("next", "next input")).unwrap();
+    let next =
+        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &next).unwrap();
+    let mut pending = capture.bindings.events.lock().unwrap()[0].clone();
+    let BindingRecord::Bound { old, new, .. } = &mut pending.record else {
+        panic!("the first event binds the old source");
+    };
+    let waiting = BindingTarget::Pending {
+        payload_session_id: next.session_id.clone(),
+        payload_transcript_path: next.path.clone(),
+    };
+    let BindingTarget::Source(left) = std::mem::replace(new, waiting) else {
+        panic!("the first event names the old source");
+    };
+    *old = Some(left);
+    pending.seq = 2;
+    let mut resolved = pending.clone();
+    resolved.seq = 3;
+    resolved.record = BindingRecord::Resolved {
+        resolves_seq: 2,
+        source: next,
+    };
+    for (event, retrying) in [(pending, true), (resolved, false)] {
+        let seq = event.seq;
+        capture.bindings.events.lock().unwrap().push(event);
+        capture.bindings.notice.send_replace(seq);
+        r3_poll(&mut capture, &shared).await;
+        r3_poll(&mut capture, &shared).await;
+        assert_eq!(capture.sources.native_state().1, retrying, "binding {seq}");
     }
     pool.close().await;
     db.drop().await;
