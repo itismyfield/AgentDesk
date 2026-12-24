@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 
 /// Terminals the process keeps per provider, and for how long.
 pub(crate) const MEMORY_CAP: usize = 512;
-pub(crate) const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
+pub const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
 /// Terminals the provider file keeps, and for how long.
 pub(crate) const DISK_CAP: usize = 2048;
 pub const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
