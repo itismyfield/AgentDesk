@@ -171,7 +171,7 @@ impl ToolCardRun {
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
-                    repl_parent: self.repl_calls.parents.get(id).cloned(),
+                    repl_parent: self.repl_calls.parent(id),
                 }
             })
             .collect()
@@ -289,8 +289,8 @@ impl ToolCardRun {
     }
 }
 
-#[derive(Default)]
-struct ReplCalls {
+#[derive(Clone, Default)]
+pub struct ReplCalls {
     seen: HashSet<(String, u64)>,
     pending: Vec<(String, String)>,
     overlapped: bool,
@@ -298,7 +298,11 @@ struct ReplCalls {
 }
 
 impl ReplCalls {
-    fn observe(&mut self, value: &Value) {
+    pub fn parent(&self, id: &str) -> Option<String> {
+        self.parents.get(id).cloned()
+    }
+
+    pub fn observe(&mut self, value: &Value) {
         self.parents.clear();
         if value["type"] == "data-flow-records" {
             let live = value["snapshot"] != true;

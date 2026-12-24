@@ -6,6 +6,7 @@ use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
 use super::{HealthRegistry, HttpStart, ThreadTurnRuntime, resolve_bot_http};
+use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::discord::SharedData;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
@@ -18,6 +19,7 @@ use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
+use crate::services::routines::store::INPUT_LOCK;
 
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
@@ -162,6 +164,7 @@ async fn start_routine_turn(
     if !Arc::ptr_eq(&http, &target.owner_http) {
         bail!("routine channel owner changed before start");
     }
+    let lock = PooledAdvisoryLock::acquire(pool, INPUT_LOCK, &request.origin_id).await?;
     let (turn_id, status) = match start
         .previous(pool, &request.origin_id)
         .await
@@ -182,6 +185,9 @@ async fn start_routine_turn(
             (outcome.turn_id, outcome.status.as_str())
         }
     };
+    if let Err(error) = lock.unlock().await {
+        tracing::warn!(%error, "routine input admission unlock failed");
+    }
     let status = match status {
         "started" => RoutineTurnStartStatus::Started,
         "accepted" => RoutineTurnStartStatus::Accepted,
