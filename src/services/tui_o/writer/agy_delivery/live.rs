@@ -570,23 +570,32 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if (dialect.streams() || stripped && !prompt.followup) && body.trim().is_empty() {
+        let cancelled = *stop == StopReason::Cancelled;
+        let completed = matches!(
+            stop,
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+        );
+        if body.trim().is_empty()
+            && (dialect.streams()
+                || cancelled
+                || !prompt.followup
+                    && (stripped
+                        || prompt
+                            .output
+                            .activity
+                            .iter()
+                            .any(|(_, item)| matches!(item, Activity::Tool(_)))))
+        {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup && body.trim().is_empty();
+        let silent = completed && prompt.followup && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
         }
         let (terminal, footer) = match stop {
-            _ if silent
-                || !body.trim().is_empty()
-                    && matches!(
-                        stop,
-                        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-                    ) =>
-            {
+            _ if silent || completed && !body.trim().is_empty() => {
                 let footer = prompt.output.completed_footer_with_quota(
                     times.and_then(|(started, ended)| {
                         (ended - started).num_milliseconds().try_into().ok()
@@ -609,8 +618,8 @@ impl<'a> LiveReplay<'a> {
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            _ if dialect.streams() => {
-                let footer = if *stop != StopReason::Cancelled {
+            _ if dialect.streams() || cancelled => {
+                let footer = if !cancelled {
                     failed_footer(dialect)
                 } else if self.lease.key.is_autonomous(self.execution) {
                     format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")
