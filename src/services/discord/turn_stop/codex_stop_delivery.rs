@@ -85,7 +85,7 @@ impl TurnIdentity {
 
 enum StopTarget {
     Pane(HerdrTarget),
-    Core(CoreExecution),
+    Core(Box<CoreExecution>),
 }
 
 const CORE_INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -93,7 +93,7 @@ const CORE_INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_secs(
 impl StopTarget {
     fn of(record: &HostedExecution) -> Option<Self> {
         match CoreExecution::of(record) {
-            Some(core) => Some(Self::Core(core)),
+            Some(core) => Some(Self::Core(Box::new(core))),
             None => session_host::herdr_endpoints()
                 .target(record)
                 .map(Self::Pane),
@@ -819,7 +819,7 @@ fn sent_to_claude(
         let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
         match target {
             StopTarget::Pane(pane) => spawn(pane, logical, transcript, submitted_at),
-            StopTarget::Core(core) => spawn(core, logical, transcript, submitted_at),
+            StopTarget::Core(core) => spawn(*core, logical, transcript, submitted_at),
         }
     }
 }
