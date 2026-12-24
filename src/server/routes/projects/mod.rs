@@ -23,7 +23,6 @@ use sqlx::{PgPool, Postgres, Transaction};
 use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::etag::revalidated;
-use super::receipt::KeyedLocks;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
 use super::respond::{
     Reply, cursor_position, database_unavailable, default_limit, next_cursor, page_limit,
@@ -39,6 +38,7 @@ use crate::db::projects::{
 };
 use crate::domain::pipeline::{Catalog, Owner, Tool};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::server::single_flight::KeyedLocks;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, ProviderRouteError, channel_snowflake,
