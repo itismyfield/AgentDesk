@@ -165,9 +165,9 @@ pub(super) async fn route_by_preference(
         vec![]
     };
     let kind = if preferred_node.is_some() {
-        IntakeRoutingBasis::AgentDefault
+        ObserveTargetKind::AgentDefault
     } else {
-        IntakeRoutingBasis::PreferredLabels
+        ObserveTargetKind::PreferredLabels
     };
     remote(pool, ctx, target, labels, selected, kind, requirements).await
 }
@@ -234,7 +234,7 @@ pub(super) async fn route_node_override_without_owner(
         target.into(),
         vec![],
         selected,
-        IntakeRoutingBasis::NodeOverride,
+        ObserveTargetKind::NodeOverride,
         requirements,
     )
     .await

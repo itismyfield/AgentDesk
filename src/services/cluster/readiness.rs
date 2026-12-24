@@ -190,28 +190,38 @@ pub fn gateway_capable_peer<'a>(
         }
         let capabilities = &node["capabilities"];
         let candidates = &capabilities["discord_gateway_candidates"][provider.as_str()];
-        let token_matches = |tokens: &[Value]| {
-            tokens
-                .iter()
-                .any(|token| token.as_str() == Some(token_hash))
-        };
-        let probe = match (candidates.as_array(), published_probe(capabilities, now)) {
-            (Some(tokens), _) if !token_matches(tokens) => return None,
-            (Some(_), Ok(probe)) => probe,
+        let capable = match (candidates.as_array(), published_probe(capabilities, now)) {
+            (Some(tokens), _)
+                if !tokens
+                    .iter()
+                    .any(|token| token.as_str() == Some(token_hash)) =>
+            {
+                false
+            }
+            (Some(_), Ok(probe)) => {
+                gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
+                    .is_empty()
+            }
             _ => {
                 let previous = &capabilities["discord_gateway_restart"];
-                if !previous["discord_gateway_candidates"][provider.as_str()]
+                previous["discord_gateway_candidates"][provider.as_str()]
                     .as_array()
-                    .is_some_and(|tokens| token_matches(tokens))
-                {
-                    return None;
-                }
-                published_probe(previous, now).ok()?
+                    .is_some_and(|tokens| {
+                        tokens
+                            .iter()
+                            .any(|token| token.as_str() == Some(token_hash))
+                    })
+                    && published_probe(previous, now).is_ok_and(|probe| {
+                        gateway_provider_reasons(
+                            probe.providers.get(provider.as_str()),
+                            provider,
+                            &profile,
+                        )
+                        .is_empty()
+                    })
             }
         };
-        gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
-            .is_empty()
-            .then_some(id)
+        capable.then_some(id)
     })
 }
 
@@ -300,26 +310,32 @@ pub(crate) fn placement_readiness(
     profile: &str,
     required: bool,
 ) -> ReadinessReport {
-    let declared = node
+    if node
         .pointer("/capabilities/execution_readiness_version")
-        .is_some();
-    if !required && !declared {
+        .is_none()
+    {
+        if required {
+            return evaluate(
+                node,
+                provider,
+                profile,
+                chrono::Utc::now().timestamp_millis(),
+            );
+        }
         return ReadinessReport {
             eligible: true,
             reasons: Vec::new(),
         };
     }
-    let report = evaluate(
+    with_forwarding(
+        evaluate(
+            node,
+            provider,
+            profile,
+            chrono::Utc::now().timestamp_millis(),
+        ),
         node,
-        provider,
-        profile,
-        chrono::Utc::now().timestamp_millis(),
-    );
-    if declared {
-        with_forwarding(report, node)
-    } else {
-        report
-    }
+    )
 }
 
 fn with_forwarding(mut report: ReadinessReport, node: &Value) -> ReadinessReport {
@@ -650,13 +666,15 @@ fn collect_with(
         let Some(kind) = entry.kind() else { continue };
         providers.insert(
             entry.id.to_owned(),
-            provider_evidence(
-                false,
-                None,
-                Some("provider_probe_timeout".into()),
-                Ok(false),
-                |_| BTreeMap::new(),
-            ),
+            ProviderEvidence {
+                cli_installed: false,
+                cli_usable: false,
+                version: None,
+                failure: Some("provider_probe_timeout".into()),
+                credential_profiles: BTreeMap::new(),
+                authentication_verified: false,
+                quota_verified: false,
+            },
         );
         let tx = tx.clone();
         let probe = probe.clone();
