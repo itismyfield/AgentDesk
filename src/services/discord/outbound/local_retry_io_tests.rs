@@ -250,6 +250,7 @@ async fn a_card_blocked_by_429_is_posted_once_after_the_block_ends() {
             reply: None,
         });
         let mut writer = open();
+        let mut answered = Utc::now();
         assert_eq!(writer.deliver(&item).await, Step::Done);
         for retry in 0..2 {
             let (_, piece) = writer.store().ledger().latest_piece(&key, 0).unwrap();
@@ -260,7 +261,10 @@ async fn a_card_blocked_by_429_is_posted_once_after_the_block_ends() {
             );
             drop(writer);
             writer = open();
+            let blocked = answered + chrono::Duration::seconds(119);
+            assert_eq!(writer.retry_local_for_test(blocked).await, Step::LeaseBusy);
             let due = local_retry::pending(writer.store().ledger()).unwrap().due;
+            answered = Utc::now();
             assert_eq!(writer.retry_local_for_test(due).await, Step::Done);
         }
         for _ in 0..2 {
