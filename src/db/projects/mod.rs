@@ -266,7 +266,7 @@ pub async fn create(
         id: input.id.clone(),
         workspace_id: input.workspace_id.clone(),
         name: input.name.clone(),
-        repo: input.repo.clone(),
+        repo: input.repo.as_ref().map(|repo| repo.to_lowercase()),
         umbrella_issue: input.umbrella_issue,
         status: input.status,
         control: Control::Running,
@@ -280,7 +280,14 @@ pub async fn create(
         revision: 1,
     };
     let mut tx = pool.begin().await?;
-    sqlx::query("INSERT INTO projects SELECT * FROM jsonb_populate_record(NULL::projects, $1)")
+    sqlx::query("INSERT INTO projects (
+           id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
+           stage_owners, max_active_items, decision_agent, paid_cap_usd, pipeline_revision,
+           revision)
+         SELECT id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
+           stage_owners, max_active_items, decision_agent, paid_cap_usd, pipeline_revision,
+           revision
+         FROM jsonb_populate_record(NULL::projects, $1)")
         .bind(Json(&project))
         .execute(&mut *tx)
         .await?;
@@ -315,6 +322,7 @@ pub async fn patch(
         let rule = "ID와 워크스페이스는 만든 뒤에 바꾸지 않습니다.";
         return Err(invalid("project_invalid", rule));
     }
+    next.repo = next.repo.map(|repo| repo.to_lowercase());
     next.revision += 1;
     write(&mut tx, &next).await?;
     record(&mut tx, next.at(), "project_changed", actor, changes).await?;

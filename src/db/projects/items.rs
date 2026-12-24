@@ -85,7 +85,14 @@ impl Item {
 
 async fn insert(conn: &mut PgConnection, item: &Item) -> Result<()> {
     sqlx::query(
-        "INSERT INTO project_items SELECT * FROM jsonb_populate_record(NULL::project_items, $1)",
+        "INSERT INTO project_items (
+           uid, project_id, id, title, body, acceptance, input, skip, repo, issue_number,
+           closes_issue, priority, roi, level, status, status_reason, pipeline_revision_id,
+           pinned_spec, cap_usd, pending_parent, eval, released_at, revision)
+         SELECT uid, project_id, id, title, body, acceptance, input, skip, repo, issue_number,
+           closes_issue, priority, roi, level, status, status_reason, pipeline_revision_id,
+           pinned_spec, cap_usd, pending_parent, eval, released_at, revision
+         FROM jsonb_populate_record(NULL::project_items, $1)",
     )
     .bind(Json(item))
     .execute(conn)
@@ -343,7 +350,10 @@ pub(super) async fn add(
             input: Value::Object(input.input),
             skip: input.skip,
         },
-        repo: input.repo.or_else(|| project.repo.clone()),
+        repo: input
+            .repo
+            .or_else(|| project.repo.clone())
+            .map(|repo| repo.to_lowercase()),
         issue_number: input.issue_number,
         closes_issue: input.closes_issue,
         priority: input.priority,

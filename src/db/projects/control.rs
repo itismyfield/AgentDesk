@@ -127,6 +127,7 @@ pub async fn patch(
     if rewired {
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }
+    next.repo = next.repo.map(|repo| repo.to_lowercase());
     next.revision += 1;
     items::write(&mut tx, &next).await?;
     record(&mut tx, item.at(), "item_changed", actor, changes).await?;
