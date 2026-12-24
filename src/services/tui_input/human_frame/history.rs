@@ -13,8 +13,6 @@ mod compat_tests;
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
 mod ledger_path;
-#[cfg(unix)]
-pub mod native_row;
 pub mod notice_owner;
 mod screen;
 pub mod state_measure;

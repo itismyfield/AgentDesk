@@ -54,16 +54,6 @@ pub enum TurnRead {
     },
 }
 
-/// The row end's E read once the writer is gone, as `ended_turn` reads the transcript.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn ended_turn_read(
-    file: &mut std::fs::File,
-    submitted_at: chrono::DateTime<chrono::Utc>,
-    len: u64,
-) -> Result<TurnRead, Unobserved> {
-    read_ended(file, submitted_at, len, true)
-}
-
 /// What the row pass reads of a Herdr turn from its own start once its provider is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedTurn {
@@ -87,7 +77,7 @@ pub fn ended_turn(
     })
 }
 
-fn read_ended(
+pub(super) fn read_ended(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,
     len: u64,

@@ -1,6 +1,5 @@
 //! Owned, read-only evidence retains the canonical cursor independently of submit floors.
 
-use super::submit_floor::NativeFloor;
 use super::{ChannelStore, Sidecar, ValidatedCodexProvenance};
 use crate::services::tui_o::shadow::capture::{SourceCapture, same_file};
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};

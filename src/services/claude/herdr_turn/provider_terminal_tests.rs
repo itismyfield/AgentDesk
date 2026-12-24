@@ -1,3 +1,4 @@
+use super::terminal_replay::read_ended;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,7 +262,7 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
                 ));
             }
             let submitted = chrono::DateTime::UNIX_EPOCH;
-            let ended = ended_turn_read(&mut file, submitted, len).unwrap();
+            let ended = read_ended(&mut file, submitted, len, true).unwrap();
             if !matches!(&ended, TurnRead::Terminal(ended)
                 if ended.output == [TurnOutput::Text("own answer".into())])
             {
@@ -367,7 +368,7 @@ fn claude_replay_requires_the_sampled_extent() {
         Some((0, NativeTerminalKind::Completed, len))
     );
     assert_eq!(replay_herdr_turn(&mut file, submitted, len + 1), None);
-    let TurnRead::Terminal(ended) = ended_turn_read(&mut file, submitted, len).unwrap() else {
+    let TurnRead::Terminal(ended) = read_ended(&mut file, submitted, len, true).unwrap() else {
         panic!("a complete terminal JSON record is accepted after the writer exits");
     };
     assert_eq!(ended.end, len);

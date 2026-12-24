@@ -129,4 +129,53 @@ impl Settlement {
         self.admitted_barrier(namespace, Some(outcome), Source::validate)
             .map(drop)
     }
+
+    pub fn stored_barrier(&self, namespace: &str) -> Result<Option<(Barrier, String)>, String> {
+        self.admitted_barrier(
+            namespace,
+            self.outcome.as_ref(),
+            Source::validate_stored_identity,
+        )
+    }
+
+    fn admitted_barrier(
+        &self,
+        namespace: &str,
+        outcome: Option<&Outcome>,
+        validate: ValidateSource,
+    ) -> Result<Option<(Barrier, String)>, String> {
+        let proof = outcome
+            .and_then(|o| o.extra.get("native_proof"))
+            .unwrap_or_default();
+        if !self.extra.contains_key("foreign_prompt_barrier") && proof["supersedes"].is_null() {
+            return Ok(None);
+        }
+        let refused = "native execution crosses foreign prompt barrier";
+        let barrier = self
+            .known_with_source(namespace, validate)
+            .ok()
+            .flatten()
+            .ok_or(refused)?;
+        let digest = barrier.digest()?;
+        if let Some(outcome) = outcome {
+            let claim: Supersession =
+                serde_json::from_value(proof["supersedes"].clone()).map_err(|_| refused)?;
+            if outcome.disposition != Disposition::Cancelled
+                || outcome.range != Some([barrier.membership_range[1], barrier.foreign_range[1]])
+                || proof["range"] != json!(outcome.range)
+                || proof["disposition"] != json!(outcome.disposition)
+                || !proof["run"].is_object()
+                || claim.barrier_digest != digest
+                || claim.interrupt_row != barrier.foreign_row
+                || proof["namespace"] != *namespace
+                || proof["ticket"] != json!(self.ticket)
+                || proof["membership_row"] != *barrier.membership_row
+                || proof["membership_range"] != json!(barrier.membership_range)
+                || proof["closer_range"] != json!(barrier.foreign_range)
+            {
+                return Err(refused.into());
+            }
+        }
+        Ok(Some((barrier, digest)))
+    }
 }

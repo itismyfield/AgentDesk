@@ -1000,8 +1000,6 @@ pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
 pub mod start_offset;
 mod terminal_replay;
-#[cfg(any(test, feature = "test-support"))]
-use terminal_replay::ended_turn_read;
 pub use terminal_replay::{
     EndedTurn, Terminal, TurnOutput, TurnRead, ended_turn, replay_herdr_turn,
 };

@@ -1,5 +1,7 @@
 # #8691 유형 A 부팅 게이트 복원
 
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/native_row.rs -->
+
 기존 `NativeInputTerminal`은 terminal 증거의 저장·재시도·삭제 순서를, `NativeNoKeyCustody`는 이전 실행의 종료를 증명할 수 있을 때의 게이트 우회를 다룬다. `RestoredQueuedCommand`는 둘 사이에서 빠졌던, 같은 실행의 passive ticket에 대한 명령 영수증 복원을 모델링한다.
 
 | 상태 전이 | 실제 경로 |

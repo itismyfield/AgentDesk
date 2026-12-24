@@ -357,6 +357,41 @@ impl ActivationRoot {
         Ok(protected)
     }
 
+    fn visit_namespaces(
+        &self,
+        mut visit: impl FnMut(&Activation, &Path) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        visit(&self.active, &self.directory)?;
+        let (provider, _) = self
+            .namespace()
+            .split_once('/')
+            .ok_or(StoreError::InvalidNamespace)?;
+        let prefix = format!("{provider}~");
+        let directory = self.directory.parent().ok_or(StoreError::ForeignRoot)?;
+        for entry in std::fs::read_dir(directory)
+            .map_err(|error| StoreError::Unreadable(error.to_string()))?
+        {
+            let entry = entry.map_err(|error| StoreError::Unreadable(error.to_string()))?;
+            let name = entry.file_name();
+            let Some(token) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let sibling = format!("{provider}/{token}");
+            if sibling == self.namespace() {
+                continue;
+            }
+            let (_, dir) = store::namespace_dir(&self.root, &self.runtime, &sibling)?;
+            if let Some(raw) = store::read_owned(&dir.join("activation"))? {
+                visit(&Activation::decode(&raw, &sibling)?, &dir)?;
+            } else if !channel_files(&dir)?.is_empty() {
+                return Err(StoreError::Corrupt(
+                    "native channel state has no activation".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn protect(
         &self,
         active: &Activation,
