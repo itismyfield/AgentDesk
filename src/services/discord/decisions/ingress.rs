@@ -13,7 +13,6 @@ use crate::config::decisions::DecisionsConfig;
 /// How long one read of the forum set is reused; a forum recorded since shows up within it.
 const REFRESH: Duration = Duration::from_secs(30);
 
-/// The forum set this process last read, and when it must be read again.
 #[derive(Default)]
 pub(crate) struct Forums(Mutex<Option<(Instant, HashSet<u64>)>>);
 

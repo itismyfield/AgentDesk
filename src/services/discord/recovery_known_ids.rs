@@ -71,27 +71,6 @@ pub fn queued_message_ids(snapshot: &ChannelMailboxSnapshot) -> std::collections
 /// True when the mailbox still holds a LIVE dequeue→claim reservation, i.e. a
 /// message that has already left `intervention_queue` but has not yet been
 /// stamped onto `active_user_message_id` by `try_start_turn`.
-///
-/// #5191: tracks the orphan predicate in `dispatch_reservation.rs` — a
-/// reservation counts as live while its lease is still held OR it is younger
-/// than `PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER`. An abandoned (orphaned)
-/// reservation deliberately reads as NOT live so a leaked marker can never
-/// suppress recovery of a genuinely unanswered message.
-///
-/// Two deliberate divergences from `pending_dispatch_lease_is_orphaned`, both
-/// resolving toward RECOVERY (a false `Recover` costs a duplicate; a false
-/// suppression costs a lost message, so the asymmetry is intentional):
-///
-/// - the canonical predicate also requires `cancel_token.is_none()`. Omitted
-///   here because a live `cancel_token` implies `active_user_message_id` is
-///   set, and [`recovery_known_arms_and_ids`] already covers that id.
-/// - a reservation with no `since` timestamp reads as NOT live here, while the
-///   canonical predicate treats a missing timestamp as age 0. The setter always
-///   writes both, so this only fires on a state we believe unreachable.
-///
-/// Returns the primary id AND every id the reserved head absorbed by merging,
-/// mirroring the union [`queued_message_ids`] applies while the entry is still
-/// queued.
 fn live_pending_dispatch_message_ids(snapshot: &ChannelMailboxSnapshot) -> Vec<MessageId> {
     let Some(reserved_id) = snapshot.pending_user_dispatch else {
         return Vec::new();

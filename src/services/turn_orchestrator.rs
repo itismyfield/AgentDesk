@@ -1227,9 +1227,6 @@ struct ChannelMailboxState {
     /// is bounded and provably non-permanent.
     pending_user_dispatch_yield_count: u32,
     pending_user_dispatch_orphaned_at: Option<Instant>,
-    /// #5937 — when a drain that leaves its free slot unused fails open. Only
-    /// idle time accrues, and no claim with work still ahead of it resets it, so
-    /// a turn cycle cannot hide a wedge and a fail-open cannot become a duty cycle.
     inbound_stall_ends_at: Option<Instant>,
     /// Which head `RequeueFront` keeps returning unclaimed; see `inbound_order.rs`.
     inbound_restore_streak: inbound_order::HeadRestoreStreak,
