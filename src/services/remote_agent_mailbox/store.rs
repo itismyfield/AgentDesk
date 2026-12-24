@@ -13,7 +13,7 @@ fn endpoint(mailbox: &Mailbox) -> String {
 }
 
 pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance, Error> {
-    if request.discord_message_id == 0
+    if !crate::services::tui_input::input_key::is_discord_key(request.discord_message_id)
         || request.origin_guild_id == 0
         || request.origin_channel_id == 0
         || request.reply_bot_identity == 0
@@ -356,6 +356,21 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn synthetic_inputs_skip_remote_history_but_real_inputs_require_storage() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
+        pool.close().await;
+        let synthetic = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        assert_eq!(
+            historical_messages(Some(&pool), vec![0, synthetic, u64::MAX]).await,
+            Ok(HashSet::new())
+        );
+        assert_eq!(
+            historical_messages(Some(&pool), vec![100, synthetic]).await,
+            Err(Error::Storage)
+        );
     }
 
     #[tokio::test]

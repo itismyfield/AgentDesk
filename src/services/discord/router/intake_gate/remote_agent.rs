@@ -11,10 +11,12 @@ pub(super) async fn consumes(
 ) -> Result<bool, Error> {
     let channel = message.channel_id;
     let pool = data.shared.pg_pool.as_ref();
+    let candidate = remote_agent_mailbox::candidate_message_id(message).is_some();
     let Some(binding) = remote_agents::binding(channel.get()) else {
         return Ok(thread_parent
             .is_some_and(|parent| remote_agents::binding(parent.get()).is_some())
-            || remote_agent_mailbox::historical_message(pool, message.id.get()).await?);
+            || candidate
+                && remote_agent_mailbox::historical_message(pool, message.id.get()).await?);
     };
     let Some(guild) = message.guild_id else {
         return Ok(true);
@@ -24,8 +26,7 @@ pub(super) async fn consumes(
     let text = message.content.trim();
     if bot.get() != binding.ingress_bot_user_id
         || thread_parent.is_some()
-        || message.webhook_id.is_some()
-        || message.message_reference.is_some()
+        || !candidate
         || !message.attachments.is_empty()
         || text.is_empty()
     {
