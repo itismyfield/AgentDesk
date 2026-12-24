@@ -11,7 +11,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import https from 'node:https'
 import dns from 'node:dns/promises'
 import { publicAddress, callbackUrl, callbackPost, liveHooks } from '../dist/transport.js'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Webhook } from 'standardwebhooks'
 import { config } from '../dist/config.js'
 import { launch } from '../dist/server.js'
@@ -426,6 +426,47 @@ test('only the fixed owner with current resource, issuer, grant and tool scope c
   assert.equal(f.wire.length, 0)
 })
 
+function signedAccess(issuer, typ = 'at+jwt') {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const input = encode({ alg: 'ES256', typ }) + '.' + encode({ iss: issuer })
+  const signature = sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' })
+  return input + '.' + signature.toString('base64url')
+}
+
+async function introspectedStatus(f, bearer, changes = {}) {
+  const { iss, ...metadata } = f.claims
+  f.hooks.introspect = async (token) => (token === bearer ? { ...metadata, ...changes } : { active: false })
+  return (await f.rpc('tools/list', {}, bearer)).status
+}
+
+test('issuer fallback accepts an introspected access token without granting token-supplied privileges', async (t) => {
+  const f = await fixture(t)
+  const bearer = signedAccess(f.cfg.issuer)
+  assert.equal(await introspectedStatus(f, bearer), 200)
+  assert.equal(await introspectedStatus(f, bearer, { active: false }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { aud: f.cfg.issuer }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { exp: 0 }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { sub: 'other-subject' }), 403)
+  assert.equal(await introspectedStatus(f, bearer, { scope: '' }), 403)
+})
+
+test('issuer fallback refuses active refresh and malformed tokens', async (t) => {
+  const f = await fixture(t)
+  assert.equal(await introspectedStatus(f, f.token), 401)
+  assert.equal(await introspectedStatus(f, signedAccess(undefined)), 401)
+  assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer, 'rt+jwt')), 401)
+  assert.equal(await introspectedStatus(f, signedAccess(f.cfg.issuer), { token_type: 'refresh' }), 401)
+})
+
+test('issuer fallback refuses different and conflicting issuers', async (t) => {
+  const f = await fixture(t)
+  const bearer = signedAccess(f.cfg.issuer)
+  assert.equal(await introspectedStatus(f, signedAccess(f.cfg.resource)), 401)
+  assert.equal(await introspectedStatus(f, bearer, { iss: f.cfg.resource }), 401)
+  assert.equal(await introspectedStatus(f, bearer, { iss: null }), 401)
+})
+
 test('private endpoints, prospectively public metadata, methods, hosts, origins and callback restrictions', async (t) => {
   const f = await fixture(t)
   const base = 'http://' + f.cfg.mcp.host
@@ -458,6 +499,19 @@ test('private endpoints, prospectively public metadata, methods, hosts, origins 
       .end(),
   )
   assert.equal(wrongHost, 403)
+  const lines = []
+  const output = t.mock.method(process.stderr, 'write', (line) => {
+    lines.push(line)
+    return true
+  })
+  try {
+    const denied = await f.subscribe(f.secret, { delivery: { mode: 'webhook', url: f.cfg.resource, secret: f.secret } })
+    assert.ok(denied.error)
+    assert.deepEqual(lines, ['mailbox callback origin refused: ' + new URL(f.cfg.resource).origin + '\n'])
+    assert.equal(f.challenges(), 0)
+  } finally {
+    output.mock.restore()
+  }
   assert.equal(
     (
       await f.post(f.cfg.register.host, '/requests', {
