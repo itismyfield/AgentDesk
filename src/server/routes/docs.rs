@@ -256,8 +256,7 @@ mod tests {
         ] {
             let (status, api) = request_docs_json(&router, &format!("/api/docs/{topic}")).await;
             assert_eq!(status, StatusCode::OK);
-            let guide =
-                crate::cli::guide::render(Some(&format!("api/{topic}")), true, "provider").unwrap();
+            let guide = crate::cli::guide::render(Some(&format!("api/{topic}")), true).unwrap();
             let offline: Value = serde_json::from_str(&guide).unwrap();
             assert_eq!(offline["endpoints"], api["endpoints"]);
         }
