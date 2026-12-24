@@ -113,10 +113,6 @@ pub(crate) fn owned_cli_groups(_wrapper_pid: u32) -> Vec<(u32, ProcessIdentity)>
     Vec::new()
 }
 
-pub fn mark_process_sessions_stopped_by_pid(_pid: u32) -> Vec<String> {
-    Vec::new()
-}
-
 #[path = "session_backend/stream_line.rs"]
 mod stream_line;
 pub use stream_line::{StreamLineState, process_claude_transcript_line};
