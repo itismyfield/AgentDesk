@@ -782,7 +782,7 @@ async fn terminate_with_scope(
                     Some(claim)
                 }
                 Ok(Authority::Ordinary) => None,
-                Ok(Authority::AlreadyRequested) => {
+                Ok(Authority::AlreadyRequested | Authority::Settled) => {
                     return Err(Refused("native terminate already settled".into()));
                 }
                 Err(detail) => return Err(Refused(detail)),

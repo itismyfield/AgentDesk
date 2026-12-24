@@ -565,7 +565,9 @@ async fn a_tool_in_doubt_is_left_alone_and_a_stop_ends_it_even_unregistered_pg()
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
     let question = world.question("code", "fix").await;
-    let asked = world.request(&question).await.context;
+    let request = world.request(&question).await;
+    let (title, asked) = (request.title, request.context);
+    assert!(title.contains("초안"), "{title}");
     assert!(asked.contains("주문이 들어갔는지 모릅니다"), "{asked}");
     world.add("code", "probe", "초안").await;
     assert_eq!(world.steps("code", "probe").await, PASSED);

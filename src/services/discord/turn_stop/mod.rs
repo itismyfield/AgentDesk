@@ -14,31 +14,18 @@ pub mod codex_stop_delivery_hook_test_support;
 pub mod codex_stop_delivery_test_support;
 #[cfg(unix)]
 mod codex_stop_verdict;
-mod interrupt_policy;
 pub mod judged_stop;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod judged_stop_test_support;
-mod pid_exit;
-mod process_backend_cancel;
-pub mod process_table;
 pub mod stop_host;
 
-use interrupt_policy::ProviderTurnInterruptOutcome;
-use pid_exit::wait_for_pid_exit;
-use process_backend_cancel::{
-    hard_stop_unresponsive_process_backend_turn, interrupt_process_backend_turn,
-};
 use stop_host::{StopOutcome, StopTarget};
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
 pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
-pub(super) use interrupt_policy::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON;
-
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-
-const PROVIDER_HARD_STOP_GRACE: Duration = Duration::from_millis(1500);
 
 pub fn observed_stop_text(sent: bool) -> &'static str {
     if sent {
@@ -76,31 +63,16 @@ pub async fn stop_active_turn_on(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let interrupt_outcome = match target {
-        StopTarget::Process => Some(interrupt_process_backend_turn(
-            provider,
-            token.child_pid_value(),
+    if let StopTarget::Refused { name, refusal } = target {
+        tracing::warn!(
+            %name,
+            ?refusal,
+            provider = provider.as_str(),
             reason,
-        )),
-        StopTarget::Recorded => None,
-        StopTarget::Refused { name, refusal } => {
-            tracing::warn!(
-                %name,
-                ?refusal,
-                provider = provider.as_str(),
-                reason,
-                "stop interrupt refused: no owned execution target"
-            );
-            None
-        }
-    };
-    let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
-    if let Some(interrupt_outcome) = interrupt_outcome
-        && !cleanup_policy.should_cleanup_tmux()
-    {
-        hard_stop_unresponsive_process_backend_turn(provider, token, &interrupt_outcome, reason)
-            .await;
+            "stop interrupt refused: no owned execution target"
+        );
     }
+    let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
     StopOutcome {
         termination_recorded: cleanup.termination_confirmed(),
         settlement: target.settlement(cleanup.host_refused),
@@ -116,18 +88,6 @@ fn cancel_active_token_on(
     let cleanup_policy = target.map_or(cleanup_policy, |target| {
         target.effective_policy(cleanup_policy)
     });
-    let child_pid = token.child_pid_value();
-    let has_tmux_session = target.map_or_else(
-        || token.tmux_session_name().is_some(),
-        |target| !target.reaches_legacy_host(),
-    );
-    if !has_tmux_session
-        && cleanup_policy.should_cleanup_tmux()
-        && let Some(pid) = child_pid
-    {
-        crate::services::session_backend::mark_process_sessions_stopped_by_pid(pid);
-    }
-
     let (intent, termination_reason) = match cleanup_policy {
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code,
@@ -147,9 +107,3 @@ fn cancel_active_token_on(
         None => token.request_cleanup(request),
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub static SIGINT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-pub(super) mod tests;

@@ -1812,16 +1812,18 @@ mod fake_discord {
             assert!(state["state"]["attempts"].as_array().unwrap().iter().any(|attempt| {
                 attempt[0]["key"] == nonce && attempt[1]["phase"].get("Keyed").is_some()
             }), "{state}");
-            let notice = "자동으로 다시 보내지 않습니다";
+            let notice = "이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다";
             assert_eq!(t.count(notice), 0);
             t.assert_inputs(&[marker]);
             assert!(t.reactions(&event).contains("⏳"));
 
             t.restart().await;
             t.visible(notice).await;
+            t.until("hourglass removed with retained notice", || {
+                !t.reactions(&event).contains("⏳")
+            }).await;
             assert!(held());
             assert_eq!(t.count(notice), 1);
-            assert!(t.reactions(&event).contains("⏳"));
             t.assert_inputs(&[marker]);
 
             t.release();
