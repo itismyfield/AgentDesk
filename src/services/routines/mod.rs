@@ -1,6 +1,7 @@
 pub mod action;
 #[cfg(any(test, feature = "test-support"))]
 pub mod agent_executor;
+pub mod builtin_check;
 mod channel_input;
 mod check_window;
 pub mod discord_log;

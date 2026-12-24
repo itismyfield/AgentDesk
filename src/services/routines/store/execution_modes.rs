@@ -32,7 +32,7 @@ impl RoutineStore {
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, wake_on_check, expires_at
+                    headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, wake_on_check, one_shot, expires_at
              FROM routines WHERE id = $1",
         )
         .bind(routine_id)
@@ -40,6 +40,9 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("claim routine {routine_id}: read definition: {e}"))?;
         let mut spec = row.run_spec();
+        if row.one_shot {
+            spec["one_shot"] = json!(true);
+        }
         if from_hook {
             spec["source"] = json!("hook");
         }
@@ -80,7 +83,7 @@ impl RoutineStore {
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
     }
 
-    async fn run_spec(&self, run_id: &str) -> Result<Value> {
+    pub(in crate::services::routines) async fn run_spec(&self, run_id: &str) -> Result<Value> {
         let spec: Option<Value> =
             sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
                 .bind(run_id)
@@ -111,24 +114,32 @@ impl RoutineStore {
         Ok((mode, post_prompt))
     }
 
-    pub(in crate::services::routines) async fn run_script_flags(
-        &self,
+    pub(in crate::services::routines) async fn check_state(&self, id: &str) -> Result<Value> {
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(runner->'$adk','{}'::jsonb) - 'hook' FROM routines WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    pub(in crate::services::routines) fn run_script_flags(
+        spec: &Value,
         claimed: &ClaimedRoutineRun,
-    ) -> Result<(bool, bool, bool)> {
-        let spec = self.run_spec(&claimed.run_id).await?;
+    ) -> (bool, bool, bool) {
         let wake = spec["wake_on_check"] == true;
         let has_deadline = !spec["expires_at"].is_null();
         if claimed.script_ref.is_empty()
             || spec["execution_mode"] == "headless"
-            || super::super::action::retired_target(&spec)
+            || super::super::action::retired_target(spec)
             || (wake && spec["scheduled_start"] != true)
         {
-            return Ok((false, wake, has_deadline));
+            return (false, wake, has_deadline);
         }
         let has_runner = match spec.get("runner") {
             None | Some(Value::Null) => true,
             Some(runner) => RunnerSpec::deserialize(runner).is_ok(),
         };
-        Ok((has_runner, wake, has_deadline))
+        (has_runner, wake, has_deadline)
     }
 }

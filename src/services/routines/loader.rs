@@ -456,8 +456,18 @@ impl RoutineScriptLoader {
         Ok(lock(&self.state.scripts).contains_key(script_ref))
     }
 
+    pub(super) fn inventory_refs(
+        &self,
+        builtins: impl Iterator<Item = &'static str>,
+    ) -> Result<Vec<String>> {
+        let mut refs = self.script_refs()?;
+        refs.extend(builtins.map(str::to_owned));
+        Ok(refs)
+    }
+
     pub fn script_refs(&self) -> Result<Vec<String>> {
         let mut refs: Vec<String> = lock(&self.state.scripts).keys().cloned().collect();
+
         refs.sort();
         Ok(refs)
     }
