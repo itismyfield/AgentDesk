@@ -33,5 +33,5 @@ pub(super) async fn arm(
         extra: Default::default(),
         owning_episode: None,
     };
-    Ok((permit, Settled::Unowned(namespace, Box::new(ticket))))
+    Ok((permit, Settled::Unowned(namespace, ticket)))
 }

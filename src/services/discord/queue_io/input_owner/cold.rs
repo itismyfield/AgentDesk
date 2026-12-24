@@ -20,7 +20,7 @@ pub(super) enum Settler {
 pub(super) enum Settled {
     Native(NativeAttempt),
     #[cfg(any(test, feature = "test-support"))]
-    Unowned(String, Box<history::native::Ticket>),
+    Unowned(String, history::native::Ticket),
 }
 
 impl Settled {
