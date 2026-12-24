@@ -465,7 +465,7 @@ mod herdr {
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
-        hosted_turn_launch,
+        hosted_turn_launch, thread_launch::codex_child,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
@@ -535,13 +535,15 @@ mod herdr {
             };
             let key = crate::services::platform::active_provider_context(turn.provider.as_str())
                 .and_then(|context| context.session_key);
-            let child = plan.codex_child(turn.channel_id, key.as_deref(), &codex.owner)?;
+            let thread = (turn.channel_id, key.as_deref());
+            let at = (&plan.endpoint, plan.row.as_ref());
+            let child = codex_child(&codex.owner, thread, at)?;
             return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
         let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
         let key = crate::services::platform::active_provider_context(turn.provider.as_str())
             .and_then(|context| context.session_key);
-        let child = herdr.plan_child(plan, key.as_deref())?;
+        let child = herdr.plan_child(plan.row.as_ref(), key.as_deref())?;
         herdr.force_fresh |= child.is_some();
         hosted_turn_launch::claude(herdr, plan.host, child, &ports, sender)
     }

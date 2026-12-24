@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+
+use tokio::task::block_in_place;
+
+use super::super::hosted_turn_launch::tests::Rig;
+use super::super::session_temp_path;
+use super::super::thread_host::end_switch;
+use super::*;
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::services::discord::runtime_store::channel_prefs::save_terminal;
+
+const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
+
+/// `/terminal` up to the greeting turn: the old session ends and the next turn opens the new one.
+async fn moved(rig: &Rig, engine: &str) -> Switch {
+    let conversation = Some(rig.conversation());
+    let at = (Some(&rig.pool), &rig.provider, rig.channel);
+    let switch = Switch::admit(at, (engine, "1"), conversation).await;
+    let switch = switch.unwrap_or_else(|why| panic!("{why}"));
+    let host = rig.record().location.unwrap().host;
+    rig.end(HostKind::from_persisted(&host).unwrap());
+    switch.begin()();
+    switch
+}
+
+/// The channel's message on `switch`; the wait for an unsettled one passes at once.
+fn told(switch: Switch) -> Option<String> {
+    block_in_place(|| {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_time().start_paused(true).build().unwrap();
+        runtime.block_on(switch.outcome())
+    })
+}
+
+/// Each session on hc and then on rex: whether it lives and how many prompts it took.
+fn sessions(rig: &Rig) -> [Vec<(bool, usize)>; 2] {
+    [HostKind::HerdrCore, HostKind::Rex].map(|kind| {
+        let world = rig.core(kind).world();
+        let sessions = world.sessions.iter();
+        sessions.map(|it| (it.live, it.typed.len())).collect()
+    })
+}
+
+fn policy_host(channel: u64) -> Option<HostKind> {
+    match parent_policy(channel) {
+        PolicyHost::Hosted { endpoint, .. } => Some(endpoint.host),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_301..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()));
+        let conversation = rig.conversation();
+
+        let switch = moved(&rig, "rex").await;
+        rig.core(HostKind::Rex).world().crash = true;
+        assert!(rig.greeting().is_err(), "{provider:?}");
+        assert_eq!(rig.record().state, HostedState::Pending, "{provider:?}");
+        assert_eq!(switching(channel), Some(HostKind::Rex), "{provider:?}");
+        assert!(
+            terminals(&rig.pool).await.unwrap().is_empty(),
+            "{provider:?}"
+        );
+        let waits = "rex 세션이 아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.";
+        assert_eq!(told(switch).as_deref(), Some(waits), "{provider:?}");
+
+        rig.core(HostKind::Rex).world().down = false;
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(
+            sessions(&rig),
+            [vec![(false, 1)], vec![(false, 0), (true, 1)]]
+        );
+        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
+        let saved = || async { terminals(&rig.pool).await.unwrap().remove(&channel) };
+        assert_eq!(saved().await.as_deref(), Some("rex"), "{provider:?}");
+
+        let switch = moved(&rig, "hc").await;
+        rig.core(HostKind::HerdrCore).reachable(false);
+        assert!(rig.greeting().is_err(), "{provider:?}");
+        assert_eq!(saved().await.as_deref(), Some("rex"), "{provider:?}");
+        let failed = "⚠ hc 세션을 열지 못했어요. 다음 입력은 rex에서 이어 가요.";
+        assert_eq!(told(switch).as_deref(), Some(failed), "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+
+        rig.core(HostKind::HerdrCore).reachable(true);
+        let switch = moved(&rig, "hc").await;
+        assert_eq!(rig.greeting(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        let done = "터미널 엔진을 hc(으)로 바꿨어요.";
+        assert_eq!(told(switch).as_deref(), Some(done), "{provider:?}");
+        assert_eq!(saved().await.as_deref(), Some("herdr_core"), "{provider:?}");
+        let rex = vec![(false, 0), (false, 1), (false, 1)];
+        assert_eq!(sessions(&rig), [vec![(false, 1), (true, 1)], rex]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
+    let channel = 7_583_311;
+    let rig = Rig::start(HostKind::Rex, ProviderKind::Codex, channel).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let (codex, agy) = (&ProviderKind::Codex, &ProviderKind::Antigravity);
+    let admit = async |pool, provider, channel, engine, kept: &str| {
+        let conversation = Some(kept.to_owned());
+        let admitted = Switch::admit((pool, provider, channel), (engine, "1"), conversation);
+        admitted.await.err()
+    };
+    let (pool, kept) = (Some(&rig.pool), rig.conversation());
+    let own = kept.as_str();
+    for (pool, provider, at, engine, kept, why) in [
+        (pool, agy, channel, "hc", own, "터미널 엔진을 쓰지 않아요"),
+        (
+            pool,
+            codex,
+            channel,
+            "tmux",
+            own,
+            "tmux 소켓이 설정되어 있지 않아요",
+        ),
+        (
+            pool,
+            codex,
+            channel + 1,
+            "hc",
+            own,
+            "이 채널에는 세션 호스트가 없어요",
+        ),
+        (pool, codex, channel, "rex", own, "이미 rex에서 실행해요"),
+        (None, codex, channel, "hc", own, "저장소를 열 수 없어요"),
+        (
+            pool,
+            codex,
+            channel,
+            "hc",
+            "other",
+            "저장된 것과 다른 대화를 열고 있어요",
+        ),
+    ] {
+        let refused = admit(pool, provider, at, engine, kept).await;
+        let refused = refused.unwrap_or_default();
+        assert!(refused.contains(why), "{engine} {kept}: {refused:?}");
+    }
+    rig.core(HostKind::HerdrCore).reachable(false);
+    let refused = admit(pool, codex, channel, "hc", own).await;
+    let refused = refused.unwrap_or_default();
+    assert!(refused.contains("hc이(가) 응답하지 않아요"), "{refused:?}");
+    rig.core(HostKind::HerdrCore).reachable(true);
+    assert_eq!(admit(pool, codex, channel, "hc", own).await, None);
+    assert_eq!(sessions(&rig), [vec![], vec![(true, 1)]]);
+    assert_eq!((switching(channel), rig.turn()), (None, Ok(())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_whose_old_session_was_kept_changes_and_tells_nothing() {
+    let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, 7_583_321).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let at = (Some(&rig.pool), &rig.provider, rig.channel);
+    let switch = Switch::admit(at, ("hc", "1"), None).await;
+    let switch = switch.unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(told(switch), None);
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(sessions(&rig), [vec![], vec![(true, 2)]]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_restores_the_saved_choice_and_goes_on_with_an_unsaved_move() {
+    let channel = 7_583_331;
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    moved(&rig, "rex").await;
+    assert_eq!(rig.turn(), Ok(()));
+    let forget = || install_choices(HashMap::new());
+
+    let unsaved = sqlx::query("DELETE FROM kv_meta WHERE starts_with(key, 'channel_pref:')");
+    unsaved.execute(&rig.pool).await.unwrap();
+    forget();
+    assert_eq!(policy_host(channel), Some(HostKind::HerdrCore));
+    restore_choices(&rig.pool).await.unwrap();
+    let bound = "the daemon stopped between the bind and the save";
+    assert_eq!(switching(channel), Some(HostKind::Rex), "{bound}");
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(switching(channel), None);
+    let saved = terminals(&rig.pool).await.unwrap();
+    assert_eq!(saved, HashMap::from([(channel, "rex".to_owned())]));
+    assert_eq!(sessions(&rig), [vec![(false, 1)], vec![(true, 2)]]);
+
+    save_terminal(&rig.pool, channel + 1, "tmux").await.unwrap();
+    forget();
+    restore_choices(&rig.pool).await.unwrap();
+    assert_eq!(
+        (switching(channel), policy_host(channel)),
+        (None, Some(HostKind::Rex))
+    );
+    assert_eq!(
+        policy_host(channel + 1),
+        None,
+        "an unknown host chooses nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_session() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_351..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()));
+        let conversation = rig.conversation();
+        moved(&rig, "rex").await;
+        rig.core(HostKind::Rex).world().crash = true;
+        assert!(rig.greeting().is_err(), "{provider:?}");
+        rig.core(HostKind::Rex).world().down = false;
+        end_switch(channel, false);
+        let refused = rig.turn().unwrap_err();
+        let unrestored = "only rex can tell what the last launch left";
+        assert!(refused.contains(unrestored), "{provider:?}: {refused}");
+
+        let record = rig.record();
+        let marker = session_temp_path(&record.owner.logical_key, "spawn_nonce");
+        std::fs::write(&marker, "of an earlier launch").unwrap();
+        restore_choices(&rig.pool).await.unwrap();
+        let unmarked = "a launch that marked no host created nothing";
+        assert_eq!(switching(channel), None, "{unmarked}");
+
+        std::fs::write(&marker, &record.execution_nonce).unwrap();
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(
+            sessions(&rig),
+            [vec![(false, 1)], vec![(false, 0), (true, 1)]]
+        );
+        let saved = terminals(&rig.pool).await.unwrap();
+        assert_eq!(saved, HashMap::from([(channel, "rex".to_owned())]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_it_ended() {
+    let (parent, thread) = (7_583_340, 7_583_341);
+    let rig = Rig::open(
+        HostKind::HerdrCore,
+        ProviderKind::Claude,
+        thread,
+        Some(parent),
+    )
+    .await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let at = (Some(&rig.pool), &rig.provider, parent);
+    let switch = Switch::admit(at, ("rex", "1"), None).await;
+    switch.unwrap_or_else(|why| panic!("{why}")).begin()();
+    end_switch(parent, true);
+    assert_eq!(policy_host(parent), Some(HostKind::Rex));
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]]);
+    rig.end(HostKind::HerdrCore);
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
+    install_choices(HashMap::new());
+}

@@ -36,7 +36,6 @@ use crate::services::herdr_launch::{
     HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, launch_herdr_session, workspace_marker,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_for_test::contract::{HerdrTransport, ServerWitness};
 use crate::services::session_host::herdr_for_test::launch_host::tests::*;
 use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
@@ -765,7 +764,7 @@ impl HerdrTurnPorts for TurnPorts<'_> {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("the scenario starts with a fresh channel");
     }
@@ -1541,7 +1540,7 @@ fn fresh_claude_turn_launches_in_the_verified_parent_workspace_pg() {
             cancel: None,
         };
         let child = turn
-            .plan_child(&plan, Some(&key))
+            .plan_child(plan.row.as_ref(), Some(&key))
             .unwrap()
             .expect("verified parent grants a child plan");
         let HerdrLaunchOutcome::Launched {

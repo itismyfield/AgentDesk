@@ -216,3 +216,100 @@ fn tmux_session_assignments_reject_nonempty_legacy_config() {
             .contains("tmux session hosting has been retired")
     );
 }
+
+/// Both session cores take registered TUI channels. A channel has one host, a node one core of a
+/// kind, and one section at most names the default.
+#[test]
+fn session_cores_take_their_channels_and_refuse_a_second_host() {
+    let root = tempfile::tempdir().unwrap();
+    let socket_path = root.path().join("core.sock");
+    let socket = serde_json::to_string(&socket_path).unwrap();
+    let core =
+        |node: &str, socket: &str| format!("{{execution_node: {node}, socket_path: {socket}}}");
+    let here = format!("{{here: {}}}", core("mac-mini", &socket));
+    let load = |hosts: String| load(root.path(), &format!("session_hosts: {{{hosts}}}"));
+    let hc = format!("herdr_core: {{endpoints: {here}, channels: {{'41': here}}}}");
+    let rex = format!("rex: {{endpoints: {here}, default_endpoint: here}}");
+    let config = load(format!("{hc}, {rex}")).unwrap();
+    let boot = BootSessionHosts::from_config(&config).unwrap();
+    assert!(boot.channels().is_empty());
+    let placed = |channel| {
+        boot.cores
+            .get(&channel)
+            .map(|core| (core.host, core.key.as_str()))
+    };
+    assert_eq!(placed(41), Some((HostKind::HerdrCore, "here")));
+    assert_eq!(placed(42), Some((HostKind::Rex, "here")));
+    assert_eq!(placed(43), None);
+    audit_tui_hosts(&config).unwrap();
+    {
+        let _forced = force_config_for_test(&config);
+        let local = local_cores();
+        let kinds: Vec<_> = local.iter().map(|core| core.host).collect();
+        assert_eq!(kinds, [HostKind::HerdrCore, HostKind::Rex]);
+        assert!(local.iter().all(|core| core.socket_path == socket_path));
+        assert_eq!(core_endpoint(42).map(|core| core.host), Some(HostKind::Rex));
+        assert_eq!(core_endpoint(43), None);
+    }
+
+    let alone = load(hc.clone()).unwrap();
+    assert!(audit_tui_hosts(&alone).is_err(), "42 has no host");
+    let changed = crate::config_live_reload::restart_required_changes(&alone, &config);
+    assert!(changed.contains(&"session_hosts"));
+
+    let home = serde_json::to_string(&root.path().join("herdr")).unwrap();
+    let book = endpoint("mac-book", &socket, &home);
+    let twice = core("mac-mini", &socket);
+    for (case, hosts) in [
+        (
+            "two cores for a channel",
+            format!("{hc}, rex: {{endpoints: {here}, channels: {{'41': here}}}}"),
+        ),
+        (
+            "Herdr and a core for a channel",
+            format!("{hc}, herdr: {{endpoints: {{book: {book}}}, channels: {{'41': book}}}}"),
+        ),
+        (
+            "two defaults",
+            format!("{rex}, herdr_core: {{endpoints: {here}, default_endpoint: here}}"),
+        ),
+        (
+            "Herdr and a core as the default",
+            format!("{rex}, herdr: {{endpoints: {{book: {book}}}, default_endpoint: book}}"),
+        ),
+        (
+            "an unknown endpoint",
+            format!("rex: {{endpoints: {here}, channels: {{'41': there}}}}"),
+        ),
+        (
+            "an unknown default",
+            format!("rex: {{endpoints: {here}, default_endpoint: there}}"),
+        ),
+        (
+            "two cores of a kind on a node",
+            format!("rex: {{endpoints: {{here: {twice}, again: {twice}}}}}"),
+        ),
+        (
+            "a relative socket",
+            format!(
+                "rex: {{endpoints: {{here: {}}}}}",
+                core("mac-mini", "core.sock")
+            ),
+        ),
+        (
+            "no node",
+            format!("rex: {{endpoints: {{here: {}}}}}", core("' '", &socket)),
+        ),
+        (
+            "an unregistered channel",
+            format!("rex: {{endpoints: {here}, channels: {{'99': here}}}}"),
+        ),
+        (
+            "a channel without a TUI",
+            format!("rex: {{endpoints: {here}, channels: {{'43': here}}}}"),
+        ),
+        ("an unknown key", "rex: {endpoint: {}}".to_owned()),
+    ] {
+        assert!(load(hosts).is_err(), "{case} must refuse boot");
+    }
+}

@@ -73,9 +73,8 @@ pub struct HerdrTurnPlan {
 }
 
 impl HerdrTurnPlan {
-    /// Herdr turns have their own provider switches; a session core has none.
     pub fn switched_on(&self, provider: &ProviderKind) -> bool {
-        self.host != HostKind::Herdr || herdr_turn_switched_on_for(provider)
+        switched_on(self.host, provider)
     }
 
     /// Whether `record` is placed at this plan's host and endpoint.
@@ -328,8 +327,7 @@ pub async fn session_start_is_cold(
 
 #[cfg(unix)]
 async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
-    use crate::services::session_host::registry::CoreExecution;
-    use crate::services::session_host::{HostRecovery, SocketHerdrReader, recover};
+    use crate::services::session_host::{HostRecovery, recover, registry};
 
     let record = match plan.row.as_ref().map(|row| &row.record) {
         None | Some(HostedRecord::Legacy) => return true,
@@ -344,16 +342,11 @@ async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&Hosted
     if !plan.places(record) {
         return false;
     }
-    if plan.host != HostKind::Herdr {
-        let record = record.clone();
-        let gone = move || CoreExecution::of(&record).is_some_and(|core| core.gone());
-        return tokio::task::spawn_blocking(gone).await.unwrap_or(false);
-    }
-    let Some(reader) = SocketHerdrReader::of(record) else {
+    let Some(reader) = registry::reader_of(record) else {
         return false;
     };
     let record = record.clone();
-    tokio::task::spawn_blocking(move || recover(&record, &reader))
+    tokio::task::spawn_blocking(move || recover(&record, &*reader))
         .await
         .is_ok_and(|recovery| recovery == HostRecovery::Gone)
 }
@@ -536,7 +529,7 @@ where
         TurnHost::NonTerminal | TurnHost::StreamJson => None,
         TurnHost::Refused(refusal) => Some(refusal),
         TurnHost::Hosted(plan) => {
-            (plan.host == HostKind::Herdr).then_some(HerdrRefusal::ExecutorNotWired)
+            (!plan.switched_on(provider)).then_some(HerdrRefusal::ExecutorNotWired)
         }
     }
 }
@@ -570,16 +563,18 @@ pub async fn intake_refusal_before_turn_in_mode<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    match refusal_before_turn(pool, provider, channel_id, session_key, true, mode).await {
-        Some(HerdrRefusal::ExecutorNotWired) if herdr_turn_switched_on_for(provider) => None,
-        judged => judged,
-    }
+    refusal_before_turn(pool, provider, channel_id, session_key, true, mode).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static FORCED_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether turns of `provider` run on `host`: Herdr has a switch for each, a session core none.
+fn switched_on(host: HostKind, provider: &ProviderKind) -> bool {
+    host != HostKind::Herdr || herdr_turn_switched_on_for(provider)
 }
 
 /// Whether a configured channel's turn of `provider` runs on Herdr; any other provider never does.
@@ -678,11 +673,7 @@ async fn configured_plan(
     // Execution checks the provider switch before any read; observation never starts a turn.
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex
-            if !execution
-                || endpoint.host != HostKind::Herdr
-                || herdr_turn_switched_on_for(provider) =>
-        {
+        ProviderKind::Codex if !execution || switched_on(endpoint.host, provider) => {
             RuntimeHandoffKind::CodexTui
         }
         _ => {
@@ -710,7 +701,7 @@ async fn configured_plan(
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
                 && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
-                    || first_child_launch(channel_id, row.as_ref(), endpoint.host)));
+                    || first_child_launch(channel_id, row.as_ref(), &endpoint)));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -748,6 +739,7 @@ async fn recorded_turn(
             let node = endpoint.execution_node;
             return Err(HerdrRefusal::EndpointNotLocal { node });
         }
+        let host = endpoint.host;
         let endpoint = launch_endpoint(endpoint);
         if endpoint != plan.endpoint {
             return held("endpoint");
@@ -770,7 +762,7 @@ async fn recorded_turn(
         }
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
         Ok(HerdrTurnPlan {
-            host: HostKind::Herdr,
+            host,
             endpoint,
             row,
             bootstrap: false,
@@ -785,7 +777,11 @@ async fn recorded_turn(
 /// Whether a Claude thread may launch before its own writer is ready: no execution of it took an
 /// input yet. A session core's turn settles a Pending one itself before it launches.
 #[cfg(unix)]
-fn first_child_launch(channel: u64, row: Option<&HostedObservation>, host: HostKind) -> bool {
+fn first_child_launch(
+    channel: u64,
+    row: Option<&HostedObservation>,
+    endpoint: &ChannelEndpoint,
+) -> bool {
     use crate::services::claude::herdr_turn::unsent_child;
     use crate::services::herdr_launch::ChildLaunchPermit;
     use crate::services::tui_o::cutover::claude_thread::launch_policy;
@@ -797,7 +793,7 @@ fn first_child_launch(channel: u64, row: Option<&HostedObservation>, host: HostK
         return false;
     };
     let unsent = |record: &HostedExecution| match record.state {
-        HostedState::Pending => host != HostKind::Herdr,
+        HostedState::Pending => endpoint.host != HostKind::Herdr,
         _ => unsent_child(record, parent).is_ok(),
     };
     let row = row

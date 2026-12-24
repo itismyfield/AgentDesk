@@ -94,7 +94,7 @@ pub(in crate::services::discord) use node::{
     channel_node_override, handle_node_picker_interaction, is_node_picker_custom_id,
 };
 pub(super) use receipt::cmd_usage;
-pub(super) use restart::cmd_restart;
+pub(super) use restart::{cmd_restart, cmd_terminal};
 pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;

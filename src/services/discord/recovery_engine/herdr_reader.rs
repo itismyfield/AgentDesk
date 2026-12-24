@@ -27,7 +27,7 @@ use crate::services::herdr_launch::retire::Scope;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrPaneReading, HerdrUnknown,
-    NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,
+    HostKind, NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,
     thread_host::{self, PolicyHost, ReattachRoute},
 };
 use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
@@ -452,7 +452,8 @@ fn reconnect_pass(
 }
 
 /// Resolves this bot's Pending rows of the pass's provider whose launch recorded no pane, each
-/// nonce once in a while; it never launches. A busy channel waits for a later pass.
+/// nonce once in a while; it never launches. A busy channel waits for a later pass, and a session
+/// core's launch for its next turn.
 fn resolve_unplaced_rows(
     runtime: &Handle,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
@@ -481,7 +482,8 @@ fn resolve_unplaced_rows(
             .filter(|channel| *channel != 0);
         let endpoint = channel
             .and_then(thread_host::reattach_route)
-            .map(|route| route.endpoint);
+            .map(|route| route.endpoint)
+            .filter(|endpoint| endpoint.host == HostKind::Herdr);
         let (Some(channel), Some(endpoint)) = (channel, endpoint) else {
             continue;
         };

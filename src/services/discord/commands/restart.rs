@@ -6,6 +6,8 @@ use poise::serenity_prelude as serenity;
 use crate::services::discord::admin_host_guard::ManagedReset;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
+#[cfg(unix)]
+use crate::services::session_host::terminal_switch::Switch;
 
 use super::super::{
     Context, Data, Error, SharedData, check_auth, mailbox_cancel_active_turn,
@@ -22,6 +24,7 @@ pub(in crate::services::discord) use herdr::seed_permit as herdr_seed_permit;
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
 #[cfg(not(unix))]
 const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
+const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
 
 /// Outcome of resolving the reload action against the current session state.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,6 +254,22 @@ where
     })
 }
 
+#[cfg(unix)]
+async fn warn_active<Say, SayFut>(
+    shared: &SharedData,
+    channel_id: serenity::ChannelId,
+    say: &Say,
+) -> Result<(), Error>
+where
+    Say: Fn(String) -> SayFut,
+    SayFut: std::future::Future<Output = Result<(), Error>>,
+{
+    match mailbox_has_active_turn(shared, channel_id).await {
+        true => say(LOSES_TURN.into()).await,
+        false => Ok(()),
+    }
+}
+
 /// The restart `/restart` and `!restart` share once the sender is authorized; every
 /// reply goes through `say`.
 async fn restart_channel<Say, SayFut, Seed, SeedFut>(
@@ -293,12 +312,7 @@ where
                 channel_id,
                 (&operation_id.to_string(), command_name, user_name),
                 None,
-                || async {
-                    if mailbox_has_active_turn(&data.shared, channel_id).await {
-                        say("⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.".into()).await?;
-                    }
-                    Ok(())
-                },
+                || warn_active(&data.shared, channel_id, &say),
                 &say,
             )
             .await;
@@ -309,7 +323,7 @@ where
     }
     let action = resolve_restart_action(&data.shared, channel_id).await;
     let (shared, provider) = (&data.shared, &data.provider);
-    let warn = || say("⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.".into());
+    let warn = || say(LOSES_TURN.into());
     let restarted = restart_managed_session(http, shared, provider, channel_id, command_name, warn);
     match restarted.await? {
         Ok(_) => {}
@@ -380,6 +394,76 @@ pub(super) async fn run_text_restart(
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     run_restart(ctx, "/restart").await
+}
+
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub(in crate::services::discord) enum TerminalEngine {
+    #[name = "hc"]
+    Hc,
+    #[name = "rex"]
+    Rex,
+}
+
+/// /terminal <hc|rex> — 이 채널의 터미널 엔진을 바꾸고 하던 대화를 이어 엽니다
+#[poise::command(slash_command, rename = "terminal")]
+pub(in crate::services::discord) async fn cmd_terminal(
+    ctx: Context<'_>,
+    #[description = "hc / rex"] engine: TerminalEngine,
+) -> Result<(), Error> {
+    let (user, data) = (ctx.author(), ctx.data());
+    if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
+        return Ok(());
+    }
+    log_command_received!(ctx.channel_id().get(), &user.name, "/terminal");
+    ctx.defer().await?;
+    let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
+    let engine = poise::ChoiceParameter::name(&engine);
+    #[cfg(unix)]
+    let by = (&*ctx.id().to_string(), user.name.as_str());
+    #[cfg(unix)]
+    let switched = switch_terminal(data, ctx.channel_id(), engine, by, say).await;
+    #[cfg(not(unix))]
+    let switched = say(format!("이 플랫폼에는 {engine}이(가) 없어요.")).await;
+    switched
+}
+
+/// Restarts the channel onto session core `engine` and says what became of the move.
+#[cfg(unix)]
+async fn switch_terminal<Say, SayFut>(
+    data: &Data,
+    channel_id: serenity::ChannelId,
+    engine: &str,
+    (id, requester): (&str, &str),
+    say: Say,
+) -> Result<(), Error>
+where
+    Say: Fn(String) -> SayFut,
+    SayFut: std::future::Future<Output = Result<(), Error>>,
+{
+    let shared = &data.shared;
+    let conversation = match resolve_restart_action(shared, channel_id).await {
+        RestartAction::ActiveSessionResumable { session_id } => Some(session_id),
+        _ => None,
+    };
+    let of = (shared.pg_pool.as_ref(), &data.provider, channel_id.get());
+    let switch = match Switch::admit(of, (engine, id), conversation).await {
+        Ok(switch) => switch,
+        Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
+    };
+    herdr::run(
+        Arc::clone(shared),
+        data.provider.clone(),
+        channel_id,
+        (id, "/terminal", requester),
+        Some(switch.begin()),
+        || warn_active(shared, channel_id, &say),
+        &say,
+    )
+    .await?;
+    match switch.outcome().await {
+        Some(outcome) => say(outcome).await,
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

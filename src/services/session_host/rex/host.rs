@@ -262,7 +262,6 @@ impl InteractiveSessionHost for RexHost {
                 let command = record["command"].as_array()?;
                 Some(Osc7577ResumeRecord {
                     argv: command.iter().map(text).collect::<Option<_>>()?,
-                    cwd: record["cwd"].as_str().map(PathBuf::from),
                 })
             });
         chosen.map_or(

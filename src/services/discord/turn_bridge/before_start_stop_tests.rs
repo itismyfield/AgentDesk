@@ -66,7 +66,7 @@ impl crate::services::claude::herdr_turn::HerdrTurnPorts for NoLaunch {
         &self,
         _: &HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("no bound")
     }
@@ -83,7 +83,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NoLaunch {
         _: &HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         panic!("no attach")
     }
@@ -91,7 +91,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NoLaunch {
         &self,
         _: &HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: &crate::services::session_host::HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("no bound")
     }

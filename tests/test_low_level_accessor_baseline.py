@@ -153,6 +153,31 @@ class LowLevelAccessorBaselineTest(unittest.TestCase):
         self.initialize()
         self.assert_rejected_without_write("--initialize")
 
+    def test_initialize_writes_only_the_files_of_rules_that_have_none(self):
+        self.write("src/consumer.rs", "fn old(host: HostKind) { herdr_endpoint(channel); host.is_hosted(); }\n")
+        self.initialize()
+        before = self.baseline_bytes()
+        (self.repo / BASELINE / "is_hosted.json").unlink()
+        self.write("src/consumer.rs", "fn old(host: HostKind) { host.is_hosted(); }\n")
+        self.initialize()
+        self.assertEqual(self.baseline_bytes(), before)
+
+    def test_history_admits_the_first_corpus_of_a_rule_and_no_growth_after_it(self):
+        self.write("src/consumer.rs", "fn old(host: HostKind) { herdr_endpoint(channel); host.is_hosted(); }\n")
+        rows = self.check.scan(self.repo)
+        write = self.generator.write_baselines
+        with mock.patch.object(self.generator, "write_baselines", side_effect=lambda repo, rows: write(
+                repo, rows, [rule for rule in self.check.RULES if rule != "is_hosted"])):
+            base, _ = self.git_baseline()
+        self.assertFalse(self.generator.baseline_growth(self.repo, rows, base_ref=base))
+        for rule, grows in (("herdr_endpoint", True), ("is_hosted", False)):
+            with self.subTest(rule=rule):
+                more = [{**row, "count": row["count"] + (row["rule"] == rule)} for row in rows]
+                self.assertEqual(bool(self.generator.baseline_growth(self.repo, more, base_ref=base)), grows)
+        base, _ = self.git_baseline()
+        more = [{**row, "count": row["count"] + (row["rule"] == "is_hosted")} for row in rows]
+        self.assertTrue(self.generator.baseline_growth(self.repo, more, base_ref=base))
+
     def test_check_baseline_accepts_current_rows_and_ignores_line_only_drift(self):
         self.initialize()
         before = self.baseline_bytes()

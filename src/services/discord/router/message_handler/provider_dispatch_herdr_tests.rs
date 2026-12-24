@@ -202,7 +202,7 @@ impl HerdrTurnPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &session_host::HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         self.boot.confirm_bound(owner, record, target)
     }
@@ -859,6 +859,7 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
 
     let pool = PgPool::connect_lazy("postgres://fixture@localhost/unused").unwrap();
     let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
+        host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),

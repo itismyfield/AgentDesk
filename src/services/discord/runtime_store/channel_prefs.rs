@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::domain::host_observation::HostKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
 use crate::services::codex_tui::rollout_tail::{default_codex_home, find_rollout_by_session_id};
 use crate::services::provider::ProviderKind;
@@ -110,8 +109,8 @@ impl Surface {
 
 const TERMINAL: &str = "channel_pref:terminal:";
 
-/// The session host `/terminal` last moved each channel to.
-pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, HostKind>, String> {
+/// The name of the session host `/terminal` last moved each channel to.
+pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, String>, String> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT key, value FROM kv_meta WHERE starts_with(key, $1)")
             .bind(TERMINAL)
@@ -120,13 +119,13 @@ pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, HostKind>, String> 
             .map_err(|error| error.to_string())?;
     let saved = rows.iter().filter_map(|(key, value)| {
         let channel = key.strip_prefix(TERMINAL)?.parse().ok()?;
-        Some((channel, HostKind::from_persisted(value)?))
+        Some((channel, value.clone()))
     });
     Ok(saved.collect())
 }
 
-pub async fn save_terminal(pool: &PgPool, channel: u64, host: HostKind) -> Result<(), String> {
-    let next = |_| Ok(Some(host.as_str().to_owned()));
+pub async fn save_terminal(pool: &PgPool, channel: u64, host: &str) -> Result<(), String> {
+    let next = |_| Ok(Some(host.to_owned()));
     change(pool, &format!("{TERMINAL}{channel}"), next).await
 }
 

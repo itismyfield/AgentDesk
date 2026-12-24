@@ -1004,17 +1004,25 @@ impl StoredExpiry {
         provider: ProviderKind,
         channel: ChannelId,
     ) -> bool {
-        let Ok(target) = crate::services::claude::herdr_turn::gate(record) else {
-            return false;
-        };
+        let resting: Box<dyn Fn() -> Option<bool> + Send> =
+            match crate::services::session_host::registry::CoreExecution::of(record) {
+                Some(core) => Box::new(move || Some(core.at_rest())),
+                None => match crate::services::claude::herdr_turn::gate(record) {
+                    Ok(target) => Box::new(move || target.foreground_idle(true)),
+                    Err(_) => return false,
+                },
+            };
         let (logical, nonce) = (
             record.owner.logical_key.clone(),
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce), &|| {
-                target.foreground_idle(true)
-            })
+            recorded_idle(
+                &provider,
+                &self,
+                (&logical, channel.get(), &nonce),
+                &*resting,
+            )
         })
         .await
         .unwrap_or(false)
@@ -1026,7 +1034,7 @@ fn recorded_idle(
     provider: &ProviderKind,
     expiry: &StoredExpiry,
     (logical, channel, nonce): (&str, u64, &str),
-    foreground: &dyn Fn() -> Option<bool>,
+    resting: &dyn Fn() -> Option<bool>,
 ) -> bool {
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
@@ -1056,7 +1064,7 @@ fn recorded_idle(
     }) {
         return false;
     }
-    if foreground() != Some(true) {
+    if resting() != Some(true) {
         return false;
     }
     let idle = match provider {

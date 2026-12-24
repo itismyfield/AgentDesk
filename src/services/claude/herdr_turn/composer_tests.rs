@@ -915,7 +915,11 @@ Sonnet 5.5's safeguards flagged this session.
             rig.show_panes(&[PANE]);
             let observed = observe_herdr(
                 (1, &logical, NONCE),
-                (target.clone(), "fixture".into(), json!({})),
+                (
+                    std::sync::Arc::new(target.clone()),
+                    "fixture".into(),
+                    json!({}),
+                ),
                 |_| false,
             );
             assert_eq!(observed.state(), BusyState::Idle, "{name}");

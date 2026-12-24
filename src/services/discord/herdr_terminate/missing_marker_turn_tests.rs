@@ -15,7 +15,6 @@ use crate::services::discord::tui_prompt_relay::herdr_source::{
 use crate::services::discord::turn_presence::activity::{self, Activity};
 use crate::services::herdr_launch::HerdrLaunchHost;
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::SocketHerdrReader;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
 use crate::services::turn_host::{self, HerdrRefusal, TurnHost};
@@ -72,7 +71,7 @@ impl HerdrTurnPorts for Ports {
         &self,
         _: &HostedOwner,
         record: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         let reader = SocketHerdrReader::of(record).ok_or("missing reader")?;
         let row =

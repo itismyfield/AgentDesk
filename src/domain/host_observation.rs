@@ -24,6 +24,14 @@ impl HostKind {
         }
     }
 
+    /// The name `/terminal` and its replies use.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HerdrCore => "hc",
+            host => host.as_str(),
+        }
+    }
+
     /// Whether the host records its executions in `sessions.hosted_execution`.
     pub fn is_hosted(self) -> bool {
         self != Self::Process

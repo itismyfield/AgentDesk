@@ -57,6 +57,8 @@ pub struct CoreSession {
     pub turn: u64,
     pub typed: Vec<String>,
     pub keys: Vec<String>,
+    /// The conversation its program would resume.
+    pub conversation: String,
     events: Vec<Event>,
 }
 
@@ -67,6 +69,8 @@ pub struct World {
     pub sessions: Vec<CoreSession>,
     /// The next create or input happens, but its caller never hears so.
     pub lose_reply: bool,
+    /// The core is gone right after the next create, before its caller hears of it.
+    pub crash: bool,
     pub down: bool,
     pub restarts: usize,
     /// A state the program reports after a rex status read and before the subscription counts.
@@ -124,12 +128,15 @@ impl World {
             turn: 0,
             typed: Vec::new(),
             keys: Vec::new(),
+            conversation: "native".into(),
             events: Vec::new(),
         };
         if let Some(start) = &mut self.on_create {
             start(&mut session);
         }
         self.sessions.push(session);
+        self.down |= self.crash;
+        self.lose_reply |= std::mem::take(&mut self.crash);
         self.sessions.len() - 1
     }
 
@@ -322,7 +329,8 @@ impl World {
                     json!({"owner": "tui", "cwd": session.cwd, "chosen": true, "trusted": trusted,
                         "command": ["codex", "resume", id]})
                 };
-                Ok(json!({"records": [record(false, "planted"), record(true, "native")]}))
+                let own = record(true, &session.conversation);
+                Ok(json!({"records": [record(false, "planted"), own]}))
             }
             "com.superlogical.terminal.format" => {
                 let index = block(field("block_id"))?;
@@ -450,6 +458,7 @@ impl FakeCore {
                 std::fs::write(&source, REX).unwrap();
                 run(Command::new("cp").args([&source, &binary]));
                 run(Command::new("chmod").arg("755").arg(&binary));
+                super::registry::use_rex_for_test(dir.path().join("core.sock"), binary);
                 let calls = dir.path().join("calls");
                 spawn(move || serve_rex(&calls, &shared.0, &shared.1))
             }
@@ -478,6 +487,17 @@ impl FakeCore {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.path().join("core.sock")
+    }
+
+    /// Whether a caller reaches the core; one that does not knows it sent nothing.
+    pub fn reachable(&self, yes: bool) {
+        if self.kind == HostKind::Rex {
+            self.world().down = !yes;
+            return;
+        }
+        let (socket, away) = (self.socket(), self.dir.path().join("away.sock"));
+        let (from, to) = if yes { (away, socket) } else { (socket, away) };
+        std::fs::rename(from, to).unwrap();
     }
 
     pub fn rex_binary(&self) -> PathBuf {

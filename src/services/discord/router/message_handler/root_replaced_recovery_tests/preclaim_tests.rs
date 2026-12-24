@@ -81,7 +81,7 @@ impl HerdrTurnPorts for ClaimedPorts<'_> {
         &self,
         expected: &HostedOwner,
         record: &HostedExecution,
-        target: &crate::services::session_host::HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         self.inner.confirm_bound(expected, record, target)
     }

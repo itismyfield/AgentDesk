@@ -135,7 +135,6 @@ pub struct Osc7501Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Osc7577ResumeRecord {
     pub argv: Vec<String>,
-    pub cwd: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +210,20 @@ pub struct CreateSpec<'a> {
     pub env: &'a [(String, String)],
     pub idempotency_key: &'a str,
     pub labels: &'a [(&'a str, String)],
+}
+
+impl<'a> CreateSpec<'a> {
+    /// A spec that only looks for the session an earlier create under this key made.
+    pub fn lookup(host_name: &'a str, idempotency_key: &'a str) -> Self {
+        Self {
+            host_name,
+            cwd: Path::new("/"),
+            argv: &[],
+            env: &[],
+            idempotency_key,
+            labels: &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

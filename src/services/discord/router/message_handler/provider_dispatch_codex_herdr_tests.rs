@@ -25,7 +25,7 @@ use crate::services::herdr_launch::{
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
 };
-use crate::services::session_host::{self, EvidenceGap, HerdrTarget, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, ServerWitness, thread_launch::codex_child};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -164,7 +164,7 @@ impl CodexHerdrPorts for Ports<'_> {
         owner: &HostedOwner,
         record: &HostedExecution,
         source: &SourceId,
-        target: &HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         let seen = (self.rig.sends().len(), self.started.load(Ordering::SeqCst));
         self.attaches.lock().unwrap().push(seen);
@@ -188,7 +188,7 @@ impl CodexHerdrPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &HerdrTarget,
+        target: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         CodexHerdrPorts::confirm_bound(&self.boot, owner, record, target)
     }
@@ -534,12 +534,8 @@ impl Fixture {
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
                         panic!("missing child session")
                     };
-                    let plan = crate::services::turn_host::HerdrTurnPlan {
-                        endpoint: turn.endpoint.clone(),
-                        row: Some(observed),
-                        bootstrap: false,
-                    };
-                    plan.codex_child(CHANNEL, Some(&key), &turn.owner).unwrap()
+                    let at = (&turn.endpoint, Some(&observed));
+                    codex_child(&turn.owner, (CHANNEL, Some(&key)), at).unwrap()
                 } else { None };
                 let result = herdr_turn::execute_planned(turn, child, ports, sender);
                 let result = match owner_hook {

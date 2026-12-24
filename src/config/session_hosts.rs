@@ -459,20 +459,33 @@ mod tests;
 mod user_default_validator_tests;
 
 pub(crate) mod test_instance_validation {
+    use std::path::{Component, Path};
+
     use super::Config;
 
     pub(crate) fn validate_session_hosts(config: &Config) -> Result<(), String> {
         let Some(instance) = crate::config::test_instance::current()? else {
             return Ok(());
         };
+        validate_cores(config, &instance.instance_id, &instance.root)?;
+        validate_hosts(config, &instance.instance_id, &instance.herdr)
+    }
+
+    pub(crate) fn validate_cores(
+        config: &Config,
+        instance: &str,
+        root: &Path,
+    ) -> Result<(), String> {
+        let leaves = |path: &Path| path.components().any(|part| part == Component::ParentDir);
         let mut cores = config.session_hosts.core_endpoints();
         if cores.any(|core| {
-            core.execution_node != instance.instance_id
-                || !core.socket_path.starts_with(&instance.root)
+            core.execution_node != instance
+                || !core.socket_path.starts_with(root)
+                || leaves(&core.socket_path)
         }) {
             return Err("a test session core needs its own socket under the test root".into());
         }
-        validate_hosts(config, &instance.instance_id, &instance.herdr)
+        Ok(())
     }
 
     pub(crate) fn validate_hosts(

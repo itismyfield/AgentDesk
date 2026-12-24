@@ -26,12 +26,14 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-/// The session cores `/terminal` moves channels to: the saved choices, and the switches whose new
-/// session is not bound yet.
+/// The session cores `/terminal` moves channels to, and the hosts threads keep meanwhile.
 #[derive(Default)]
 struct Choices {
     saved: HashMap<u64, HostKind>,
+    /// Moves whose new session is not bound yet.
     switching: HashMap<u64, HostKind>,
+    /// Where each channel's live session was last read to run.
+    live: HashMap<u64, HostKind>,
 }
 
 static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
@@ -64,10 +66,30 @@ pub fn end_switch(channel: u64, committed: bool) {
     }
 }
 
-fn chosen_host(channel: u64) -> Option<HostKind> {
+/// Notes which host runs `channel`'s live session, or that it has none.
+pub fn note_live(channel: u64, host: Option<HostKind>) {
+    let mut choices = choices();
+    let live = &mut choices.live;
+    match host {
+        Some(host) => live.insert(channel, host),
+        None => live.remove(&channel),
+    };
+}
+
+/// A thread whose session lives stays where that runs, whatever its parent chose since.
+fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     let choices = choices();
-    let switching = choices.switching.get(&channel);
-    switching.or_else(|| choices.saved.get(&channel)).copied()
+    let Choices {
+        saved,
+        switching,
+        live,
+    } = &*choices;
+    let live = parent.and_then(|_| live.get(&channel));
+    let own = switching.get(&channel).or(live);
+    let inherited = || switching.get(&parent?).or_else(|| saved.get(&parent?));
+    own.or_else(|| saved.get(&channel))
+        .or_else(inherited)
+        .copied()
 }
 
 /// The host of `channel`'s next execution: its `/terminal` choice, else its boot entry. A resolved
@@ -94,14 +116,15 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
     };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
-    let chosen = chosen_host(channel).or_else(|| chosen_host(via_parent?));
-    let mut endpoint = match (chosen.filter(|_| runs_here), configured) {
+    let chosen = chosen_host(channel, via_parent).filter(|_| runs_here);
+    let mut endpoint = match (chosen, configured) {
+        (None, None) => return PolicyHost::Unconfigured,
+        (None, Some(endpoint)) => endpoint,
+        (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
         (Some(host), _) => match local_cores().into_iter().find(|core| core.host == host) {
             Some(core) => core,
             None => return PolicyHost::Unknown("chosen session host is not on this node"),
         },
-        (None, Some(endpoint)) => endpoint,
-        (None, None) => return PolicyHost::Unconfigured,
     };
     if endpoint.host != HostKind::Herdr {
         endpoint.herdr_session = build_hosted_session_name(channel);

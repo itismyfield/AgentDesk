@@ -63,13 +63,13 @@ def load_baselines(repo):
     return sorted(result, key=identity)
 
 
-def write_baselines(repo, rows):
+def write_baselines(repo, rows, rules=RULES):
     grouped = defaultdict(list)
     for row in rows:
         grouped[row["rule"]].append(row)
     directory = repo / DIRECTORY
     directory.mkdir(parents=True, exist_ok=True)
-    for rule in sorted(RULES):
+    for rule in sorted(rules):
         path = directory / (rule + ".json")
         path.write_text(encode(rule, grouped[rule]), "utf-8")
 
@@ -108,7 +108,7 @@ def baseline_growth(repo, rows, *, base_ref=None):
                 entries[path] = metadata.split()
         if not entries:
             return []
-        paths = {rule: str(DIRECTORY / (rule + ".json")) for rule in sorted(RULES)}
+        paths = {rule: path for rule in sorted(RULES) if (path := str(DIRECTORY / (rule + ".json"))) in entries}
         if set(entries) != set(paths.values()) or any(kind != "blob" for _, kind, _ in entries.values()):
             return ["PR base contains an incomplete accessor baseline"]
         old = []
@@ -122,7 +122,7 @@ def baseline_growth(repo, rows, *, base_ref=None):
             for row in sites:
                 result[(row["rule"], row["normalized_hash"])] += row["count"]
             return result
-        before, after = counts(old), counts(rows)
+        before, after = counts(old), counts(row for row in rows if row["rule"] in paths)
         return [f"approval baseline grew against PR base: {key}" for key in sorted(after) if after[key] > before[key]]
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError) as exc:
         return [f"cannot verify accessor baseline PR base: {exc}"]
@@ -147,9 +147,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         rows = scan(args.repo)
-        files = [args.repo / DIRECTORY / (rule + ".json") for rule in RULES]
+        rules = list(RULES)
         if args.initialize:
-            if any(path.exists() for path in files):
+            rules = [rule for rule in RULES if not (args.repo / DIRECTORY / (rule + ".json")).exists()]
+            if not rules:
                 raise ValueError("initial baseline already exists; use --reduce or --relabel")
         else:
             accepted = load_baselines(args.repo)
@@ -164,7 +165,7 @@ def main(argv=None):
             if args.check_baseline:
                 print(f"ACCESSOR_BASELINE_OK sites={sum(r['count'] for r in rows)}")
                 return 0
-        write_baselines(args.repo, rows)
+        write_baselines(args.repo, rows, rules)
         print(f"ACCESSOR_BASELINE_WRITTEN sites={sum(r['count'] for r in rows)}")
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:

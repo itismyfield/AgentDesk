@@ -208,7 +208,7 @@ pub mod regression_tests {
                 &self,
                 _: &HostedOwner,
                 _: &HostedExecution,
-                _: &dyn HerdrExecutionReader,
+                _: Confirmed<'_>,
             ) -> Result<(), String> {
                 unreachable!()
             }

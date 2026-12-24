@@ -265,6 +265,14 @@ mod node {
         Some(read.unwrap_or_else(|error| PaneReading::Unreadable(error.to_string())))
     }
 
+    async fn listed(
+        pool: &PgPool,
+        node: &str,
+        states: &[&str],
+    ) -> Result<Vec<HostedObservation>, String> {
+        list_local_rows_pg(pool, node, &[HostKind::Herdr], states).await
+    }
+
     fn known(row: &HostedObservation) -> Option<&HostedExecution> {
         match &row.record {
             HostedRecord::Known(record) => Some(record),
@@ -276,7 +284,7 @@ mod node {
     /// its recorded root or outlived both recorded processes; then only that execution's hold goes.
     pub(crate) async fn retire(pool: &PgPool, channel: u64) -> Result<Retired, RetireRefusal> {
         let node = local_node()?;
-        let rows = list_local_rows_pg(pool, &node, &[HostKind::Herdr], LIVE)
+        let rows = listed(pool, &node, LIVE)
             .await
             .map_err(RetireRefusal::Changed)?;
         let channel = channel.to_string();
@@ -302,7 +310,7 @@ mod node {
         node: &str,
         channel: &str,
     ) -> Result<Retired, RetireRefusal> {
-        let retired = list_local_rows_pg(pool, node, &[HostKind::Herdr], &["retired"])
+        let retired = listed(pool, node, &["retired"])
             .await
             .map_err(RetireRefusal::Changed)?;
         let holds = input_holds().unwrap_or_default();
@@ -346,8 +354,8 @@ mod node {
     /// retired rows whose hold is left, and every other hold; no path or input text is shown.
     pub(crate) async fn status(pool: &PgPool) -> Result<Value, String> {
         let node = local_node().map_err(|error| format!("{error:?}"))?;
-        let rows = list_local_rows_pg(pool, &node, &[HostKind::Herdr], LIVE).await?;
-        let retired = list_local_rows_pg(pool, &node, &[HostKind::Herdr], &["retired"]).await?;
+        let rows = listed(pool, &node, LIVE).await?;
+        let retired = listed(pool, &node, &["retired"]).await?;
         let mut holds = input_holds()?;
         let mut take_hold = |nonce: &str| {
             let held = holds.iter().position(|(held, _)| held == nonce);

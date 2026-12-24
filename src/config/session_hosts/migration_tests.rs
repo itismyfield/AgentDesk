@@ -280,6 +280,40 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
     }
 }
 
+/// The fixture channel on a session core.
+fn on_core(host: &str) -> BootSessionHosts {
+    let hosts = serde_json::json!({host: {
+        "endpoints": {"one": {"execution_node": "test-node", "socket_path": "/fixture/core.sock"}},
+        "channels": {"41": "one"}
+    }});
+    Projection {
+        hosts: serde_json::from_value(hosts).unwrap(),
+        local_node: Some("test-node".into()),
+    }
+    .into_hosts()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn migration_to_from_and_between_session_cores_waits_for_the_live_execution() {
+    let (herdr, hc, rex) = (fixture(), on_core("herdr_core"), on_core("rex"));
+    assert_eq!(Projection::of(&hc).into_hosts().unwrap(), hc);
+    for (old, new) in [(&herdr, &hc), (&hc, &rex), (&rex, &herdr)] {
+        for (state, refuses) in [
+            (HostedState::Pending, true),
+            (HostedState::Bound, true),
+            (HostedState::Retired, false),
+        ] {
+            let store = Store::new(Some(old.clone()));
+            let rows = Rows::new(vec![row(located(state))]);
+            let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+            let expected = if refuses { old } else { new };
+            assert_eq!(*selected, *expected, "{state:?}");
+            assert_eq!(selected.migration().is_some(), refuses, "{state:?}");
+        }
+    }
+}
+
 fn unmapped(hosts: &mut BootSessionHosts) {
     hosts.channels.clear();
     hosts.config.herdr.channels.clear();

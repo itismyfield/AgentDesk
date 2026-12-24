@@ -531,6 +531,30 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
         self.write("src/config/session_hosts/internal.rs", "fn inside() { herdr_endpoint(channel); }")
         self.assertEqual(self.scan("fn caller() { common_policy(channel); }"), [])
 
+    def test_a_host_kind_branch_outside_the_host_policy_owners_is_a_site(self):
+        source = """
+            use crate::domain::host_observation::HostKind as Kind;
+            struct Wire { host_kind: String }
+            fn branch(host: Kind) -> bool { host == Kind::Herdr }
+            fn hosted(host: Kind) -> bool { host.is_hosted() }
+            fn list() { crate::services::session_host::herdr_endpoints(); }
+            fn field(wire: Wire) -> String { wire.host_kind }
+        """
+        rows = self.scan(source)
+        found = {(row["rule"], row["enclosing_fn"]) for row in rows}
+        self.assertLessEqual({("HostKind", "branch"), ("is_hosted", "hosted"), ("herdr_endpoints", "list")}, found)
+        self.assertNotIn("field", {name for _, name in found})
+        self.write("src/lib.rs", "mod config { mod probe; } mod domain { mod probe; }\n"
+                                 "mod services { mod session_host { mod probe; } }")
+        owners = [f"src/{module}/probe.rs" for module in ("config", "domain", "services/session_host")]
+        for owner in owners:
+            self.write(owner, "")
+        for owner in owners:
+            with self.subTest(owner=owner):
+                rows = self.scan(source, path=owner)
+                self.assertEqual({row["rule"] for row in rows if row["path"] == owner}, {"herdr_endpoints"})
+                self.write(owner, "")
+
     def test_owner_prefix_does_not_exempt_a_similarly_named_module(self):
         self.write("src/lib.rs", "mod config { mod session_hosts_copy; }\nmod consumer;\n")
         self.write("src/config/session_hosts_copy.rs", "fn caller() { herdr_endpoint(channel); }")

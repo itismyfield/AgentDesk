@@ -138,6 +138,7 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_help(),
         commands::cmd_system_prompt(),
         commands::cmd_restart(),
+        commands::cmd_terminal(),
     ]);
     slash_commands
 }

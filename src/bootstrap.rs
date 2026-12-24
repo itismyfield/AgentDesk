@@ -187,7 +187,7 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     #[cfg(unix)]
     if let Some(pool) = pool
         && let Err(error) =
-            crate::services::session_host::hosted_turn_launch::restore_choices(pool).await
+            crate::services::session_host::terminal_switch::restore_choices(pool).await
     {
         tracing::warn!(%error, "saved /terminal choices were not restored");
     }

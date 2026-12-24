@@ -1,7 +1,6 @@
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner};
 use crate::services::codex::herdr_turn::*;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
-use crate::services::session_host::HerdrTarget;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +17,7 @@ impl CodexHerdrPorts for Owed {
         _: &HostedOwner,
         _: &HostedExecution,
         _: &SourceId,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         Err("no attach".into())
     }
@@ -26,7 +25,7 @@ impl CodexHerdrPorts for Owed {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         Err("no bound".into())
     }

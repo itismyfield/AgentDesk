@@ -1,15 +1,24 @@
 //! Selects the next host from a thread's checked policy and execution observations.
 
 use super::host_decision::HoldReason;
-use super::thread_host::{PolicyHost, parent_policy};
-use super::{HostPresence, herdr_endpoints};
+use super::thread_host::{PolicyHost, note_live, parent_policy};
+use super::{HostKindMarker, HostPresence, herdr_endpoints, read_host_kind_marker};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
+use crate::services::tui_prompt_dedupe::binding_context::{
+    SpawnNonceMarker, observe_spawn_nonce_marker,
+};
 use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
+#[cfg(unix)]
+use crate::{
+    db::dispatched_sessions::hosted_execution::HostedOwner,
+    services::herdr_launch::{ChildLaunchPlan, HerdrLaunchEndpoint},
+    services::turn_host::launch_endpoint,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrLaunchKind {
@@ -54,7 +63,25 @@ impl<'a> ThreadLaunchFacts<'a> {
     ) -> Self {
         self.session_key = session_key;
         self.row = Some(row);
+        if let Ok(row) = row {
+            self.keep_live_host(row.as_ref().map(|row| &row.record));
+        }
         self
+    }
+
+    /// A live execution decides its thread's host before any choice does.
+    fn keep_live_host(&mut self, record: Option<&HostedRecord>) {
+        let live = match record {
+            None | Some(HostedRecord::Legacy) => None,
+            Some(HostedRecord::Known(record)) if record.state == HostedState::Retired => None,
+            Some(HostedRecord::Known(record)) => match host_of(record) {
+                Some(host) => Some(host),
+                None => return,
+            },
+            Some(HostedRecord::Unknown(_)) => return,
+        };
+        note_live(self.channel, live);
+        self.policy = parent_policy(self.channel);
     }
 
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
@@ -146,6 +173,20 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 }
 
+/// The host `record` was launched on: where it was placed, else where its launch marked it before
+/// creating anything. `None` when it named none, so nothing of it can run.
+pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
+    if let Some(at) = &record.location {
+        return HostKind::from_persisted(&at.host);
+    }
+    let logical = &record.owner.logical_key;
+    let own = SpawnNonceMarker::Known(record.execution_nonce.clone());
+    match read_host_kind_marker(logical) {
+        HostKindMarker::Known(host) if observe_spawn_nonce_marker(logical) == own => Some(host),
+        _ => None,
+    }
+}
+
 /// A session core's own turn reads whether the execution lives and relaunches a dead one.
 fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {
     if endpoint.host != HostKind::Herdr {
@@ -171,17 +212,18 @@ fn hold(detail: impl Into<String>) -> ThreadLaunch {
 }
 
 #[cfg(unix)]
-impl crate::services::turn_host::HerdrTurnPlan {
-    fn fresh_predecessor(&self) -> bool {
-        match self.row.as_ref().map(|row| &row.record) {
-            None | Some(HostedRecord::Legacy) => true,
-            Some(HostedRecord::Known(record)) => record.state == HostedState::Retired,
-            _ => false,
-        }
+fn fresh_predecessor(row: Option<&HostedObservation>) -> bool {
+    match row.map(|row| &row.record) {
+        None | Some(HostedRecord::Legacy) => true,
+        Some(HostedRecord::Known(record)) => record.state == HostedState::Retired,
+        _ => false,
     }
+}
 
+#[cfg(unix)]
+impl crate::services::turn_host::HerdrTurnPlan {
     pub fn child_fresh(&self, channel: u64) -> bool {
-        self.fresh_predecessor()
+        fresh_predecessor(self.row.as_ref())
             && matches!(
                 parent_policy(channel),
                 PolicyHost::Hosted {
@@ -190,66 +232,60 @@ impl crate::services::turn_host::HerdrTurnPlan {
                 }
             )
     }
+}
 
-    pub fn codex_child(
-        &self,
-        channel: u64,
-        key: Option<&str>,
-        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        use crate::services::herdr_launch::{ChildLaunchPlan, o_writer_ready};
-        self.child_for_execution(&ProviderKind::Codex, channel, key, owner, |parent, read| {
-            ChildLaunchPlan::issue(
-                owner,
-                &self.endpoint,
-                parent,
-                read,
-                None,
-                |_| None,
-                o_writer_ready,
-            )
-        })
+/// A Codex thread's next launch at `endpoint` after `row`; `None` when the channel is no thread or
+/// that row still runs.
+#[cfg(unix)]
+pub fn codex_child(
+    owner: &HostedOwner,
+    (channel, key): (u64, Option<&str>),
+    (endpoint, row): (&HerdrLaunchEndpoint, Option<&HostedObservation>),
+) -> Result<Option<ChildLaunchPlan>, String> {
+    let thread = (&ProviderKind::Codex, channel, key);
+    child_for_execution(owner, thread, (endpoint, row), |parent, read| {
+        let ready = crate::services::herdr_launch::o_writer_ready;
+        ChildLaunchPlan::issue(owner, endpoint, parent, read, None, |_| None, ready)
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn child_for_execution(
+    owner: &HostedOwner,
+    (provider, channel, key): (&ProviderKind, u64, Option<&str>),
+    (endpoint, row): (&HerdrLaunchEndpoint, Option<&HostedObservation>),
+    issue: impl FnOnce(
+        u64,
+        &Result<Option<HostedObservation>, String>,
+    ) -> Result<ChildLaunchPlan, String>,
+) -> Result<Option<ChildLaunchPlan>, String> {
+    let read = Ok(row.cloned());
+    let facts = ThreadLaunchFacts::new(channel).with_observation(key, &read);
+    let parent = match &facts.policy {
+        PolicyHost::Hosted {
+            endpoint: now,
+            via_parent,
+        } if launch_endpoint(now.clone()) == *endpoint => {
+            let Some(parent) = via_parent else {
+                return Ok(None);
+            };
+            *parent
+        }
+        _ => return Err("child route changed before execution".into()),
+    };
+    if !fresh_predecessor(row) {
+        return Ok(None);
     }
-    pub(crate) fn child_for_execution(
-        &self,
-        provider: &ProviderKind,
-        channel: u64,
-        key: Option<&str>,
-        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-        issue: impl FnOnce(
-            u64,
-            &Result<Option<HostedObservation>, String>,
-        ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
-    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        let read = Ok(self.row.clone());
-        let facts = ThreadLaunchFacts::new(channel).with_observation(key, &read);
-        let parent = match &facts.policy {
-            PolicyHost::Hosted {
-                endpoint,
-                via_parent,
-            } if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint => {
-                let Some(parent) = via_parent else {
-                    return Ok(None);
-                };
-                *parent
+    if expected_owner(provider, channel, key).as_ref() != Some(owner)
+        || !matches!(
+            facts.judge(provider),
+            ThreadLaunch::Hosted {
+                kind: HerdrLaunchKind::ChildFresh,
+                ..
             }
-            _ => return Err("child route changed before execution".into()),
-        };
-        if !self.fresh_predecessor() {
-            return Ok(None);
-        }
-        if self.bootstrap
-            || expected_owner(provider, channel, key).as_ref() != Some(owner)
-            || !matches!(
-                facts.judge(provider),
-                ThreadLaunch::Hosted {
-                    kind: HerdrLaunchKind::ChildFresh,
-                    ..
-                }
-            )
-        {
-            return Err("no fresh child launch authority".into());
-        }
-        issue(parent, &read).map(Some)
+        )
+    {
+        return Err("no fresh child launch authority".into());
     }
+    issue(parent, &read).map(Some)
 }

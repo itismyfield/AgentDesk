@@ -332,8 +332,11 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
     let path = &idle.rollout;
     let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
-        &idle.row.owner.logical_key,
-        &idle.row.execution_nonce,
+        (
+            &idle.row.owner.logical_key,
+            idle.row.owner.channel_id.parse().unwrap(),
+            &idle.row.execution_nonce,
+        ),
         None,
         (path, at),
         &target,
@@ -422,8 +425,11 @@ fn native_followup_submits_once_across_cut_and_generalized_footers() {
         let plan = plan_prompt_submit("fixture follow-up").unwrap();
         assert!(
             followup_write(
-                &idle.row.owner.logical_key,
-                &idle.row.execution_nonce,
+                (
+                    &idle.row.owner.logical_key,
+                    idle.row.owner.channel_id.parse().unwrap(),
+                    &idle.row.execution_nonce,
+                ),
                 None,
                 (&idle.rollout, at),
                 &target,
@@ -574,8 +580,11 @@ fn native_followup_enters_once_under_a_two_row_status_line() {
     let path = &idle.rollout;
     let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
-        &idle.row.owner.logical_key,
-        &idle.row.execution_nonce,
+        (
+            &idle.row.owner.logical_key,
+            idle.row.owner.channel_id.parse().unwrap(),
+            &idle.row.execution_nonce,
+        ),
         None,
         (path, at),
         &target,
@@ -673,9 +682,7 @@ fn native_composer_reports_startup_reason_and_workdir_without_input() {
         rig.answer("pane.read", composer_reply(screen));
         let error = composer_ready(&target, None, Duration::from_millis(200), cwd).unwrap_err();
         assert!(error.contains(reason) && error.contains(cwd), "{error}");
-        let error = owned_composer(&target, None, cwd)
-            .unwrap_err()
-            .into_legacy();
+        let error = owned_composer(&target, cwd).unwrap_err().into_legacy();
         assert!(error.contains(reason) && error.contains(cwd), "{error}");
         assert!(rig.sends().is_empty());
         assert!(rig.requests().iter().all(|request| {
@@ -806,7 +813,7 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
     let (sender, receiver) = std::sync::mpsc::channel();
     followup(
         &turn,
-        &target,
+        Arc::new(target.clone()),
         &idle.row,
         plan_prompt_submit(turn.prompt).unwrap(),
         sender,

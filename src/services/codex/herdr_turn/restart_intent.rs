@@ -1,12 +1,16 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
+
 use super::CodexHerdrTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
 use crate::services::tui_o::store::OStore;
-use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    BindingContext, ResumeStart, execution_context,
+};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
 thread_local! {
@@ -45,16 +49,24 @@ pub(super) enum StartIntent {
     Fallback(Previous),
 }
 
+/// Whether the turn's channel was cleared at or after a time.
+pub(super) type ClearedSince<'a> = &'a dyn Fn(DateTime<Utc>) -> Result<bool, String>;
+
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
     effort: impl FnOnce() -> Result<Option<EffortResume>, String>,
+    cleared_since: ClearedSince<'_>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
     if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
-        return Ok(match capture(turn, operation) {
-            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
-            Err(_) => fresh_after(turn, provider_root),
-        });
+        let resumed = match capture(turn, operation.clone()) {
+            Ok(resumed) => Some(resumed),
+            Err(_) => handed_on(turn, Some(operation), cleared_since)?,
+        };
+        return Ok(resumed.map_or_else(
+            || fresh_after(turn, provider_root),
+            |(id, boundary)| StartIntent::Resume(id, boundary),
+        ));
     }
     if let Some(intent) = effort()? {
         let retired = retired_predecessor(turn).ok();
@@ -65,9 +77,7 @@ pub(super) fn resume_of(
             }
             return Ok(StartIntent::Resume(session, start));
         }
-        if let Some(record) = retired.filter(|row| row.location.is_none())
-            && let Ok(context) = execution_context("codex", &record.execution_nonce)
-            && let Some(start) = context.resume_start
+        if let Some((context, start)) = unused_start(turn)
             && start.operation == intent.operation
         {
             if context.launch_mode != "resume"
@@ -83,7 +93,56 @@ pub(super) fn resume_of(
             return Err("codex resume: the row is not the execution the restart ended".into());
         }
     }
-    Ok(fresh_after(turn, provider_root))
+    Ok(handed_on(turn, None, cleared_since)?.map_or_else(
+        || fresh_after(turn, provider_root),
+        |(id, boundary)| StartIntent::Resume(id, boundary),
+    ))
+}
+
+/// What the retired predecessor was to resume while it took no prompt: Codex sends its first hook
+/// only with one.
+fn unused_start(turn: &CodexHerdrTurn<'_>) -> Option<(BindingContext, ResumeStart)> {
+    let nonce = &retired_predecessor(turn).ok()?.execution_nonce;
+    if super::hook_logged(turn.channel_id, &turn.owner.logical_key, nonce).unwrap_or(true) {
+        return None;
+    }
+    let context = execution_context("codex", nonce).ok()?;
+    let start = context.resume_start.clone()?;
+    Some((context, start))
+}
+
+/// The conversation a launch that took no prompt leaves to the next one, unless the channel was
+/// cleared since. `operation` names the restart that asks for it now.
+fn handed_on(
+    turn: &CodexHerdrTurn<'_>,
+    operation: Option<String>,
+    cleared_since: ClearedSince<'_>,
+) -> Result<Option<(String, ResumeStart)>, String> {
+    let Some((context, start)) = unused_start(turn) else {
+        return Ok(None);
+    };
+    let Some(session_id) = context.expected_native_session_id else {
+        return Ok(None);
+    };
+    if context.launch_mode != "resume"
+        || context.tmux_session != turn.owner.logical_key
+        || context.channel_id != Some(turn.channel_id)
+        || cleared_since(context.created_at)?
+    {
+        return Ok(None);
+    }
+    let source = SourceId {
+        session_id,
+        path: start.path,
+        dev: start.dev,
+        ino: start.ino,
+    };
+    let store = crate::config::runtime_root().and_then(|root| OStore::existing(&root));
+    let captured = store.and_then(|store| {
+        let operation = operation.unwrap_or(start.operation);
+        ResumeStart::capture(operation, turn.channel_id, &source, &store).ok()
+    });
+    Ok(captured.map(|start| (source.session_id, start)))
 }
 
 fn fresh_after(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> StartIntent {

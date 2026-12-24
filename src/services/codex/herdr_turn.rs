@@ -13,9 +13,9 @@ use replacement::TurnSettings;
 pub mod restart_intent;
 #[cfg(any(test, feature = "test-support"))]
 pub use first_input::{pending_lookup_probe, submit_for_test, submit_owned_for_test};
-use restart_intent::Previous;
+use restart_intent::{Previous, StartIntent};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -57,7 +57,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
 };
-use crate::services::session_host::HerdrTarget;
+use crate::services::session_host::{HerdrTarget, thread_launch::codex_child};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
@@ -352,34 +352,26 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
 
 fn launch_of(
     turn: &CodexHerdrTurn<'_>,
-    home: Option<&Path>,
-    ports: &dyn CodexHerdrPorts,
-) -> Result<(HerdrLaunch, Option<Previous>), String> {
-    use restart_intent::StartIntent;
-    let provider_root = home.map(|home| home.join("sessions"));
-    let start = match provider_root.as_deref() {
-        Some(root) => restart_intent::resume_of(turn, || ports.effort_resume(), root)?,
-        None => StartIntent::Fresh,
-    };
+    provider_root: Option<PathBuf>,
+    start: StartIntent,
+) -> (HerdrLaunch, Option<Previous>) {
     let (resume, previous) = match start {
         StartIntent::Fresh => (None, None),
         StartIntent::Resume(id, start) => (Some((id, start)), None),
         StartIntent::Fallback(previous) => (None, Some(previous)),
     };
     let (native, resume_start) = resume.unzip();
-    Ok((
-        HerdrLaunch {
-            child: None,
-            endpoint: Some(turn.endpoint.clone()),
-            owner: turn.owner.clone(),
-            channel_id: Some(turn.channel_id),
-            expected_native_session_id: native,
-            resume: resume_start.is_some(),
-            provider_root,
-            resume_start,
-        },
-        previous,
-    ))
+    let launch = HerdrLaunch {
+        child: None,
+        endpoint: Some(turn.endpoint.clone()),
+        owner: turn.owner.clone(),
+        channel_id: Some(turn.channel_id),
+        expected_native_session_id: native,
+        resume: resume_start.is_some(),
+        provider_root,
+        resume_start,
+    };
+    (launch, previous)
 }
 
 /// A new execution; hooks and daemon isolation are judged before its Pending row is written.
@@ -414,12 +406,7 @@ fn fresh_launch<T: Seat>(
     let _lease = previous
         .map(|previous| replacement::retire::<T>(turn, runtime, ports, previous, &home))
         .transpose()?;
-    let mut plan = crate::services::turn_host::HerdrTurnPlan {
-        host: crate::domain::host_observation::HostKind::Herdr,
-        endpoint: turn.endpoint.clone(),
-        row: None,
-        bootstrap: turn.bootstrap,
-    };
+    let mut retired = None;
     if let Some(HostedRecord::Known(old)) = turn.row {
         let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
             return Err("Codex retirement unavailable".into());
@@ -430,19 +417,20 @@ fn fresh_launch<T: Seat>(
         {
             return Err("Codex retirement changed".into());
         }
-        plan.row = Some(row);
+        retired = Some(row);
     }
     let child = if needs_child {
-        let key = plan.row.as_ref().and_then(|row| row.session_key());
+        let row = retired.as_ref();
+        let thread = (turn.channel_id, row.and_then(|row| row.session_key()));
         Some(
-            plan.codex_child(turn.channel_id, key, &turn.owner)?
+            codex_child(&turn.owner, thread, (&turn.endpoint, row))?
                 .ok_or("child launch requires parent authority")?,
         )
     } else {
         child
     };
     let turn = &CodexHerdrTurn {
-        row: plan.row.as_ref().map(|row| &row.record).or(turn.row),
+        row: retired.as_ref().map(|row| &row.record).or(turn.row),
         ..turn.clone()
     };
     let prepare = |prepared: &PreparedIncarnation, observed: Option<&HostedRecord>, previous| {
@@ -463,7 +451,7 @@ fn fresh_launch<T: Seat>(
     };
     #[cfg(unix)]
     if !replacing
-        && let Some(observed) = &plan.row
+        && let Some(observed) = &retired
         && let Some(operator) = runtime
             .block_on(resume_plan::load_operator_target_pg(turn.pool, observed))
             .map_err(|error| error.to_string())?
@@ -510,7 +498,14 @@ fn fresh_launch<T: Seat>(
         });
         return launched(open(launch, prepare, Some(preparation)));
     }
-    let (mut launch, fallback) = launch_of(turn, Some(&home), ports)?;
+    let root = home.join("sessions");
+    let cleared_since = |at| {
+        runtime
+            .block_on(resume_plan::cleared_since_pg(turn.pool, &turn.owner, at))
+            .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))
+    };
+    let start = restart_intent::resume_of(turn, || ports.effort_resume(), &cleared_since, &root)?;
+    let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
     let prepare = Box::new(
         |incarnation: &PreparedIncarnation, observed: &HostedRecord| {
@@ -602,7 +597,7 @@ fn pending_launch(
     }
     if record.expected.is_none() {
         let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
-        let (launch, _) = launch_of(turn, None, ports)?;
+        let (launch, _) = launch_of(turn, None, StartIntent::Fresh);
         crate::services::claude::herdr_turn::reprobe_pending_pane(
             runtime, turn.pool, launch, host,
         )?;
@@ -750,7 +745,14 @@ pub fn launch_of_for_test(
     ports: &dyn CodexHerdrPorts,
     _owner_port: OwnerPort,
 ) -> Result<HerdrLaunch, String> {
-    launch_of(turn, provider_root, ports).map(|(launch, _)| launch)
+    let root = provider_root.map(|home| home.join("sessions"));
+    let start = match root.as_deref() {
+        Some(root) => {
+            restart_intent::resume_of(turn, || ports.effort_resume(), &|_| Ok(false), root)?
+        }
+        None => StartIntent::Fresh,
+    };
+    Ok(launch_of(turn, root, start).0)
 }
 
 /// The pane command of `prepared`, for tests outside this module.
@@ -764,8 +766,9 @@ pub fn pane_command_for_test(
         &Path,
     ),
 ) -> Result<HerdrLaunchCommand, String> {
-    let previous = match restart_intent::resume_of(turn, || Ok(None), &launch.2.join("sessions"))? {
-        restart_intent::StartIntent::Fallback(previous) => Some(previous),
+    let root = launch.2.join("sessions");
+    let previous = match restart_intent::resume_of(turn, || Ok(None), &|_| Ok(false), &root)? {
+        StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };
     pane_command(

@@ -10,7 +10,8 @@ use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
 use super::herdr_gate::{admit_recorded, close_recorded};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef, SubmitAck, TerminateOutcome, TerminateRequest,
+    HostSessionRef, HostStatusObservation, Osc7501State, SubmitAck, TerminateOutcome,
+    TerminateRequest,
 };
 use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
@@ -245,6 +246,13 @@ impl CoreExecution {
             HostLiveness::DeadOrAbsent => HostPresence::Missing,
             HostLiveness::ProbeError => HostPresence::ProbeFailed,
         }
+    }
+
+    /// Whether the program itself says that no turn runs and no question is open.
+    pub fn at_rest(&self) -> bool {
+        matches!(self.host().observe_status(self.session()),
+            HostStatusObservation::Reported(now)
+                if !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked))
     }
 
     pub fn working_dir(&self) -> Option<PathBuf> {

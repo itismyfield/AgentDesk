@@ -207,7 +207,7 @@ impl Pane {
 
     fn leaf(&self, target_turn: &str) -> Leaf {
         BusyCodexHerdr {
-            target: self.target.clone(),
+            target: Arc::new(self.target.clone()),
             writer: self.physical(),
             input: self.input(target_turn),
         }
@@ -299,7 +299,7 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     let target = json!({"host":"herdr","owner":pane.logical,
         "root":pane.rig.socket().display().to_string(),"execution_nonce":pane.execution});
     let leaf = BusyCodexHerdr {
-        target: pane.target.clone(),
+        target: Arc::new(pane.target.clone()),
         writer: pane.physical(),
         input: pane.input(T),
     }
@@ -364,7 +364,7 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
                 attempt: prepared.attempt.clone(),
             };
             let leaf = BusyCodexHerdr {
-                target: target.clone(),
+                target: Arc::new(target.clone()),
                 writer: writer.clone(),
                 input: CodexInput {
                     session: logical.clone(),

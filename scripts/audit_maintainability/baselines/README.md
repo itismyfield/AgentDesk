@@ -30,10 +30,15 @@ For a pure file/function rename, use `--relabel` instead of `--reduce` and
 retain its printed old/new mapping with the review evidence. Relabeling
 requires the exact same `(rule, normalized call hash)` multiset, including
 each hash's count; it cannot admit a new call or owner scope. `--initialize`
-is only for the approved first corpus and refuses to overwrite any existing
-rule file. Do not hand-edit or increase these approval files.
+is only for the approved first corpus of a rule: it writes the files of rules
+that have none and refuses to overwrite any existing rule file. Do not
+hand-edit or increase these approval files.
 The audit also compares approval hash counts against the PR base, so editing
-the source and approval files together cannot admit new debt.
+the source and approval files together cannot admit new debt. A rule whose
+file the PR base does not have yet starts with its first corpus.
+
+`HostKind` and `is_hosted` freeze the branches on a session host's kind outside
+`session_host`, `config` and `domain`: a caller asks the host, not its name.
 Missing baseline files produce one warning and skip this check in partial
 repositories. Malformed existing snapshots remain errors.
 

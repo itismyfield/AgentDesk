@@ -168,24 +168,24 @@ impl HerdrTurn<'_> {
 
     pub fn plan_child(
         &self,
-        plan: &crate::services::turn_host::HerdrTurnPlan,
+        row: Option<&HostedObservation>,
         session_key: Option<&str>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        self.checked_child_plan(plan, session_key, false)
+        self.checked_child_plan(row, session_key, false)
     }
 
     fn checked_child_plan(
         &self,
-        plan: &crate::services::turn_host::HerdrTurnPlan,
+        row: Option<&HostedObservation>,
         session_key: Option<&str>,
         require_unsent: bool,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         use crate::services::herdr_launch::{self, ChildLaunchPlan};
-        plan.child_for_execution(
-            &crate::services::provider::ProviderKind::Claude,
-            self.channel_id,
-            session_key,
+        let claude = &crate::services::provider::ProviderKind::Claude;
+        crate::services::session_host::thread_launch::child_for_execution(
             &self.owner,
+            (claude, self.channel_id, session_key),
+            (&self.endpoint, row),
             |parent, read| {
                 let unsent = match read {
                     Ok(Some(row))
@@ -269,13 +269,6 @@ fn successor(
     {
         return Err("child retirement changed".into());
     }
-    let key = row.session_key().map(str::to_owned);
-    let plan = crate::services::turn_host::HerdrTurnPlan {
-        host: crate::domain::host_observation::HostKind::Herdr,
-        endpoint: turn.endpoint.clone(),
-        row: Some(row),
-        bootstrap: false,
-    };
-    turn.checked_child_plan(&plan, key.as_deref(), true)?
+    turn.checked_child_plan(Some(&row), row.session_key(), true)?
         .ok_or_else(|| "child successor route changed".into())
 }

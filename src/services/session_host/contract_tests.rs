@@ -75,6 +75,23 @@ fn state(event: Result<Option<HostOscEvent>, HostError>) -> Osc7501State {
 }
 
 #[test]
+fn red_host_kind_osc_and_hosted_session_name() {
+    for (host, stored, label, hosted) in [
+        (HostKind::Process, "process", "process", false),
+        (HostKind::Herdr, "herdr", "herdr", true),
+        (HostKind::HerdrCore, "herdr_core", "hc", true),
+        (HostKind::Rex, "rex", "rex", true),
+    ] {
+        assert_eq!(HostKind::from_persisted(stored), Some(host));
+        assert_eq!((host.as_str(), host.label()), (stored, label));
+        assert_eq!(host.is_hosted(), hosted);
+    }
+    assert_eq!(HostKind::from_persisted("hc"), None);
+    let names = [1, u64::MAX].map(build_hosted_session_name);
+    assert_eq!(names, ["adk-1", "adk-18446744073709551615"]);
+}
+
+#[test]
 fn contract_create_naming_and_korean_channel() {
     let name = build_hosted_session_name(CHANNEL);
     assert_eq!(name, "adk-1479671301387059200");
@@ -374,7 +391,6 @@ fn only_a_trusted_chosen_resume_command_is_offered() {
         panic!("{offered:?}");
     };
     assert_eq!(record.argv, ["codex", "resume", "native"]);
-    assert_eq!(record.cwd.as_deref(), Some(Path::new("/work/개발-방")));
 
     let core = FakeCore::start(HostKind::HerdrCore);
     let (host, created) = open(&core);

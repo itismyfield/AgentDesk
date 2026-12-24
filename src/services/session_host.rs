@@ -75,6 +75,8 @@ pub mod session_core_rig_tests;
 mod session_record;
 mod source_fence;
 mod submit;
+#[cfg(unix)]
+pub mod terminal_switch;
 pub(crate) use submit::{HERDR_UNSENT, herdr_written};
 pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]

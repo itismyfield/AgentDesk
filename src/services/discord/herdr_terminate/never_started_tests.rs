@@ -16,7 +16,7 @@ use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, OwnerPort,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{EvidenceGap, HerdrTarget, ServerWitness, execution_closing};
+use crate::services::session_host::{EvidenceGap, ServerWitness, execution_closing};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
 use crate::services::turn_orchestrator::{
     PendingQueueItem, RetryWaitCause, assert_original_and_ticket_kept, v2_queue,
@@ -198,7 +198,7 @@ impl HerdrTurnPorts for LaunchPorts {
         &self,
         _: &HostedOwner,
         _: &HostedExecution,
-        _: &HerdrTarget,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         panic!("binding requires launch evidence")
     }

@@ -27,18 +27,20 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 };
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{HostKind, thread_host::begin_switch};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
+
+/// Points the channel at another host once its old execution ended, before the greeting launches.
+type Move = Box<dyn FnOnce() + Send>;
 
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel: ChannelId,
     (id, command, requester): (&str, &'static str, &str),
-    switch: Option<HostKind>,
+    switch: Option<Move>,
     warn: Warn,
     say: Say,
 ) -> Result<(), super::Error>
@@ -163,8 +165,7 @@ struct Request {
     operation: Operation,
     by: (&'static str, String),
     target: Option<Box<Target>>,
-    /// The session core the greeting's launch moves the channel to.
-    switch: Option<HostKind>,
+    switch: Option<Move>,
 }
 
 /// The canonical row a restart acts on.
@@ -355,10 +356,10 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
-    if let Some(host) = switch
+    if let Some(switch) = switch
         && let Ok(Applied::Vacant | Applied::Retired | Applied::Ended) = &ended
     {
-        begin_switch(channel.get(), host);
+        switch();
     }
     match ended {
         Ok(Applied::Cleared) => {

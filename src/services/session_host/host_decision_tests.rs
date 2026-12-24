@@ -26,7 +26,7 @@ async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
     .await
     .unwrap();
     let endpoint =
-        HostDecision::herdr(crate::config::session_hosts::herdr_endpoint(parent).unwrap());
+        HostDecision::hosted(crate::config::session_hosts::herdr_endpoint(parent).unwrap());
     assert_eq!(
         host_decision_for_key(Some(&pool), legacy, None, child).await,
         endpoint
@@ -157,7 +157,7 @@ async fn thread_launch_decision_table_pg() {
         let facts = ThreadLaunchFacts::new(channel).with_observation(Some(&key), &row);
         let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
-                ThreadLaunch::Hosted { endpoint, .. } => HostDecision::herdr(endpoint),
+                ThreadLaunch::Hosted { endpoint, .. } => HostDecision::hosted(endpoint),
                 ThreadLaunch::Unconfigured => HostDecision::Unconfigured,
                 ThreadLaunch::Hold(reason) => HostDecision::Hold(reason),
             };
@@ -207,7 +207,7 @@ async fn thread_launch_decision_table_pg() {
             assert_eq!(classify(facts.judge(&provider)), Fresh, "own boot policy");
             assert_eq!(
                 host_decision_for_key(Some(&pool), &key, Some(&provider), herdr_parent).await,
-                HostDecision::herdr(endpoint.clone()),
+                HostDecision::hosted(endpoint.clone()),
             );
             assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, herdr_parent).await);
         }
