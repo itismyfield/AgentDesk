@@ -108,8 +108,16 @@ pub struct RoutineMetrics {
     pub avg_latency_ms: Option<f64>,
 }
 
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
+pub struct RoutineRequester {
+    pub user_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub channel_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RoutineLifecycle {
+    pub requester: RoutineRequester,
     pub check_state: Option<Value>,
     pub wake_on_check: bool,
     pub one_shot: bool,
