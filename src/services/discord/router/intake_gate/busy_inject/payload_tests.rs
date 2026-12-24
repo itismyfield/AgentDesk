@@ -144,7 +144,7 @@ pub(in crate::services::discord::router) async fn steer_bot(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     id: u64,
-) {
+) -> serenity::Message {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_guild_channel(channel.get(), "agy-fixture");
@@ -166,4 +166,5 @@ pub(in crate::services::discord::router) async fn steer_bot(
     assert!(snapshot.intervention_queue.is_empty());
     assert!(mock.written_texts().is_empty());
     server.abort();
+    bot
 }
