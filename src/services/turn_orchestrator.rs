@@ -81,7 +81,7 @@ use dispatch_reservation::{
     reconcile_pending_dispatch_marker_before_take_next, record_valve_cleared_pending_dispatch,
     set_pending_user_dispatch, settle_pending_dispatch_on_claim,
 };
-pub use episode_identity::{ReleaseCommit, TokenFinish};
+pub use episode_identity::TokenFinish;
 use episode_identity::{matching_cancel_token, persist_queue_or_restore};
 use front_requeue::requeue_intervention_front;
 pub use headless_start::{
@@ -431,6 +431,7 @@ enum_labels!(
         /// closed or oneshot dropped). Surfaced only at the handle layer.
         ActorUnreachable => "actor_unreachable",
         MailboxClosed => "mailbox_closed",
+        RecoveryQueueFull => "recovery_queue_full",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -1714,6 +1715,12 @@ fn input_mailbox_step(
             }
             if queued_head::all_sources_submitted(&state, &intervention) {
                 let reason = EnqueueRefusalReason::AlreadyActiveTurn;
+                let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
+                return state;
+            }
+            if observed.is_some() && state.intervention_queue.len() >= MAX_INTERVENTIONS_PER_CHANNEL
+            {
+                let reason = EnqueueRefusalReason::RecoveryQueueFull;
                 let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
                 return state;
             }

@@ -16,6 +16,8 @@ pub struct ToolMeta {
     #[serde(default)]
     pub(crate) detail: Option<String>,
     pub(crate) claude_poll: bool,
+    #[serde(default)]
+    pub(crate) repl_parent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +73,10 @@ impl Cards {
         if key.kind == UnitKind::Tool {
             self.members.push(key.clone());
         }
+    }
+
+    pub(super) fn awaits_card(&self, key: &UnitKey) -> bool {
+        self.members.contains(key)
     }
 
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {

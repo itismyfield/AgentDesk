@@ -11,10 +11,12 @@ pub(super) async fn consumes(
 ) -> Result<bool, Error> {
     let channel = message.channel_id;
     let pool = data.shared.pg_pool.as_ref();
+    let candidate = remote_agent_mailbox::candidate_message_id(message).is_some();
     let Some(binding) = remote_agents::binding(channel.get()) else {
         return Ok(thread_parent
             .is_some_and(|parent| remote_agents::binding(parent.get()).is_some())
-            || remote_agent_mailbox::historical_message(pool, message.id.get()).await?);
+            || candidate
+                && remote_agent_mailbox::historical_message(pool, message.id.get()).await?);
     };
     let Some(guild) = message.guild_id else {
         return Ok(true);
@@ -22,26 +24,28 @@ pub(super) async fn consumes(
     let bot = ctx.cache.current_user().id;
     let author = message.author.id.get();
     let text = message.content.trim();
-    let settings = data.shared.settings.read().await.clone();
     if bot.get() != binding.ingress_bot_user_id
         || thread_parent.is_some()
-        || message.author.bot
-        || message.webhook_id.is_some()
-        || message.message_reference.is_some()
+        || !candidate
         || !message.attachments.is_empty()
         || text.is_empty()
-        || !settings.allows_human_input(author)
+    {
+        return Ok(true);
+    }
+    let roles = gate::LiveBotRoles::resolve(&data.shared).await;
+    let settings = data.shared.settings.read().await.clone();
+    let bot_ids = roles.with_allowed(&settings.allowed_bot_ids);
+    let known = bot_ids.is_known_sender(author);
+    if bot_ids.notify == Some(author)
+        || (!known && (message.author.bot || !settings.allows_human_input(author)))
+        || (known && !should_admit_turn_message(bot_ids, message))
         || !settings::bot_settings_allow_channel(&settings, channel)
         || should_skip_for_missing_required_mention(&settings, channel, text, bot)
         || turn_message_rejection(
             message,
             Some(bot.get()),
             data.shared.known_slash_commands.get(),
-            TurnBotIds {
-                allowed: &[],
-                command: None,
-                notify: None,
-            },
+            bot_ids,
         )
         .is_some()
     {

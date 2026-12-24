@@ -22,6 +22,7 @@ use crate::domain::human_input::native_source::Execution;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
+    adk_session::build_namespaced_session_key,
     inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
     receipt_settle,
     runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
@@ -37,6 +38,16 @@ use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
+
+fn release_session_key(
+    token_hash: &str,
+    provider: &ProviderKind,
+    row: Option<&InflightTurnState>,
+    session: Option<&str>,
+) -> Option<String> {
+    row.and_then(|row| row.session_key.clone())
+        .or_else(|| session.map(|name| build_namespaced_session_key(token_hash, provider, name)))
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn port_for_tests(
@@ -683,7 +694,7 @@ impl<'a> NativeEffectPorts<'a> {
                         .await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
-                    && let Some(session) = super::operator_release::release_session_key(
+                    && let Some(session) = release_session_key(
                         &self.shared.token_hash,
                         &self.shared.provider,
                         Some(&row),

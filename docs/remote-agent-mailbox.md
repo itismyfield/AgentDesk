@@ -18,7 +18,9 @@ remote_agents:
     replies: "127.0.0.1:43102"
 ```
 
-Only the selected bot can accept ordinary human text from the configured owner or allowed users. Bot, webhook, thread, attachment and referenced messages do not start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
+Only the selected ingress bot accepts plain text. The owner and allowed users may write as humans. As in ordinary channels, command-bot and explicitly allowed bot messages must pass the turn-message filters. The ingress bot itself, the notify bot (even if listed), and other unapproved bots cannot start remote work. Webhooks, threads, attachments and referenced messages never start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
+
+A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` and the role-based Discord send endpoint resolve local agents; neither can start remote work. A service name is an unknown agent (404). An agent whose channel is a remote channel without a local role is refused (403, `channel not in role-map`). Adding a local role lets the post through, but the remote gate then ignores every message in that channel. Multiple channels can use the same service.
 
 ## Private HTTP boundary
 

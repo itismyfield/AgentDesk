@@ -1,0 +1,379 @@
+use serde::Deserialize;
+use serde_json::Value;
+
+const PALETTE: [([u8; 3], &str); 6] = [
+    ([76, 161, 255], "🟦"),
+    ([255, 160, 65], "🟧"),
+    ([64, 211, 136], "🟩"),
+    ([198, 141, 255], "🟪"),
+    ([255, 100, 115], "🟥"),
+    ([255, 221, 78], "🟨"),
+];
+const INK: [u8; 3] = [225, 234, 246];
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    Bar,
+    StackedBar,
+    Line,
+    Scatter,
+}
+
+#[derive(Debug, Deserialize)]
+struct Series {
+    name: String,
+    values: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Chart {
+    kind: Kind,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    unit: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    x: Vec<f64>,
+    series: Vec<Series>,
+    width: Option<i32>,
+    height: Option<i32>,
+}
+
+impl Chart {
+    pub(super) fn parse(node: &Value) -> Result<Self, &'static str> {
+        let chart =
+            Self::deserialize(node).map_err(|_| "invalid Chart kind, dimensions or series")?;
+        let n = chart.series.first().map_or(0, |s| s.values.len());
+        if !(1..=6).contains(&chart.series.len())
+            || !(1..=512).contains(&n)
+            || chart.series.iter().any(|s| {
+                s.name.is_empty()
+                    || s.values.len() != n
+                    || s.values.iter().flatten().any(|v| v.abs() > 1e100)
+            })
+            || (!chart.labels.is_empty() && chart.labels.len() != n)
+            || (!chart.x.is_empty()
+                && (!matches!(chart.kind, Kind::Scatter)
+                    || chart.x.len() != n
+                    || chart.x.iter().any(|v| v.abs() > 1e100)))
+            || !(320..=1200).contains(&chart.width.unwrap_or(640))
+            || !(200..=800).contains(&chart.height.unwrap_or(360))
+        {
+            return Err(
+                "Chart needs 1–6 equal series of 1–512 points and a 320x200 to 1200x800 canvas",
+            );
+        }
+        Ok(chart)
+    }
+
+    pub(super) fn caption(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.title.is_empty() {
+            lines.push(format!("**{}**", self.title));
+        }
+        lines.push(
+            self.series
+                .iter()
+                .zip(PALETTE)
+                .enumerate()
+                .map(|(i, (s, (_, icon)))| format!("{icon} S{} {}", i + 1, s.name))
+                .collect::<Vec<_>>()
+                .join(" · "),
+        );
+        if !self.unit.is_empty() {
+            lines.push(self.unit.clone());
+        }
+        if self.labels.iter().any(|l| !l.is_ascii() || l.len() > 5) {
+            lines.push(
+                self.labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| format!("{} {l}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            );
+        }
+        lines.join("\n")
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
+        let (w, h) = (self.width.unwrap_or(640), self.height.unwrap_or(360));
+        let mut c = Canvas {
+            w,
+            h,
+            pixels: [18, 26, 41, 255].repeat((w * h) as usize),
+        };
+        let n = self.series[0].values.len();
+        let stacked = matches!(self.kind, Kind::StackedBar);
+        let (mut low, mut high) = (0.0_f64, 0.0_f64);
+        let mut spans = vec![[0.0_f64; 2]; n];
+        for series in &self.series {
+            for (slot, v) in spans.iter_mut().zip(&series.values) {
+                if let Some(v) = v {
+                    let total = &mut slot[usize::from(*v > 0.)];
+                    *total = if stacked { *total + v } else { *v };
+                    high = high.max(*total);
+                    low = low.min(*total);
+                }
+            }
+        }
+        if high == low {
+            high = 1.;
+        }
+        let scale = if w >= 600 { 3 } else { 2 };
+        let left = scale * 6 * 7 + 6;
+        let right = w - 36;
+        let bottom = h - 14 * scale;
+        let top = 14 * scale;
+        let y =
+            |v: f64| bottom - ((v - low) / (high - low) * f64::from(bottom - top)).round() as i32;
+        let step = f64::from(right - left) / n as f64;
+        let (xmin, xmax) = self
+            .x
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
+        let x = |i: usize| {
+            left + if self.x.is_empty() {
+                ((i as f64 + 0.5) * step) as i32
+            } else if xmax == xmin {
+                (right - left) / 2
+            } else {
+                ((self.x[i] - xmin) / (xmax - xmin) * f64::from(right - left)) as i32
+            }
+        };
+        let ticks = if h < 300 { 4 } else { 5 };
+        for i in 0..=ticks {
+            let v = low + (high - low) * (i as f64 / ticks as f64);
+            let row = y(v);
+            c.rect(left, row, right, row, [56, 72, 94]);
+            c.text(left - 10, row - 3 * scale, &number(v), scale, true, INK);
+        }
+        c.rect(left, top, left, bottom, INK);
+        c.rect(left, y(0.), right, y(0.), INK);
+        if self.unit.is_ascii() && self.unit.len() <= 7 {
+            c.text(6, 7, &self.unit, 2, false, INK);
+        }
+        if self.x.is_empty() {
+            let stride = n.div_ceil(((right - left) / (scale * 32)).max(1) as usize);
+            for i in (0..n).step_by(stride) {
+                let label = self
+                    .labels
+                    .get(i)
+                    .filter(|l| l.is_ascii() && l.len() <= 5)
+                    .cloned()
+                    .unwrap_or_else(|| (i + 1).to_string());
+                c.text(
+                    x(i) - label.len() as i32 * 3 * scale,
+                    bottom + 10,
+                    &label,
+                    scale,
+                    false,
+                    INK,
+                );
+            }
+        } else {
+            let marks: &[i32] = if xmin == xmax { &[3] } else { &[0, 2, 4, 6] };
+            for &i in marks {
+                let v = xmin + (xmax - xmin) * (f64::from(i) / 6.);
+                let label = number(v);
+                let pos = left + (right - left) * i / 6;
+                c.text(
+                    pos - label.len() as i32 * 6,
+                    bottom + 10,
+                    &label,
+                    2,
+                    false,
+                    INK,
+                );
+            }
+        }
+        spans.fill([0.; 2]);
+        for (k, (series, (color, _))) in self.series.iter().zip(PALETTE).enumerate() {
+            c.text(
+                left + k as i32 * (right - left) / self.series.len() as i32,
+                7,
+                &format!("S{}", k + 1),
+                2,
+                false,
+                color,
+            );
+            let mut prev = None;
+            for (i, &v) in series.values.iter().enumerate() {
+                let Some(v) = v else {
+                    prev = None;
+                    continue;
+                };
+                let px = x(i);
+                match self.kind {
+                    Kind::Bar | Kind::StackedBar => {
+                        let base = &mut spans[i][usize::from(v > 0.)];
+                        let count = if stacked { 1 } else { self.series.len() };
+                        let bw = step * 0.8 / count as f64;
+                        let start = px - (step * 0.4) as i32
+                            + if stacked { 0 } else { (bw * k as f64) as i32 };
+                        let (a, b) = (y(*base), y(*base + v));
+                        if a != b {
+                            c.rect(
+                                start,
+                                a.min(b),
+                                start + (bw as i32 - 3).max(0),
+                                a.max(b) - 1,
+                                color,
+                            );
+                        }
+                        if stacked {
+                            *base += v;
+                        }
+                    }
+                    Kind::Line | Kind::Scatter => {
+                        let py = y(v);
+                        if let Some((a, b)) = prev {
+                            c.line(a, b, px, py, color);
+                        }
+                        if matches!(self.kind, Kind::Line) {
+                            prev = Some((px, py));
+                        }
+                        c.rect(px - 4, py - 4, px + 4, py + 4, color);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&c.pixels)?;
+        Ok(out)
+    }
+}
+
+fn number(v: f64) -> String {
+    if v == 0. {
+        return "0".into();
+    }
+    if !(0.01..10000.).contains(&v.abs()) {
+        return format!("{v:.0e}");
+    }
+    format!("{v:.2}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .into()
+}
+
+struct Canvas {
+    w: i32,
+    h: i32,
+    pixels: Vec<u8>,
+}
+impl Canvas {
+    fn rect(&mut self, x: i32, y: i32, r: i32, b: i32, color: [u8; 3]) {
+        for j in y.max(0)..=b.min(self.h - 1) {
+            for i in x.max(0)..=r.min(self.w - 1) {
+                let p = ((j * self.w + i) * 4) as usize;
+                self.pixels[p..p + 3].copy_from_slice(&color);
+            }
+        }
+    }
+    fn line(&mut self, a: i32, b: i32, x: i32, y: i32, color: [u8; 3]) {
+        let steps = (x - a).abs().max((y - b).abs()).max(1);
+        for i in 0..=steps {
+            let (u, v) = (a + (x - a) * i / steps, b + (y - b) * i / steps);
+            self.rect(u - 1, v - 1, u + 1, v + 1, color);
+        }
+    }
+    fn text(&mut self, mut x: i32, y: i32, s: &str, size: i32, end: bool, color: [u8; 3]) {
+        if end {
+            x -= s.len() as i32 * 6 * size;
+        }
+        for ch in s.bytes().take(9) {
+            for (i, col) in glyph(ch).into_iter().enumerate() {
+                for j in 0..7 {
+                    if col & (1 << j) != 0 {
+                        let (a, b) = (x + i as i32 * size, y + j * size);
+                        self.rect(a, b, a + size - 1, b + size - 1, color);
+                    }
+                }
+            }
+            x += 6 * size;
+        }
+    }
+}
+
+fn glyph(ch: u8) -> [u8; 5] {
+    match ch {
+        b'a' => [32, 84, 84, 84, 120],
+        b'b' => [127, 72, 68, 68, 56],
+        b'c' => [56, 68, 68, 68, 32],
+        b'd' => [56, 68, 68, 72, 127],
+        b'e' => [56, 84, 84, 84, 24],
+        b'f' => [8, 126, 9, 1, 2],
+        b'g' => [12, 82, 82, 82, 62],
+        b'h' => [127, 8, 4, 4, 120],
+        b'i' => [0, 68, 125, 64, 0],
+        b'j' => [32, 64, 68, 61, 0],
+        b'k' => [127, 16, 40, 68, 0],
+        b'l' => [0, 65, 127, 64, 0],
+        b'm' => [124, 4, 24, 4, 120],
+        b'n' => [124, 8, 4, 4, 120],
+        b'o' => [56, 68, 68, 68, 56],
+        b'p' => [124, 20, 20, 20, 8],
+        b'q' => [8, 20, 20, 24, 124],
+        b'r' => [124, 8, 4, 4, 8],
+        b's' => [72, 84, 84, 84, 32],
+        b't' => [4, 63, 68, 64, 32],
+        b'u' => [60, 64, 64, 32, 124],
+        b'v' => [28, 32, 64, 32, 28],
+        b'w' => [60, 64, 48, 64, 60],
+        b'x' => [68, 40, 16, 40, 68],
+        b'y' => [12, 80, 80, 80, 60],
+        b'z' => [68, 100, 84, 76, 68],
+        b'0' => [62, 81, 73, 69, 62],
+        b'1' => [0, 66, 127, 64, 0],
+        b'2' => [98, 81, 73, 73, 70],
+        b'3' => [34, 65, 73, 73, 54],
+        b'4' => [24, 20, 18, 127, 16],
+        b'5' => [39, 69, 69, 69, 57],
+        b'6' => [62, 73, 73, 73, 50],
+        b'7' => [1, 113, 9, 5, 3],
+        b'8' => [54, 73, 73, 73, 54],
+        b'9' => [6, 73, 73, 41, 30],
+        b'A' => [126, 9, 9, 9, 126],
+        b'B' => [127, 73, 73, 73, 54],
+        b'C' => [62, 65, 65, 65, 34],
+        b'D' => [127, 65, 65, 34, 28],
+        b'E' => [127, 73, 73, 73, 65],
+        b'F' => [127, 9, 9, 9, 1],
+        b'G' => [62, 65, 73, 73, 122],
+        b'H' => [127, 8, 8, 8, 127],
+        b'I' => [0, 65, 127, 65, 0],
+        b'J' => [32, 64, 65, 63, 1],
+        b'K' => [127, 8, 20, 34, 65],
+        b'L' => [127, 64, 64, 64, 64],
+        b'M' => [127, 2, 12, 2, 127],
+        b'N' => [127, 4, 8, 16, 127],
+        b'O' => [62, 65, 65, 65, 62],
+        b'P' => [127, 9, 9, 9, 6],
+        b'Q' => [62, 65, 81, 33, 94],
+        b'R' => [127, 9, 25, 41, 70],
+        b'S' => [38, 73, 73, 73, 50],
+        b'T' => [1, 1, 127, 1, 1],
+        b'U' => [63, 64, 64, 64, 63],
+        b'V' => [31, 32, 64, 32, 31],
+        b'W' => [127, 32, 24, 32, 127],
+        b'X' => [99, 20, 8, 20, 99],
+        b'Y' => [7, 8, 112, 8, 7],
+        b'Z' => [97, 81, 73, 69, 67],
+        b'.' => [0, 96, 96, 0, 0],
+        b'-' => [8; 5],
+        b'%' => [35, 19, 8, 100, 98],
+        b'/' => [32, 16, 8, 4, 2],
+        b'+' => [8, 8, 62, 8, 8],
+        b':' => [0, 54, 54, 0, 0],
+        _ => [0; 5],
+    }
+}

@@ -1519,3 +1519,54 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
         }
     }
 }
+
+#[test]
+fn card_channel_allows_buttons_but_excludes_question_tools() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let path = "prompts/base-discord.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(path),
+            root.path().join(path),
+        )
+        .unwrap();
+        for enabled in [false, true] {
+            let mut config = crate::config::Config::default();
+            config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: claude, channels: {{claude: {{id: '41', a2ui_enabled: {enabled}}}}}}}]")).unwrap();
+            crate::config_live_reload::install(config);
+            let built = build_system_prompt_with_manifest(
+                "ctx",
+                &[],
+                "/tmp",
+                ChannelId::new(41),
+                ChannelId::new(41),
+                "",
+                None,
+                PromptProfiles::foreground(DispatchProfile::Full),
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("guide"),
+            );
+            assert!(built.system_prompt.contains("Do NOT call AskUserQuestion"));
+            assert_eq!(
+                built
+                    .system_prompt
+                    .contains("agentdesk discord-sendcard for Discord buttons"),
+                enabled
+            );
+            assert_eq!(
+                built
+                    .system_prompt
+                    .contains("does not support interactive prompts"),
+                !enabled
+            );
+        }
+    });
+}

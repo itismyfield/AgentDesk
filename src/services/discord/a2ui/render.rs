@@ -45,12 +45,14 @@ impl DiscordMessage {
 #[derive(Debug)]
 pub struct RenderedSurface {
     pub message: DiscordMessage,
+    pub charts: Vec<super::chart::Chart>,
     pub controls: HashMap<String, Control>,
 }
 
 #[derive(Debug)]
 pub enum Control {
     Button { action: Value },
+    Modal { data: Value, close: bool },
     ChoicePicker { path: String },
 }
 
@@ -105,6 +107,7 @@ pub(super) fn message<'a>(
         characters += discord_message_units(content);
         json!({"type":10,"content":content})
     };
+    let mut charts = Vec::new();
     let mut sections = 0;
     let mut accent = None;
     let mut pending = vec!["root"];
@@ -118,7 +121,7 @@ pub(super) fn message<'a>(
                     fields(node, &["id", "component", "children"], &[])?;
                 } else {
                     if id == "root" {
-                        accent = node.get("accent_color");
+                        accent = node.get("accentColor").or_else(|| node.get("accent_color"));
                     } else {
                         parts.push(json!({"type":14}));
                     }
@@ -182,7 +185,20 @@ pub(super) fn message<'a>(
             }
             Some("Text") => display(label(surface, node, usize::MAX)?),
             Some("Image") => image(surface, node)?,
-            Some("Button" | "ChoicePicker" | "Select") => {
+            Some("Chart") if open => {
+                let chart = super::chart::Chart::parse(node).map_err(SurfaceError)?;
+                parts.push(display(&chart.caption()));
+                if !strict {
+                    continue;
+                }
+                if charts.len() >= 10 {
+                    return Err(SurfaceError("too many attachments"));
+                }
+                let url = format!("attachment://chart-{}.png", charts.len());
+                charts.push(chart);
+                json!({"type":12,"items":[{"media":{"url":url}}]})
+            }
+            Some("Button" | "ChoicePicker" | "Select" | "Modal") => {
                 json!({"type":1,"components":[mount(node,&mut take)?]})
             }
             _ if open => {
@@ -214,7 +230,11 @@ pub(super) fn message<'a>(
         }
         message.components[0]["accent_color"] = color.clone();
     }
-    Ok(RenderedSurface { message, controls })
+    Ok(RenderedSurface {
+        message,
+        controls,
+        charts,
+    })
 }
 
 fn control<'a>(
@@ -230,6 +250,39 @@ fn control<'a>(
         return Err(SurfaceError("invalid control flag"));
     }
     Ok(match node["component"].as_str() {
+        Some("Modal") if surface.catalog == OPENUI => {
+            let title = limited(&node["title"], 45)?;
+            let label = limited(&node["label"], 80)?;
+            let inputs = components(&node["fields"])?;
+            if !(1..=5).contains(&inputs.len()) {
+                return Err(SurfaceError("expected 1–5 modal fields"));
+            }
+            let mut ids = HashSet::new();
+            let mut rows = Vec::new();
+            for field in inputs {
+                let id = limited(&field["id"], 100)?;
+                let label = limited(&field["label"], 45)?;
+                if !ids.insert(id) {
+                    return Err(SurfaceError("duplicate modal field"));
+                }
+                let required = field
+                    .get("required")
+                    .map_or(Some(true), Value::as_bool)
+                    .ok_or(SurfaceError("invalid modal required flag"))?;
+                rows.push(json!({"type":1,"components":[{"type":4,"custom_id":id,"label":label,"style":if field["multiline"]==true {2}else{1},"required":required}]}));
+            }
+            let close = node["oneShot"]
+                .as_bool()
+                .or(surface.one_shot)
+                .unwrap_or(false);
+            (
+                json!({"type":2,"style":1,"label":label}),
+                Control::Modal {
+                    data: json!({"title":title,"components":rows}),
+                    close,
+                },
+            )
+        }
         Some("ChoicePicker") => picker(surface, node, strict)?,
         Some("Select") if surface.catalog == OPENUI => picker(surface, node, strict)?,
         Some("Button") => {
@@ -425,7 +478,9 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
                     .map(str::to_owned)
                     .unwrap_or_else(|| cell.to_string())
             };
-            fixed &= !s.contains(['\n', '\r', '\t']) && !s.contains("```");
+            fixed &= (headers.len() != 2 || s.is_ascii())
+                && !s.contains(['\n', '\r', '\t'])
+                && !s.contains("```");
             *width = (*width).max(s.width());
             cells.push(s);
         }
@@ -435,6 +490,13 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
     let mut lines = Vec::new();
     if !fixed || width > 32 {
         for row in &grid[1..] {
+            if headers.len() == 2 {
+                lines.push(format!(
+                    "- **{}**: {} · **{}**: {}",
+                    grid[0][0], row[0], grid[0][1], row[1]
+                ));
+                continue;
+            }
             lines.push(format!("**{}**", row[0]));
             for (key, value) in grid[0].iter().zip(row) {
                 lines.push(format!("- {key}: {value}"));
