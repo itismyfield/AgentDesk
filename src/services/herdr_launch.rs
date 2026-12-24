@@ -257,7 +257,9 @@ pub struct HerdrLaunchCommand {
 
 impl HerdrLaunchCommand {
     pub fn with_exit_status(mut self, context: &Path) -> Self {
-        self.command.push_str(&crate::services::tui_prompt_dedupe::binding_context::exit_status_suffix(context));
+        self.command.push_str(
+            &crate::services::tui_prompt_dedupe::binding_context::exit_status_suffix(context),
+        );
         self
     }
 }

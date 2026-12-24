@@ -1,6 +1,6 @@
 use super::SharedData;
-use crate::domain::provider::ProviderKind;
 use crate::domain::human_input::native_source::Execution;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, OriginalGroup,
@@ -42,9 +42,9 @@ pub(super) async fn cancel_ended(
         .native_ticket(id)
         .ok_or("native control ticket missing")?;
     let row = if let Some(episode) = ticket
-            .owning_episode
-            .as_ref()
-            .filter(|e| !e.extra.contains_key("execution"))
+        .owning_episode
+        .as_ref()
+        .filter(|e| !e.extra.contains_key("execution"))
     {
         let source = ticket.source.as_ref();
         let mut row = InflightTurnState::new(

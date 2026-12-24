@@ -350,9 +350,19 @@ pub async fn cancel_captured(
     ended: bool,
 ) -> Result<(), String> {
     if ended {
-        return super::native_control::cancel_ended(&mut *store.lock().await, provider, channel, id).await;
+        return super::native_control::cancel_ended(
+            &mut *store.lock().await,
+            provider,
+            channel,
+            id,
+        )
+        .await;
     }
-    let ticket = store.lock().await.native_ticket(id).ok_or("native control ticket missing")?;
+    let ticket = store
+        .lock()
+        .await
+        .native_ticket(id)
+        .ok_or("native control ticket missing")?;
     let row = capture_row(provider, channel, &ticket)?;
     super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
