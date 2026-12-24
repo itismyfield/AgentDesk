@@ -2,6 +2,7 @@
 name: relay-gap-diagnose
 description: AgentDesk Discord 릴레이에서 응답이 빠지거나 늦을 때 로그·턴·전달 기록을 대조하여 원인을 좁힌다.
 ---
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
 
 # Discord 릴레이 누락 진단
 

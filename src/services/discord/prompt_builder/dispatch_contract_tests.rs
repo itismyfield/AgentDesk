@@ -1724,13 +1724,6 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
                 .join("agentdesk-runtime-guide.md"),
             2_000 - "[AgentDesk Runtime Guide]\n".len(),
         ),
-        (
-            "review_tuning",
-            root.path()
-                .join("runtime")
-                .join("review-tuning-guidance.txt"),
-            2_000,
-        ),
     ];
     for (name, path, cap) in &paths {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

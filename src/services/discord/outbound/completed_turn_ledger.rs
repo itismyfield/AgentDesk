@@ -21,34 +21,15 @@
 //! so a crash between the delivery commit and the ledger append can never cause
 //! silent loss.
 //!
-//! ## Storage
-//!
-//! A sibling of `discord_delivery_records/` under `runtime/`, one JSON file per
-//! `(provider, channel_id)` holding a bounded ring of
-//! [`CompletedTurnEntry`]. It reuses [`delivery_record`]'s per-record flock
-//! (`lock_record_path`) and [`runtime_store::atomic_write`] — no new lock
-//! mechanism. Like the delivery-record sidecar, its dedicated subtree keeps it
-//! outside the old-binary inflight reaper's scan set.
 //! Merged-head aliases: `H`, absorbed by episode `n` of head `P`, is settled only when one read
 //! holds both `alias(P, n, H)` and `entry(P, Some(n))`; a missing link duplicates, never loses.
-
-#[cfg(unix)]
-pub mod o_pending;
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
 
-#[cfg(unix)]
-use serde::{Deserialize, Serialize};
-
-use super::delivery_record;
 use crate::services::discord::runtime_store;
-#[cfg(all(test, unix))]
-pub(crate) use crate::services::discord::runtime_store::completed_turn_ledger_model::settled_commit_ms_by_user_msg_id;
 pub use crate::services::discord::runtime_store::completed_turn_ledger_model::{
     CompletedTurnEntry, CompletedTurnLedger, MergedAlias, ledger_path, read_ledger, read_ledger_at,
 };
@@ -225,7 +206,8 @@ fn mutate_at_with_sync(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| PublishError::WriteFailed(e.to_string()))?;
     }
-    let _lock = delivery_record::lock_record_path(path).map_err(PublishError::WriteFailed)?;
+    let _lock =
+        runtime_store::record_lock::lock_record_path(path).map_err(PublishError::WriteFailed)?;
     let mut ledger = read_ledger_at(path).unwrap_or_default();
     mutate(&mut ledger);
     prune_ledger(&mut ledger, now_ms);

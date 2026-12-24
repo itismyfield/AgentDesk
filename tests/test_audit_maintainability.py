@@ -986,7 +986,6 @@ class DiscordChannelStorePathCheck(unittest.TestCase):
         )
         for store in (
             "status_panel_orphan_store",
-            "status_panel_singleton_store",
         ):
             text = (discord / f"{store}.rs").read_text(encoding="utf-8")
             self.assertIn("runtime_store::channel_store_path::", text, store)

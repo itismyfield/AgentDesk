@@ -8,6 +8,7 @@ pub struct SettledSource {
     pub binding_seq: u64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn read(channel: u64, pane: &str) -> io::Result<Option<SettledSource>> {
     read_inner(channel, pane, None)
 }
