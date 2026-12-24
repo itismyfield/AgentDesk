@@ -667,8 +667,12 @@ mod tests {
                 .set(ChannelOwners::new(active).unwrap())
                 .is_ok()
         );
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
         let projection = AgyProjection(shared);
         let channel = ChannelId::new(8_339);
+        let stopped = 940_000_000_007_651;
         let source = TranscriptSource {
             session_key: "acp-projection".into(),
             logical_channel: channel.get(),
@@ -685,7 +689,7 @@ mod tests {
         let partial = Some("partial answer");
         for (id, outcome, body, saved) in [
             (101, TerminalOutcome::Completed, whole, whole),
-            (102, TerminalOutcome::Cancelled, partial, partial),
+            (stopped, TerminalOutcome::Cancelled, partial, partial),
             (103, TerminalOutcome::Failed, partial, partial),
             (104, TerminalOutcome::Completed, None, None),
             (105, TerminalOutcome::Completed, Some("  \n"), None),
@@ -702,6 +706,12 @@ mod tests {
             };
             let execution = uuid::Uuid::new_v4();
             let turn = discord_turn_id(channel.get(), id);
+            if id == stopped {
+                use discord::turn_view_reconciler::TurnViewTarget;
+                let target = TurnViewTarget::intake_user_message(channel, MessageId::new(id));
+                let view = &projection.0.turn_view_reconciler;
+                assert!(view.note_early_for_tests(&projection.0, target).await);
+            }
             for _ in 0..2 {
                 projection
                     .confirm_delivery(
@@ -752,6 +762,22 @@ mod tests {
                 assert_eq!(answer.map(|answer| answer.text), expected);
             }
         }
+        let marks: Vec<_> = projection
+            .0
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| matches!(op.emoji, '⏳' | '🛑'))
+            .map(|op| (op.target.message_id.get(), op.emoji, op.add))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (stopped, '⏳', true),
+                (stopped, '🛑', true),
+                (stopped, '⏳', false)
+            ]
+        );
         pool.close().await;
         db.drop().await;
     }
