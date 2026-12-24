@@ -323,8 +323,6 @@ use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
 #[cfg(test)]
-use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
-#[cfg(test)]
 use mailbox_ops::idle_queue_take_next_soft_if_ready;
 use mailbox_ops::mailbox_enqueue_intervention;
 use mailbox_ops::mailbox_has_pending_soft_queue;

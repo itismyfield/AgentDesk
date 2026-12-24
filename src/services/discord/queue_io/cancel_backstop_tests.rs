@@ -6,6 +6,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::queue_io::{
     mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message,
+    mailbox_try_start_turn_kinded_with_feedback,
 };
 use crate::services::discord::{SharedData, queue_persistence_context};
 use crate::services::provider::ProviderKind;
