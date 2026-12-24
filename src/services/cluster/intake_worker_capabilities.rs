@@ -9,11 +9,9 @@ static ACTIVE_INTAKE_WORKER_PROVIDERS: LazyLock<RwLock<BTreeSet<String>>> =
 
 const PRESERVE_ON_CANCEL_V1: &str = "preserve_on_cancel_v1";
 
-/// Providers whose resident owner control loop runs here, and whose owner REST credentials are loaded.
 static ROUTING_OWNER: LazyLock<RwLock<[BTreeSet<String>; 2]>> =
     LazyLock::new(|| RwLock::new([BTreeSet::new(), BTreeSet::new()]));
 
-/// Only this runtime publishes its own capability; a gateway never fills it for another node.
 pub fn publish_routing_owner(provider: &str, rest_ready: bool) {
     let provider = provider.trim().to_ascii_lowercase();
     let mut owner = ROUTING_OWNER.write().unwrap_or_else(|e| e.into_inner());
@@ -25,7 +23,6 @@ pub fn publish_routing_owner(provider: &str, rest_ready: bool) {
     }
 }
 
-/// Verified source of the running executable, published once by the parent at server start.
 static RUNNING_BUILD: RwLock<Option<(String, String)>> = RwLock::new(None);
 const RUNNING_BUILD_KEY: &str = "running_build";
 
@@ -34,8 +31,6 @@ pub fn publish_running_build(source_sha: &str, target: &str) {
         Some((source_sha.to_owned(), target.to_owned()));
 }
 
-/// Capabilities for the registration upsert: the build and boot travel with that row's pid and
-/// start time, so a capability refresh never pairs a new build with the previous boot.
 pub fn registration_capabilities(capabilities: &Value) -> Value {
     let mut capabilities = capabilities.clone();
     let build = RUNNING_BUILD
@@ -57,14 +52,12 @@ pub fn registration_capabilities(capabilities: &Value) -> Value {
     capabilities
 }
 
-// Count live gateway owners so one bot stopping does not hide another bot's intent.
 static GATEWAY_WAITER_PROVIDERS: LazyLock<RwLock<BTreeMap<String, usize>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
 static GATEWAY_CANDIDATES: RwLock<BTreeMap<String, BTreeMap<String, usize>>> =
     RwLock::new(BTreeMap::new());
 
-/// Advertise a gateway candidate while its startup, serving, or retry task lives.
 pub struct GatewayCandidate {
     provider: String,
     token_hash: String,
@@ -123,7 +116,6 @@ pub(super) fn active_intake_worker_providers() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Keeps gateway intent advertised until cancellation or backend ownership ends.
 pub struct GatewayWaiterGuard {
     state: std::sync::Arc<GatewayWaiterState>,
 }
@@ -176,7 +168,6 @@ impl GatewayWaiterState {
         let mut providers = GATEWAY_WAITER_PROVIDERS
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        // Rollback and backend exit release this owner's reference exactly once.
         if !self
             .advertised
             .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -199,11 +190,6 @@ fn active_gateway_waiter_providers() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Is `node` currently waiting for (or holding) the gateway for `provider`?
-///
-/// A node that does not advertise this must never be yielded to: it is not
-/// contending for the lease, so handing the gateway over would leave Discord
-/// unserved.
 pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.is_empty() {
@@ -224,7 +210,6 @@ pub fn node_awaits_gateway(node: &Value, provider: &str) -> bool {
 
 pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     let mut capabilities = base.as_object().cloned().unwrap_or_default();
-    // Only the registration upsert writes this key; a copied config value must not stand in for it.
     capabilities.remove(RUNNING_BUILD_KEY);
     super::readiness::publish(&mut capabilities);
     let candidates = GATEWAY_CANDIDATES.read().unwrap_or_else(|e| e.into_inner());
@@ -286,9 +271,6 @@ pub fn node_supports_intake_provider(node: &Value, provider: &str) -> bool {
     node_intake_worker(node, provider).is_some()
 }
 
-/// Returns whether a worker can safely consume this request's protocol shape.
-/// Legacy provider-capable workers remain eligible for non-preserving requests,
-/// while preserving requests require an explicit versioned feature advertisement.
 pub fn node_supports_intake_request(
     node: &Value,
     provider: &str,

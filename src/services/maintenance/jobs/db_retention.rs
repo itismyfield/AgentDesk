@@ -157,20 +157,15 @@ async fn retain_session_transcripts(
     report: &mut RetentionReport,
 ) -> Result<()> {
     if dry_run {
-        let would = sqlx::query(
-            "SELECT COUNT(*)::BIGINT AS n FROM session_transcripts \
-             WHERE created_at < NOW() - ($1::INT || ' days')::INTERVAL",
+        return record_dry_run_count(
+            pool,
+            report,
+            "session_transcripts",
+            "created_at < NOW() - ($1::INT || ' days')::INTERVAL",
+            TRANSCRIPT_RETENTION_DAYS,
+            "archive_would",
         )
-        .bind(TRANSCRIPT_RETENTION_DAYS)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
-            table_name: "session_transcripts",
-            action: "archive_would",
-            rows_affected: n,
-        });
-        return Ok(());
+        .await;
     }
 
     // INSERT … SELECT … WHERE NOT EXISTS keeps re-runs idempotent.
@@ -211,6 +206,29 @@ async fn retain_session_transcripts(
     Ok(())
 }
 
+async fn record_dry_run_count(
+    pool: &PgPool,
+    report: &mut RetentionReport,
+    table_name: &'static str,
+    where_clause: &'static str,
+    retention_days: i32,
+    action: &'static str,
+) -> Result<()> {
+    let would = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*)::BIGINT AS n FROM {table_name} WHERE {where_clause}"
+    )))
+    .bind(retention_days)
+    .fetch_one(pool)
+    .await?;
+    let n: i64 = would.try_get("n").unwrap_or(0);
+    report.push(TableReport {
+        table_name,
+        action,
+        rows_affected: n,
+    });
+    Ok(())
+}
+
 async fn retain_table_by_where(
     pool: &PgPool,
     dry_run: bool,
@@ -220,19 +238,15 @@ async fn retain_table_by_where(
     retention_days: i32,
 ) -> Result<()> {
     if dry_run {
-        let would = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*)::BIGINT AS n FROM {table_name} WHERE {where_clause}"
-        )))
-        .bind(retention_days)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
+        return record_dry_run_count(
+            pool,
+            report,
             table_name,
-            action: "delete_would",
-            rows_affected: n,
-        });
-        return Ok(());
+            where_clause,
+            retention_days,
+            "delete_would",
+        )
+        .await;
     }
 
     let del = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -253,20 +267,15 @@ async fn retain_table_by_where(
 // DELETE's EXISTS guard only removes rows already copied to `turns_archive`.
 async fn retain_turns(pool: &PgPool, dry_run: bool, report: &mut RetentionReport) -> Result<()> {
     if dry_run {
-        let would = sqlx::query(
-            "SELECT COUNT(*)::BIGINT AS n FROM turns \
-             WHERE finished_at < NOW() - ($1::INT || ' days')::INTERVAL",
+        return record_dry_run_count(
+            pool,
+            report,
+            "turns",
+            "finished_at < NOW() - ($1::INT || ' days')::INTERVAL",
+            TURNS_RETENTION_DAYS,
+            "archive_would",
         )
-        .bind(TURNS_RETENTION_DAYS)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
-            table_name: "turns",
-            action: "archive_would",
-            rows_affected: n,
-        });
-        return Ok(());
+        .await;
     }
 
     let mut tx = pool.begin().await?;

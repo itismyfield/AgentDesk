@@ -166,10 +166,11 @@ def request(root, nonce, action="down", timeout=30):
 def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
     from .manifest import child_environment, resource_spec, validate
-    from .resources import ResourceOwner
+    from .resources import ResourceOwner, existing_resources
     root = Path(manifest["root"])
     spec, _ = resource_spec(spec, child_environment(manifest, {}))
-    validate(root.parent, root.name, {}, check_ports=True)
+    if validate(root.parent, root.name, {}, check_ports=True) != manifest or existing_resources(manifest):
+        raise InstanceError("existing resources or changed declaration cannot be adopted")
     if purpose not in ("gateway", "measure"):
         raise InstanceError("invalid keeper purpose")
     probe = None

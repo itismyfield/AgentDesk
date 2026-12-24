@@ -1,6 +1,8 @@
 mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
+mod screen_wait;
+pub use screen_wait::ScreenWaitRef;
 mod terminal_outcomes;
 use anyhow::{Error, Result, anyhow};
 mod automation_inventory;
@@ -113,6 +115,7 @@ pub struct ClaimedRoutineRun {
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
     pub lease_expires_at: DateTime<Utc>,
+    pub screen_generation: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -219,7 +222,7 @@ impl RoutineStore {
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision')
+              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision', 'screen')
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500
@@ -525,6 +528,7 @@ impl RoutineStore {
             discord_thread_id: candidate.discord_thread_id,
             timeout_secs: candidate.timeout_secs,
             lease_expires_at,
+            screen_generation: None,
         })
     }
 

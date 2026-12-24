@@ -4,8 +4,8 @@ export const state = (v) => {
   const bad = v.bad ?? [];
   if (bad.includes("key")) return "RED: keys sent without evidence";
   if (bad.includes("open")) return "RED: retained over an open turn or fence";
-  if (bad.includes("busy")) return "RED: retained over a busy screen";
-  const turn = { idle: "pane idle", unrecorded: "person's turn on screen only", running: "turn running", fenced: "fence open" }[v.turn];
+  if (bad.includes("unrecorded")) return "RED: retained over a turn not recorded yet";
+  const turn = { idle: "pane idle", unrecorded: "person's turn not recorded yet", running: "turn running", fenced: "fence open" }[v.turn];
   const moved = v.moved ? ", transcript moved" : "";
   return {
     restarted: `Daemon restarted, evidence lost (${turn})`,

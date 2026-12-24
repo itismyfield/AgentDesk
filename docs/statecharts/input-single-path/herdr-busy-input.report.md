@@ -50,7 +50,7 @@ There is no explicit `herdr && busy => hold` rule in the existing models. This i
 | `NativeProof` needs this submission's provider row | `transcript_submission` in `src/services/claude_tui/busy_inject.rs` checks the registered attempt, current transcript file and complete exact row after the pre-send offset. `await_receipt` bounds the wait. Live and queued legacy inputs share `run_claude` in `src/services/discord/health/turn_deliver/inject.rs`. |
 | `Settle` follows proof; uncertainty cannot resend | `run_with_owner` in `src/services/discord/queue_io/input_owner/effect.rs` marks delivery only for `Completion::Submitted`. Missing or mixed evidence leaves the owner Unknown; the existing deadline retains its original without replay. The model abstracts the polling window and custody deadline. |
 
-The [Herdr owner tests](../../../src/services/discord/queue_io/input_owner/effect/herdr_tests.rs) cover both receipt outcomes. `owner_herdr_enter_without_receipt_stays_unknown_without_resending` retains the original across restart. `owner_herdr_pastes_directly_after_a_visible_draft` checks one paste and Enter after existing text, with no stash or post-key pane read. The exact transcript receipt settles the input. In `queue_io/queued_head_inject_tests.rs`, `s2b_actual_router_kickoff_keeps_nonexact_receipts_unknown_without_resend_pg` covers mixed, changed and assistant-only records without consuming the legacy head.
+The [Herdr owner tests](../../../src/services/discord/queue_io/input_owner/effect/herdr_tests.rs) cover both receipt outcomes. `owner_herdr_enter_without_receipt_stays_unknown_without_resending` retains the original across restart. No path reads the pane before or after the keys; the exact transcript receipt settles the input. In `queue_io/queued_head_inject_tests.rs`, `s2b_actual_router_kickoff_keeps_nonexact_receipts_unknown_without_resend_pg` covers mixed, changed and assistant-only records without consuming the legacy head.
 
 ## TLC results — initial design snapshot
 
@@ -174,28 +174,14 @@ python3 /Users/example/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl1/ru
 
 Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 보존 조각이며 source/identity/reobserve·early/late 신규 승인은 Slice2다. 새 상태·전이를 도입하지 않았으므로 모델의 최초 code baseline `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`와 P2 입력 baseline `6e9bf145ce5f649bda77a9ffd6c071d54cc9b254` 표시는 바꾸지 않는다. 현재 구현 head의 Rust 검증을 수행했다는 뜻이 아니며, 재사용 범위는 바이트가 같은 TLA/cfg 증거뿐이다. 해시 원문은 `logs/model-impl2-hashes.json`, 담당 결과와 읽은 공식 검증 명령은 `logs/model-impl2.md`에 있다.
 
-## #8081 — wrapped busy chrome no longer gates the HTTP/queued-head Herdr effect
+## #8081 — the injection reads no pane (2026-12-24)
 
-`Mutant = "WrappedChromeGate"` is the pre-fix judge: after the entry point resolved a busy transcript turn and the Bound Herdr pane, `inject/herdr.rs::judge` also required the screen's busy chrome. A narrow pane wraps the spinner/interrupt chrome so that check fails and every retry is held.
+The HTTP and queued-head injection (`run` in `src/services/discord/health/turn_deliver/inject/herdr.rs`) used to read the
+pane under the composer lock (`judge`) for a menu, a draft and, first, the busy chrome. That read is deleted, together
+with the mutant `WrappedChromeGate` and its two configs. The transcript alone says that a turn is running, and the
+provider's own row alone proves the receipt.
 
-| Transition | Code (`file:line`) | Before (`WrappedChromeGate`) | After (`None`) |
-|---|---|---|---|
-| HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
-| Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs` | held | `may` |
-| Current execution (`target = generation`) | `inject/queued_support.rs` | unchanged | unchanged |
-| Modal / draft (`blocked`) | `inject/herdr.rs` (`judge`: modal and composer checks) | unchanged | unchanged |
-| Live turn under the composer lock | `inject/herdr.rs` (`judge`: transcript only) | screen and transcript | transcript |
-| `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |
-
-TLC 1.7.4, model before → after this change:
-
-| cfg | before | after |
-|---|---|---|
-| `HerdrBusyInputWrappedChromeBefore` | no error, 5 states (mutant not modeled) | `HealthyBusyEventuallyInjected` violated, 3 states (expected) |
-| `HerdrBusyInputWrappedChromeFixed` | no error, 5 states | no error, 5 states |
-| `HerdrBusyInputBlocked` / `BlockedBefore` | no error, 3 / 3 states | no error, 3 / 3 states |
-| `HerdrBusyInputRebindTarget` | `NoForeignTarget` violated (expected) | `NoForeignTarget` violated (expected) |
-| `HerdrBusyInputReplayUnknown` | `InputAtMostOnce` violated (expected) | `InputAtMostOnce` violated (expected) |
-| `HerdrBusyInputFixed` / `Cleared` / `RestartMay` / `RestartSent` / `Replace` | no error | no error |
-
-Rust proof: `herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg` (`inject/herdr_tests.rs`).
+`InitialBlock` now stands for a refusal without a pane: another writer holds the composer lock, the current source is
+not readable, or the execution cannot be confirmed. The model has 34 configs, all as expected (TLC 1.7.4). The rules for
+a permission or question window, an uncertain Enter and the text it may leave behind are in
+[claude-input-signal.report.md](claude-input-signal.report.md).

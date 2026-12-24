@@ -1,42 +1,3 @@
-//! `WatcherSupervisor` — subscribes to [`SessionRegistry`] change events and
-//! ensures there is exactly one [`StreamRelay`] task per matched session.
-//!
-//! Epic #2285 / E3 (issue #2345). Companion to `SessionDiscovery` (E2):
-//!
-//! ```text
-//!     tmux ──▶ SessionDiscovery ──▶ SessionRegistry ──▶ WatcherSupervisor ──▶ StreamRelay(s)
-//! ```
-//!
-//! ## Idempotency
-//!
-//! - `Added(session)` → if no relay exists, spawn one. If one already exists
-//!   (e.g. supervisor caught up after a `Lagged` and the registry reconcile
-//!   re-emitted `Added`), reuse it.
-//! - `Updated(session)` → tear down the existing relay and respawn against
-//!   the new binding (channel id may have changed).
-//! - `Removed(session)` → graceful shutdown of the relay (drain pending
-//!   output, then exit).
-//!
-//! ## Lagged broadcast recovery
-//!
-//! The registry uses `tokio::broadcast`, which drops the oldest events when
-//! a subscriber falls behind. On `Lagged`, the supervisor performs a full
-//! reconcile via [`SessionRegistry::list_matched`] so no session is silently
-//! orphaned — the same idempotent path handles boot and lag recovery.
-//!
-//! ## Worker-local
-//!
-//! Placed under `WorkerLocal` in `worker_registry` — tmux is host-scoped and
-//! every node runs its own discovery, so every node owns relays for its own
-//! sessions. Cross-host relay placement is out of scope here.
-//!
-//! The worker registry always starts the supervisor on Unix. The production
-//! worker wires a Discord sink and the production tmux frame producer
-//! (`services::discord::tmux_watcher`) pushes frames into the supervisor-owned
-//! relay via [`super::relay_producer_registry::RelayProducerRegistry`]. The
-//! metrics-only [`super::registry_adapter_sink::RegistryAdapterSink`] remains
-//! available for tests/fallback runtimes without Discord state.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,15 +11,9 @@ use super::session_registry::{
 };
 use super::stream_relay::{RelaySink, StreamRelayHandle, spawn_stream_relay};
 
-/// Knobs for the supervisor loop. The defaults are tuned for production;
-/// tests build a custom config via [`SupervisorConfig::for_test`].
 #[derive(Clone, Debug)]
 pub struct SupervisorConfig {
-    /// Sleep before retrying after a non-lag broadcast error (e.g. registry
-    /// dropped). Keeps the loop from spinning if the registry vanishes.
     pub backoff: Duration,
-    /// Maximum time an otherwise-idle supervisor may sit in `recv()` before it
-    /// re-checks the process shutdown flag.
     pub shutdown_poll: Duration,
 }
 
@@ -72,7 +27,7 @@ impl Default for SupervisorConfig {
 }
 
 impl SupervisorConfig {
-    #[allow(dead_code)] // test-only config builder; exercised only by #[cfg(test)] tests
+    #[allow(dead_code)]
     pub fn for_test() -> Self {
         Self {
             backoff: Duration::from_millis(1),
@@ -81,9 +36,6 @@ impl SupervisorConfig {
     }
 }
 
-/// Active relay map keyed by tmux session name. Each entry owns the
-/// [`StreamRelayHandle`] of the matching relay task. Wrapped in a struct so
-/// tests can introspect it.
 #[derive(Default)]
 struct ActiveRelays {
     by_session: HashMap<String, StreamRelayHandle>,
@@ -117,16 +69,6 @@ impl ActiveRelays {
     }
 }
 
-/// Apply a single registry change to the active relay map. Returns the
-/// handle that the caller must `await` for graceful shutdown on removals,
-/// so the supervisor loop can drop locks before awaiting. Pure synchronous
-/// helper — easy to unit-test without spinning the broadcast loop.
-///
-/// `producers` is the side-table that exposes a clonable
-/// [`super::stream_relay::RelayProducer`] keyed by tmux session name. The
-/// production tmux frame producer (`tmux_watcher`) looks up its session
-/// there so the supervisor-owned relay receives the provider stream frames
-/// consumed by the configured sink.
 fn apply_change(
     active: &mut ActiveRelays,
     change: &RegistryChange,
@@ -139,12 +81,6 @@ fn apply_change(
             None
         }
         RegistryChange::Updated(entry) => {
-            // Tear down and respawn: channel binding may have changed, and
-            // the relay caches the matched channel id internally. The
-            // producer registry follows the same lifecycle — deregister
-            // first so an in-flight watcher write either hits the old
-            // (about-to-drain) producer or sees `None`; respawn re-registers
-            // under the same session name.
             let session = entry.matched.expected_session_name.clone();
             producers.deregister(&session);
             let old = active.remove(&session);
@@ -179,18 +115,10 @@ fn spawn_if_absent(
         "watcher-supervisor: spawning StreamRelay"
     );
     let handle = spawn_stream_relay(entry.matched.clone(), sink.clone());
-    // Publish the producer BEFORE inserting into `active` so a parallel
-    // tmux watcher tick that beats the insert still finds the producer —
-    // try_send_frame on a freshly-spawned relay is safe (the relay task is
-    // already polling rx).
     producers.register(session.clone(), handle.producer());
     active.insert(session, handle);
 }
 
-/// Full-reconcile path used at startup and after a `Lagged` broadcast error.
-/// Spawns relays for every entry the registry currently lists, tears down stale
-/// relays, and respawns active relays whose binding no longer matches the
-/// registry snapshot.
 fn full_reconcile(
     active: &mut ActiveRelays,
     registry: &SessionRegistry,
@@ -202,7 +130,6 @@ fn full_reconcile(
         .iter()
         .map(|e| e.matched.expected_session_name.clone())
         .collect();
-    // Take down relays for sessions that the registry no longer knows about.
     let stale: Vec<String> = active
         .by_session
         .keys()
@@ -246,18 +173,6 @@ fn full_reconcile(
     to_shutdown
 }
 
-/// Run the supervisor loop until `shutdown` flips true. The loop:
-///
-/// 1. Subscribes to the registry's change channel.
-/// 2. Performs an initial reconcile so any sessions matched before the
-///    supervisor started are picked up.
-/// 3. Reacts to each `Added`/`Updated`/`Removed` event.
-/// 4. On `Lagged`, runs a full reconcile to recover.
-///
-/// `sink` is the destination of every relayed frame. Production passes a
-/// Discord-side adapter (wired in E4 #2346). When the feature flag is on but
-/// no adapter is available yet, callers may pass the stream relay discard sink to keep
-/// supervisor lifecycle wiring exercised without delivering frames anywhere.
 pub async fn run_watcher_supervisor_loop(
     config: SupervisorConfig,
     sink: Arc<dyn RelaySink>,
@@ -271,9 +186,6 @@ pub async fn run_watcher_supervisor_loop(
     .await;
 }
 
-/// Test-friendly variant — accepts an explicit registry. Uses the global
-/// producer registry; tests that need their own producer registry use
-/// [`run_watcher_supervisor_loop_with_registry_and_producers`] directly.
 #[cfg(test)]
 pub(crate) async fn run_watcher_supervisor_loop_with_registry(
     config: SupervisorConfig,
@@ -310,10 +222,6 @@ async fn observe_relay_shutdown(
     outcome
 }
 
-/// Full-control variant. The E5 (#2412) end-to-end test uses this to inject
-/// a fresh `RelayProducerRegistry` so the supervisor's producer-registry
-/// publish path is exercised without leaking handles into the global
-/// singleton between tests.
 pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
     config: SupervisorConfig,
     sink: Arc<dyn RelaySink>,
@@ -324,7 +232,6 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
     let mut rx = registry.subscribe();
     let mut active = ActiveRelays::default();
 
-    // Boot reconcile: pick up anything already in the registry.
     let initial_teardowns = full_reconcile(&mut active, &registry, &sink, &producers);
     for handle in initial_teardowns {
         let _ = observe_relay_shutdown(handle.shutdown_with_result(), "boot_reconcile").await;
@@ -366,8 +273,6 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
                 }
             }
             Err(RecvError::Closed) => {
-                // Registry dropped — happens only at process shutdown, but
-                // we don't want to busy-loop if it ever happens unexpectedly.
                 tracing::warn!(
                     "watcher-supervisor: registry broadcast closed; backing off and retrying"
                 );
@@ -375,14 +280,11 @@ pub async fn run_watcher_supervisor_loop_with_registry_and_producers(
                     break;
                 }
                 tokio::time::sleep(config.backoff).await;
-                // Re-subscribe in case a new registry was installed; for the
-                // global singleton this is a no-op but keeps the loop alive.
                 rx = registry.subscribe();
             }
         }
     }
 
-    // Graceful drain on shutdown.
     tracing::info!(
         active_relays = active.len(),
         "watcher-supervisor shutting down — draining active relays"
@@ -448,7 +350,6 @@ mod tests {
 
     #[tokio::test]
     async fn apply_change_is_idempotent_on_duplicate_added() {
-        // Direct test of the pure-ish helper — no broadcast races involved.
         let sink: Arc<dyn RelaySink> = Arc::new(CountingSink::default());
         let mut active = ActiveRelays::default();
         let m = matched("c-dup", ProviderKind::Claude);
@@ -466,7 +367,6 @@ mod tests {
         assert!(to_shutdown1.is_none());
         assert_eq!(active.len(), 1);
         assert_eq!(producers.len(), 1);
-        // Second Added for the same session must NOT spawn a second relay.
         let to_shutdown2 = apply_change(
             &mut active,
             &RegistryChange::Added(entry.clone()),
@@ -477,7 +377,6 @@ mod tests {
         assert_eq!(active.len(), 1, "duplicate Added is idempotent");
         assert_eq!(producers.len(), 1);
 
-        // Removed yields the previous handle for shutdown.
         let removed = apply_change(
             &mut active,
             &RegistryChange::Removed {
@@ -488,7 +387,6 @@ mod tests {
         );
         assert!(removed.is_some());
         assert_eq!(active.len(), 0);
-        // Drain so the spawned tasks don't outlive the test.
         if let Some(handle) = removed {
             handle.shutdown().await;
         }

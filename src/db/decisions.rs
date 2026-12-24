@@ -214,7 +214,7 @@ pub async fn advance(
     let runnable_again = from == MayHaveSent && matches!(to, NormalWait | Resolving);
     let reached: Option<String> = sqlx::query_scalar(
         "WITH closed AS (
-             SELECT r.closed_at FROM decision_requests r
+             SELECT NULLIF(r.closed_at, r.forum_deleted_at) AS closed_at FROM decision_requests r
              JOIN decision_input_events e USING (request_id)
              WHERE e.event_id = $1 AND $8 FOR SHARE OF r
          )

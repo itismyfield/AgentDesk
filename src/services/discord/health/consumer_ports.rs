@@ -143,6 +143,9 @@ impl HostedIdlePort for HealthRegistry {
         Box::pin(async move {
             #[cfg(unix)]
             {
+                if guard.retry_deferred().await {
+                    return Err("idle_retry_deferred");
+                }
                 match terminate_idle_herdr(pool, key, guard, |provider, channel| {
                     UnownedIdle::resolve(self, provider, channel)
                 })

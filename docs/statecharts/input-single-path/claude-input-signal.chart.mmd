@@ -1,0 +1,40 @@
+---
+title: "Claude input on Herdr: SessionStart, the hold file and the transcript"
+---
+stateDiagram-v2
+  s0: Claude starting: no SessionStart yet, input waits
+  s1: Claude is idle: type the first input at once
+  s2: Hold file written, text pasted into the idle composer
+  s3: Permission or question window open: type the first input at once
+  s4: Held: Claude may or may not have the typed text
+  s5: A turn runs: type the next input at once
+  s6: Both inputs typed: the transcript decides
+  s7: Permission or question window open: type the next input at once
+  s8: Claude is idle: type the next input at once
+  s9: Both inputs ended
+  [*] --> s0
+  s0 --> s1: Claude reports SessionStart
+  s1 --> s2: write the hold file and paste
+  s1 --> s3: a window opens
+  s2 --> s4: dcserver restarts
+  s3 --> s1: a person answers at the pane
+  s3 --> s2: write the hold file and paste
+  s2 --> s5: the Enter is confirmed, the hold ends
+  s5 --> s6: paste and Enter into the turn
+  s5 --> s7: a window opens
+  s2 --> s7: the Enter is confirmed, the hold ends
+  s4 --> s8: the next input ends the hold, no key deletes text or the text is found in the transcript
+  s2 --> s8: the Enter is confirmed, the hold ends
+  s5 --> s8: the turn ends
+  s4 --> s5: the text is found in the transcript
+  s7 --> s5: a person answers at the pane
+  s7 --> s6: paste and Enter into the turn
+  s8 --> s2: write the hold file and paste
+  s8 --> s7: a window opens
+  s4 --> s7: the next input ends the hold, no key deletes text or the text is found in the transcript
+  s4 --> s6: the text is found in the transcript
+  s7 --> s8: a person answers at the pane
+  s7 --> s2: write the hold file and paste
+  s6 --> s9: the text is found in the transcript
+  s2 --> s6: the Enter is confirmed, the hold ends
+  s4 --> s9: the text is found in the transcript

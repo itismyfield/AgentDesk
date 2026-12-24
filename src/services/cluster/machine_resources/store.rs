@@ -1,5 +1,3 @@
-//! Durable, bounded machine samples for timeline rendering and later agent use.
-//! Recording follows a successful node heartbeat but never gates liveness.
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -11,7 +9,6 @@ use crate::utils::retention_days::env_positive_retention_days;
 pub const HISTORY_WINDOW_MS: i64 = 15 * 60 * 1_000;
 pub const HISTORY_DEFAULT_LIMIT: i64 = 120;
 pub const HISTORY_MAX_LIMIT: i64 = 240;
-/// Maximum query window in days, independent of sample storage retention.
 pub const HISTORY_RETENTION_DAYS: i64 = 90;
 pub(crate) const HISTORY_CLEANUP_BATCH: i64 = 1_000;
 const HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -21,7 +18,6 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
 const PENDING_SAMPLES: usize = 8;
 const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Optional telemetry I/O must not delay heartbeat or hub lease updates.
 pub(crate) fn spawn_recorder(
     pool: PgPool,
     instance_id: String,

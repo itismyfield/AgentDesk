@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use super::runtime_results;
 use super::worktree_orphan_sweep::{
-    collect_live_host_paths, has_live_host_owner, remove_orphan_worktree,
+    collect_live_host_paths, has_live_host_owner, remove_and_record_orphan_worktree,
 };
 
 const APPROVED_NAME_PREFIXES: &[&str] = &["adk-", "agentdesk-"];
@@ -94,36 +94,47 @@ pub async fn run(config: Config, pool: Option<&sqlx::PgPool>) -> Result<()> {
     Ok(())
 }
 
+fn try_or_warn<T>(
+    result: std::io::Result<T>,
+    report: &mut SweepReport,
+    path: &Path,
+    message: &str,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            tracing::warn!(
+                target: "maintenance",
+                job = "storage.tmp_pipeline_sweep",
+                path = %path.display(),
+                error = %error,
+                "{message}"
+            );
+            report.errors = report.errors.saturating_add(1);
+            None
+        }
+    }
+}
+
 async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
-    let canonical_base = match std::fs::canonicalize(std::env::temp_dir()) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                allowed_tmp_base = ?std::env::temp_dir(),
-                error = %error,
-                "failed to canonicalize approved tmp pipeline sweep base; skipping"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
+    let temp_dir = std::env::temp_dir();
+    let Some(canonical_base) = try_or_warn(
+        std::fs::canonicalize(&temp_dir),
+        &mut report,
+        &temp_dir,
+        "failed to canonicalize approved tmp pipeline sweep base; skipping",
+    ) else {
+        return Ok(report);
     };
-    let canonical_root = match std::fs::canonicalize(&config.tmp_root) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                tmp_root = %config.tmp_root.display(),
-                error = %error,
-                "failed to canonicalize tmp pipeline sweep root; skipping"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
+    let Some(canonical_root) = try_or_warn(
+        std::fs::canonicalize(&config.tmp_root),
+        &mut report,
+        &config.tmp_root,
+        "failed to canonicalize tmp pipeline sweep root; skipping",
+    ) else {
+        return Ok(report);
     };
     if !tmp_root_within_allowed_base(&canonical_root, &canonical_base) {
         tracing::warn!(
@@ -147,19 +158,13 @@ async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<Sweep
         return Ok(report);
     };
 
-    let entries = match std::fs::read_dir(&canonical_root) {
-        Ok(entries) => entries,
-        Err(error) => {
-            tracing::warn!(
-                target: "maintenance",
-                job = "storage.tmp_pipeline_sweep",
-                tmp_root = %canonical_root.display(),
-                error = %error,
-                "failed to read tmp pipeline sweep root"
-            );
-            report.errors = report.errors.saturating_add(1);
-            return Ok(report);
-        }
+    let Some(entries) = try_or_warn(
+        std::fs::read_dir(&canonical_root),
+        &mut report,
+        &canonical_root,
+        "failed to read tmp pipeline sweep root",
+    ) else {
+        return Ok(report);
     };
 
     let now = SystemTime::now();
@@ -189,19 +194,13 @@ async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<Sweep
             continue;
         }
 
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(error) => {
-                tracing::warn!(
-                    target: "maintenance",
-                    job = "storage.tmp_pipeline_sweep",
-                    path = %entry.path().display(),
-                    error = %error,
-                    "failed to read tmp pipeline candidate type"
-                );
-                report.errors = report.errors.saturating_add(1);
-                continue;
-            }
+        let Some(file_type) = try_or_warn(
+            entry.file_type(),
+            &mut report,
+            &entry.path(),
+            "failed to read tmp pipeline candidate type",
+        ) else {
+            continue;
         };
         if !file_type.is_dir() {
             continue;
@@ -243,17 +242,13 @@ async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<Sweep
             continue;
         }
 
-        match remove_orphan_worktree(&dir).await {
-            Ok(Ok(())) => report.removed += 1,
-            Ok(Err(reason)) => {
-                *report.preserved.entry(reason).or_default() += 1;
-                report.errors += u64::from(reason.ends_with("_remove_failed"));
-            }
-            Err(_) => {
-                record_preserved(&mut report.preserved, &dir, "worker_failed");
-                report.errors += 1;
-            }
-        }
+        remove_and_record_orphan_worktree(
+            &dir,
+            &mut report.removed,
+            &mut report.errors,
+            &mut report.preserved,
+        )
+        .await;
     }
 
     Ok(report)

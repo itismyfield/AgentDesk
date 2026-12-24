@@ -103,15 +103,13 @@ mod held_once_tests {
             crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
         ));
 
-        // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
-        // ninth look's reach proves the eighth settled, and it waits until all is observed.
         const HOLDS: [(Cause, &str); 8] = [
             (Cause::Modal, "Modal: /tmp/pane-a 1"),
             (Cause::Modal, "Modal: /tmp/pane-b 2"),
             (Cause::Modal, "Modal: /tmp/pane-c 3"),
             (Cause::Modal, "Modal: /tmp/pane-d 4"),
             (Cause::Modal, "Modal: /tmp/pane-e 5"),
-            (Cause::CopyMode, "CopyMode"),
+            (Cause::ComposerUnread, "ScreenUnread"),
             (Cause::Modal, "Modal"),
             (Cause::Modal, "Modal: /tmp/pane-f 6"),
         ];
@@ -222,7 +220,7 @@ mod held_once_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        for (offset, (cause, detail, hold)) in [(Cause::Dialog, "Waits(Modal)", Hold::Dialog)]
+        for (offset, (cause, detail, hold)) in [(Cause::Modal, "Modal", Hold::Modal)]
             .into_iter()
             .enumerate()
         {

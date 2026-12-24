@@ -64,6 +64,20 @@ def spec_for_bots(bots):
     raise InstanceError("declared bot roles match no profile")
 
 
+def home_cycle(profile):
+    features = profile.get("features", {})
+    return (profile.get("name") == AGY_ACP_PROFILE and features.get("capacity_aware") is True
+            and features.get("preferred_node") == "test-home")
+
+
+def home_move(manifest, run):
+    phase = run.get("home_phase") if run else None
+    if home_cycle(manifest["profile"]) and type(phase) is int and phase in (0, 1):
+        return {"root": manifest["root"], "nonce": run["nonce"], "pid": run["pid"],
+                "action": ("agy-standby", "agy-home")[phase]}
+    return None
+
+
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
@@ -118,8 +132,8 @@ def validate_profile(profile):
             raise InstanceError(f"{key} requires a boolean in tui-live and both TUI writer and turn when enabled")
     if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
         raise InstanceError("agy-acp requires its test channel in the writer list")
-    if features["preferred_node"] != "local":
-        raise InstanceError("only the instance local node may be preferred")
+    if features["preferred_node"] != "local" and not home_cycle(profile):
+        raise InstanceError("invalid test node preference")
     return applied
 
 

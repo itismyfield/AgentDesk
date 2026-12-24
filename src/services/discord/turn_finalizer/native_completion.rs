@@ -239,7 +239,14 @@ fn read_run(
         .filter_map(record_id)
         .collect();
     let mut tools = match (source.provider.as_str(), run) {
-        ("codex", _) => WatcherToolState::for_native_codex_run(opener.as_ref()),
+        ("codex", _) => {
+            let mut tools = WatcherToolState::for_native_codex_run(opener.as_ref());
+            if let Some(run) = run {
+                file.seek(SeekFrom::Start(run)).map_err(|e| e.to_string())?;
+                tools.observe_native_codex_head(file.by_ref().take(start - run))?;
+            }
+            tools
+        }
         ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
             opener.as_ref().and_then(claude_transcript_line_timestamp),
             &source.session_id,
@@ -254,6 +261,7 @@ fn read_run(
     let mut body = String::new();
     let mut line = String::new();
     let mut kept = 0;
+    let mut codex_time = None;
     while input.limit() > 0 {
         line.clear();
         let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
@@ -262,6 +270,12 @@ fn read_run(
         }
         if !line.ends_with('\n') {
             line.push('\n');
+        }
+        if source.provider == "codex" && input.limit() == 0 {
+            codex_time = serde_json::from_str(&line)
+                .ok()
+                .as_ref()
+                .and_then(claude_transcript_line_timestamp);
         }
         record_ids.extend(typed_record_id(&line));
         let seen = tools.transcript_events.len();
@@ -273,7 +287,7 @@ fn read_run(
             kept += event.content.len();
         }
     }
-    let closed_at = tools.native_claude_through();
+    let closed_at = tools.native_claude_through().or(codex_time);
     tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body,
@@ -306,7 +320,9 @@ fn read_opener(
 ) -> Option<serde_json::Value> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut line = Vec::new();
-    file.take(end - start).read_until(b'\n', &mut line).ok()?;
+    file.take((end - start).min(MAX_CAPTURED_ROW_BYTES as u64))
+        .read_until(b'\n', &mut line)
+        .ok()?;
     serde_json::from_slice(&line).ok()
 }
 
@@ -315,12 +331,13 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     pool: &sqlx::PgPool,
     channel: u64,
     origin: &NoticeOrigin,
-    range: (u64, u64),
+    save: crate::domain::human_input::native_source::TranscriptRange,
 ) -> Result<(), String> {
+    let range = (save.start, save.end);
     let id = &origin.record.source;
     let source = Source {
         target: serde_json::Value::Null,
-        provider: ProviderKind::Claude.as_str().into(),
+        provider: shared.provider.as_str().into(),
         session_id: id.session_id.clone(),
         transcript: id.path.clone(),
         file: [id.dev, id.ino],
@@ -331,16 +348,46 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
-        let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;
+        let payload = CompletionPayload::capture_range(&source, Some(save.run), range)?;
         Ok::<_, String>((opener, payload))
     });
     let (opener, payload) = read.await.map_err(|e| e.to_string())??;
-    let (Some(uuid), Some(closed_at)) = (opener["uuid"].as_str(), payload.closed_at) else {
+    let Some(closed_at) = payload.closed_at else {
         return Ok(());
     };
     let body = extract_api_friction_reports(&payload.body).cleaned_response;
-    let input = classify(&opener).filter(|_| !payload.events.is_empty());
-    let input = input.as_ref().and_then(|input| typed(input, &opener));
+    let (turn_id, uuid, input) = if let Some((message, row, nonce)) = save.discord {
+        let input = crate::services::tui_o::writer::input_facts::native::receipt_input(&opener)
+            .ok_or("native transcript input unavailable")?;
+        let input = match input
+            .strip_prefix("[User: ")
+            .and_then(|s| s.split_once(']'))
+        {
+            Some((header, tail))
+                if !nonce.is_empty()
+                    && crate::services::tui_input::human_frame::untagged(header).1 == nonce =>
+            {
+                tail.strip_prefix([' ', '\n']).unwrap_or(tail).to_owned()
+            }
+            _ => input,
+        };
+        (
+            crate::db::turns::discord_turn_id(channel, message),
+            row,
+            input,
+        )
+    } else {
+        let Some(uuid) = opener["uuid"].as_str() else {
+            return Ok(());
+        };
+        let input = classify(&opener).filter(|_| !payload.events.is_empty());
+        let input = input.as_ref().and_then(|input| typed(input, &opener));
+        (
+            format!("claude-run:{channel}:{uuid}"),
+            uuid.to_owned(),
+            input.unwrap_or_default().to_owned(),
+        )
+    };
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);
     let session_key = channel_key(shared, provider, channel, preferred)
@@ -348,20 +395,20 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         .ok_or("ticketless run session unavailable")?;
     let binding = resolve_role_binding(ChannelId::new(channel), None);
     let entry = PersistSessionTranscript {
-        turn_id: &format!("claude-run:{channel}:{uuid}"),
+        turn_id: &turn_id,
         session_key: Some(&session_key),
         channel_id: Some(&channel.to_string()),
         agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
         provider: Some(provider.as_str()),
         dispatch_id: None,
-        user_message: input.unwrap_or_default(),
+        user_message: &input,
         assistant_message: &body,
         events: &payload.events,
         duration_ms: claude_transcript_line_timestamp(&opener)
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, uuid, closed_at)
+    persist_ticketless_run_pg(pool, entry, &uuid, closed_at)
         .await
         .map_err(|error| error.to_string())
 }
@@ -471,11 +518,6 @@ impl CompletionPayload {
             .as_ref()
             .ok_or("missing native completion source")?;
         let run = evidence.run.as_ref().map(|run| run.start);
-        let (start, end) = evidence.range;
-        let earliest = run.map_or(start, |run| run.min(start));
-        if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
-            return Err("native completion exceeds capture budget".into());
-        }
         let mut payload = Self::capture_range(source, run, evidence.range)?;
         payload.record_ids.extend(evidence.membership_row.clone());
         Ok(payload)

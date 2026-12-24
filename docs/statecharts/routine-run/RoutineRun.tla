@@ -9,9 +9,10 @@ Windows == {2, 4}
 WindowEnd == [slot \in 0..4 |-> IF slot \in {1, 3} THEN slot + 1 ELSE 0]
 CanCheck == ~OncePerWindow \/ (WindowEnd[s.now] # 0 /\ s.now >= s.quietUntil)
 PreparedTarget == IF Mode = "thread" THEN s.run ELSE 0
+ScreenMode == Policy = "screen_fixed"
 WakeWatch == Policy \in {"node_once_expiry", "late_submit", "expire_admitted"}
 Deadline == 3
-LivePhases == {"claimed", "ready", "submitted", "admitted"}
+LivePhases == {"claimed", "ready", "submitted", "admitted", "screen_wait", "screen_ready", "screen_resuming"}
 PreSubmit == {"claimed", "ready"}
 BeforeDeadline == ~WakeWatch \/ s.now < Deadline
 
@@ -23,7 +24,9 @@ Init ==
          outcome |-> [run \in Runs |-> "none"], commit |-> 0, requiredUntil |-> 0,
          executor |-> "", placementAtClaim |-> "", closed |-> "none",
          submittedAt |-> 0, notice |-> [run \in Runs |-> "none"],
-         receipts |-> {}, retried |-> {}, priorProgress |-> <<0, 0>>]
+         receipts |-> {}, retried |-> {}, priorProgress |-> <<0, 0>>,
+         screenGeneration |-> 0, screenRun |-> 0, screenDone |-> {}, screenClaims |-> {},
+         screenCheckpoint |-> 0, screenConsumed |-> 0, screenExpired |-> FALSE]
 
 Advance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
 Nodes == {"node_a", "node_b"}
@@ -34,15 +37,15 @@ ClaimAt(node) ==
     /\ (~WakeWatch \/ s.now < Deadline)
     /\ s' = [s EXCEPT !.run = @ + 1, !.phase = "claimed",
                       !.executor = node, !.placementAtClaim = PlacedNode,
-                      !.priorProgress = <<s.seen, s.quietUntil>>]
+                      !.priorProgress = <<s.seen, s.quietUntil>>, !.screenGeneration = 0, !.screenExpired = FALSE]
 Claim == \E node \in Nodes: ClaimAt(node)
 
 SkipCheck ==
-    /\ s.phase = "claimed" /\ ~CanCheck
+    /\ s.phase = "claimed" /\ ~CanCheck /\ (~ScreenMode \/ s.screenGeneration = 0)
     /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "skipped"]
 
 Check ==
-    /\ s.phase = "claimed" /\ CanCheck
+    /\ s.phase = "claimed" /\ CanCheck /\ (~ScreenMode \/ s.screenGeneration = 0)
     /\ (~WakeWatch \/ s.now < Deadline)
     /\ \E detection \in 0..2:
         LET emits == (Mode # "script" \/ Policy = "script_agent")
@@ -114,7 +117,39 @@ ReplayOrigin ==
                       !.posts[s.run] = IF Policy = "resend" THEN @ + 1 ELSE @]
 
 NextRun == s.phase = "terminal" /\ s.run < 2 /\ s.closed = "none" /\ s' = [s EXCEPT !.phase = "due"]
-Work == SkipCheck \/ Check \/ Rollback \/ SubmitTurn \/ AdmitTurn \/ AdmitTurnRefused
+
+AskScreen ==
+    /\ ScreenMode /\ Mode = "script" /\ s.phase = "claimed"
+    /\ s.screenGeneration < 2
+    /\ s' = [s EXCEPT !.phase = "screen_wait", !.screenRun = s.run,
+              !.screenGeneration = @ + 1, !.screenCheckpoint = s.screenGeneration + 1,
+              !.screenExpired = FALSE]
+CompleteScreen ==
+    /\ s.phase = "screen_wait" /\ ~s.screenExpired
+    /\ s' = [s EXCEPT !.phase = "screen_ready", !.screenDone = @ \cup {<<s.run, s.screenGeneration>>}]
+ExpireScreen ==
+    /\ s.phase \in {"screen_wait", "screen_ready"}
+    /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "expired",
+              !.screenExpired = TRUE]
+ResumeClaim ==
+    /\ s.phase = "screen_ready"
+    /\ <<s.run, s.screenGeneration>> \in s.screenDone
+    /\ <<s.run, s.screenGeneration>> \notin s.screenClaims
+    /\ s' = [s EXCEPT !.phase = "screen_resuming",
+              !.screenClaims = @ \cup {<<s.run, s.screenGeneration>>},
+              !.screenConsumed = s.screenCheckpoint]
+ResumeTick ==
+    /\ s.phase = "screen_resuming"
+    /\ s' = [s EXCEPT !.phase = "claimed"]
+RecoverScreenInterrupted ==
+    /\ s.phase = "screen_resuming" \/ (ScreenMode /\ s.phase = "claimed" /\ s.screenGeneration > 0)
+    /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "interrupted"]
+FinishScreenRun ==
+    /\ ScreenMode /\ s.phase = "claimed" /\ s.screenGeneration > 0
+    /\ s' = [s EXCEPT !.phase = "terminal", !.outcome[s.run] = "script"]
+ScreenWork == FinishScreenRun \/ AskScreen \/ CompleteScreen \/ ExpireScreen \/ ResumeClaim \/ ResumeTick \/ RecoverScreenInterrupted
+
+Work == ScreenWork \/ SkipCheck \/ Check \/ Rollback \/ SubmitTurn \/ AdmitTurn \/ AdmitTurnRefused
         \/ RecoverInterrupted \/ Expire \/ CommitTurnStarted
 Next == Advance \/ Claim \/ Work \/ PostPromptOk \/ PostPromptFailed \/ NextRun \/ ReplayOrigin
 Spec == Init /\ [][Next]_vars /\ WF_vars(Work)
@@ -147,4 +182,10 @@ WakeSubmitsBeforeExpiry ==
     WakeWatch /\ (s.phase \in {"submitted", "admitted"} \/ s.closed = "completed") =>
         s.submittedAt < Deadline
 ClaimEventuallyTerminates == (s.phase \in LivePhases) ~> (s.phase = "terminal")
+
+SameRunOnResume == s.phase \in {"screen_wait", "screen_ready", "screen_resuming"} => s.run = s.screenRun
+ScreenClaimHasCompletion == s.screenClaims \subseteq s.screenDone
+ScreenCheckpointPreserved == s.phase = "screen_resuming" => s.screenConsumed = s.screenCheckpoint
+ScreenNoOrdinaryInput == ScreenMode => s.receipts = {}
+ScreenPlacementHeld == s.phase \in {"screen_wait", "screen_ready", "screen_resuming"} => s.executor = s.placementAtClaim
 =============================================================================

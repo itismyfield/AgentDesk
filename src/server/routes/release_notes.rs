@@ -512,6 +512,293 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn release_note_assets_video_put_get_replace_seek_and_reject_invalid_uploads() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let app = app(Some(pool.clone()));
+        let mp4 = STANDARD.decode(concat!(
+            "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMobW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAABAAAAA",
+            "gAAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAgAAAlN0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAgAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0",
+            "AAAAAAAAAAEAAIAAAAAAAAABAAAAAAHLbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhk",
+            "bHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABdm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAA",
+            "AAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATZzdGJsAAAAtnN0c2QAAAAAAAAAAQAAAKZh",
+            "dmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFExhdmM2My4xLjEwMiBsaWJ4MjY0",
+            "AAAAAAAAAAAAAAAAGP//AAAALGF2Y0MBQsAK/+EAFWdCwAraewEQAAADABAAAAMAIPEiagEABGjOD8gAAAAQcGFz",
+            "cAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAJ3AAAAIAAAAAYc3R0cwAAAAAAAAABAAAAAgAAQAAAAAAUc3RzcwAAAAAA",
+            "AAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAABcAAAAJAAAA",
+            "FHN0Y28AAAAAAAAAAQAAA1gAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAA",
+            "AAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYzLjEuMTAyAAAACGZyZWUAAAAobWRhdAAA",
+            "ABNliIQ6EYoAAjFxwABDyjgACAXgAAAABUGaIBSl",
+        )).unwrap();
+        let webm = STANDARD.decode(concat!(
+            "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAI5EU2bdLpNu4tTq4QVSalmU6yB",
+            "oU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEyTbuMU6uEHFO7a1OsggIj7AEAAAAAAABZAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDJEiYhAn0AAAAAAABZU",
+            "rmvXrgEAAAAAAABO14EBc8WI6TtOzj2a3pacgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JCwgRC6gRCa",
+            "gQJVsIRVuYEBVe6BAOwBAAAAAAAAAgAAElTDZ/pzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYzLjEuMTAyc3PV",
+            "Y8CLY8WI6TtOzj2a3pZnyKBFo4dFTkNPREVSRIeTTGF2YzYzLjEuMTAyIGxpYnZweGfIoUWjiERVUkFUSU9ORIeT",
+            "MDA6MDA6MDIuMDAwMDAwMDAwAB9DtnXt54EAo72BAACAsAIAnQEqEAAQAABHCIWFiJmEiAICAnWqA/gCDP37AP7/",
+            "TRL//Eqn8SqfxKp/8Sqf/Rh/DD+GH94Qo6mBA+gAsQEABRCsABgAMD/0DADvAP7yZq/9cB+cB+cB/Mt4Hh+Hh+G6",
+            "ABxTu2uRu4+zgQC3iveBAfGCAbHwgQM=",
+        )).unwrap();
+        let name = "2026-12-24-8679-demo.mp4";
+        let webm_name = "2026-12-24-8679-demo.webm";
+        let upload = async |file: &str, mime: &str, data: &[u8], expected: StatusCode| {
+            let response = asset(&app, file, Some((mime, data))).await;
+            assert_eq!(response.status(), expected, "{file} {mime}");
+        };
+        let limit = 16 * 1024 * 1024;
+        for (file, mime, bytes) in [
+            (name, "video/mp4", mp4.as_slice()),
+            (webm_name, "video/webm", webm.as_slice()),
+        ] {
+            upload(file, mime, bytes, StatusCode::NO_CONTENT).await;
+            let response = asset(&app, file, None).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(
+                response.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
+                bytes.len().to_string()
+            );
+            assert_eq!(
+                to_bytes(response.into_body(), limit)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                bytes
+            );
+        }
+
+        let unsupported = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        upload(name, "video/mp4", &webm, unsupported).await;
+        upload(webm_name, "video/webm", &mp4, unsupported).await;
+        upload(name, "video/webm", &webm, unsupported).await;
+        upload(webm_name, "video/mp4", &mp4, unsupported).await;
+        upload(
+            name,
+            "video/mp4",
+            b"\0\0\0\x14ftypisom\0\0\0\0isom",
+            unsupported,
+        )
+        .await;
+        upload(
+            webm_name,
+            "video/webm",
+            b"\x1a\x45\xdf\xa3\x80",
+            unsupported,
+        )
+        .await;
+        let wrong_name = "2026-12-24-8679-demo%2F..%2Fother.mp4";
+        upload(wrong_name, "video/mp4", &mp4, StatusCode::BAD_REQUEST).await;
+
+        for method in [Method::PUT, Method::GET] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/release-notes/assets/{name}"))
+                .header(header::CONTENT_TYPE, "video/mp4")
+                .header(header::RANGE, "bytes=0-7")
+                .body(Body::from(mp4.clone()))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let len = mp4.len();
+        let request = Request::builder()
+            .method(Method::HEAD)
+            .uri(format!("/release-notes/assets/{name}"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::RANGE, "bytes=0-7")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
+            len.to_string()
+        );
+        assert!(
+            to_bytes(response.into_body(), limit)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for (range, start, end) in [
+            ("bytes=0-7".to_owned(), 0, 7),
+            ("bytes=-5".to_owned(), len - 5, len - 1),
+            (format!("bytes={}-", len - 3), len - 3, len - 1),
+            (format!("bytes=5-{}", len + 10), 5, len - 1),
+            (format!("bytes=-{}", len + 10), 0, len - 1),
+        ] {
+            let request = Request::builder()
+                .uri(format!("/release-notes/assets/{name}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::RANGE, &range)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+            assert_eq!(
+                response.headers()[header::CONTENT_RANGE].to_str().unwrap(),
+                format!("bytes {start}-{end}/{len}")
+            );
+            assert_eq!(
+                response.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
+                (end - start + 1).to_string()
+            );
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(
+                to_bytes(response.into_body(), limit)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                &mp4[start..=end]
+            );
+        }
+        for range in [
+            format!("bytes={len}-"),
+            "bytes=5-3".to_owned(),
+            "bytes=-0".to_owned(),
+            "bytes=bad".to_owned(),
+        ] {
+            let request = Request::builder()
+                .uri(format!("/release-notes/assets/{name}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::RANGE, &range)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "{range}"
+            );
+            assert_eq!(
+                response.headers()[header::CONTENT_RANGE].to_str().unwrap(),
+                format!("bytes */{len}")
+            );
+        }
+        for (range, if_range) in [
+            ("bytes=0-7,8-9", None),
+            ("other=0-7", None),
+            ("bytes=0-7", Some("\"old\"")),
+        ] {
+            let request = Request::builder()
+                .uri(format!("/release-notes/assets/{name}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::RANGE, range);
+            let request = match if_range {
+                Some(value) => request.header(header::IF_RANGE, value),
+                None => request,
+            };
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{range}");
+            assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+            assert_eq!(
+                to_bytes(response.into_body(), limit)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                mp4.as_slice()
+            );
+        }
+
+        let mut replacement = mp4.clone();
+        replacement.extend_from_slice(&((limit - len) as u32).to_be_bytes());
+        replacement.extend_from_slice(b"free");
+        replacement.resize(limit, 0);
+        upload(name, "video/mp4", &replacement, StatusCode::NO_CONTENT).await;
+        let response = asset(&app, name, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH].to_str().unwrap(),
+            limit.to_string()
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), limit)
+                .await
+                .unwrap()
+                .as_ref(),
+            replacement.as_slice()
+        );
+        replacement.push(0);
+        upload(
+            name,
+            "video/mp4",
+            &replacement,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        upload(
+            webm_name,
+            "video/webm",
+            &replacement,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        let response = asset(&app, name, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), limit)
+                .await
+                .unwrap()
+                .as_ref(),
+            &replacement[..limit]
+        );
+        assert_eq!(
+            asset(&app, "2026-12-24-8679-missing.mp4", None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==").unwrap();
+        let mut image = png.clone();
+        image.resize(2 * 1024 * 1024, 0);
+        upload(
+            "2026-12-24-8679-demo.png",
+            "image/png",
+            &image,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        image.push(0);
+        upload(
+            "2026-12-24-8679-demo.png",
+            "image/png",
+            &image,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        drop(app);
+        drop(pool);
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
     async fn release_notes_put_rejects_bad_bodies_before_storage() {
         let app = app(None);
         let filler = "x".repeat(BODY_LIMIT_BYTES);

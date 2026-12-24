@@ -19,7 +19,6 @@ mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
 pub mod routes;
 mod routine_runtime;
-mod startup_preflight;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -130,7 +129,6 @@ pub(crate) async fn run(
             None
         };
 
-    startup_preflight::run();
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
     drop(startup_pg_pool);
