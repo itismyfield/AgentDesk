@@ -149,6 +149,7 @@ pub(super) struct LiveText<'a> {
     /// The message; a handback's queue entry carries its id and author, and the paste names the
     /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
+    pub(super) verified_human_origin: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
     pub(super) has_reply_boundary: bool,

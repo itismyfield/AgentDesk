@@ -30,7 +30,6 @@ import {
   formatTranscriptTimestamp,
   normalizeActiveEventIndex,
   parseTranscriptDate,
-  transcriptSelectionLabel,
 } from "./turn-transcript-utils";
 
 import {
@@ -491,10 +490,10 @@ export default function TurnTranscriptPanel({
               {spans.map((span) => {
                 const transcript = span.transcript;
                 const selected = transcript.turn_id === selectedTranscript?.turn_id;
-                const label = transcriptSelectionLabel(transcript, isKo);
+                const label = formatTranscriptTimestamp(transcript.created_at, isKo);
                 const hasError = transcriptEvents(transcript).some((event) => eventTone(event) === "error");
                 const duration = span.duration == null ? tr("소요 미기록", "No duration") : formatElapsedCompact(span.duration * 1000, isKo);
-                const meta = `${(transcript.provider ?? "unknown").toUpperCase()} · ${formatTranscriptTimestamp(transcript.created_at, isKo)}`;
+                const meta = `${(transcript.provider ?? "unknown").toUpperCase()} · ${label}`;
                 return (
                   <li key={transcript.turn_id} className="min-w-0">
                     <button type="button" data-turn={transcript.turn_id} aria-current={selected ? "true" : undefined}
@@ -525,13 +524,10 @@ export default function TurnTranscriptPanel({
                   <ProviderTile provider={selectedTranscript.provider} />
                   <div className="min-w-0">
                     <h5 id={`${id}-run`} className="m-0 truncate text-[13px] font-medium leading-5 text-(--fg) @max-[30rem]/run:whitespace-normal @max-[30rem]/run:[overflow-wrap:anywhere]">
-                      {transcriptSelectionLabel(selectedTranscript, isKo)}
+                      {formatTranscriptTimestamp(selectedTranscript.created_at, isKo)}
                     </h5>
                     <p className="m-0 truncate text-xs leading-4 text-(--fg-muted)">
-                      {[
-                        getProviderLabel(selectedTranscript.provider ?? "unknown"),
-                        formatTranscriptTimestamp(selectedTranscript.created_at, isKo),
-                      ].filter((part) => part !== transcriptSelectionLabel(selectedTranscript, isKo)).join(" · ")}
+                      {getProviderLabel(selectedTranscript.provider ?? "unknown")}
                     </p>
                   </div>
                 </div>

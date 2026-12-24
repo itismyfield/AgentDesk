@@ -417,6 +417,12 @@ pub(in crate::services::discord) async fn handle_event(
             if !authorized {
                 return Ok(());
             }
+            use crate::services::cluster::intake_turn::IntakePromptOrigin;
+            let prompt_origin = if is_allowed_bot_sender {
+                IntakePromptOrigin::Unknown
+            } else {
+                IntakePromptOrigin::from_discord_message(new_message)
+            };
             let preserve_on_cancel = false;
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
@@ -459,6 +465,7 @@ pub(in crate::services::discord) async fn handle_event(
                         has_reply_boundary,
                         dm_hint: Some(false),
                         turn_kind,
+                        prompt_origin,
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::RawAttachment,
@@ -604,6 +611,7 @@ pub(in crate::services::discord) async fn handle_event(
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,
+                verified_human_origin: prompt_origin.verified_human(),
                 text,
                 reply_context: reply_context.as_deref(),
                 has_reply_boundary,
@@ -830,6 +838,7 @@ pub(in crate::services::discord) async fn handle_event(
                         has_reply_boundary,
                         dm_hint: Some(false),
                         turn_kind,
+                        prompt_origin,
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::LiveMessage,

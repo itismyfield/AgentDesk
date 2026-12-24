@@ -484,6 +484,7 @@ mod tests {
     ) -> crate::config::AgentDef {
         crate::config::AgentDef {
             id: "dispatcher".to_string(),
+            kind: None,
             name: "Dispatcher".to_string(),
             name_ko: None,
             provider: "codex".to_string(),

@@ -404,7 +404,7 @@ impl ChannelSettlement {
                     debt.capture = None;
                 }
                 if matches!(claim.step, TerminalReceipt | ObserveAck)
-                    && claim.outcome.disposition == Disposition::Executed
+                    && claim.outcome.disposition.ran()
                 {
                     let primary = match claim.step {
                         TerminalReceipt => Some(
@@ -495,7 +495,7 @@ impl ChannelSettlement {
                 && evidence["ticket"]["key"] == serde_json::to_value(&live.key).ok()?
                 && matches!(
                     outcome.disposition,
-                    Disposition::Executed | Disposition::Cancelled
+                    Disposition::Executed | Disposition::Failed | Disposition::Cancelled
                 )
                 && source.offset <= start
                 && start < end
@@ -504,7 +504,7 @@ impl ChannelSettlement {
         });
         let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         let primary = attr.owning_episode.is_some();
-        let executed = outcome.disposition == Disposition::Executed;
+        let executed = outcome.disposition.ran();
         if (!capture.joined.is_empty() && (!primary || !executed))
             || (covered_by_owner && (primary || !executed))
         {

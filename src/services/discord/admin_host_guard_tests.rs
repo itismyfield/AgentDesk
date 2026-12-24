@@ -428,6 +428,7 @@ fn intake_request(
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: crate::services::discord::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }

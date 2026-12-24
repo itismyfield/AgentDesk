@@ -28,6 +28,7 @@ pub enum PromptSection {
     SharedAgentRules,
     RoleBinding,
     LongtermMemory,
+    SecretaryPolicy,
     SecretaryDelegation,
     ToolOutputEfficiency,
     RuntimeGuide,
@@ -48,6 +49,7 @@ impl PromptSection {
             Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
             Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
             Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
+            Self::SecretaryPolicy => ("<adk:secretary-policy>", "</adk:secretary-policy>"),
             Self::SecretaryDelegation => {
                 ("<adk:secretary-delegation>", "</adk:secretary-delegation>")
             }
@@ -64,7 +66,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -77,6 +79,7 @@ impl PromptSection {
         Self::SharedAgentRules,
         Self::RoleBinding,
         Self::LongtermMemory,
+        Self::SecretaryPolicy,
         Self::SecretaryDelegation,
         Self::ToolOutputEfficiency,
         Self::RuntimeGuide,

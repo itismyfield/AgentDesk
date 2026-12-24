@@ -3,8 +3,6 @@ use crate::services::onboarding::{
     ChannelResolutionKind, CompleteBody, ResolvedChannelMapping, persist_onboarding_pg,
 };
 
-/// Runs the onboarding agent write on a fully migrated schema, so the status
-/// under test is the value the write path binds, checked by the live CHECK.
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
     let fixture = TestPostgresDb::create().await;
@@ -137,8 +135,6 @@ fn new_onboarding_writes_provider_bot_keys() {
     }
 }
 
-/// Completion still records agents, channels and the complete flag, but it no
-/// longer creates a template department row or assigns new agents to one.
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_completion_skips_department_writes_pg() {
     let fixture = TestPostgresDb::create().await;

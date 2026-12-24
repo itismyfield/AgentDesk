@@ -210,6 +210,21 @@ mod work_dispatch {
             )
         };
         assert!(capture(Some([refusal_start + 1, end])).is_err());
+        let mut failed = evidence.clone();
+        failed.disposition = Disposition::Failed;
+        let (_, failed) = capture_evidence(
+            store.settlement().attempt(&id).unwrap(),
+            &id,
+            &failed,
+            Some([refusal_start, end]),
+            None,
+            true,
+        )
+        .expect("a refusal after an error row still closes as a refusal");
+        assert!(matches!(
+            failed.reason,
+            EffectReason::ClassifierRefused { .. }
+        ));
         if case == "large" {
             let path = f.ticket.source.as_ref().unwrap().transcript.clone();
             let _grown = after_next_read(move |_| append(&path, "later row"));

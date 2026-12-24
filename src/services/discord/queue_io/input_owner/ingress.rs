@@ -644,7 +644,7 @@ pub fn original(
     let generations: Vec<_> = intervention.source_message_queued_generations().into_iter().map(|source| json!({
         "message_id":source.message_id.get(), "queued_generation":source.queued_generation,
         "enqueued_at_epoch_us":source.enqueued_at_epoch_us,"preserve_on_cancel":source.preserve_on_cancel,
-        "route":source.route,"origin":source.origin,"origin_id":source.origin_id,
+        "route":source.route,"origin":source.origin,"origin_id":source.origin_id,"verified_human":source.verified_human,
     })).collect();
     let segments: Vec<_> = intervention
         .source_text_segments()

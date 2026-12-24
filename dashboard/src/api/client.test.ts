@@ -706,7 +706,7 @@ it("adapts the per-agent session row ID and heartbeat for the dashboard session 
       active_dispatch_id: null, model: null, tokens: 0, cwd: null, last_heartbeat: heartbeat,
       thread_channel_id: null, channel_id: null, thread_id: null, guild_id: null,
       channel_web_url: null, channel_deeplink_url: null, deeplink_url: null,
-      thread_deeplink_url: null, kanban_card_id: null,
+      thread_deeplink_url: null,
     }],
   })));
   expect(await getAgentDispatchedSessions("agent-1", { shareInflight: false }))

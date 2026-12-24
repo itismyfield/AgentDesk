@@ -78,7 +78,7 @@ pub fn capture_evidence(
 
     if matches!(
         evidence.disposition,
-        LegacyDisposition::Executed | LegacyDisposition::Cancelled
+        LegacyDisposition::Executed | LegacyDisposition::Failed | LegacyDisposition::Cancelled
     ) {
         let bound = owner
             .phase
@@ -151,6 +151,7 @@ pub fn capture_evidence(
     } else {
         match evidence.disposition {
             LegacyDisposition::Executed => Disposition::Executed,
+            LegacyDisposition::Failed => Disposition::Failed,
             LegacyDisposition::Cancelled => Disposition::Cancelled,
             LegacyDisposition::WithdrawnNotExecuted => Disposition::Withdrawn,
             LegacyDisposition::TransferredUnverified => Disposition::Transferred,
@@ -159,10 +160,9 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some())
-    .then(|| CompletionPayload::capture_digest(evidence))
-    .flatten();
+    let transcript_digest = (disposition.ran() && attribution.owning_episode.is_some())
+        .then(|| CompletionPayload::capture_digest(evidence))
+        .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
@@ -179,7 +179,7 @@ pub fn capture_evidence(
                 .clone(),
         )
         .map_err(|e| e.to_string())?;
-        if disposition == Disposition::Executed {
+        if disposition.ran() {
             let ids: Vec<_> = attribution
                 .original_group()
                 .1
@@ -271,7 +271,9 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     match disposition {
         Disposition::Executed | Disposition::ClosedEpisode => TerminalOutcome::Completed,
         Disposition::Withdrawn | Disposition::Cancelled => TerminalOutcome::Cancelled,
-        Disposition::Transferred | Disposition::OperatorReleased => TerminalOutcome::Failed,
+        Disposition::Transferred | Disposition::OperatorReleased | Disposition::Failed => {
+            TerminalOutcome::Failed
+        }
         Disposition::Abstained => TerminalOutcome::Empty,
     }
 }
@@ -537,7 +539,7 @@ impl<'a> NativeEffectPorts<'a> {
         match claim.step() {
             Step::TerminalReceipt => {
                 let turn = ExecutionContext::of_claim(&self.shared.provider, claim)?;
-                let transcript = (claim.outcome().disposition == Disposition::Executed)
+                let transcript = (claim.outcome().disposition.ran())
                     .then(|| claim_proof(claim))
                     .transpose()?;
                 let pool = self

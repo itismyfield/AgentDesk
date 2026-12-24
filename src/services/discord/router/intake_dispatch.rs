@@ -496,6 +496,10 @@ async fn enqueue_live_submission(
         intervention.source_message_ids.push(source);
         intervention.source_message_queued_generations.push(queued);
     }
+    let verified_single = request.prompt_origin.verified_human()
+        && (request.source_message_ids.is_empty()
+            || request.source_message_ids.as_slice() == [request.user_msg_id]);
+    let intervention = intervention.with_verified_human_origin(verified_single);
     let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
         super::super::queue_io::mailbox_enqueue_live_intervention(
             deps.shared,

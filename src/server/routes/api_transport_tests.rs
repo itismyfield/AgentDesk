@@ -314,6 +314,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
         INSERT INTO agents (id, name) VALUES ('audit-agent', 'Audit agent');
         INSERT INTO kanban_cards (id, title, assigned_agent_id) VALUES
             ('session-a', 'Audit card', 'audit-agent');
+        UPDATE kanban_cards SET github_issue_number = 9307 WHERE id = 'session-a';
         INSERT INTO audit_logs (entity_type, entity_id, action, actor, timestamp) VALUES
             ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:58+00'),
             ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:59+00'),
@@ -374,6 +375,8 @@ async fn session_audit_logs_filters_and_counts_pg() {
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
     assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    assert_eq!(body["logs"][0]["card_issue_number"], json!(9307));
+    assert_eq!(body["logs"][0]["summary"], "#9307 Audit card · updated");
     assert!(body["logs"][0].get("decision_trace").is_none());
     super::agents_input_result::tests::assert_intake_routing_audit(&pool, &app).await;
     pool.close().await;

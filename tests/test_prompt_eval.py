@@ -344,11 +344,27 @@ class PromptEvalTests(unittest.TestCase):
             with self.assertRaises(EvalError):
                 adapters.DecisionApiJudge(api)
 
-    def test_watch_counts_skill_changes_but_not_manifest_only(self):
+    def test_watch_counts_only_prs_that_touch_a_prompt_or_skill_text(self):
         manifest = "skills/manifest.json"
-        rc, out, err = self.dry_watch([manifest], [manifest, "skills/example/SKILL.md"])
+        rc, out, err = self.dry_watch([manifest], ["skills/example/references/spec.md"], [manifest, "skills/example/SKILL.md"])
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("1 eligible", out)
+
+    def test_watch_evaluates_only_the_texts_that_differ(self):
+        side = {"repo": {"full_name": "fixture/source"}}
+        prompt, skill, reference, script = ("prompts/agentdesk-runtime-guide.md", "skills/example/SKILL.md",
+                                            "skills/example/references/spec.md", "skills/bare/scripts/run.sh")
+        sides = [{prompt: "OLD", skill: "SAME"}, {prompt: "NEW", skill: "SAME"}]
+        for index, paths in enumerate(([reference], [script], [skill], [prompt, reference], [prompt, skill])):
+            expected = [({prompt: "OLD"}, {prompt: "NEW"})] if prompt in paths else []
+            pr = dict(number=1, state="open", changed_files=len(paths), base=dict(side, sha="a" * 40), head=dict(side, sha="b" * 40))
+            compared = dict(merge_base_commit=dict(sha="a" * 40), files=[dict(filename=p, status="modified") for p in paths])
+            routes = {"user": {"id": 3}, "1": pr, "pulls?state=open&per_page=100": [pr], f"{'a' * 40}...{'b' * 40}": compared}
+            with self.subTest(paths=paths), patch.object(pr_watch, "api", side_effect=lambda path, **_: routes[path.split("/")[-1]]), \
+                    patch.object(pr_watch, "read_side", side_effect=lambda *a: {p: sides[a[4]].get(p) for p in a[3]}), \
+                    patch.object(pr_watch, "evaluate", return_value="body") as evaluate, patch.object(pr_watch, "publish"):
+                pr_watch.watch(Mock(repo="fixture/source", run=True), [], self.root / f"state-{index}", None)
+                self.assertEqual([call.args[1:3] for call in evaluate.call_args_list], expected)
 
     def test_watch_reports_incomplete_pr_and_continues(self):
         rc, out, err = self.dry_watch([f"src/{i}" for i in range(301)], ["prompts/agentdesk-runtime-guide.md"])

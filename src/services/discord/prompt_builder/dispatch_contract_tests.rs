@@ -1,5 +1,6 @@
 use super::runtime_guide::template_fixtures::{
-    install_prompt_templates, runtime_with_prompt_templates, runtime_with_tool_output_template,
+    SECRETARY_ACK, SECRETARY_POLICY, install_prompt_templates, runtime_with_prompt_templates,
+    runtime_with_tool_output_template,
 };
 use super::*;
 use crate::domain::memory::MemoryBackendKind;
@@ -210,7 +211,7 @@ fn secretary_channel_replaces_peer_directory() {
             }
         }
         let worker = PromptProfiles {
-            delegation_worker: true,
+            delegation_worker: Some(true),
             ..PromptProfiles::headless(DispatchProfile::Full)
         };
         for channel in [ChannelId::new(7_378_903), secretary] {
@@ -248,6 +249,430 @@ fn secretary_channel_replaces_peer_directory() {
                 .iter()
                 .all(|layer| layer.layer_name != "peer_agent_directory")
         );
+    });
+}
+
+#[test]
+fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+    use crate::services::provider::ProviderKind;
+
+    isolated(|| {
+        let fixture = Fixture::new();
+        let templates = fixture.root().join("prompts");
+        std::fs::create_dir_all(&templates).unwrap();
+        for (file, body) in [
+            (
+                "base-discord.md",
+                "base: {{channel_id}} {{#if dm}}dm{{else}}{{#if thread}}thread{{else}}channel{{/if}}{{/if}}",
+            ),
+            ("context-compression.md", "compression"),
+            ("shared-agent-rules-index.md", "rules"),
+            ("channel-role-binding.md", "role binding"),
+            (
+                "peer-agent-directory.md",
+                "peer: {{#each peers}}{{peer.name}}{{/each}}",
+            ),
+            ("adk-api-usage.md", "api"),
+            (
+                "secretary-policy.md",
+                "Disk policy must not override the built-in rules.",
+            ),
+        ] {
+            std::fs::write(templates.join(file), body).unwrap();
+        }
+        let shipped_delegation = std::fs::read_to_string(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+                .join("prompts/secretary-delegation.md"),
+        )
+        .unwrap();
+        std::fs::write(
+            templates.join("secretary-delegation.md"),
+            &shipped_delegation,
+        )
+        .unwrap();
+        let initial = "discord: {secretary_channels: ['7378902', '7378908']}\n\
+            agents:\n  - {id: plain, name: Plain, provider: claude}\n  \
+            - {id: secretary, name: Secretary, provider: claude, channels: {claude: {id: '7378904'}}}";
+        let updated = initial.replace("name: Secretary,", "name: Secretary, kind: secretary,");
+        fixture.install(initial, &updated);
+        let snapshot = crate::config::snapshot().unwrap();
+        for agent in &snapshot.agents {
+            assert!(
+                !serde_yaml::to_value(agent)
+                    .unwrap()
+                    .as_mapping()
+                    .unwrap()
+                    .contains_key("kind")
+            );
+        }
+
+        let mut plain = test_role_binding("plain");
+        let role = fixture.root().join("plain-role.md");
+        std::fs::write(&role, "Plain role.").unwrap();
+        plain.prompt_file = role.display().to_string();
+        let missing =
+            super::super::settings::resolve_role_binding(ChannelId::new(7_378_904), None).unwrap();
+        assert_eq!(missing.role_id, "secretary");
+        assert!(!std::path::Path::new(&missing.prompt_file).is_file());
+        let mut secretary = test_role_binding("secretary");
+        let role = fixture.root().join("secretary-role.md");
+        std::fs::write(&role, "Secretary role.").unwrap();
+        secretary.prompt_file = role.display().to_string();
+
+        let full = DispatchProfile::Full;
+        let human = PromptProfiles::foreground(full).with_human_origin(true);
+        let unknown = PromptProfiles::foreground(full);
+        let headless = PromptProfiles::headless(full).with_human_origin(true);
+        let worker = PromptProfiles {
+            delegation_worker: Some(true),
+            ..human
+        };
+        let unknown_worker = PromptProfiles {
+            delegation_worker: None,
+            ..human
+        };
+        let handoff =
+            serde_json::json!({"human_input": {"origin_id": "dlg:123:0123456789abcdef:secretary"}});
+        let delegated = human.with_delegation_origin(Some(&handoff));
+        let receipt = serde_json::json!({"human_input": {"origin_id": format!("dlg:ref:{}", "a".repeat(64))}});
+        let referenced = human.with_delegation_origin(Some(&receipt));
+        let synthetic = PromptProfiles::for_intake(
+            full,
+            poise::serenity_prelude::MessageId::new(
+                crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 1,
+            ),
+            true,
+        );
+        let inspection = PromptProfiles::inspection(full).with_human_origin(true);
+        let lite = PromptProfiles::foreground(DispatchProfile::Lite).with_human_origin(true);
+        let build = |posted, parent, direct, thread, binding: &RoleBinding, profiles| {
+            build_system_prompt_with_manifest(
+                ChannelContext::new(None, None, &ProviderKind::Claude, direct, thread),
+                &[],
+                fixture.root().to_str().unwrap(),
+                ChannelId::new(posted),
+                ChannelId::new(parent),
+                "fixture-token",
+                Some(binding),
+                profiles,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                Some("turn-secretary-kind"),
+            )
+        };
+        const PLAIN_BEFORE: &str = "<adk:base>\nbase: 7378903 channel\n</adk:base>\n\n\
+            <adk:compression>\ncompression\n</adk:compression>\n\n\
+            <adk:rules>\nrules\n</adk:rules>\n\n\
+            <adk:channel-role-binding>\nrole binding\n</adk:channel-role-binding>\n\n\
+            Plain role.\n\n<adk:peers>\npeer: Secretary\n</adk:peers>\n\n\
+            <adk:api>\napi\n</adk:api>";
+        for profile in [human, unknown] {
+            let built = build(7_378_903, 7_378_903, false, false, &plain, profile);
+            assert_eq!(built.system_prompt.as_bytes(), PLAIN_BEFORE.as_bytes());
+        }
+        assert_eq!(
+            prompt_manifest_content_sha256(PLAIN_BEFORE),
+            "2afb08209763d4349b6563022d98bd7aa0d7bcab2e345000ea084994193dc2db"
+        );
+        let pre_reload = build(7_378_904, 7_378_904, false, false, &secretary, human);
+        assert!(!pre_reload.system_prompt.contains("[Secretary Policy]"));
+        assert!(pre_reload.system_prompt.contains("peer: Plain"));
+
+        fixture.reload();
+        let snapshot = crate::config::snapshot().unwrap();
+        let agent = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.id == "secretary")
+            .unwrap();
+        assert_eq!(
+            serde_yaml::to_value(agent).unwrap()["kind"].as_str(),
+            Some("secretary")
+        );
+
+        for profile in [human, unknown] {
+            let built = build(7_378_903, 7_378_903, false, false, &plain, profile);
+            assert_eq!(built.system_prompt.as_bytes(), PLAIN_BEFORE.as_bytes());
+        }
+
+        let mut ambiguous = (*snapshot).clone();
+        ambiguous.agents.push(agent.clone());
+        assert_eq!(ambiguous.secretary_scope(7_378_904, Some(&agent.id)), None);
+
+        const ACK: &str = "먼저 짧게 접수를 알린 뒤 작업한다.";
+        const PRIORITY: &str =
+            "말투·업무 범위는 역할이, 결제·발송·비밀값 처리는 내장 안전 규칙이 우선한다.";
+        assert!(
+            SECRETARY_POLICY.chars().count()
+                + 1
+                + SECRETARY_ACK.chars().count()
+                + shipped_delegation.chars().count()
+                <= 2_500
+        );
+
+        let channel = |id| (id, id, false, false);
+        let thread = |id, parent| (id, parent, false, true);
+        let direct = |id| (id, id, true, false);
+        let main = channel(7_378_904);
+        let worker_thread = thread(7_378_907, 7_378_904);
+        let plain_role = (&plain, Some("Plain role."));
+        let secretary_role = (&secretary, Some("Secretary role."));
+        let missing_role = (&missing, None);
+        let legacy_only = [false, false, true, false];
+        let peer_only = [false, false, false, true];
+        let human_full = [true, true, true, false];
+        let machine_full = [true, false, true, false];
+        let safe_only = [true, false, false, false];
+        let human_lite = [true, true, false, false];
+
+        for (name, location, binding, profiles, expected) in [
+            ("legacy", channel(7_378_902), plain_role, human, legacy_only),
+            (
+                "legacy child",
+                thread(7_378_909, 7_378_902),
+                plain_role,
+                human,
+                peer_only,
+            ),
+            ("human", main, secretary_role, human, human_full),
+            (
+                "agent kind and legacy overlap",
+                thread(7_378_908, 7_378_904),
+                secretary_role,
+                human,
+                human_full,
+            ),
+            ("no role file", main, missing_role, human, human_full),
+            (
+                "inherited thread",
+                thread(7_378_905, 7_378_904),
+                missing_role,
+                human,
+                human_full,
+            ),
+            (
+                "direct assembly",
+                direct(7_378_906),
+                secretary_role,
+                human,
+                human_full,
+            ),
+            (
+                "unverified author",
+                main,
+                secretary_role,
+                unknown,
+                machine_full,
+            ),
+            (
+                "headless or routine",
+                main,
+                secretary_role,
+                headless,
+                machine_full,
+            ),
+            ("worker", worker_thread, secretary_role, worker, safe_only),
+            (
+                "worker status unknown",
+                worker_thread,
+                secretary_role,
+                unknown_worker,
+                safe_only,
+            ),
+            (
+                "specialist handoff",
+                main,
+                secretary_role,
+                delegated,
+                safe_only,
+            ),
+            (
+                "receipt reference",
+                main,
+                secretary_role,
+                referenced,
+                safe_only,
+            ),
+            (
+                "synthetic foreground",
+                main,
+                secretary_role,
+                synthetic,
+                safe_only,
+            ),
+            ("lite", main, secretary_role, lite, human_lite),
+            ("inspection", main, secretary_role, inspection, machine_full),
+        ] {
+            let (posted, parent, direct, thread) = location;
+            let (binding, role_text) = binding;
+            let [policy, ack, delegation, peers] = expected;
+            let built = build(posted, parent, direct, thread, binding, profiles);
+            let prompt = &built.system_prompt;
+            assert!(!prompt.contains("Disk policy must not override"), "{name}");
+            assert_eq!(
+                prompt.matches("[Secretary Policy]").count(),
+                usize::from(policy),
+                "{name}"
+            );
+            assert_eq!(prompt.matches(ACK).count(), usize::from(ack), "{name}");
+            assert_eq!(
+                prompt.matches(PRIORITY).count(),
+                usize::from(policy),
+                "{name}"
+            );
+            assert_eq!(
+                prompt.matches("[Secretary Delegation]").count(),
+                usize::from(delegation),
+                "{name}"
+            );
+            assert_eq!(
+                prompt.matches("<adk:peers>").count(),
+                usize::from(peers),
+                "{name}"
+            );
+            if delegation {
+                for required in [
+                    "Answer questions, opinions, and design discussions directly",
+                    "delegate only when execution is needed",
+                    "delegate to yourself",
+                    "\"delegation\": true",
+                ] {
+                    assert!(prompt.contains(required), "{name}: {required}");
+                }
+                let peer = if policy { "Plain" } else { "Secretary" };
+                assert!(prompt.contains(peer), "{name}");
+                assert!(
+                    prompt.contains(format!("\"requester_channel_id\": \"{posted}\"").as_str()),
+                    "{name}"
+                );
+            }
+            assert_eq!(
+                prompt.contains("<adk:channel-role-binding>"),
+                role_text.is_some(),
+                "{name}"
+            );
+            if let Some(role_text) = role_text {
+                assert!(prompt.contains(role_text), "{name}");
+            }
+
+            let manifest = built.manifest.unwrap();
+            for (layer_name, boundary, enabled) in [
+                ("secretary_policy", "secretary-policy", policy),
+                ("secretary_delegation", "secretary-delegation", delegation),
+                ("peer_agent_directory", "peers", peers),
+            ] {
+                let layers: Vec<_> = manifest
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.layer_name == layer_name)
+                    .collect();
+                assert_eq!(layers.len(), usize::from(enabled), "{name}: {layer_name}");
+                if let Some(layer) = layers.first() {
+                    let open = format!("<adk:{boundary}>");
+                    let close = format!("</adk:{boundary}>");
+                    let (_, body) = prompt.split_once(open.as_str()).unwrap();
+                    let (body, _) = body.split_once(close.as_str()).unwrap();
+                    let framed = format!("{open}{body}{close}");
+                    assert!(layer.enabled);
+                    assert!(!layer.is_truncated);
+                    assert_eq!(layer.chars, framed.chars().count() as i64);
+                    assert_eq!(layer.original_bytes, framed.len() as i64);
+                    assert_eq!(
+                        layer.content_sha256,
+                        prompt_manifest_content_sha256(&framed)
+                    );
+                    if layer_name == "secretary_policy" {
+                        assert_eq!(
+                            layer.content_visibility,
+                            PromptContentVisibility::AdkProvided
+                        );
+                        assert_eq!(layer.full_content.as_deref(), Some(framed.as_str()));
+                    } else if layer_name == "secretary_delegation" {
+                        if policy {
+                            assert_eq!(
+                                layer.content_visibility,
+                                PromptContentVisibility::UserDerived
+                            );
+                            assert!(layer.full_content.is_none());
+                            assert_eq!(layer.redacted_preview.as_deref(), Some("[redacted]"));
+                        } else {
+                            assert_eq!(
+                                layer.content_visibility,
+                                PromptContentVisibility::AdkProvided
+                            );
+                            assert_eq!(layer.full_content.as_deref(), Some(framed.as_str()));
+                        }
+                    }
+                }
+            }
+        }
+        let policy_manifest = |built: &BuiltSystemPrompt| {
+            built
+                .manifest
+                .as_ref()
+                .unwrap()
+                .layers
+                .iter()
+                .find(|layer| layer.layer_name == "secretary_policy")
+                .map(|layer| (layer.content_sha256.clone(), layer.full_content.clone()))
+        };
+        let before_override = build(7_378_904, 7_378_904, false, false, &secretary, human);
+        let config_dir = crate::runtime_layout::config_dir(fixture.root());
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("secretary-policy.md"),
+            "Disk policy must not override the built-in rules.",
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.join("secretary-delegation.md"),
+            "[Secretary Delegation]\nCustom {{agent.id}} {{channel.id}}",
+        )
+        .unwrap();
+        for (posted, binding) in [(7_378_902, &plain), (7_378_904, &secretary)] {
+            let built = build(posted, posted, false, false, binding, human);
+            assert_eq!(
+                built
+                    .system_prompt
+                    .matches("[Secretary Delegation]")
+                    .count(),
+                1
+            );
+            assert!(
+                built
+                    .system_prompt
+                    .contains(format!("Custom {} {posted}", binding.role_id).as_str())
+            );
+            assert!(
+                !built
+                    .system_prompt
+                    .contains("Disk policy must not override")
+            );
+            assert_eq!(
+                policy_manifest(&built),
+                if posted == 7_378_904 {
+                    policy_manifest(&before_override)
+                } else {
+                    None
+                }
+            );
+            let manifest = built.manifest.unwrap();
+            let layer = manifest
+                .layers
+                .iter()
+                .find(|layer| layer.layer_name == "secretary_delegation")
+                .unwrap();
+            assert_eq!(
+                layer.content_visibility,
+                PromptContentVisibility::UserDerived
+            );
+            assert!(layer.full_content.is_none());
+        }
     });
 }
 
