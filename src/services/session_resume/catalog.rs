@@ -51,7 +51,6 @@ fn scoped_worktree_iter(
         .chain(scoped_worktree_entries(current, entries, deadline))
 }
 
-// Check raw entries before filtering can consume them without yielding a candidate.
 fn before_deadline<T>(
     entries: impl Iterator<Item = T>,
     deadline: Option<Instant>,
@@ -83,7 +82,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
-/// Why a copy into `active` would not be read by the next launch; `Ok(None)` is the global home.
 fn launch_refusal(launch: Result<Option<&Path>, &str>, active: &Path) -> Option<String> {
     match launch {
         Ok(None) => None,
@@ -97,7 +95,6 @@ fn launch_refusal(launch: Result<Option<&Path>, &str>, active: &Path) -> Option<
     }
 }
 
-/// Extra Claude homes declared in `providers.claude.transcript_homes`; relative entries are ignored.
 pub fn transcript_homes() -> Vec<PathBuf> {
     crate::config::snapshot().map_or_else(Vec::new, |config| declared_homes(&config))
 }
@@ -107,7 +104,6 @@ fn declared_homes(config: &crate::config::Config) -> Vec<PathBuf> {
     declared.filter(|home| home.is_absolute()).collect()
 }
 
-/// The home the channel's next Claude launch reads, predicted only when a declared home could be copied from.
 pub fn predicted_launch(
     others: &[PathBuf],
     channel_id: Option<u64>,
@@ -165,7 +161,6 @@ fn validate_codex_target(
     }
 }
 
-/// Declared homes the dropdown may offer: none unless a copy would land in the home the next launch reads.
 pub fn offered_homes(
     others: Vec<PathBuf>,
     home: Option<&Path>,
@@ -318,13 +313,11 @@ pub fn choices(
     partial: &str,
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
-    // Reserve preview time even when directory discovery consumes its share of the budget.
     let discovery_deadline =
         Instant::now() + deadline.saturating_duration_since(Instant::now()) / 3;
     let now = SystemTime::now();
     let mut files = Vec::new();
     let mut active_ids = HashSet::new();
-    // Entries from a non-active home carry its directory name so the label shows where they live.
     let others = others
         .iter()
         .filter(|other| !home.is_some_and(|home| same_dir(home, other)));
@@ -386,7 +379,6 @@ pub fn choices(
         }
     }
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    // The resume reads the active home whenever it holds the id, so a declared home's copy is not offered.
     files.retain(|file| file.3.is_none() || !active_ids.contains(&file.4.session_id));
     let mut seen = HashSet::new();
     let partial = partial.to_lowercase();
@@ -425,10 +417,8 @@ pub fn choices(
     result
 }
 
-/// Strip a managed worktree timestamp so sibling discovery stays within the same channel lineage.
 fn worktree_lineage_stem(dir_name: &str) -> &str {
     let bytes = dir_name.as_bytes();
-    // Only a shaped ASCII suffix can be removed from a UTF-8 directory name.
     if bytes.len() > 16 {
         let tb = &bytes[bytes.len() - 16..];
         let shaped = tb[0] == b'-'

@@ -5,7 +5,6 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Run `body` with this thread's log events captured as plain text.
 fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
     #[derive(Clone, Default)]
     struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
@@ -432,7 +431,6 @@ fn an_id_the_active_home_holds_is_listed_and_resumed_from_the_active_home_only()
         listed[0].label
     );
     assert!(!listed[0].label.contains(" · home "), "{}", listed[0].label);
-    // A declared home is offered only while the copy would land in the home the next launch reads.
     let offered = |launch| offered_homes(homes.to_vec(), Some(&f.home), launch);
     assert_eq!(offered(Ok(None)), homes);
     assert_eq!(offered(Ok(Some(&f.home))), homes);
