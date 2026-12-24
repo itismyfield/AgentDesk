@@ -6787,17 +6787,25 @@
   },
   {
     "category": "ops",
-    "description": "Whether this browser is a connected owner device: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",
     "path": "/api/user-session",
     "subcategory": "auth"
   },
   {
     "category": "ops",
-    "description": "Ask the owner to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends discord.owner_id one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 503 owner_not_configured. The body is {}.",
+    "description": "Ask the owner, or the registered user named in user_id, to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends that user (discord.owner_id without user_id) one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 404 user_not_found; 503 owner_not_configured. Only the user who got the DM can press the buttons.",
     "method": "POST",
     "path": "/api/user-session/pairings",
-    "subcategory": "auth"
+    "subcategory": "auth",
+    "params": {
+      "user_id": {
+        "description": "Id from GET /api/users; the owner when omitted",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    }
   },
   {
     "category": "ops",
@@ -6816,7 +6824,7 @@
   },
   {
     "category": "ops",
-    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
+    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner or this user's Discord account changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
     "method": "POST",
     "params": {
       "pairing_id": {
@@ -6834,6 +6842,73 @@
     "description": "Disconnect this device: the session in the adk_user_session cookie is revoked and the cookie cleared. Answers {revoked: true} also without a session. Requires an Origin that matches Host (403 origin_mismatch).",
     "method": "DELETE",
     "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Registered dashboard users, owner first: {users: [{id, name, role, color, discord_user_id, revision}]}. role is owner or member. Supports ETag with If-None-Match. At most four dashboard reads use the database at once; a read that waits 2 seconds answers 503 dashboard_busy with Retry-After: 1.",
+    "method": "GET",
+    "path": "/api/users",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Register a member. 201 {user}. Only a connected owner device may do it (403 user_session_required or owner_required) and the Origin must match Host (403 origin_mismatch). The role is always member: a role field answers 400 invalid_body. 409 discord_user_exists; 422 name_invalid, color_invalid or discord_user_id_invalid.",
+    "method": "POST",
+    "params": {
+      "name": {
+        "description": "1 to 80 characters",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "color": {
+        "description": "#RRGGBB",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "discord_user_id": {
+        "description": "Discord user id that approves this user's devices",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/users",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Change a user's name or color. 200 {user}. Same access rules as POST /api/users. The role and the Discord user cannot be changed: those fields answer 400 invalid_body. 404 user_not_found; 409 user_revision_conflict with expected_revision and current_revision; 422 name_invalid or color_invalid.",
+    "method": "PATCH",
+    "params": {
+      "user_id": {
+        "description": "User id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "expected_revision": {
+        "description": "Revision previously read",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "name": {
+        "description": "1 to 80 characters",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "color": {
+        "description": "#RRGGBB",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/users/{user_id}",
     "subcategory": "auth"
   },
   {

@@ -1955,6 +1955,8 @@ mod dashboard_response_types {
         bindings.response::<super::super::user_session::UserSessionResponse<'static>>();
         bindings.response::<super::super::user_session::PairingResponse>();
         bindings.response::<super::super::user_session::SessionRevokedResponse>();
+        bindings.response::<super::super::users::UserListResponse>();
+        bindings.response::<super::super::users::UserResponse>();
         bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
         let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();
         let mut generated: String = bindings
