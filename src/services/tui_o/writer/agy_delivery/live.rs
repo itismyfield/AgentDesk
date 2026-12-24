@@ -3,6 +3,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -23,8 +24,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal, TranscriptSource,
-    TurnKey, TurnLease,
+    Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
+    TranscriptSource, TurnKey, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
@@ -333,7 +334,7 @@ impl<'a> LiveReplay<'a> {
         let mut added = Vec::new();
         for card in cards {
             let previous = self.slots();
-            self.queue(card.activity, card.show)?;
+            self.queue_card(card.activity, card.show, card.image)?;
             if card.thought
                 && let Some(new) = self.cards().get(previous)
                 && let Some(write) = &new.pending
@@ -413,10 +414,20 @@ impl<'a> LiveReplay<'a> {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn queue(
         &mut self,
         activity: RenderedActivity,
         show: bool,
+    ) -> Result<Progress, Error> {
+        self.queue_card(activity, show, None)
+    }
+
+    fn queue_card(
+        &mut self,
+        activity: RenderedActivity,
+        show: bool,
+        image: Option<CardImage>,
     ) -> Result<Progress, Error> {
         if self.journal.state().sealed() {
             return Err(damage("agy activity cannot change a sealed turn").into());
@@ -430,6 +441,14 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .expect("open live journal");
+        if let Some(image) = &image
+            && live
+                .cards
+                .iter()
+                .any(|card| card.image.as_ref().is_some_and(|old| old.key == image.key))
+        {
+            return Ok(Progress::Complete);
+        }
         let card = live
             .cards
             .iter()
@@ -477,6 +496,7 @@ impl<'a> LiveReplay<'a> {
             match card {
                 Some(index) => live.cards[index].pending = Some(write),
                 None => live.cards.push(Card {
+                    image,
                     ordinal: activity.ordinal,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
@@ -853,7 +873,13 @@ impl<'a> LiveReplay<'a> {
         let Some(hold) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
-        let next = self.piece(card, &pending.payload);
+        let mut next = self.piece(card, &pending.payload);
+        if let Some(image) = &card.image {
+            let bytes = STANDARD
+                .decode(&image.data)
+                .map_err(|_| damage("invalid recorded image"))?;
+            next.attachment = Some((image.filename.clone(), bytes));
+        }
         let previous = self.piece(card, &card.payload);
         let attempt = pending.attempt;
         let receipt = card.receipt.clone();
@@ -943,6 +969,9 @@ impl<'a> LiveReplay<'a> {
         let result = self.commit(|state| {
             state.reposted.retain(|post| *post != serial);
             let card = activity_card(state, index);
+            if let Some(image) = &mut card.image {
+                image.data.clear();
+            }
             card.payload = pending.payload;
             card.receipt = Some(Receipt { message, bot });
             card.pending = card
@@ -1110,6 +1139,7 @@ impl CardChanges {
 }
 
 pub(super) struct VisibleCard {
+    image: Option<CardImage>,
     pub activity: RenderedActivity,
     pub thought: bool,
     pub show: bool,
@@ -1141,19 +1171,59 @@ pub(super) fn visible_cards(
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
     };
     let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
-    cards
-        .into_iter()
-        .map(|activity| {
-            let speech = activity.piece >= SPEECH_PIECE;
-            let thought =
-                !speech && matches!(&output.activity[activity.ordinal].1, Activity::Thought(_));
-            VisibleCard {
-                show: speech || if thought { thoughts } else { tools },
-                thought,
-                activity,
-            }
-        })
-        .collect()
+    use super::super::pieces::{Derived, image_work};
+    use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+    let mut visible = Vec::new();
+    for activity in cards {
+        let RenderedActivity {
+            ordinal,
+            piece,
+            body_offset,
+            ..
+        } = activity;
+        let speech = piece >= SPEECH_PIECE;
+        let thought = !speech && matches!(&output.activity[ordinal].1, Activity::Thought(_));
+        visible.push(VisibleCard {
+            image: None,
+            show: speech || if thought { thoughts } else { tools },
+            thought,
+            activity,
+        });
+        if piece != 0 {
+            continue;
+        }
+        let Activity::Tool(id) = &output.activity[ordinal].1 else {
+            continue;
+        };
+        for image in &output.tools[id].images {
+            let result = UnitKey {
+                channel_id: channel,
+                provider: ShadowProvider::Antigravity,
+                native_key: id.clone(),
+                kind: UnitKind::ToolResult,
+            };
+            let Some(Derived::Image(work, file)) = image_work(&result, image.body.clone(), None)
+            else {
+                continue;
+            };
+            visible.push(VisibleCard {
+                show: tools,
+                thought: false,
+                activity: RenderedActivity {
+                    ordinal,
+                    piece: image.index + 1,
+                    body_offset,
+                    payload: work.payload,
+                },
+                image: Some(CardImage {
+                    key: work.unit_key.native_key,
+                    filename: file.filename.clone(),
+                    data: STANDARD.encode(&file.bytes),
+                }),
+            });
+        }
+    }
+    visible
 }
 
 fn translation_edit(card: &Card) -> Option<CardWrite> {

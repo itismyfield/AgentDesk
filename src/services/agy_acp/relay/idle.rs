@@ -420,6 +420,7 @@ mod tests {
         idle.record(&request, 5, now);
         idle.record(
             &Record::Inbound {
+                tool_images: Default::default(),
                 terminal_at: None,
                 raw: br#"{"jsonrpc":"2.0","id":4,"result":{}}"#.to_vec(),
             },
@@ -440,6 +441,7 @@ mod tests {
         );
         let tool = |status| {
             Record::Inbound {
+            tool_images: Default::default(),
             terminal_at: None,
             raw: serde_json::to_vec(&serde_json::json!({
                 "jsonrpc":"2.0","method":"session/update","params":{
@@ -471,6 +473,7 @@ mod tests {
 
     fn inbound(frame: Value) -> Record {
         Record::Inbound {
+            tool_images: Default::default(),
             terminal_at: None,
             raw: serde_json::to_vec(&frame).unwrap(),
         }
@@ -667,6 +670,7 @@ mod tests {
             if prompt {
                 state
                     .append(Record::Inbound {
+                        tool_images: Default::default(),
                         terminal_at: None,
                         raw: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec(),
                     })
@@ -690,6 +694,7 @@ mod tests {
                     .unwrap();
                 state
                     .append(Record::Inbound {
+                        tool_images: Default::default(),
                         terminal_at: None,
                         raw: br#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#
                             .to_vec(),
@@ -737,6 +742,7 @@ mod tests {
                     update["status"] = status.into();
                 }
                 Record::Inbound {
+                    tool_images: Default::default(),
                     terminal_at: None,
                     raw: serde_json::to_vec(&serde_json::json!({
                         "jsonrpc": "2.0",

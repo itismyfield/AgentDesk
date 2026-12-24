@@ -998,7 +998,7 @@ fn user_upload_hashes(channel: u64, prompt: &str) -> HashSet<String> {
         .collect()
 }
 
-fn image_work(
+pub(super) fn image_work(
     result: &UnitKey,
     body: ImageBody,
     uploads: Option<&HashSet<String>>,

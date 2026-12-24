@@ -59,7 +59,17 @@ pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage
     let results = match provider {
         ShadowProvider::Claude => claude_results(record),
         ShadowProvider::Codex => codex_result(record).into_iter().collect(),
-        ShadowProvider::Antigravity => Vec::new(),
+        ShadowProvider::Antigravity => {
+            let result = &record["tool_images"];
+            images_of(
+                str_at(result, "call_id"),
+                result.get("content"),
+                "image",
+                |part| inline(str_at(part, "media_type"), str_at(part, "data")),
+            )
+            .into_iter()
+            .collect()
+        }
     };
     let images = results.into_iter().flat_map(|(call_id, bodies)| {
         bodies

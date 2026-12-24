@@ -9,7 +9,7 @@ pub mod launch;
 #[path = "../lifecycle_tests.rs"]
 pub mod lifecycle_tests;
 #[cfg(test)]
-mod normalization_tests;
+pub(crate) mod normalization_tests;
 pub mod output;
 mod steering;
 mod transport;
@@ -96,6 +96,12 @@ impl State {
                                 == Some(false))
             }))
         .then(|| chrono::Utc::now().timestamp_millis());
+        if observed_ms.is_some()
+            && let Record::Inbound { tool_images, .. } = &mut record
+            && let Some(frame) = &frame
+        {
+            *tool_images = output::capture_images(&frame["params"]["update"]);
+        }
         let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
         self.idle
@@ -626,6 +632,7 @@ async fn capture(
         }
         shared
             .append(Record::Inbound {
+                tool_images: Value::Null,
                 raw,
                 terminal_at: None,
             })

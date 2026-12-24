@@ -126,6 +126,81 @@ fn done(id: u64) -> Value {
     rpc::response(&json!(id), json!({"stopReason":"end_turn"}))
 }
 
+pub(crate) fn repeated_image_reads(png: &[u8]) -> TurnOutput {
+    let mut log = Recording::new();
+    let path = log._tmp.path().join("read.png");
+    std::fs::write(&path, png).unwrap();
+    log.append(&[prompt(1)]);
+    for id in ["first", "second"] {
+        log.append(&[
+            update(json!({"sessionUpdate":"tool_call","toolCallId":id,
+                "kind":"read","status":"in_progress"})),
+            update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+                "kind":"read","status":"completed","locations":[{"path":path}]})),
+        ]);
+    }
+    log.append(&[done(1)]);
+    log.output.turn
+}
+
+#[test]
+fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
+    use crate::services::discord::outbound::image_format::MAX_IMAGE_BYTES;
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::tool_images::{ImageBody, extract};
+
+    let mut log = Recording::new();
+    let root = log._tmp.path();
+    let image = root.join("picture.bin");
+    let text = root.join("text.png");
+    let large = root.join("large.png");
+    let missing = root.join("missing.png");
+    let png = b"\x89PNG\r\n\x1a\ncompletion";
+    std::fs::write(&image, png).unwrap();
+    std::fs::write(&text, b"plain text").unwrap();
+    std::fs::write(&large, png).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&large)
+        .unwrap()
+        .set_len(MAX_IMAGE_BYTES as u64 + 1)
+        .unwrap();
+    log.append(&[prompt(1)]);
+    for (id, path) in [
+        ("picture", &image),
+        ("text", &text),
+        ("large", &large),
+        ("missing", &missing),
+    ] {
+        log.append(&[
+            update(json!({"sessionUpdate":"tool_call","toolCallId":id,
+                "kind":"read","status":"in_progress"})),
+            update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+                "kind":"read","status":"completed","locations":[{"path":path}]})),
+        ]);
+    }
+    std::fs::remove_file(image).unwrap();
+    let turn = log.append(&[chunk("agent_message_chunk", "continued"), done(1)]);
+    assert_eq!(turn.body, "continued");
+    let cards = turn.render_activity(true);
+    assert_eq!(cards.len(), 4);
+    assert!(cards.iter().all(|card| card.payload.contains('✓')));
+
+    let mut journal = Prefix::open(&log._tmp.path().join("relay"), &log.relay.header).unwrap();
+    let end = journal.durable_end().unwrap();
+    let mut images = Vec::new();
+    while let Some(entry) = journal.next_until(end).unwrap() {
+        let row = serde_json::to_value(entry.record).unwrap();
+        images.extend(extract(ShadowProvider::Antigravity, &row));
+    }
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].call_id, "picture");
+    assert!(
+        matches!(&images[0].body, ImageBody::Inline { media_type, bytes, .. }
+        if media_type == "image/png" && bytes.as_slice() == png)
+    );
+}
+
 #[test]
 fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
     use super::cancel::{PromptStop, PromptStopProgress};

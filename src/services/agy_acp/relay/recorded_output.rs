@@ -648,7 +648,9 @@ impl Fold {
                     }
                 }
             }
-            Record::Inbound { raw, terminal_at } => {
+            Record::Inbound {
+                raw, terminal_at, ..
+            } => {
                 let steered_by_reply = self.session.turn.dialect.streams();
                 let inbound = rpc::parse(raw);
                 self.effects |= match &inbound {
