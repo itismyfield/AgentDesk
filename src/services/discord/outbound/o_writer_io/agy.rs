@@ -379,7 +379,6 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            let body = body.filter(|text| !crate::utils::format::is_no_reply_only(text));
             if let Some(row) = source
                 && let Some(events) = metadata.events(outcome, body)
             {
