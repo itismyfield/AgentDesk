@@ -389,7 +389,7 @@ Restart ==
                      !.phase = IF RestartHandoff THEN "Booting" ELSE @,
                      !.needsStart = IF RestartHandoff THEN TRUE ELSE @]
 \* Keys reached the provider before the restart; the transcript does not show them yet, but the
-\* durable in-flight record (V2 head, inflight turn, herdr input hold) survives the restart.
+\* durable in-flight record (V2 head, herdr input hold) survives the restart.
 PreRestartSend ==
     /\ RestartLate /\ r.preSends > 0 /\ r.restarts > 0 /\ r.phase = "Idle" /\ r.head = 0
     /\ r' = [r EXCEPT !.phase = "Running", !.lag = "transcript",

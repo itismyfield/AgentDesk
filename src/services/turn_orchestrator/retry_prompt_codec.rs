@@ -4,7 +4,6 @@ const PREFIX: &str = "\u{1e}agentdesk.retry-prompt.v1\n";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preludes {
-    pub recovery: Option<String>,
     pub wip: Option<String>,
 }
 
@@ -14,8 +13,6 @@ pub struct RetryPromptContext {
     legacy_rendered: bool,
     pub raw: Option<String>,
     pub selected: Preludes,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     routed_live: bool,
 }
@@ -27,7 +24,6 @@ impl RetryPromptContext {
             legacy_rendered: false,
             raw,
             selected: Preludes::default(),
-            expected_prompt: None,
             routed_live: false,
         }
     }
@@ -75,7 +71,6 @@ impl RetryPromptContext {
         // Selection only borrows the channel stash until confirmed input; handback consumes nothing.
         Self {
             selected: Preludes::default(),
-            expected_prompt: None,
             ..self.clone()
         }
         .encode()

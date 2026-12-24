@@ -104,7 +104,6 @@ async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<Mes
                 ChannelId::new(channel),
                 MessageId::new(message),
                 &content,
-                false,
             );
             edited
                 .await

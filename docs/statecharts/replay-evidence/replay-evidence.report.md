@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/db/replay_disposition/write/settle.rs -->
+<!-- doc-path-refs: removed src/db/replay_disposition/write/hold_notice.rs src/domain/replay_evidence/live.rs src/services/discord/replay_policy/live/issuer_key.rs -->
 # Replay evidence authority
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_decision.rs -->
 

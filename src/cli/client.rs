@@ -8,7 +8,6 @@ pub use transport::cmd_api;
 pub(crate) use transport::get_json_at;
 use transport::request_json;
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
-#[cfg(test)]
 pub(crate) use transport::{LocalPostError, post_local};
 pub(crate) use transport::{post_full, post_json_local_at};
 mod runtime_config;
@@ -34,7 +33,7 @@ fn auth_token() -> Option<String> {
     cfg.server.auth_token.clone()
 }
 
-fn print_json(value: &Value) {
+pub(super) fn print_json(value: &Value) {
     println!("{}", serde_json::to_string_pretty(value).unwrap());
 }
 
@@ -426,23 +425,11 @@ pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
         // #1671 — observability fields lifted from the watcher-state
         // endpoint so a single `diag` call surfaces stall fingerprints.
         "relay_stall_state",
-        "inflight_age_secs",
         "pending_queue_depth",
-        "task_notification_kind",
     ] {
         if let Some(value) = value.get(key).filter(|value| !value.is_null()) {
             println!("{key}: {}", render_diag_value(value));
         }
-    }
-
-    if let Some(last_tool) = value.get("last_tool").filter(|value| !value.is_null()) {
-        println!("last_tool: {}", render_diag_value(last_tool));
-    }
-    if let Some(loop_suspicion) = value.get("recent_loop_suspicion") {
-        println!(
-            "recent_loop_suspicion: {}",
-            render_diag_value(loop_suspicion)
-        );
     }
 
     Ok(())

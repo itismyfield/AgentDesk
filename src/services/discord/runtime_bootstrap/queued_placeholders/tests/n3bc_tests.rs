@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::placeholder_controller::PlaceholderKey;
+use crate::services::discord::placeholder_controller::{PlaceholderEntrySlot, PlaceholderKey};
 use std::sync::Mutex;
 
 fn controller(shared: &SharedData, channel: ChannelId, card: MessageId) -> PlaceholderKey {
@@ -8,7 +8,11 @@ fn controller(shared: &SharedData, channel: ChannelId, card: MessageId) -> Place
         channel_id: channel,
         message_id: card,
     };
-    shared.ui.placeholder_controller.incarnation(&key);
+    shared
+        .ui
+        .placeholder_controller
+        .entries
+        .insert(key.clone(), Arc::new(PlaceholderEntrySlot::default()));
     assert!(queued_card_gate::boot_controller_attached(shared, &key));
     key
 }

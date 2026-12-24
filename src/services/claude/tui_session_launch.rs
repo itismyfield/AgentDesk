@@ -1,6 +1,5 @@
 //! Tui session launch.
 
-pub(super) mod prepared;
 #[cfg(unix)]
 mod project_trust;
 

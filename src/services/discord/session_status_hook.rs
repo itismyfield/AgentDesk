@@ -184,42 +184,6 @@ pub async fn post_channel_turn(
     .await;
 }
 
-pub async fn post_legacy(
-    session_key: Option<&str>,
-    name: Option<&str>,
-    model: Option<&str>,
-    status: &str,
-    provider: &ProviderKind,
-    session_info: Option<&str>,
-    tokens: Option<u64>,
-    cwd: Option<&str>,
-    dispatch_id: Option<&str>,
-    thread_channel_id: Option<u64>,
-    channel_id: Option<serenity::ChannelId>,
-    agent_id: Option<&str>,
-    _api_port: u16,
-) {
-    let Some(session_key) = session_key else {
-        return;
-    };
-    post_status(
-        session_key,
-        name,
-        model,
-        status,
-        provider,
-        session_info,
-        tokens,
-        cwd,
-        dispatch_id,
-        thread_channel_id,
-        channel_id,
-        agent_id,
-        StatusHookTarget::default(),
-    )
-    .await;
-}
-
 pub async fn post_turn_terminal(request: TurnTerminalStatus<'_>) {
     let Some(session_key) = request.session_key else {
         return;

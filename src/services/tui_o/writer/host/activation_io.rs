@@ -13,20 +13,12 @@ pub struct FencedFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Custody {
     Free,
-    Row,
     PendingStart(Option<(PathBuf, u64)>),
-    Active,
-    RetainedTerminal,
 }
 
 impl Custody {
-    /// A pending start or a terminal delivery; strict callers read both as the former `Active`.
     pub fn active(&self) -> bool {
-        matches!(self, Self::PendingStart(_)) || self.blocks_takeover()
-    }
-
-    pub fn blocks_takeover(&self) -> bool {
-        matches!(self, Self::Active | Self::RetainedTerminal)
+        matches!(self, Self::PendingStart(_))
     }
 
     pub(in crate::services::tui_o::writer) fn owns_pending(&self, sources: &[InitSource]) -> bool {

@@ -13,7 +13,6 @@ pub(super) fn build<'a>(
         #[cfg(unix)]
         native_context: None,
         pool,
-        agy_imessage: false,
         shared: runtime,
         provider,
         prompt: payload,
@@ -31,8 +30,6 @@ pub(super) fn build<'a>(
         model: None,
         native_fast_mode: None,
         effort: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
         compact_token_limit: None,
         force_fresh: false,
     }

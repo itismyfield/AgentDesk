@@ -1,5 +1,3 @@
-//! Background drain for durable message outbox and detached terminal custody.
-
 pub(super) mod claim;
 pub(super) mod settle;
 
@@ -33,28 +31,13 @@ pub(crate) async fn message_outbox_loop(
     );
 
     let mut next_queue = Instant::now();
-    let mut next_custody = next_queue;
     let mut next_gc_at = next_queue + Duration::from_secs(60);
     loop {
-        let (custody_added, drain_custody) =
-            crate::services::discord::terminal_delivery_custody::drain(health_registry.as_ref());
         tokio::select! {
             () = wait_for_outbox_batch(wakeup.changed(), next_queue) => {
                 next_queue = Instant::now();
             }
-            () = custody_added => {
-                next_custody = Instant::now();
-            }
-            () = tokio::time::sleep_until(next_custody.min(next_gc_at)) => {}
-        }
-        if next_custody <= Instant::now() {
-            let remaining = drain_custody.await;
-            next_custody = Instant::now()
-                + if remaining {
-                    WORK_RETRY
-                } else {
-                    pg_wakeup::FALLBACK
-                };
+            () = tokio::time::sleep_until(next_gc_at) => {}
         }
 
         if Instant::now() >= next_gc_at {

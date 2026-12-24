@@ -181,7 +181,7 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
     }
     let boot = backstop::KickoffCompletion::install(fixture.channel);
     let (proof_read, commit) = inject_hook::park_queued(channel, "mend_commit");
-    fixture.restart(true).await;
+    fixture.restart().await;
     reached(&proof_read).await;
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
     boot.listener_ready(budget).await;

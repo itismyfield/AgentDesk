@@ -171,6 +171,7 @@ async fn sample(pool: &sqlx::PgPool, request: &Request) -> Result<Value> {
                 .map_err(anyhow::Error::msg)?
             {
                 Some(Waiting::Accepted) => "Accepted",
+                Some(Waiting::Running { .. }) => "Running",
                 Some(Waiting::Owed(_)) => "Owed",
                 None => "None",
             },

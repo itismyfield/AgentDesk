@@ -4,7 +4,7 @@ use super::agents_turn_deliver::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{
-    HealthRegistry, HerdrReadyClaude, InjectPane, register_inject_runtime,
+    HealthRegistry, HerdrReadyChannel, InjectPane, claim_kinded, register_inject_runtime,
 };
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -46,12 +46,12 @@ struct Fixture {
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
-    _herdr: Option<HerdrReadyClaude>,
+    _herdr: Option<HerdrReadyChannel>,
 }
 
 impl Fixture {
     async fn new(channel: u64, legacy: bool) -> Self {
-        let herdr = (!legacy).then(|| HerdrReadyClaude::new(channel));
+        let herdr = (!legacy).then(|| HerdrReadyChannel::claude(channel));
         let mut fixture = Self::with_server_token(channel, legacy, None).await;
         if herdr.is_some() {
             crate::services::discord::host_defer_gate::tests::map_channel(
@@ -653,7 +653,12 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
     ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let f = Fixture::new(channel, false).await;
-        let pane = busy.then(|| InjectPane::new(channel, "external"));
+        let active = if busy {
+            use crate::services::turn_orchestrator::ActiveTurnKind;
+            Some(claim_kinded(&f.shared, channel, ActiveTurnKind::UserOrAgent).await)
+        } else {
+            None
+        };
         let mut request = json!({"prompt":ENVELOPE,"source":"imessage"});
         if explicit_null {
             request["dm_user_id"] = Value::Null;
@@ -672,7 +677,7 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
         assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
         f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
             .await;
-        drop(pane);
+        drop(active);
         f.close().await;
     }
 }
@@ -680,8 +685,8 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_start_rejects_nonnull_dm_user_id_without_effects_pg() {
     use crate::services::discord::{
-        health::{inflight_rows_for_tests, queue_texts},
-        input_mailbox_for_test, input_owner_installed_for_test, input_queue_path_for_test,
+        health::queue_texts, input_mailbox_for_test, input_owner_installed_for_test,
+        input_queue_path_for_test,
     };
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -745,7 +750,6 @@ async fn imessage_start_rejects_nonnull_dm_user_id_without_effects_pg() {
                 .unwrap()
         );
     }
-    assert_eq!(inflight_rows_for_tests(&ProviderKind::Claude, &channels), 0);
     assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
     assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
@@ -754,27 +758,21 @@ async fn imessage_start_rejects_nonnull_dm_user_id_without_effects_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn imessage_start_conflict_echoes_nothing_pg() {
+async fn imessage_start_refused_without_a_host_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_304, true).await;
-    let pane = InjectPane::new(f.channel, "external");
-    use crate::services::turn_orchestrator::test_support;
-    let channel = poise::serenity_prelude::ChannelId::new(f.channel);
     let request = json!({"prompt":ENVELOPE,"source":"imessage","origin_id":"busy-notice"});
-    test_support::fail_queue_saves(channel, 10);
     let (status, body) = f.call("turn/start", &request, false).await;
-    test_support::queue_save_faults(channel, true);
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["status"], "invalid_target", "{body}");
     assert!(f.notices().await.is_empty());
-    let (status, body) = f.call("turn/start", &request, false).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["status"], "queued");
-    assert_eq!(f.call("turn/start", &request, false).await, (status, body));
-    f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
-        .await;
+    assert!(
+        crate::services::discord::health::queue_texts(&f.shared, f.channel)
+            .await
+            .is_empty()
+    );
     assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
-    assert!(pane.keys().is_empty());
-    drop(pane);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
     f.close().await;
 }
 

@@ -258,9 +258,8 @@ OtherTurnEnds == /\ otherCustody /\ otherCustody' = FALSE
                                  dispatchSettled, attempts, restarts, recovered, rejected,
                                  commitWithOther, hturn, hp>>
 
-\* A process restart keeps the row and seeds adoption from the store (channel_policy.rs:285-351).
-\* A running turn's bridge is restored and judges again (restore_inflight.rs:2378); a held row
-\* waits for the boot recovery.
+\* A process restart seeds adoption from the store (channel_policy.rs:285-351).
+\* A running or held turn waits for the boot recovery.
 Restart == /\ Booted /\ restarts < 3 /\ turn \in {"running", "held"}
            /\ restarts' = restarts + 1 /\ recovered' = FALSE
            /\ adopt' = Seed(store)

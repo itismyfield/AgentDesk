@@ -6,22 +6,21 @@ from rust_production import _production_text
 from test_only_module_skip_pin import is_basename_test_file, validated_scan_files
 
 CUTOVER = "src/services/tui_o/cutover.rs"
-CODEX_IDLE_ROLLOUT = "src/services/discord/tui_prompt_relay/codex_idle_rollout.rs"
-CLAUDE_IDLE_RUNTIME = "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs"
-IDLE_INPUTS = {
-    CODEX_IDLE_ROLLOUT: ("replay_codex_inputs", "codex_replay_restored_handoff_inputs"),
-    CLAUDE_IDLE_RUNTIME: ("relay_claude_inputs", "scan_claude_idle_transcript_for_prompt"),
+IDLE_RELAY_SOURCES = {
+    "src/services/discord/tui_prompt_relay.rs",
+    "src/services/discord/tui_prompt_relay/claude_idle_runtime.rs",
+    "src/services/discord/tui_prompt_relay/codex_idle_rollout.rs",
 }
-IDLE_RELAY_SOURCES = IDLE_INPUTS.keys() | {"src/services/discord/tui_prompt_relay.rs"}
 RETIRED_IDLE_PRODUCER = re.compile(
     r"\b(?:run_codex_idle_response_tail|spawn_claude_idle_response_tail_once"
-    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens|recover_idle_partial_response)\b"
+    r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens|recover_idle_partial_response"
+    r"|relay_claude_inputs|replay_codex_inputs)\b"
 )
 CLAIMS = "src/services/tui_o/cutover/channel_gate.rs"
 ADOPTION = "src/services/tui_o/channel_policy/adoption.rs"
 MARK_OWNERS = {"src/services/discord/queue_io/input_owner/ingress.rs": ["admit_raw:mark"]}
 RAW_CLAIM_OWNERS = {
-    "src/services/tui_o/cutover/channel_gate.rs": {"reserve_body", "decide_with_snapshot"},
+    "src/services/tui_o/cutover/channel_gate.rs": {"decide_with_snapshot"},
     "src/services/tui_o/channel_policy/adoption.rs": {"claim_body"},
     CUTOVER: {"<module>", "claim_for_placement"},
     "src/services/tui_o/writer/host/managed_start.rs": {"start_managed"},
@@ -67,14 +66,9 @@ def named_body(text, spans, fn):
     return matches[0] if len(matches) == 1 else ""
 
 
-def custody_problems(path, text, spans):
+def custody_problems(path, text):
     if path in IDLE_RELAY_SOURCES and (retired := RETIRED_IDLE_PRODUCER.search(text)):
         yield f"{path}: retired idle producer {retired[0]} restored"
-    if path in IDLE_INPUTS:
-        owner, reader = IDLE_INPUTS[path]
-        calls = sites(text, spans, re.compile(rf"\b{reader}\s*\("))
-        if [name for _, name in calls] != [owner]:
-            yield f"{path}: expected one {reader} in {owner}"
 
 
 def claim_problems(path, text, spans):
@@ -91,16 +85,6 @@ def claim_problems(path, text, spans):
             "Some(origin)=>candidate.claim_body_from(channel_id,origin)",
         )):
             yield "claim gate reasons no longer follow the actual decision branches"
-        held = compact("claim_then_send_held_at")
-        if not all(token in held for token in (
-            "ifletSome(claim)=claim{super::wait_codex_first_id(claim.channel_id,claim.nonce).await;}"
-            "letclaimed=reserve_body(claim)?;",
-            "BodyTransport{_send:claimed.send,",
-            "returnOk((BodySend::OwnedByO,context));",
-            "letsent=send().await;",
-            "Ok((BodySend::Sent(sent),context))",
-        )) or re.search(r"\b(?:tokio|task_supervisor|thread)\s*::\s*spawn|\bspawn_blocking\s*\(", text):
-            yield "the same held claim must cover the full inline transport"
     if path == ADOPTION:
         take = compact("take")
         claim = compact("claim_body_from")
@@ -120,7 +104,7 @@ def claim_problems(path, text, spans):
 
 def source_problems(path, text):
     spans = tuple(function_spans(text))
-    yield from custody_problems(path, text, spans)
+    yield from custody_problems(path, text)
     yield from claim_problems(path, text, spans)
     marks = [mark for _, mark in sorted(
         (pos, f"{owner}:{kind}")

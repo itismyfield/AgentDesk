@@ -6,10 +6,6 @@ resolver | src/services/discord/outbound/raw_output/test_support.rs
 resolver | src/services/discord/outbound/test_support/o_writer_repost_io.rs
 resolver | src/services/discord/recovery_engine/herdr_server_replaced/test_support.rs
 resolver | src/services/discord/session_locator_fixture_test_support.rs
-resolver | src/services/discord/turn_bridge/stream_tick/provider_output_guard_test_support.rs
-resolver | src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_test_support.rs
-resolver | src/services/discord/turn_bridge/terminal_outcome_delivery/recovery_retry_guard_test_support.rs
-resolver | src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt_test_support.rs
 resolver | src/services/discord/turn_finalizer/test_support.rs
 resolver | src/services/discord/turn_presence/unknown_notice_settle_test_support.rs
 resolver | src/services/tui_o/repost/probe_test_support.rs

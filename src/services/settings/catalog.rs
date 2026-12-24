@@ -54,15 +54,6 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         yaml: |config| Some(config.server.port.into()),
     },
     ConfigKey {
-        key: "context_compact_percent",
-        category: "context",
-        label_ko: "컨텍스트 compact 임계값 (%)",
-        label_en: "Context Compact Threshold (%)",
-        description_ko: "컨텍스트 압축을 시작하는 사용률입니다. 제공자별 값이 있으면 그 값이 우선합니다.",
-        default_value: Some("60"),
-        yaml: |config| config.runtime.context_compact_percent,
-    },
-    ConfigKey {
         key: "context_compact_percent_codex",
         category: "context",
         label_ko: "Codex 컨텍스트 compact 임계값 (%)",
@@ -70,24 +61,6 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         description_ko: "Codex 컨텍스트 압축을 시작하는 사용률입니다.",
         default_value: None,
         yaml: |config| config.runtime.context_compact_percent_codex,
-    },
-    ConfigKey {
-        key: "context_compact_percent_claude",
-        category: "context",
-        label_ko: "Claude 컨텍스트 compact 임계값 (%)",
-        label_en: "Claude Context Compact Threshold (%)",
-        description_ko: "Claude 컨텍스트 압축을 시작하는 사용률입니다.",
-        default_value: None,
-        yaml: |config| config.runtime.context_compact_percent_claude,
-    },
-    ConfigKey {
-        key: "context_compact_lower_bound_tokens",
-        category: "context",
-        label_ko: "컨텍스트 compact 최소 토큰",
-        label_en: "Context Compact Lower Bound (tokens)",
-        description_ko: "사용률과 함께 적용하는 컨텍스트 압축의 최소 토큰 수입니다.",
-        default_value: Some("300000"),
-        yaml: |config| config.runtime.context_compact_lower_bound_tokens,
     },
 ];
 

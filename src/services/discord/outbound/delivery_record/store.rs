@@ -1,56 +1,18 @@
-//! Delivery record shapes, paths, locking, and generation-guarded writers.
-
 use super::*;
 
-/// Sidecar subtree name — a sibling of `discord_inflight/` under `runtime/`.
-/// MUST NOT be `discord_inflight` (that dir is the old-binary reaper's scan
-/// target); the isolation proof test asserts this segment differs.
 pub(super) const DELIVERY_RECORDS_DIR: &str = "discord_delivery_records";
 pub(super) const DELIVERY_OWNER_CONTEXT_DIR: &str = "discord_delivery_owner_context";
-pub(super) const RECENT_DELIVERED_CONTENT_LIMIT: usize = 16;
-pub(super) const RECENT_DELIVERED_CONTENT_WINDOW_MS: u64 = 15 * 60 * 1000;
-const CONFIRMED_DELIVERY_RECEIPT_LIMIT: usize = 32;
 
-/// Durable per-turn delivery record (design §4.3). Two **independent** durable
-/// fields, deliberately not folded into one state machine: the lease is the
-/// transient in-flight claim (cleared on release), the frontier is the
-/// release-surviving delivered offset (only a `Delivered` outcome writes it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryRecord {
-    /// Live/in-flight claim. CLEARED on release (`clear_lease_at`); a leftover
-    /// value after restart is the in-flight state B3 reconciles.
     #[serde(default)]
     pub delivery_lease: Option<DurableLease>,
-    /// Durable mirror of `confirmed_end_offset`. SURVIVES release; only a
-    /// `Delivered` outcome writes it (I2). Hydrates `confirmed_end_offset` on
-    /// restart in B3 (no 0-reset).
     #[serde(default)]
     pub delivered_frontier: Option<DeliveredCommit>,
-    /// Bounded byte-content fingerprints for degenerate lease fallback dedup.
-    #[serde(default)]
-    pub recent_delivered_contents: Vec<DeliveredContentFingerprint>,
-    /// Exact confirmed-delivery proofs. Unlike the monotonic frontier, these
-    /// retain individual turn/range identity so a later turn advancing the
-    /// frontier cannot erase the proof needed by a stale restored watcher seed.
-    ///
-    /// `#[serde(default)]` is deliberately fail-safe for mixed binaries: a
-    /// legacy record has no receipts and therefore can never authorize seed
-    /// removal. Older binaries may drop this unknown field when rewriting the
-    /// sidecar; that loses dedup authority (and preserves the seed) rather than
-    /// creating false delivery authority.
     #[serde(default)]
     pub confirmed_deliveries: Vec<ConfirmedDeliveryReceipt>,
 }
 
-/// Immutable JSONL coordinates shared by confirmed terminal receipts and the
-/// restored-watcher seed adapter. Phase B can reuse this exact source identity
-/// for subordinate assistant-text segment receipts without inventing another
-/// turn/incarnation coordinate system.
-///
-/// Every field is serde-defaulted so partially populated newer records remain
-/// readable by mixed binaries. [`ExactJsonlSourceIdentity::is_authoritative`]
-/// rejects every default/missing component; compatibility must never become a
-/// false delivered proof.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExactJsonlSourceIdentity {
     #[serde(default)]
@@ -81,10 +43,6 @@ impl ExactJsonlSourceIdentity {
     }
 }
 
-/// A confirmed Discord delivery bound to an exact immutable JSONL source.
-/// `delivery_channel_id` and `message_id` identify what the user actually saw;
-/// the source's `offset_authority_channel_id` identifies the record key. Those
-/// channels intentionally differ for reused-watcher bridge handoffs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmedDeliveryReceipt {
     #[serde(default)]
@@ -114,46 +72,20 @@ pub struct WatcherOwnerContext {
     pub generation_mtime_ns: i64,
 }
 
-/// The release-surviving delivered frontier (design §4.3) — the durable mirror
-/// of `confirmed_end_offset`. Written only after a confirmed Discord POST and
-/// the identity-gated inline advance (I1), never the removed pre-sink Part(a)
-/// write. `generation_mtime_ns` guards the #1270 rotation-vs-respawn watermark.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveredCommit {
     pub range: (u64, u64),
     pub generation_mtime_ns: i64,
     pub attempts: u32,
-    /// #3610 (Phase B PR-1): the durable TERMINAL ANCHOR — the Discord message id
-    /// terminal-replace edited in place (the assistant response `current_msg_id`).
     pub panel_msg_id: Option<u64>,
-    /// #3610 (Phase B PR-1b): the channel `panel_msg_id` lives in. The frontier is
-    /// KEYED by the offset-authority channel (`watcher_owner_channel_id`), which the
-    /// bridge cutover can resolve DIFFERENTLY from the edit-target channel the anchor
-    /// message belongs to (a recovered/reused-watcher bridge edits its own dispatch
-    /// channel while leasing on the resolved owner channel — terminal_controller_cutover
-    /// `Channel split`). PR-2's re-post must therefore know WHICH channel to edit, not
-    /// just which message. `#[serde(default)]` keeps PR-1 records (no field) and any
-    /// pre-#3610 record forward/backward compatible. Same-channel callers (sink,
-    /// watcher) set this to their single channel; null = no anchor recorded.
     #[serde(default)]
     pub panel_channel_id: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeliveredContentFingerprint {
-    pub channel_id: u64,
-    pub content_hash: String,
-    pub content_len: u64,
-    pub generation_mtime_ns: i64,
-    pub delivered_at_epoch_ms: u64,
 }
 
 // ---------------------------------------------------------------------------
 // Path resolution
 // ---------------------------------------------------------------------------
 
-/// `runtime/discord_delivery_records/` — the sidecar root, a sibling of
-/// `discord_inflight/`. `None` when the runtime root is unavailable.
 fn delivery_records_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_RECORDS_DIR))
 }
@@ -205,231 +137,4 @@ pub use crate::services::discord::runtime_store::record_lock::{
 pub fn read_record_at(path: &Path) -> Option<DeliveryRecord> {
     let content = fs::read_to_string(path).ok()?;
     serde_json::from_str(&content).ok()
-}
-
-pub(super) fn write_record_at(path: &Path, record: &DeliveryRecord) -> Result<(), String> {
-    let data = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-    // Durable temp+rename+fsync helper (I4), also flushing the directories — do not hand-roll.
-    runtime_store::durable_publish::publish_store_row(path, &data)
-}
-
-/// flock-guarded read-modify-write. Creates the record (default: both fields
-/// `None`) if absent.
-pub(super) fn mutate_record_at(
-    path: &Path,
-    mutate: impl FnOnce(&mut DeliveryRecord),
-) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let _lock = lock_record_path(path)?;
-    let mut record = read_record_at(path).unwrap_or_default();
-    mutate(&mut record);
-    write_record_at(path, &record)
-}
-
-// ---------------------------------------------------------------------------
-// Store mutators. The REAL mutation logic lives in the path-based `_at` core so
-// the production provider/channel API AND the tests both drive the SAME logic —
-// a mutation to a closure is then caught by the test (review fix: the earlier
-// tests called `mutate_record_at` directly, so mutating the public fn slipped
-// through). The thin provider/channel wrappers only resolve the runtime path.
-// Dead until B1 wires the writers.
-// ---------------------------------------------------------------------------
-
-pub(super) fn record_path_or_err(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<PathBuf, String> {
-    delivery_record_path(provider, channel_id)
-        .ok_or_else(|| "delivery_record: runtime root unavailable".to_string())
-}
-
-pub(super) fn owner_context_path_or_err(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Result<PathBuf, String> {
-    delivery_owner_context_path(provider, channel_id)
-        .ok_or_else(|| "delivery_owner_context: runtime root unavailable".to_string())
-}
-
-fn merge_confirmed_frontier(
-    existing: Option<&DeliveredCommit>,
-    incoming: DeliveredCommit,
-) -> DeliveredCommit {
-    // The highest END wins, with the existing commit winning ties. Keep that
-    // winner whole: its START, attempts, and panel anchor describe one confirmed
-    // delivery and must never be combined with an unrelated commit's fields.
-    match existing {
-        Some(existing)
-            if existing.generation_mtime_ns == incoming.generation_mtime_ns
-                && existing.range.1 >= incoming.range.1 =>
-        {
-            existing.clone()
-        }
-        _ => incoming,
-    }
-}
-
-pub(super) fn append_confirmed_receipt(
-    record: &mut DeliveryRecord,
-    receipt: ConfirmedDeliveryReceipt,
-) {
-    let receipts = &mut record.confirmed_deliveries;
-    receipts.retain(|existing| existing != &receipt);
-    receipts.push(receipt);
-    let excess = receipts
-        .len()
-        .saturating_sub(CONFIRMED_DELIVERY_RECEIPT_LIMIT);
-    if excess > 0 {
-        receipts.drain(..excess);
-    }
-}
-#[derive(Clone, Copy)]
-/// The identity a watcher/sink delivery is allowed to write under, revalidated
-/// after the record flock. #4911 R10: the load-bearing authority is the
-/// lease-time source generation plus the reset incarnation — deliberately NOT the
-/// full frontier token. Requiring `committed_offset` equality here would let one
-/// harmless concurrent advance discard an otherwise valid delivery.
-pub(super) struct WatcherFrontierLockAuthority<'a> {
-    pub(super) shared: &'a crate::services::discord::SharedData,
-    pub(super) channel: ChannelId,
-    pub(super) lease_reset_incarnation: u64,
-    pub(super) generation_mtime_ns: i64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct WatcherDeliveryRecordAuthority {
-    pub(in crate::services::discord) lease_reset_incarnation: u64,
-    pub(in crate::services::discord) generation_mtime_ns: i64,
-    pub(in crate::services::discord) ledger_user_msg_id: Option<u64>,
-}
-
-pub(super) fn write_confirmed_frontier_guarded_at_with_lock_authority(
-    path: &Path,
-    tmux_session_name: &str,
-    frontier: DeliveredCommit,
-    receipt: Option<ConfirmedDeliveryReceipt>,
-    lock_authority: Option<WatcherFrontierLockAuthority<'_>>,
-    before_lock: impl FnOnce(),
-) -> Result<(), String> {
-    if tmux_session_name.is_empty()
-        || frontier.generation_mtime_ns == 0
-        || frontier.range.1 <= frontier.range.0
-    {
-        return Err("delivery_record: refusing incomplete confirmed frontier authority".into());
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    before_lock();
-    let _lock = lock_record_path(path)?;
-
-    // Receipt construction (or the receipt-less frontier fallback) can race a
-    // wrapper rotation while waiting for the record lock. Revalidate only after
-    // acquiring that lock so a stale incarnation can never replace the current
-    // one, regardless of which confirmed-delivery path reached this writer.
-    let current_generation = current_generation_mtime_ns(tmux_session_name);
-    if current_generation == 0 || current_generation != frontier.generation_mtime_ns {
-        return Err("delivery_record: refusing frontier from a stale JSONL incarnation".into());
-    }
-    if let Some(authority) = lock_authority {
-        let coord = authority.shared.tmux_relay_coord(authority.channel);
-        let current_token = coord.frontier_token();
-        let current_coord_generation = coord
-            .confirmed_end_generation_mtime_ns
-            .load(Ordering::Acquire);
-        // #4911 R10: incarnation + generation only. A concurrent delivery that
-        // advanced `committed_offset` between the caller's token read and this
-        // flock is HARMLESS — it does not change which source incarnation these
-        // bytes came from — so it must not discard this record.
-        if current_token.reset_incarnation != authority.lease_reset_incarnation
-            || current_coord_generation != authority.generation_mtime_ns
-            || current_generation != authority.generation_mtime_ns
-        {
-            return Err(
-                "delivery_record: watcher frontier mutation authority changed before record lock"
-                    .into(),
-            );
-        }
-    }
-
-    let mut record = read_record_at(path).unwrap_or_default();
-    record.delivered_frontier = Some(merge_confirmed_frontier(
-        record.delivered_frontier.as_ref(),
-        frontier,
-    ));
-
-    if let Some(receipt) = receipt {
-        // A delayed, lower-range receipt remains exact proof for its own restored
-        // seed. Append it even when the monotonic frontier correctly stays put.
-        append_confirmed_receipt(&mut record, receipt);
-    }
-    write_record_at(path, &record)
-}
-
-pub(super) fn write_delivered_frontier_guarded_at_with_before_lock(
-    path: &Path,
-    tmux_session_name: &str,
-    frontier: DeliveredCommit,
-    before_lock: impl FnOnce(),
-) -> Result<(), String> {
-    write_confirmed_frontier_guarded_at_with_lock_authority(
-        path,
-        tmux_session_name,
-        frontier,
-        None,
-        None,
-        before_lock,
-    )
-}
-
-/// Persist a confirmed frontier through the current tmux incarnation guard.
-/// Delayed lower/equal-END writers preserve the existing winning commit whole.
-#[cfg(any(test, feature = "test-support"))]
-pub fn write_delivered_frontier(
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_session_name: &str,
-    frontier: DeliveredCommit,
-) -> Result<(), String> {
-    write_delivered_frontier_guarded_at_with_before_lock(
-        &record_path_or_err(provider, channel_id)?,
-        tmux_session_name,
-        frontier,
-        || {},
-    )
-}
-
-pub(super) fn write_confirmed_delivery_at(
-    path: &Path,
-    frontier: DeliveredCommit,
-    receipt: ConfirmedDeliveryReceipt,
-) -> Result<(), String> {
-    write_confirmed_delivery_at_with_lock_authority(path, frontier, receipt, None)
-}
-
-pub(super) fn write_confirmed_delivery_at_with_lock_authority(
-    path: &Path,
-    frontier: DeliveredCommit,
-    receipt: ConfirmedDeliveryReceipt,
-    lock_authority: Option<WatcherFrontierLockAuthority<'_>>,
-) -> Result<(), String> {
-    if !receipt.is_authoritative()
-        || receipt.source.range != frontier.range
-        || receipt.source.generation_mtime_ns != frontier.generation_mtime_ns
-        || frontier.panel_msg_id != Some(receipt.message_id)
-        || frontier.panel_channel_id != Some(receipt.delivery_channel_id)
-    {
-        return Err("delivery_record: refusing incomplete or frontier-mismatched receipt".into());
-    }
-    let tmux_session_name = receipt.source.tmux_session_name.clone();
-    write_confirmed_frontier_guarded_at_with_lock_authority(
-        path,
-        &tmux_session_name,
-        frontier,
-        Some(receipt),
-        lock_authority,
-        || {},
-    )
 }

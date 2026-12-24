@@ -3,6 +3,7 @@ use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Alarms, Fixture, Lease, bounded,
 };
 use crate::services::tui_o::{
+    cutover,
     ownership::OwnershipGate,
     shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture},
     store::{
@@ -14,26 +15,10 @@ use crate::services::tui_o::{
         pieces::{Derived, UnitDeriver},
     },
 };
+use poise::serenity_prelude as serenity;
 use serde_json::json;
 use std::io::Write;
-
-fn pending(id: u64, nonce: &str) -> Pending {
-    Pending {
-        version: 1,
-        id,
-        source_ids: Vec::new(),
-        origins: Vec::new(),
-        nonce: nonce.into(),
-        session: None,
-        path: None,
-        file: None,
-        start: None,
-        input: "input".into(),
-        body: "body".into(),
-        captured_ms: now_epoch_ms(),
-        manifest: None,
-    }
-}
+use std::sync::Arc;
 
 #[tokio::test]
 async fn i7441b_unresolved_context_stays_pending_without_completion() {
@@ -48,16 +33,18 @@ async fn i7441b_unresolved_context_stays_pending_without_completion() {
     let (_http, _http_guard) = f.http().await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
+        f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    capture(&ProviderKind::Claude, &f.row).await;
-    let pending_path = path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
+    let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let before = std::fs::read(&pending_path).unwrap();
     f.port.messages.lock().unwrap().clear();
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
     assert_eq!(std::fs::read(&pending_path).unwrap(), before);
-    assert!(read_ledger(&ProviderKind::Claude, f.row.channel_id).is_none());
+    assert!(read_ledger(&ProviderKind::Claude, f.turn.channel_id).is_none());
 }
 
 #[tokio::test]
@@ -73,120 +60,54 @@ async fn i7441b_pending_recheck_and_failed_ledger_publication_preserve_context()
     let (_http, _guard) = f.http().await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
+        f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    capture(&ProviderKind::Claude, &f.row).await;
-    let pending_path = path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
+    let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut replacement = read(&pending_path).unwrap();
     replacement[0].nonce = "new captured context".into();
     let changed = pending_path.clone();
     *f.port.on_get.lock().unwrap() = Some(Box::new(move || {
         save(&changed, &replacement).unwrap();
     }));
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
-    assert!(read_ledger(&ProviderKind::Claude, f.row.channel_id).is_none());
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
+    assert!(read_ledger(&ProviderKind::Claude, f.turn.channel_id).is_none());
     assert_eq!(
         read(&pending_path).unwrap()[0].nonce,
         "new captured context"
     );
-    let ledger = ledger_path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    let ledger = ledger_path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     std::fs::create_dir_all(&ledger).unwrap();
     let before = std::fs::read(&pending_path).unwrap();
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
     assert_eq!(
         std::fs::read(&pending_path).unwrap(),
         before,
         "failed publication cannot release context"
     );
     std::fs::remove_dir(&ledger).unwrap();
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
     let bytes = std::fs::read(&ledger).unwrap();
     assert!(read(&pending_path).unwrap().is_empty());
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
     assert_eq!(std::fs::read(&ledger).unwrap(), bytes);
 }
 
 #[tokio::test]
-async fn i7441b_pending_byte_eviction_and_corrupt_quarantine() {
+async fn i7441b_a_corrupt_pending_file_is_quarantined_and_kept() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let f = super::super::super::o_delivery_evidence::tests::Fixture::new(
-        744201,
-        ProviderKind::Claude,
-        &["body"],
-    )
-    .await;
-    let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-    )]);
-    let file = path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    let provider = ProviderKind::Claude;
+    let file = path(&provider, 744_201).unwrap();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let mut old = pending(1, "old");
-    old.body = "x".repeat(4 * 1024 * 1024);
-    let mut recent = pending(2, "recent");
-    recent.body = "x".repeat(3 * 1024 * 1024);
-    save(&file, &[old, recent]).unwrap();
-    let mut row = f.row.clone();
-    row.full_response = "x".repeat(2 * 1024 * 1024);
-    capture(&ProviderKind::Claude, &row).await;
-    let records = read(&file).unwrap();
-    assert!(!records.iter().any(|p| p.id == 1));
-    assert!(records.iter().any(|p| p.id == 2));
-    assert!(records.iter().any(|p| p.id == row.user_msg_id));
-    assert!(std::fs::metadata(&file).unwrap().len() <= 8 * 1024 * 1024);
-    row.input_origin_ids = vec!["B".into()];
-    let mut conflicting = row.clone();
-    conflicting.session_id = Some("different-session".into());
-    assert!(capture(&ProviderKind::Claude, &row).await);
-    let original = std::fs::read(&file).unwrap();
-    assert!(!capture(&ProviderKind::Claude, &conflicting).await);
-    assert!(std::fs::read(&file).unwrap() == original);
-    let mut failures = Vec::new();
-    for (boundary, size, evictable) in [
-        ("age", 2, true),
-        ("count", LEDGER_ENTRY_CAP, true),
-        ("count", LEDGER_ENTRY_CAP, false),
-        ("bytes", 2, true),
-        ("bytes", 2, false),
-    ] {
-        let mut entries: Vec<_> = (1..=size as u64).map(|id| pending(id, "prior")).collect();
-        for entry in &mut entries {
-            entry.origins = vec![format!("A-{}", entry.id)];
-            if boundary == "age" {
-                entry.captured_ms -= LEDGER_RETENTION_MS + 1;
-            }
-        }
-        if evictable {
-            entries.last_mut().unwrap().origins.clear();
-        }
-        if boundary == "bytes" {
-            entries[0].body = "a".repeat(4 * 1024 * 1024);
-            entries[1].body = "b".repeat(3 * 1024 * 1024);
-        }
-        save(&file, &entries).unwrap();
-        let before = std::fs::read(&file).unwrap();
-        let accepted = capture(&ProviderKind::Claude, &row).await;
-        let after = read(&file).unwrap();
-        let intact = if evictable {
-            after.len() == size
-                && after[..size - 1] == entries[..size - 1]
-                && after.last().unwrap().origins == row.input_origin_ids
-        } else {
-            std::fs::read(&file).unwrap() == before
-        };
-        if accepted != evictable || !intact {
-            failures.push((boundary, evictable, accepted, intact));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "boundary, cache available, accepted, preserved: {failures:?}"
-    );
     std::fs::write(&file, b"corrupt pending").unwrap();
-    capture(&ProviderKind::Claude, &f.row).await;
-    assert_eq!(read(&file).unwrap().len(), 1);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    project(&shared, &provider, 744_201).await;
+    assert!(!file.exists());
+    assert!(read_ledger(&provider, 744_201).is_none());
     let quarantined: Vec<_> = std::fs::read_dir(file.parent().unwrap())
         .unwrap()
         .flatten()
@@ -216,11 +137,13 @@ async fn renumbered_source_projects_but_a_replaced_one_stays_pending() {
     let (_http, _http_guard) = f.http().await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
+        f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    capture(&ProviderKind::Claude, &f.row).await;
-    let pending_path = path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
+    let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut captured = read(&pending_path).unwrap();
     assert!(captured[0].manifest.take().is_some());
     save(&pending_path, &captured).unwrap();
@@ -229,15 +152,15 @@ async fn renumbered_source_projects_but_a_replaced_one_stays_pending() {
 
     std::fs::rename(&f.source.path, &aside).unwrap();
     std::fs::copy(&aside, &f.source.path).unwrap();
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
     assert_eq!(std::fs::read(&pending_path).unwrap(), before, "a new inode");
-    assert!(read_ledger(&ProviderKind::Claude, f.row.channel_id).is_none());
+    assert!(read_ledger(&ProviderKind::Claude, f.turn.channel_id).is_none());
     std::fs::rename(&aside, &f.source.path).unwrap();
 
     let _reboot = renumber::shift(&f.source.path, 1 << 40);
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
-    let ledger = read_ledger(&ProviderKind::Claude, f.row.channel_id).unwrap();
-    assert!(ledger.settled_ids().contains(&f.row.user_msg_id));
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
+    let ledger = read_ledger(&ProviderKind::Claude, f.turn.channel_id).unwrap();
+    assert!(ledger.settled_ids().contains(&f.turn.user_msg_id));
     assert!(read(&pending_path).unwrap().is_empty());
 }
 
@@ -258,23 +181,25 @@ async fn capture_after_a_reboot_projects_against_the_older_stored_source() {
     let (_http, _http_guard) = f.http().await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        f.row.channel_id,
+        f.turn.channel_id,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
     let _reboot = renumber::shift(&f.source.path, 1 << 40);
     let live = file_identity(&std::fs::metadata(&f.source.path).unwrap());
     assert_ne!(live.0, f.source.dev);
-    f.row.tui_terminal_source_file_identity = Some(live);
-    capture(&ProviderKind::Claude, &f.row).await;
-    let pending_path = path(&ProviderKind::Claude, f.row.channel_id).unwrap();
+    f.turn.file = live;
+    store_for_tests(&ProviderKind::Claude, &f.turn)
+        .await
+        .unwrap();
+    let pending_path = path(&ProviderKind::Claude, f.turn.channel_id).unwrap();
     let mut captured = read(&pending_path).unwrap();
     assert_eq!(captured[0].file, Some(live));
     captured[0].manifest = None;
     save(&pending_path, &captured).unwrap();
 
-    project(&shared, &ProviderKind::Claude, f.row.channel_id).await;
-    let ledger = read_ledger(&ProviderKind::Claude, f.row.channel_id).unwrap();
-    assert!(ledger.settled_ids().contains(&f.row.user_msg_id));
+    project(&shared, &ProviderKind::Claude, f.turn.channel_id).await;
+    let ledger = read_ledger(&ProviderKind::Claude, f.turn.channel_id).unwrap();
+    assert!(ledger.settled_ids().contains(&f.turn.user_msg_id));
     assert!(read(&pending_path).unwrap().is_empty());
 }
 
@@ -350,7 +275,8 @@ async fn spooled_rows(
         .append(true)
         .open(&fixture.source.path)
         .unwrap();
-    let mut capture = SourceCapture::open(fixture.source.clone(), fixture.row.last_offset).unwrap();
+    let mut capture =
+        SourceCapture::open(fixture.source.clone(), fixture.turn.last_offset).unwrap();
     fixture.writer.store().set_segment_max_for_tests(1);
     set_spool_version(&fixture, 0, rows[0].2[0]);
     let mut owed = Vec::new();
@@ -370,8 +296,8 @@ async fn spooled_rows(
             .store()
             .append_spool(&batch, &capture.prefix_hash())
             .unwrap();
-        set_spool_version(&fixture, fixture.row.last_offset, first_version);
-        fixture.row.last_offset = batch.captured_through;
+        set_spool_version(&fixture, fixture.turn.last_offset, first_version);
+        fixture.turn.last_offset = batch.captured_through;
         let mut record = batch.records.into_iter().next().unwrap();
         record.line = serde_json::to_vec(&derived).unwrap();
         let derive = |version| {
@@ -393,7 +319,7 @@ fn set_spool_version(fixture: &Fixture, offset: u64, version: u32) {
     let spool = fixture
         .root
         .join("o_store")
-        .join(fixture.row.channel_id.to_string())
+        .join(fixture.turn.channel_id.to_string())
         .join("spool")
         .join(format!("{key}-{offset:020}.seg"));
     let bytes = std::fs::read(&spool).unwrap();
@@ -410,10 +336,10 @@ fn terminal(fixture: &Fixture, deadline: Instant) -> Manifest {
         &fixture.root,
         manifest::Query {
             provider: &ProviderKind::Claude,
-            channel: fixture.row.channel_id,
+            channel: fixture.turn.channel_id,
             path: &fixture.source.path,
             file: (fixture.source.dev, fixture.source.ino),
-            range: (0, fixture.row.last_offset),
+            range: (0, fixture.turn.last_offset),
         },
         deadline,
     )
@@ -429,7 +355,7 @@ async fn v9_terminal_proves_v8_thinking_receipts_and_replays_without_posting_aga
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let thought = format!("{}\r\nsecond row", "a".repeat(2100));
     let fixture = recorded_v8_thinking(854903, &thought, true).await;
-    let channel = fixture.row.channel_id;
+    let channel = fixture.turn.channel_id;
     let posted: Vec<_> = fixture
         .port
         .messages
@@ -666,9 +592,16 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
         }
 
         let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
-        let _o =
-            cutover::test_override::force_channels(&[(channel, fixture.row.runtime_kind.unwrap())]);
-        bounded("capture pending input", capture(&provider, &fixture.row)).await;
+        let _o = cutover::test_override::force_channels(&[(
+            channel,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        bounded(
+            "capture pending input",
+            store_for_tests(&provider, &fixture.turn),
+        )
+        .await
+        .unwrap();
         let pending_path = path(&provider, channel).unwrap();
         let local = crate::services::discord::make_shared_data_for_tests();
         bounded(
@@ -731,7 +664,7 @@ async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
         }
         let ledger =
             read_ledger(&provider, channel).expect("v10 receipts should settle the pending input");
-        assert!(ledger.settled_ids().contains(&fixture.row.user_msg_id));
+        assert!(ledger.settled_ids().contains(&fixture.turn.user_msg_id));
         assert!(read(&pending_path).unwrap().is_empty());
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 256);
         assert_eq!(fixture.sends.load(SeqCst), 0);
@@ -769,7 +702,7 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let fixture = recorded_v8_thinking(854908, THOUGHT, true).await;
-    let channel = fixture.row.channel_id;
+    let channel = fixture.turn.channel_id;
     let provider = ProviderKind::Claude;
     let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -777,7 +710,12 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
         channel,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
+    bounded(
+        "capture pending manifest",
+        store_for_tests(&provider, &fixture.turn),
+    )
+    .await
+    .unwrap();
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
@@ -823,8 +761,8 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
             let ledger = ledger.unwrap();
             assert_eq!(ledger.entries.len(), 1);
             let entry = &ledger.entries[0];
-            assert_eq!(entry.user_msg_id, fixture.row.user_msg_id);
-            assert_eq!(entry.turn_nonce, fixture.row.turn_nonce);
+            assert_eq!(entry.user_msg_id, fixture.turn.user_msg_id);
+            assert_eq!(entry.turn_nonce, fixture.turn.turn_nonce);
             assert_eq!(entry.committed_at_epoch_ms, posted_ms);
             assert!(read(&pending_path).unwrap().is_empty());
         } else {
@@ -838,12 +776,17 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
 
 async fn persist_boundary_manifest(fixture: &Fixture, version: u32) -> PathBuf {
     let provider = ProviderKind::Claude;
-    let channel = fixture.row.channel_id;
+    let channel = fixture.turn.channel_id;
     let _o = cutover::test_override::force_channels(&[(
         channel,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
-    bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
+    bounded(
+        "capture pending manifest",
+        store_for_tests(&provider, &fixture.turn),
+    )
+    .await
+    .unwrap();
     let pending_path = path(&provider, channel).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
@@ -908,7 +851,7 @@ async fn persisted_v8_and_v9_boundary_manifests_settle_with_v10_receipts() {
         let ledger = read_ledger(&provider, channel).unwrap_or_else(|| {
             panic!("v{version} pending manifest did not settle from v10 receipts")
         });
-        assert!(ledger.settled_ids().contains(&fixture.row.user_msg_id));
+        assert!(ledger.settled_ids().contains(&fixture.turn.user_msg_id));
         assert!(read(&pending_path).unwrap().is_empty());
         assert_eq!(fixture.sends.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(fixture.port.messages.lock().unwrap().len(), 2);
@@ -941,7 +884,7 @@ async fn persisted_v9_boundary_manifest_survives_spool_gc() {
         .await;
 
         let settled = read_ledger(&provider, channel)
-            .is_some_and(|ledger| ledger.settled_ids().contains(&fixture.row.user_msg_id));
+            .is_some_and(|ledger| ledger.settled_ids().contains(&fixture.turn.user_msg_id));
         let retained = std::fs::read(&pending_path).unwrap() == before;
         let cleared = read(&pending_path).unwrap().is_empty();
         outcomes.push((published_version, settled, cleared, retained));

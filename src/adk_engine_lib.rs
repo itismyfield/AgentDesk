@@ -150,7 +150,6 @@ pub mod services {
     pub mod session_resume;
     pub mod session_selector_validity;
     pub mod stale_turn_reconciler;
-    pub mod tool_output_guard;
     pub mod turn_cancel_finalizer;
     pub mod turn_cancel_queue_guard;
     pub mod turn_lifecycle;

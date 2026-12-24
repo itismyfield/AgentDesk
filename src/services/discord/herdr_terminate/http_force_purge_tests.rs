@@ -82,11 +82,11 @@ fn mergeable(id: u64, text: &str) -> Intervention {
 /// The bound execution runs a dispatched turn with message 61 queued behind it; with `metadata`
 /// the queue file already records a submitted source, so each queue write publishes a snapshot.
 async fn running(rig: &herdr::P11TerminationRig, metadata: bool) -> Node {
-    let node = Node::bind(rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
+    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
     if metadata {
         published_snapshot_with_metadata(&node.shared.token_hash);
     }
-    node.start(51, "turn-a", Some(DISPATCH)).await;
+    node.start(51, "turn-a").await;
     let context = queue_persistence_context(&node.shared, &ProviderKind::Claude, channel());
     let queue = vec![mergeable(61, test_queue::ORIGINAL)];
     node.shared

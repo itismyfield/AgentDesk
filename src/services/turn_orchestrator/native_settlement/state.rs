@@ -1719,63 +1719,6 @@ impl ChannelSettlement {
                 .originals()
                 .any(|input| self.committed.controls.cancelled(input))
     }
-
-    pub(super) fn inherit_keyed(
-        reg: &native::EvidenceRegistration,
-        key: &AttemptRef,
-        followers: &[QueueIdentity],
-        ordinal: u64,
-    ) -> Option<(Self, SourceId, SourceBinding)> {
-        let ticket = &reg.ticket;
-        let channel = ticket.channel_id;
-        let episode = ticket.owning_episode.as_ref()?;
-        let source = ticket.source.as_ref()?;
-        let (id, binding) =
-            SourceBinding::for_source(&reg.namespace, channel, source, ordinal).ok()?;
-        let mut state = Self::new(channel, 1, Budget::default());
-        let mut digest = [0; 32];
-        hex::decode_to_slice(&reg.exact_frame_hash, &mut digest).ok()?;
-        let attribution = Attribution::live(
-            channel,
-            state.epoch(),
-            key,
-            followers,
-            Some(episode.clone()),
-            digest,
-            reg.frame_hash.clone(),
-        );
-        let (attempt, original) = attribution.ids(&reg.namespace);
-        for event in [
-            SettlementEvent::Plan {
-                attempt: attempt.clone(),
-                ticket: original,
-                frame: attribution.frame(digest),
-                attribution: Some(Box::new(attribution)),
-            },
-            SettlementEvent::BindExactSource {
-                attempt: attempt.clone(),
-                source: source.clone(),
-                handle: SourceHandle {
-                    owner: channel,
-                    source: id.clone(),
-                    generation: episode.generation,
-                    range: [source.offset; 2],
-                    ordinal,
-                },
-                authority: Some(Box::new((binding.clone(), None))),
-            },
-            SettlementEvent::Attempt {
-                attempt,
-                command: Command::MarkKeyed,
-            },
-        ] {
-            let revision = state.apply(state.epoch(), event).ok()??;
-            if !state.commit_ack(revision) {
-                return None;
-            }
-        }
-        Some((state, id, binding))
-    }
 }
 
 impl ChannelStore {

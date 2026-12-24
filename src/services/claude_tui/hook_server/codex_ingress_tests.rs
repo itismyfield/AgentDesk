@@ -252,12 +252,17 @@ fn codex_clear_fixture_binds_the_verified_rollout_and_preserves_repeat_cursor() 
     assert_eq!(marker.session_id, h.binding().session_id);
     assert_eq!(h.binding().last_offset, 0);
     // The binding holds the canonical path; a symlinked temp root (macOS /var) would skip the advance.
-    // A checkpoint lands only on a complete record end: the header line's end.
-    session::advance_codex_tui_runtime_binding_and_marker_offset(
+    let path = h.path.canonicalize().unwrap().display().to_string();
+    assert!(crate::services::session_host::with_tmux_source_authority(
         &h.context.tmux_session,
-        &h.path.canonicalize().unwrap(),
-        meta.len(),
-    );
+        |authority| {
+            crate::services::tui_prompt_dedupe::advance_tmux_runtime_binding_offset_under_source_authority(
+                authority,
+                &path,
+                meta.len(),
+            )
+        },
+    ));
     assert_eq!(h.binding().last_offset, meta.len());
     let stable = h.snapshot();
     assert_eq!(h.hook().0, 202);
@@ -656,58 +661,4 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
         "the restored source must keep accepting its hooks"
     );
     assert_eq!(h.events(), events, "retry must reuse the durable Source");
-}
-
-/// Sets the hook switch, or leaves it unset for `None`; restored on drop.
-fn hooks_switch(value: Option<&str>) -> Guard {
-    let guard = Guard::capture_after_shared_test_env_lock("AGENTDESK_CODEX_DIRECT_TUI_HOOKS");
-    match value {
-        Some(value) => unsafe { std::env::set_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", value) },
-        None => unsafe { std::env::remove_var("AGENTDESK_CODEX_DIRECT_TUI_HOOKS") },
-    }
-    guard
-}
-
-fn marker_path(h: &Harness) -> PathBuf {
-    session::read_codex_tui_rollout_marker(&h.context.tmux_session)
-        .unwrap()
-        .rollout_path
-}
-
-/// A hook moves the pane from A to B; returns A as the stale claim.
-fn hooked_away(h: &Harness) -> dedupe::TuiRuntimeBinding {
-    let old = h.binding();
-    write(&h.path, &h.header);
-    assert_eq!(h.hook().0, 202);
-    old
-}
-
-#[test]
-fn codex_stale_marker_and_recovery_writes_cannot_name_a_retired_source_with_hooks_on() {
-    for off in [false, true] {
-        let h = Harness::new();
-        let tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
-        let hooks = hooks_switch(off.then_some("0"));
-        let old = hooked_away(&h);
-        let hooked = (h.binding(), marker_path(&h));
-        let stale = PathBuf::from(&old.output_path);
-        session::write_codex_tui_rollout_marker_with_start_offset(
-            &h.context.tmux_session,
-            &stale,
-            old.session_id.as_deref(),
-            Some(5),
-        )
-        .unwrap();
-        let expected_marker = if off { &stale } else { &hooked.1 };
-        assert_eq!(&marker_path(&h), expected_marker, "off={off}");
-        let old_path = old.output_path.clone();
-        session::install_codex_tui_runtime_binding(&h.context.tmux_session, Some(19), old);
-        if off {
-            assert_ne!(hooked.0.output_path, old_path);
-            assert_eq!(h.binding().output_path, old_path);
-        } else {
-            assert_eq!((h.binding(), marker_path(&h)), hooked);
-        }
-        drop((hooks, tmux));
-    }
 }

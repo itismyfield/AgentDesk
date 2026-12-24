@@ -1,27 +1,15 @@
-//! Prompt manifest construction — assembles `PromptManifest` layers and the
-//! recovery/channel-context carriers, plus content hashing/preview helpers that
-//! feed the persistence hand-off.
-
 use poise::serenity_prelude::ChannelId;
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 use super::DispatchProfile;
 use super::channel_recent_context::ChannelRecentContextManifestInput;
 use crate::db::prompt_manifests::{
     PromptContentVisibility, PromptManifest, PromptManifestBuilder, PromptManifestLayer,
-    estimate_tokens_from_chars,
 };
 use crate::services::discord::settings::RoleBinding;
-use crate::services::observability::recovery_audit::{
-    RecoveryAuditRecord, recovery_context_sha256,
-};
 
 pub(super) const REDACTED_PREVIEW_MAX_BYTES: usize = 2_000;
-pub(super) const RECOVERY_CONTEXT_LAYER_NAME: &str = "recovery_context";
-pub(super) const RECOVERY_CONTEXT_LAYER_SOURCE: &str = "Discord recent N messages";
-pub(super) const RECOVERY_CONTEXT_LAYER_REASON: &str = "provider-native resume failed";
 pub(super) const CHANNEL_RECENT_CONTEXT_LAYER_NAME: &str = "channel_recent_context";
 pub(super) const CHANNEL_RECENT_CONTEXT_LAYER_SOURCE: &str = "session_transcripts.channel_id";
 pub(super) const ROLE_PROMPT_LAYER_NAME: &str = "role_prompt";
@@ -52,68 +40,6 @@ pub(super) fn prompt_manifest_layer(
     layer
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct RecoveryContextManifestInput<'a> {
-    pub raw_context: &'a str,
-    pub audit_record: Option<&'a RecoveryAuditRecord>,
-}
-
-pub(super) fn recovery_context_manifest_layer(
-    recovery_context: Option<&RecoveryContextManifestInput<'_>>,
-) -> Result<PromptManifestLayer, String> {
-    let raw_context = recovery_context
-        .map(|context| context.raw_context.trim())
-        .filter(|value| !value.is_empty());
-    let Some(raw_context) = raw_context else {
-        let (chars, tokens_est, content_sha256) = prompt_manifest_content_stats("");
-        let mut layer = PromptManifestLayer::from_content(
-            RECOVERY_CONTEXT_LAYER_NAME,
-            false,
-            Some(RECOVERY_CONTEXT_LAYER_SOURCE),
-            Some(RECOVERY_CONTEXT_LAYER_REASON),
-            PromptContentVisibility::UserDerived,
-            "",
-        );
-        layer.chars = chars;
-        layer.tokens_est = tokens_est;
-        layer.content_sha256 = content_sha256;
-        layer.redacted_preview = None;
-        layer.full_content = None;
-        return Ok(layer);
-    };
-
-    let (chars, tokens_est, _) = prompt_manifest_content_stats(raw_context);
-    let content_sha256 = recovery_context_sha256(raw_context);
-    if let Some(audit_record) = recovery_context.and_then(|context| context.audit_record)
-        && audit_record.content_sha256 != content_sha256
-    {
-        return Err(format!(
-            "recovery_context sha256 mismatch: audit={} prompt={}",
-            audit_record.content_sha256, content_sha256
-        ));
-    }
-
-    let redacted_preview = recovery_context
-        .and_then(|context| context.audit_record)
-        .map(|record| record.redacted_preview.clone())
-        .unwrap_or_else(|| redacted_prompt_manifest_preview(raw_context));
-
-    let mut layer = PromptManifestLayer::from_content(
-        RECOVERY_CONTEXT_LAYER_NAME,
-        true,
-        Some(RECOVERY_CONTEXT_LAYER_SOURCE),
-        Some(RECOVERY_CONTEXT_LAYER_REASON),
-        PromptContentVisibility::UserDerived,
-        raw_context.to_string(),
-    );
-    layer.chars = chars;
-    layer.tokens_est = tokens_est;
-    layer.content_sha256 = content_sha256;
-    layer.redacted_preview = Some(redacted_preview);
-    layer.full_content = None;
-    Ok(layer)
-}
-
 pub(super) fn channel_recent_context_manifest_layer(
     channel_recent_context: Option<&ChannelRecentContextManifestInput>,
 ) -> PromptManifestLayer {
@@ -138,30 +64,6 @@ pub(super) fn channel_recent_context_manifest_layer(
             (!pairs.is_empty()).then(|| redacted_prompt_manifest_preview(pairs));
     }
     layer
-}
-
-pub(super) fn prompt_manifest_content_stats(content: &str) -> (i64, i64, String) {
-    let char_count = content.chars().count();
-    let chars = if char_count > i64::MAX as usize {
-        i64::MAX
-    } else {
-        char_count as i64
-    };
-    (
-        chars,
-        estimate_tokens_from_chars(char_count),
-        prompt_manifest_content_sha256(content),
-    )
-}
-
-pub(super) fn prompt_manifest_content_sha256(content: &str) -> String {
-    let digest = Sha256::digest(content.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
 }
 
 pub(super) fn redacted_prompt_manifest_preview(input: &str) -> String {

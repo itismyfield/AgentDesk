@@ -80,7 +80,7 @@ the code does not do; only the `ready-resume-restart-*` modes carry the recovery
 | `ResumedStart` replaces `observed = "Idle"` | the resumed start passes the shared-observer gate in `observe` |
 | `PersonTurn` | a `user` record after the resume; the start closes and that turn needs its own approved terminal |
 | `ResumeNoQuiet` | `quiet_from` removed |
-| `CompactSubmit` keeps `r.turn > 0` | `compact.rs:104`: a proof resting on the resumed start alone starts no compact |
+| `CompactSubmit` keeps `r.turn > 0` | `readiness/compact.rs` (removed): a proof resting on the resumed start alone started no compact |
 | `Restart` with `restored = "floor"` | the ledger is empty again; `observe` creates the entry behind a recovery floor (`readiness/mod.rs:138`) |
 | `Unproven` | `Watched::unproven`: same source and stamp as the wait's first look, shared observer Idle, no fence, reservation or compact, and `observe` still gives no proof |
 | `Expire` | `InputRefusal::Unproven` (Herdr) or `PreparationHold.unproven` (tmux) reaches `input_owner/effect.rs:176 held`, which answers `NotSent`; `effect.rs:115` then calls `retain_not_sent` |

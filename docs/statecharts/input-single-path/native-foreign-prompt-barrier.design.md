@@ -1,4 +1,6 @@
 # Native foreign prompt barrier와 입력별 abstain
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/guards.rs src/services/discord/turn_finalizer/actor_state.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission.rs -->
 
 기준 `f5d417ef60b08c5e4e227894931ac77e4101f7d2`, 결정 mac-1658(범위 축소). 설계/모델/시험 계획이며 제품 코드는 아직 바꾸지 않는다. bad229c4e와 f5d417ef6의 착지 금지를 해소하는 구현·검증은 다음 레그다.
 
@@ -32,7 +34,7 @@ native outcome=None, cleanup_complete=false를 유지한다. outcome=None에 cle
 
 ## live liveness: 표식 + 기존 Idle 뒤 일반 정리
 
-현재 단절은 native_prepare.rs:251~275의 Scope/Settled 조회, completion_admission.rs:66의 native guard, terminal_handler.rs:73의 generic Complete/GateTimeout 거절이다. bridge는 mod.rs:678에서 이미 중립 종료할 수 있다. 따라서 native 입력을 목록에서 지우거나 예전 bridge가 돌아올 것이라고 가정하는 방식으로는 진행성을 증명하지 않는다.
+현재 단절은 native_prepare.rs:251~275의 Scope/Settled 조회, completion_admission.rs:66의 native guard, terminal_handler.rs의 generic Complete/GateTimeout 거절이다. bridge는 mod.rs:678에서 이미 중립 종료할 수 있다. 따라서 native 입력을 목록에서 지우거나 예전 bridge가 돌아올 것이라고 가정하는 방식으로는 진행성을 증명하지 않는다.
 
 **새 observer 없이 기존 writer poll의 barrier/current 관측을 받는 native leaf가 Idle handoff를 구동한다.** 기존 Claude Idle 조건은 activity/tail.rs:87의 caught_up && fact.state==Idle이고 activity.rs:717이 이를 게시한다. 같은 공통 O state/같은 source capture의 caught-up 여부를 공급 관측에 운반해 이 조건을 재사용한다. 시간 경과, 외부 closer의 존재만, capture 일부의 Idle, Unknown/Busy는 충분하지 않다. 새 activity.observe 호출로 reader를 늘리지 않는다.
 
@@ -40,7 +42,7 @@ native outcome=None, cleanup_complete=false를 유지한다. outcome=None에 cle
 2. current source/binding/incarnation의 caught-up Idle을 확인한 뒤 exact prepared episode+actor+nonce+generation 및 row snapshot을 재검증한다. follower와 후속 actor는 자기 completion 권한을 얻지 않는다.
 3. 해당 입력의 control custody만 기존 mailbox.remove_control_custody로 제거한다. [native_policy (묶음 A 기록 L108)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L108)의 no-key remove_control을 재사용해 NotSent를 위조하지 않는다. marker 검증을 거친 별도 native leaf 연결이다.
 4. actor의 같은 직렬 처리 안에서 현재 entry를 검사하고 기존 phase Pending→Finalizing으로 작업을 승인한다. 캡처한 exact actor/row witness를 leaf로 돌려준다. 아래 기존 finalize/episode side effect는 finalizer actor 밖의 그 leaf에서 수행하고 ACK를 actor로 돌려보낸다. generic handle_terminal은 native 표식이 있으면 Deferred이므로 그 guard를 전역으로 열지 않는다. unrelated native Pending이나 새 actor에는 적용하지 않는다. 같은 ledger entry에 다른 비-abstain native primary debt가 남아 있으면 그 episode의 완료 권한을 소비하지 않는다. follower는 자기 debt만 소비하고 parent lease/row/counter를 건드리지 않는다. 타이머용 generic guard를 전역으로 느슨하게 하지 않는다. PG/history blocking I/O는 finalizer actor 밖의 기존 포트/side-effect 함수에서 한다. mailbox의 최종 mutation 권한 검사는 기존 exact CAS가 다시 수행하며 그 mailbox actor 안에서는 기존 try/검증 자료만 쓴다. Phase::Finalizing 동안 일반 terminal은 기존 gate로 중복 실행을 거절한다. worker의 오류/패닉은 기존 catch_unwind 방식으로 ACK하고, 이미 제거한 token은 다시 차감하지 않은 채 기존 O poll에서 row/debt 작업을 이어간다. 새 worker 감시 루프나 상태 enum을 만들지 않는다.
-5. 일반 side effect는 event=Complete와 clear-inflight 가능한 기존 context(시간 deadline으로 호출하지 않음)를 사용한다. GateTimeout은 receipt_settle.rs:258에서 Failed receipt를 만들기 때문에 abstain을 그 이벤트로 위장하지 않는다. full_response에 외부 본문을 채워 성공 receipt를 꾸미지도 않는다. 기존 generic receipt bookkeeping과 native Executed proof는 별개이며 Submitted 원본의 재큐는 없다. 호출은 finalize.rs:82 do_finalize_with_probe → episode.rs:64 claim_episode의 exact mailbox CAS/row 정리 → finalize.rs:185~235의 removed_token일 때만 counter 감소 → completion_admission.rs:98의 기존 QueueEligible claim → queue_io/backstop.rs:672 listener → owner drive.rs:88 순서다. 새 lease-release 구현/시간 종결을 추가하지 않는다. generic terminal bookkeeping과 native Executed proof는 구분한다.
+5. 일반 side effect는 event=Complete와 clear-inflight 가능한 기존 context(시간 deadline으로 호출하지 않음)를 사용한다. GateTimeout은 receipt_settle.rs에서 Failed receipt를 만들기 때문에 abstain을 그 이벤트로 위장하지 않는다. full_response에 외부 본문을 채워 성공 receipt를 꾸미지도 않는다. 기존 generic receipt bookkeeping과 native Executed proof는 별개이며 Submitted 원본의 재큐는 없다. 호출은 finalize.rs do_finalize_with_probe → episode.rs:64 claim_episode의 exact mailbox CAS/row 정리 → finalize.rs~235의 removed_token일 때만 counter 감소 → completion_admission.rs:98의 기존 QueueEligible claim → queue_io/backstop.rs:672 listener → owner drive.rs:88 순서다. 새 lease-release 구현/시간 종결을 추가하지 않는다. generic terminal bookkeeping과 native Executed proof는 구분한다.
 6. 원본은 기존 Submitted terminal identity/receipt에 남아 재전송하지 않는다. 기존 queue/drive의 front claim이 다음 입력을1회 고른다. O output 소유/legacy body 거절은 유지한다. abstain 때문에 bridge가 foreign body를 원 episode response로 흡수하지 않게 한다.
 
 token이 이미 제거된 뒤 row만 남으면 전체 do_finalize_with_probe 재호출이나 settle_marked_row만으로 복구하지 않는다. 승인 때 캡처한 exact row witness로 기존 guarded row-clear를 재시도하고 release·counter 차감은 반복하지 않는다. row 읽기·CAS 실패 동안 Some(false)를 유지하며 successor row는 변경하지 않고 안전한 승계 조건으로 옛 debt만 소비한다.
@@ -104,7 +106,7 @@ marker 저장→Idle 전 crash, generic release→row/queue admission 사이 cra
 공통 native policy의 Cancel/Terminate/clear/stop/operator release는 명시 control proof의 종결이며 source closer 귀속과 다르다. barrier가 이 기존 권한을 만들어내거나 지우지 않는다.
 
 
-추가 abstain 접점(구현 예정): native.rs:294, native/projection/fold.rs:123과 B1 native/test_support.rs:123 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, [native_supply (묶음 A 기록 L199)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L199)/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, [native_policy (묶음 A 기록 L108)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L108) → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs:73 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
+추가 abstain 접점(구현 예정): native.rs:294, native/projection/fold.rs:123과 B1 native/test_support.rs:123 → barrier proof 산출, rotation/owe.rs:417 → 같은 facts/current Idle 공급, [native_supply (묶음 A 기록 L199)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L199)/291 → live/boot marker CAS와 handoff, native_prepare.rs:179/251 → exact Scope/BootReady, [native_policy (묶음 A 기록 L108)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L108) → no-key 전용과 분리한 custody 제거, actor_state.rs:80 → 종결 뒤 debt 필터, terminal_handler.rs 및 finalize/episode/completion_admission → 위 일반 정리 연결. 표식 없는 입력에는 기존 guard를 유지한다.
 
 ## 시험 계획
 

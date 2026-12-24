@@ -8,24 +8,17 @@ use std::{fs, io, io::Write, path::Path};
 
 /// The parent's re-exports of this module, kept here so the giant parent does not grow.
 pub(super) mod exports {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub use super::codex_restore_settled_for_tests;
     pub use super::{
-        advance_checked as advance_codex_offset_checked,
         advance_tmux_runtime_binding_offset_under_source_authority,
-        migrate_raw_native_marker as migrate_codex_raw_marker,
         preservable_marker as codex_verified_preservable_marker,
     };
     #[cfg(unix)]
     pub use super::{
-        codex_parked_owner_source, codex_restore_observed_end, codex_restore_parked_owners,
-        codex_restore_scan_floor, codex_restore_source_current, complete_codex_parked_owner,
-        finish_codex_restore, link_codex_parked_owner, prepare_codex_restore,
-        record_codex_unknown_span, settle_codex_parked_delivery,
-    };
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    pub use super::{codex_restore_observation_for_tests, codex_restore_settled_for_tests};
-    #[cfg(unix)]
-    pub(in crate::services::tui_prompt_dedupe) use super::{
-        remember_codex_restored_origin, settle_codex_restored_join,
+        codex_restore_observed_end, codex_restore_parked_owners, codex_restore_scan_floor,
+        complete_codex_parked_owner, finish_codex_restore, link_codex_parked_owner,
+        prepare_codex_restore,
     };
 }
 
@@ -210,84 +203,6 @@ fn normalize_native(
     source.check(authority.session())
 }
 
-pub fn migrate_raw_native_marker(
-    authority: &TmuxSourceAuthority<'_>,
-    binding: &TuiRuntimeBinding,
-) -> io::Result<()> {
-    use crate::services::codex_tui::session::{checkpoint::Source, codex_tui_rollout_paths_same};
-    if !codex_verified::publication_allowed(authority, binding) {
-        return Err(io::Error::other("Codex migration source rejected"));
-    }
-    let path = marker_path(authority);
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let mut marker: Value = serde_json::from_slice(&bytes)?;
-    let Some(saved) = marker["rollout_path"].as_str() else {
-        return Err(io::Error::other("Codex marker has no source"));
-    };
-    if !codex_tui_rollout_paths_same(Path::new(saved), Path::new(&binding.output_path)) {
-        return Ok(());
-    }
-    if marker["session_id"]
-        .as_str()
-        .zip(binding.session_id.as_deref())
-        .is_some_and(|(a, b)| a != b)
-    {
-        return Err(io::Error::other("Codex migration session changed"));
-    }
-    if codex_verified::current_context(authority)?.is_some()
-        && linked_marker(authority, binding)?.is_none()
-    {
-        return Err(io::Error::other("Codex migration marker proof changed"));
-    }
-    let Some(old) = marker["rollout_start_offset"].as_u64() else {
-        return Ok(());
-    };
-    let (source, mut file) = Source::open(
-        authority.session(),
-        Path::new(&binding.output_path),
-        binding.session_id.clone(),
-    )?;
-    let boundary = crate::services::codex_tui::session::checkpoint::boundary(&mut file, old)?;
-    if old == boundary {
-        return Ok(());
-    }
-    let previous = with_runtime_binding_state_under_source_authority(authority, |state| {
-        state
-            .runtime_by_tmux
-            .get(authority.session())
-            .map(|entry| entry.value.clone())
-    });
-    if previous
-        .as_ref()
-        .is_some_and(|binding| binding.last_offset != old && binding.last_offset > boundary)
-    {
-        return Err(io::Error::other("Codex migration runtime cursor changed"));
-    }
-    source.check(authority.session())?;
-    if fs::read(&path)? != bytes {
-        return Err(io::Error::other("Codex migration marker changed"));
-    }
-    marker["rollout_start_offset"] = json!(boundary);
-    crate::services::discord::runtime_store::atomic_write(Path::new(&path), &format!("{marker}\n"))
-        .map_err(io::Error::other)?;
-    with_runtime_binding_state_under_source_authority(authority, |state| {
-        if let Some(entry) = state.runtime_by_tmux.get_mut(authority.session())
-            && Some(&entry.value) == previous.as_ref()
-            && entry.value.last_offset == old
-        {
-            entry.value.last_offset = boundary;
-            if entry.value.relay_output_path.is_none() {
-                entry.value.relay_last_offset = Some(boundary);
-            }
-        }
-    });
-    source.check(authority.session())
-}
-
 pub(super) fn persist(
     authority: &TmuxSourceAuthority<'_>,
     binding: &TuiRuntimeBinding,
@@ -375,15 +290,6 @@ pub fn advance_tmux_runtime_binding_offset_under_source_authority(
         crate::services::codex_tui::session::checkpoint::Advance::Advanced { .. }
             | crate::services::codex_tui::session::checkpoint::Advance::AlreadyAdvanced
     )
-}
-
-pub fn advance_checked(
-    authority: &TmuxSourceAuthority<'_>,
-    output_path: &str,
-    expected: Option<u64>,
-    last_offset: u64,
-) -> crate::services::codex_tui::session::checkpoint::Advance {
-    advance_cursor(authority, output_path, expected, last_offset, false)
 }
 
 fn advance_cursor(
@@ -507,54 +413,6 @@ pub fn codex_restore_observed_end(tmux: &str) -> Option<u64> {
         .map(|scope| scope.observed_end)
 }
 
-#[cfg(unix)]
-pub fn codex_restore_source_current(tmux: &str, path: &Path) -> bool {
-    STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .codex_restore_by_tmux
-        .get(tmux)
-        .is_none_or(|scope| scope.source.matches_path(path) && scope.source.check(tmux).is_ok())
-}
-
-#[cfg(unix)]
-pub fn record_codex_unknown_span(
-    tmux: &str,
-    start: u64,
-    end: u64,
-    stats: crate::services::codex_tui::session::checkpoint::ScanStats,
-    kind: crate::services::codex_tui::session::checkpoint::ObservationKind,
-) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(scope) = state.codex_restore_by_tmux.get_mut(tmux) {
-        scope.record_unknown(tmux, start, end, stats, kind);
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn codex_restore_observation_for_tests(
-    tmux: &str,
-) -> Option<(
-    u64,
-    u64,
-    Option<u64>,
-    crate::services::codex_tui::session::checkpoint::ScanStats,
-)> {
-    STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .codex_restore_by_tmux
-        .get(tmux)
-        .map(|scope| {
-            (
-                scope.source.complete_end,
-                scope.input_start,
-                scope.replay_from,
-                scope.unknown,
-            )
-        })
-}
-
 /// Links one restored parked record to the existing captured bridge episode.
 #[cfg(unix)]
 pub fn link_codex_parked_owner(
@@ -605,18 +463,6 @@ pub fn link_codex_parked_owner(
         return;
     }
     scope.owners.entry(turn.to_owned()).or_insert(owner);
-}
-
-#[cfg(unix)]
-pub fn codex_parked_owner_source(
-    tmux: &str,
-    turn: &str,
-    owner: &crate::services::codex_tui::session::checkpoint::ParkedOwnerKey,
-) -> Option<crate::services::codex_tui::session::checkpoint::Source> {
-    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let scope = state.codex_restore_by_tmux.get(tmux)?;
-    (scope.owners.get(turn) == Some(owner) && scope.source.check(tmux).is_ok())
-        .then(|| scope.source.clone())
 }
 
 #[cfg(unix)]
@@ -674,7 +520,6 @@ pub fn complete_codex_parked_owner(
     turn: &str,
     owner: &crate::services::codex_tui::session::checkpoint::ParkedOwnerKey,
     source: &crate::services::codex_tui::session::checkpoint::Source,
-    terminal_end: u64,
 ) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     let active_generation = state
@@ -699,57 +544,21 @@ pub fn complete_codex_parked_owner(
     let Ok(json) = source.record(tmux, owner.5) else {
         return;
     };
-    settle_owner_inputs(scope, turn, owner, &json, terminal_end);
-}
-
-/// Settles a restored parked owner from the proof captured before its exact delivery.
-/// Its receipt already committed, so a later wrapper generation cannot reopen custody.
-#[cfg(unix)]
-pub fn settle_codex_parked_delivery(
-    tmux: &str,
-    turn: &str,
-    owner: &crate::services::codex_tui::session::checkpoint::ParkedOwnerKey,
-    source: &crate::services::codex_tui::session::checkpoint::Source,
-    opening: &Value,
-    terminal_end: u64,
-) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(scope) = state.codex_restore_by_tmux.get_mut(tmux) else {
-        return false;
-    };
-    if &scope.source != source
-        || scope.owners.get(turn) != Some(owner)
-        || owner.5 >= terminal_end
-        || terminal_end > source.complete_end
-    {
-        return false;
-    }
-    settle_owner_inputs(scope, turn, owner, opening, terminal_end)
+    settle_owner_inputs(scope, turn, &json);
 }
 
 #[cfg(unix)]
 fn settle_owner_inputs(
     scope: &mut super::super::handoff::CodexRestore,
     turn: &str,
-    owner: &crate::services::codex_tui::session::checkpoint::ParkedOwnerKey,
     opening: &Value,
-    terminal_end: u64,
-) -> bool {
+) {
     let Some((prompt, entry, evidence)) = extract_codex_rollout_user_prompt_with_evidence(opening)
     else {
-        return false;
+        return;
     };
     let indices = restored_input_indices(scope, &prompt, entry.as_deref(), Some(turn), &evidence);
     scope.settled_inputs.extend(indices);
-    scope.settled_inputs.extend(
-        scope
-            .joined_inputs
-            .iter()
-            .filter_map(|(index, (joined, end))| {
-                (joined == turn && owner.5 <= *end && *end <= terminal_end).then_some(*index)
-            }),
-    );
-    true
 }
 
 #[cfg(unix)]
@@ -781,86 +590,6 @@ fn restored_input_indices(
             .then_some(index)
         })
         .collect()
-}
-
-#[cfg(unix)]
-pub(in crate::services::tui_prompt_dedupe) fn settle_codex_restored_join(
-    tmux: &str,
-    path: &Path,
-    prompt: &str,
-    entry: Option<&str>,
-    turn: Option<&str>,
-    record: &super::super::handoff::RecordEvidence,
-    record_end: u64,
-) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let active_generation = state
-        .handoff_by_tmux
-        .get(&PromptKey::new("codex", tmux))
-        .map(|entry| entry.value.generation);
-    let answer_owned = state
-        .native_turn_by_tmux
-        .get(&PromptKey::new("codex", tmux))
-        .is_some_and(|slot| {
-            Some(slot.value.turn.as_str()) == turn && slot.value.owner == NativeTurnOwner::Answer
-        });
-    if let Some(scope) = state.codex_restore_by_tmux.get_mut(tmux)
-        && !active_generation
-            .zip(scope.held.as_ref().map(|held| held.generation))
-            .is_some_and(|(a, b)| a != b)
-        && scope.source.matches_path(path)
-        && scope.source.check(tmux).is_ok()
-    {
-        let indices = restored_input_indices(scope, prompt, entry, turn, record);
-        if answer_owned
-            && scope
-                .held
-                .as_ref()
-                .is_some_and(|held| held.bound.as_deref() == turn && turn.is_some())
-        {
-            scope.settled_inputs.extend(indices);
-        } else if let Some(turn) = turn {
-            for index in indices {
-                scope
-                    .joined_inputs
-                    .insert(index, (turn.to_owned(), record_end));
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-pub(in crate::services::tui_prompt_dedupe) fn remember_codex_restored_origin(
-    tmux: &str,
-    path: &Path,
-    prompt: &str,
-    turn: Option<&str>,
-    record: &super::super::handoff::RecordEvidence,
-) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let bound = state
-        .handoff_by_tmux
-        .get(&PromptKey::new("codex", tmux))
-        .filter(|entry| entry.value.bound.as_deref() == turn && turn.is_some())
-        .map(|entry| (entry.value.generation, entry.value.bound.clone()));
-    let answer_owned = state
-        .native_turn_by_tmux
-        .get(&PromptKey::new("codex", tmux))
-        .is_some_and(|slot| {
-            Some(slot.value.turn.as_str()) == turn && slot.value.owner == NativeTurnOwner::Answer
-        });
-    if let Some((generation, bound)) = bound
-        && answer_owned
-        && let Some(scope) = state.codex_restore_by_tmux.get_mut(tmux)
-        && scope.source.matches_path(path)
-        && scope.source.check(tmux).is_ok()
-        && let Some(held) = scope.held.as_mut()
-        && held.generation == generation
-        && prompts_match(&held.origin, prompt)
-        && record.created_since(held.reserved_wall)
-    {
-        held.bound = bound;
-    }
 }
 
 /// Keeps bootstrap observation, input custody and output checkpoints in separate namespaces.
@@ -920,14 +649,13 @@ pub fn prepare_codex_restore(
         source,
         input_start,
         held,
-        Default::default(),
     ))
 }
 
 #[cfg(unix)]
 pub fn finish_codex_restore(
     tmux: &str,
-    mut scope: super::super::handoff::CodexRestore,
+    scope: super::super::handoff::CodexRestore,
     stats: crate::services::codex_tui::session::checkpoint::ScanStats,
 ) -> std::io::Result<u64> {
     scope.source.check(tmux)?;
@@ -955,24 +683,8 @@ pub fn finish_codex_restore(
             "Codex restore handoff generation changed",
         ));
     }
-    if let Some(current) = state
-        .handoff_by_tmux
-        .get_mut(&PromptKey::new("codex", tmux))
-        && scope
-            .held
-            .as_ref()
-            .is_some_and(|held| current.value.generation == held.generation)
-    {
-        current.value.replay_from = Some(scope.input_start);
-    }
     let input_start = scope.input_start;
-    scope.unknown = stats;
-    stats.report(
-        &scope.source,
-        0,
-        scope.source.complete_end,
-        crate::services::codex_tui::session::checkpoint::ObservationKind::Unknown,
-    );
+    stats.report(&scope.source, 0, scope.source.complete_end);
     state.codex_restore_by_tmux.insert(tmux.to_string(), scope);
     Ok(input_start)
 }

@@ -528,14 +528,9 @@ async fn resume_inner(
     {
         return Err(resume_refusal());
     }
-    herdr_terminate::require_resume_idle(
-        &shared,
-        provider,
-        channel,
-        &target.record.execution_nonce,
-    )
-    .await
-    .map_err(resume_close_error)?;
+    herdr_terminate::require_resume_idle(&shared, channel, &target.record.execution_nonce)
+        .await
+        .map_err(resume_close_error)?;
     if agy {
         return resume_agy(&shared, &target, &request, &epoch).await;
     }

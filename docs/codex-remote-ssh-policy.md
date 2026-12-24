@@ -4,7 +4,7 @@ Issue: #2193
 Status: Retired gate (#7349)
 
 The `providers.codex.remote_ssh_enabled` gate and its compile-time prerequisites constant were
-removed. AgentDesk has no remote SSH runtime, the dispatcher refuses every remote profile, and an
+removed. AgentDesk has no remote SSH runtime, no code path takes a remote profile, and an
 old `remote_ssh_enabled` key in `agentdesk.yaml` loads as an ignored key. The clauses below stay
 as the contract any future remote implementation must meet; that work needs a new ADR and its own
 opt-in, not a revived boolean.
@@ -42,10 +42,9 @@ ambiguity this ADR closes.
 
 Remote Codex execution over SSH is a **single-policy** feature, not a
 configurable matrix. When it is eventually enabled, it MUST conform to
-every clause below. Until it does, the top-level dispatcher refuses every
-remote profile before any SSH attempt. Other providers (Claude, Gemini,
-Qwen, OpenCode) will get their own ADRs if and when they need remote
-execution.
+every clause below. Until it does, no code path takes a remote profile.
+Other providers (Claude, Gemini, Qwen, OpenCode) will get their own ADRs
+if and when they need remote execution.
 
 This policy intentionally picks one model rather than enumerating
 options. The model is: **AgentDesk SSHes to a small, operator-curated
@@ -306,10 +305,9 @@ Without **both** integration tests passing, remote execution stays
 unavailable.
 
 This ADR explicitly does **not** introduce a remote tmux session for
-Codex. `execute_command_streaming` keeps refusing it because remote
-tmux fragments the cancel story (the SSH session can drop while the
-tmux session — and Codex — keeps running on the remote host with no
-owner). Reviving remote tmux requires a separate ADR.
+Codex, because remote tmux fragments the cancel story (the SSH session
+can drop while the tmux session — and Codex — keeps running on the
+remote host with no owner). Reviving remote tmux requires a separate ADR.
 
 ## Failure / blast radius
 
@@ -350,10 +348,8 @@ owner). Reviving remote tmux requires a separate ADR.
   remote host. The remote host owns its own working directory.
 - Per-turn dynamic host selection from a PMD policy, an LLM, or the
   Discord operator. Targeting is static config.
-- Remote tmux for Codex (see "Cancel semantics"). The dispatch path
-  in `services::codex::execute_command_streaming` keeps a separate
-  refusal for the `AGENTDESK_CODEX_REMOTE_TMUX=true` env-var branch;
-  introducing remote tmux needs its own ADR.
+- Remote tmux for Codex (see "Cancel semantics"). Introducing remote
+  tmux needs its own ADR.
 - Enabling remote SSH for any provider other than Codex. Claude,
   Gemini, Qwen, OpenCode and the stream-json providers take no remote
   profile at all.

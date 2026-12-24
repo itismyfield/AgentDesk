@@ -1,15 +1,21 @@
-use super::manifest::{prompt_manifest_content_sha256, recovery_context_manifest_layer};
 use super::runtime_guide::template_fixtures::{
     SECRETARY_ACK, SECRETARY_POLICY, install_prompt_templates, runtime_with_prompt_templates,
     runtime_with_tool_output_template,
 };
 use super::*;
-use crate::db::prompt_manifests::PromptContentVisibility;
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::discord::settings::RoleBinding;
-use crate::services::observability::recovery_audit::{
-    RecoveryAuditRecord, recovery_context_sha256,
-};
+
+pub(super) fn prompt_manifest_content_sha256(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(content.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
 
 fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(
@@ -26,7 +32,6 @@ fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
         None,
         false,
         false,
-        None,
         None,
         Some("turn-current-task-test"),
     )
@@ -104,7 +109,6 @@ fn secretary_channel_replaces_peer_directory() {
                 None,
                 false,
                 false,
-                None,
                 None,
                 Some("turn-secretary-guidance"),
             )
@@ -251,7 +255,6 @@ fn secretary_channel_replaces_peer_directory() {
 #[test]
 fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
     use crate::config::snapshot_reader_support::{Fixture, isolated};
-    use crate::services::discord::response_sanitizer::sanitize_hidden_context;
     use crate::services::provider::ProviderKind;
 
     isolated(|| {
@@ -358,7 +361,6 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                 None,
                 false,
                 false,
-                None,
                 None,
                 Some("turn-secretary-kind"),
             )
@@ -606,11 +608,6 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                             assert_eq!(layer.full_content.as_deref(), Some(framed.as_str()));
                         }
                     }
-                    assert_eq!(
-                        sanitize_hidden_context(&format!("{framed}\n\nPublic answer.")),
-                        "Public answer.",
-                        "{name}"
-                    );
                 }
             }
         }
@@ -776,7 +773,7 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
 
     // Exactly the metadata logged at info level — no full_content field exists.
     let layer_hashes = format!("{:?}", prompt_manifest_layer_hashes(&manifest));
-    assert_eq!(manifest.layers.len(), 6);
+    assert_eq!(manifest.layers.len(), 5);
     assert_eq!(manifest.layer_count, 4);
     assert_eq!(
         manifest.total_input_bytes,
@@ -825,19 +822,9 @@ fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
         false,
         false,
         None,
-        None,
         Some("turn-layer-inventory"),
     );
 
-    for line in crate::services::discord::response_sanitizer::PRELUDE_HEADER_LINES
-        .iter()
-        .skip(1)
-    {
-        assert!(
-            built.system_prompt.lines().any(|l| l.trim() == *line),
-            "sanitizer prelude line drifted from the prompt: {line}"
-        );
-    }
     let manifest = built.manifest.expect("prompt manifest");
     for (name, expected_fragment) in [
         (
@@ -870,87 +857,6 @@ fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
     );
 }
 
-#[test]
-fn recovery_context_layer_records_audit_sha_and_redacted_preview_only() {
-    let raw_context = "Alice: email alice@example.com token=secret-value\nAgent: recovered";
-    let audit_record = RecoveryAuditRecord {
-        id: 7,
-        created_at: chrono::Utc::now(),
-        channel_id: "42".to_string(),
-        session_key: Some("agentdesk-session".to_string()),
-        source: "discord_recent".to_string(),
-        message_count: 2,
-        max_chars_per_message: 300,
-        authors: vec!["Alice".to_string(), "Agent".to_string()],
-        redacted_preview: "Alice: email ***@*** token=***\nAgent: recovered".to_string(),
-        content_sha256: recovery_context_sha256(raw_context),
-        consumed_by_turn_id: Some("discord:42:99".to_string()),
-    };
-
-    let layer = recovery_context_manifest_layer(Some(&RecoveryContextManifestInput {
-        raw_context,
-        audit_record: Some(&audit_record),
-    }))
-    .expect("recovery layer");
-
-    assert_eq!(layer.layer_name, "recovery_context");
-    assert!(layer.enabled);
-    assert_eq!(layer.source.as_deref(), Some("Discord recent N messages"));
-    assert_eq!(
-        layer.reason.as_deref(),
-        Some("provider-native resume failed")
-    );
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::UserDerived
-    );
-    assert_eq!(layer.content_sha256, audit_record.content_sha256);
-    assert_eq!(
-        layer.redacted_preview.as_deref(),
-        Some(audit_record.redacted_preview.as_str())
-    );
-    assert!(layer.full_content.is_none());
-    assert!(
-        !layer
-            .redacted_preview
-            .as_deref()
-            .unwrap()
-            .contains("secret-value")
-    );
-    assert!(
-        !layer
-            .redacted_preview
-            .as_deref()
-            .unwrap()
-            .contains("alice@example.com")
-    );
-}
-
-#[test]
-fn recovery_context_layer_rejects_audit_sha_mismatch() {
-    let audit_record = RecoveryAuditRecord {
-        id: 7,
-        created_at: chrono::Utc::now(),
-        channel_id: "42".to_string(),
-        session_key: None,
-        source: "discord_recent".to_string(),
-        message_count: 1,
-        max_chars_per_message: 300,
-        authors: vec!["Alice".to_string()],
-        redacted_preview: "Alice: hello".to_string(),
-        content_sha256: "wrong-sha".to_string(),
-        consumed_by_turn_id: Some("discord:42:99".to_string()),
-    };
-
-    let error = recovery_context_manifest_layer(Some(&RecoveryContextManifestInput {
-        raw_context: "Alice: hello",
-        audit_record: Some(&audit_record),
-    }))
-    .expect_err("mismatched audit sha should fail");
-
-    assert!(error.contains("sha256 mismatch"));
-}
-
 #[path = "memory_scope_tests.rs"]
 mod memory_scope_tests;
 
@@ -974,7 +880,6 @@ fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
         Some(&settings),
         true,
         false,
-        None,
         None,
         Some("turn-codex-memento-contract-4309"),
     )
@@ -1056,15 +961,8 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
 #[test]
 fn fresh_codex_turn_receives_provider_portable_memento_contract() {
     let built = build_codex_memento_prompt_for_issue_4309();
-    let provider = crate::services::provider::ProviderKind::Codex;
-    let fresh_system_prompt = crate::services::provider::system_prompt_for_provider_turn(
-        &provider,
-        None,
-        &built.system_prompt,
-    )
-    .expect("fresh Codex turns must receive the assembled system prompt");
     let folded = crate::services::codex::compose_codex_developer_instructions(
-        Some(fresh_system_prompt),
+        Some(&built.system_prompt),
         None,
     )
     .expect("Codex must fold a non-empty system prompt into developer instructions");
@@ -1150,66 +1048,11 @@ fn build_shared_prompt_profile_for_test(
         false,
         false,
         None,
-        None,
         Some(turn_id),
     )
 }
 
 const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
-
-#[test]
-fn tool_output_efficiency_echo_is_filtered_after_template_edits() {
-    use super::super::response_sanitizer::sanitize_hidden_context;
-
-    let root = runtime_with_tool_output_template();
-    let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    for (replacement, expected) in [
-        (None, "[Tool Output Efficiency]"),
-        (
-            Some("[다른 효율 규칙]\n새 문구"),
-            "[다른 효율 규칙]\n새 문구",
-        ),
-    ] {
-        if let Some(text) = replacement {
-            std::fs::write(&config, text).unwrap();
-        }
-        let prompt = build_prompt_with_optional_manifest_for().system_prompt;
-        let (_, tail) = prompt.split_once("</adk:base>\n\n").unwrap();
-        let (block, _) = tail.split_once("\n\n<adk:compression>").unwrap();
-        assert!(block.contains(expected), "{block}");
-        assert_eq!(
-            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
-            "실제 답변"
-        );
-        let quoted = format!("```text\n{block}\n```");
-        assert_eq!(sanitize_hidden_context(&quoted), quoted);
-    }
-}
-
-#[test]
-fn runtime_guide_echo_is_filtered_after_template_edits() {
-    use super::super::response_sanitizer::sanitize_hidden_context;
-
-    let root = runtime_with_prompt_templates();
-    let guide = root.path().join("prompts/agentdesk-runtime-guide.md");
-    for body in [
-        "## 도구\n\n새 안내 문단입니다.\n\n1. 첫 단계\n2. 둘째 단계",
-        "머리말 없는 안내\n\n표시 이름을 먼저 확인합니다.",
-    ] {
-        std::fs::write(&guide, body).unwrap();
-        let prompt = build_prompt_with_optional_manifest_for().system_prompt;
-        let (_, tail) = prompt.split_once("</adk:base>\n\n").unwrap();
-        let (block, _) = tail.split_once("\n\n<adk:tool-output-efficiency>").unwrap();
-        assert!(block.contains(body), "{block}");
-        assert_eq!(
-            sanitize_hidden_context(&format!("{block}\n\n실제 답변")),
-            "실제 답변"
-        );
-        let quoted = format!("```text\n{block}\n```");
-        assert_eq!(sanitize_hidden_context(&quoted), quoted);
-    }
-}
 
 #[test]
 fn tool_output_efficiency_reads_runtime_template() {
@@ -1251,7 +1094,6 @@ fn tool_output_efficiency_reads_runtime_template() {
                 Some(&memory),
                 true,
                 claude,
-                None,
                 None,
                 Some("tool-output"),
             );
@@ -1363,12 +1205,6 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
         assert!(rendered.contains(expected));
         assert!(!rendered.contains(excluded));
         assert!(!rendered.contains("Oversized section"));
-        let section = rendered.split("\n\n").next().unwrap();
-        let echoed = format!("<adk:runtime-guide>\n{HEADER}{section}\n\nvisible answer");
-        assert_eq!(
-            super::super::response_sanitizer::sanitize_hidden_context(&echoed),
-            "visible answer"
-        );
         let manifest = built.manifest.expect("prompt manifest");
         let mut layers = manifest
             .layers
@@ -1570,7 +1406,6 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
                         false,
                         false,
                         None,
-                        None,
                         Some("guide"),
                     );
                     assert_eq!(built.system_prompt.contains(&expected), visible);
@@ -1586,11 +1421,6 @@ fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
                         assert!(!layer.is_truncated);
                         assert!(layer.full_content.is_none());
                         assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
-                        let echo = format!("{expected}\n\n사용자에게 보일 답");
-                        assert_eq!(
-                            super::super::response_sanitizer::sanitize_hidden_context(&echo),
-                            "사용자에게 보일 답"
-                        );
                     }
                 }
             }
@@ -1993,7 +1823,6 @@ fn card_channel_allows_buttons_but_excludes_question_tools() {
                 None,
                 false,
                 false,
-                None,
                 None,
                 Some("guide"),
             );

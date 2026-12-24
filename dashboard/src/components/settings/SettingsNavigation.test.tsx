@@ -35,7 +35,7 @@ const categories = [
   { id: "context" as const, label: "컨텍스트" },
   { id: "connections" as const, label: "연결" },
 ];
-const context = makeItem("context_compact_percent", { overridden: true });
+const context = makeItem("context_compact_percent_codex", { overridden: true });
 
 async function mount(props: Partial<ComponentProps<typeof SettingsPhoneCatalog>>) {
   const container = document.createElement("div");
@@ -68,7 +68,7 @@ describe("SettingsPhoneCatalog", () => {
     const view = await mount({ loading: true });
     expect(view.find("settings-category-context")?.textContent).toBe("컨텍스트");
     expect(view.find("settings-category-connections")).not.toBeNull();
-    expect(view.find("setting-row-context_compact_percent")).toBeNull();
+    expect(view.find("setting-row-context_compact_percent_codex")).toBeNull();
     expect(view.find("block")).toBeNull();
     expect(view.container.textContent).toContain("기본값과 다름");
     await act(async () => view.find("settings-category-context")!.click());
@@ -81,11 +81,11 @@ describe("SettingsPhoneCatalog", () => {
     expect(view.find("settings-category-connections")).toBeNull();
     expect(view.find("settings-phone-title")?.textContent).toBe("컨텍스트");
     expect(view.find("block")).not.toBeNull();
-    const row = view.find("setting-row-context_compact_percent")!;
+    const row = view.find("setting-row-context_compact_percent_codex")!;
     expect(row.textContent).toContain("5");
     expect(row.textContent).toContain("기본값과 다름");
     await act(async () => row.click());
-    expect(view.onOpen).toHaveBeenCalledWith("context_compact_percent");
+    expect(view.onOpen).toHaveBeenCalledWith("context_compact_percent_codex");
     await act(async () => view.container.querySelector<HTMLElement>('[aria-label="분류 목록으로"]')!.click());
     expect(view.onCategory).toHaveBeenCalledWith("all");
     await view.unmount();
@@ -93,7 +93,7 @@ describe("SettingsPhoneCatalog", () => {
 
   it("lists matches across categories while searching and says so when there are none", async () => {
     const found = await mount({ narrowed: true });
-    expect(found.find("setting-row-context_compact_percent")).not.toBeNull();
+    expect(found.find("setting-row-context_compact_percent_codex")).not.toBeNull();
     expect(found.find("settings-category-context")).toBeNull();
     expect(found.container.querySelector("h3")?.textContent).toBe("컨텍스트");
     expect(found.container.querySelector('[aria-label="분류 목록으로"]')).toBeNull();

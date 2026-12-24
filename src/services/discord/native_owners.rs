@@ -56,29 +56,25 @@ pub struct NativeClearPorts<C> {
 type Drive<C> =
     for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
 
-type Cancel<R> = for<'a> fn(
-    &'a ChannelOwner,
-    &'a AttemptId,
-    Option<&'a R>,
-) -> PortFuture<'a, Result<(), String>>;
+type Cancel = for<'a> fn(&'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<(), String>>;
 
-pub(in crate::services::discord) struct Effects<C, R> {
+pub(in crate::services::discord) struct Effects<C> {
     pub(in crate::services::discord) drive: Drive<C>,
-    pub(in crate::services::discord) cancel: Cancel<R>,
+    pub(in crate::services::discord) cancel: Cancel,
 }
 
-pub struct ChannelOwners<C, R> {
+pub struct ChannelOwners<C> {
     root: ActivationRoot,
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
     clear_ports: Option<NativeClearPorts<C>>,
-    effects: Effects<C, R>,
+    effects: Effects<C>,
 }
 
-impl<C, R> ChannelOwners<C, R> {
+impl<C> ChannelOwners<C> {
     pub(in crate::services::discord) fn with_effects(
         root: ActivationRoot,
-        effects: Effects<C, R>,
+        effects: Effects<C>,
     ) -> Result<Self, StoreError> {
         let recovered = root.channels()?.into_iter().collect();
         Ok(Self {
@@ -118,7 +114,7 @@ impl<C, R> ChannelOwners<C, R> {
         .await
     }
 
-    pub(in crate::services::discord) fn effects(&self) -> &Effects<C, R> {
+    pub(in crate::services::discord) fn effects(&self) -> &Effects<C> {
         &self.effects
     }
 

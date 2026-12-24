@@ -1,4 +1,3 @@
-use super::outbound::raw_output::request;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
@@ -51,47 +50,6 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
 pub fn is_unknown_message(error: &serenity::Error) -> bool {
     matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
         if response.status_code.as_u16() == 404 && response.error.code == 10008)
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(in crate::services::discord) enum RequiredReferenceSendError {
-    #[error("Discord rejected the required message reference: {0}")]
-    UnknownReference(#[source] serenity::Error),
-    #[error(transparent)]
-    Other(#[from] serenity::Error),
-}
-
-fn is_unknown_required_reference_response(
-    status: u16,
-    discord_code: isize,
-    error_paths: impl IntoIterator<Item = String>,
-) -> bool {
-    if status == 404 && discord_code == 10008 {
-        return true;
-    }
-    status == 400
-        && discord_code == 50035
-        && error_paths
-            .into_iter()
-            .any(|path| path.to_ascii_lowercase().contains("message_reference"))
-}
-
-fn classify_required_reference_error(error: serenity::Error) -> RequiredReferenceSendError {
-    let unknown = match &error {
-        serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
-            is_unknown_required_reference_response(
-                response.status_code.as_u16(),
-                response.error.code,
-                response.error.errors.iter().map(|error| error.path.clone()),
-            )
-        }
-        _ => false,
-    };
-    if unknown {
-        RequiredReferenceSendError::UnknownReference(error)
-    } else {
-        RequiredReferenceSendError::Other(error)
-    }
 }
 
 pub(in crate::services::discord) fn discord_content_or_zwsp(
@@ -159,14 +117,12 @@ use crate::services::message_outbox::mentions::relay_allowed_mentions;
 
 pub async fn send_channel_message(
     http: &serenity::Http,
-    channel: ChannelId,
+    channel_id: ChannelId,
     content: &str,
-    carries_body: bool,
 ) -> serenity::Result<Message> {
-    let source = carries_body.then_some(channel);
     let message =
-        channel_message_builder(source, content, None, None).map_err(serenity::Error::Other)?;
-    request(channel, channel.send_message(http, message)).await
+        channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
+    dispatch_channel_message(http, channel_id, message).await
 }
 
 /// Preserve the SDK reply's author-ping behavior while applying the relay policy.
@@ -198,7 +154,7 @@ pub async fn send_channel_message_pinging_only(
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
-    request(channel_id, channel_id.send_message(http, message)).await
+    channel_id.send_message(http, message).await
 }
 
 pub async fn dispatch_channel_message(
@@ -234,22 +190,7 @@ pub async fn dispatch_channel_message_with_policy(
         Some(flags) => message.flags(flags),
         None => message,
     };
-    request(channel_id, channel_id.send_message(http, message)).await
-}
-
-/// Send an idempotent create. With `enforce_nonce`, Discord returns the
-/// existing message for a recent duplicate nonce and the caller reconciles on
-/// that returned message id instead of creating a second physical reply.
-pub(in crate::services::discord) async fn send_agent_text(
-    http: &serenity::Http,
-    channel: ChannelId,
-    content: &str,
-    reference: Option<(ChannelId, MessageId)>,
-    nonce: Option<&str>,
-) -> serenity::Result<Message> {
-    let message = channel_message_builder(Some(channel), content, reference, nonce)
-        .map_err(serenity::Error::Other)?;
-    request(channel, channel.send_message(http, message)).await
+    channel_id.send_message(http, message).await
 }
 
 pub(in crate::services::discord) async fn send_notice_with_reference(
@@ -261,19 +202,7 @@ pub(in crate::services::discord) async fn send_notice_with_reference(
 ) -> serenity::Result<Message> {
     let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
         .map_err(serenity::Error::Other)?;
-    request(channel, channel.send_message(http, notice)).await
-}
-
-pub(in crate::services::discord) async fn send_channel_message_with_required_reference(
-    http: &serenity::Http,
-    channel: ChannelId,
-    content: &str,
-    reference: (ChannelId, MessageId),
-    nonce: Option<&str>,
-) -> Result<Message, RequiredReferenceSendError> {
-    send_agent_text(http, channel, content, Some(reference), nonce)
-        .await
-        .map_err(classify_required_reference_error)
+    channel.send_message(http, notice).await
 }
 
 /// Send control components through the ordinary channel request boundary.
@@ -328,14 +257,12 @@ pub async fn edit_channel_message_with_components<'a>(
 
 pub async fn edit_channel_message(
     http: &serenity::Http,
-    channel: ChannelId,
-    id: MessageId,
+    channel_id: ChannelId,
+    message_id: MessageId,
     content: &str,
-    carries_body: bool,
 ) -> serenity::Result<Message> {
     let edit = channel_edit_builder(Some(content), None).map_err(serenity::Error::Other)?;
-    let edit = edit.flags(link_preview_flags(carries_body.then_some(channel)));
-    dispatch_edit_payload(http, channel, id, serde_json::to_value(edit)?).await
+    dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
 pub async fn channel_message_value(
@@ -357,11 +284,7 @@ pub async fn dispatch_channel_card(
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
     let payload = without_link_previews(card)?;
-    request(
-        channel_id,
-        http.send_message(channel_id, Vec::new(), &payload),
-    )
-    .await
+    http.send_message(channel_id, Vec::new(), &payload).await
 }
 
 fn text_flags(
@@ -391,15 +314,7 @@ pub async fn dispatch_channel_edit(
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    dispatch_edit_payload(http, channel_id, message_id, without_link_previews(edit)?).await
-}
-
-async fn dispatch_edit_payload(
-    http: &serenity::Http,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    payload: serde_json::Value,
-) -> serenity::Result<Message> {
+    let payload = without_link_previews(edit)?;
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {
@@ -408,11 +323,8 @@ async fn dispatch_edit_payload(
             );
         }
     }
-    request(
-        channel_id,
-        http.edit_message(channel_id, message_id, &payload, Vec::new()),
-    )
-    .await
+    http.edit_message(channel_id, message_id, &payload, Vec::new())
+        .await
 }
 
 /// Delete a single channel message by id. Errors are propagated; callers
@@ -423,7 +335,7 @@ pub async fn delete_channel_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<()> {
-    request(channel_id, channel_id.delete_message(http, message_id)).await
+    channel_id.delete_message(http, message_id).await
 }
 
 #[cfg(test)]
@@ -432,8 +344,7 @@ mod tests {
         DISCORD_CONTENT_HARD_CAP_UNITS, DISCORD_CONTENT_LIMIT_ERROR,
         DISCORD_EMPTY_MESSAGE_SENTINEL, channel_edit_builder, channel_message_builder,
         discord_content_or_zwsp, edit_channel_message, edit_channel_message_with_components,
-        is_unknown_required_reference_response, send_agent_text, send_channel_message,
-        send_channel_message_with_components, send_notice_with_reference,
+        send_channel_message, send_channel_message_with_components, send_notice_with_reference,
     };
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::discord::formatting::{discord_message_units, needs_multiple_messages};
@@ -478,28 +389,10 @@ mod tests {
 
         let results = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             [
-                (
-                    "send",
-                    send_channel_message(&http, channel, &content, false).await,
-                ),
-                (
-                    "send with nonce",
-                    send_agent_text(&http, channel, &content, None, Some("nonce")).await,
-                ),
+                ("send", send_channel_message(&http, channel, &content).await),
                 (
                     "send with reference",
                     send_notice_with_reference(&http, channel, &content, channel, message).await,
-                ),
-                (
-                    "send with reference and nonce",
-                    send_agent_text(
-                        &http,
-                        channel,
-                        &content,
-                        Some((channel, message)),
-                        Some("nonce"),
-                    )
-                    .await,
                 ),
                 (
                     "send with components",
@@ -519,7 +412,7 @@ mod tests {
                 ),
                 (
                     "edit",
-                    edit_channel_message(&http, channel, message, &content, false).await,
+                    edit_channel_message(&http, channel, message, &content).await,
                 ),
             ]
         })
@@ -611,60 +504,6 @@ mod tests {
         assert!(
             !parse.iter().any(|p| p == "roles"),
             "roles suppressed: {parse:?}"
-        );
-    }
-
-    #[test]
-    fn required_reference_classifier_is_structured_and_narrow() {
-        assert!(is_unknown_required_reference_response(
-            400,
-            50035,
-            ["message_reference.message_id".to_string()],
-        ));
-        assert!(is_unknown_required_reference_response(
-            404,
-            10008,
-            std::iter::empty(),
-        ));
-        assert!(!is_unknown_required_reference_response(
-            400,
-            50035,
-            ["content".to_string()],
-        ));
-        assert!(!is_unknown_required_reference_response(
-            429,
-            0,
-            ["message_reference.message_id".to_string()],
-        ));
-    }
-
-    #[test]
-    fn required_reference_nonce_builder_enforces_discord_reconciliation() {
-        let channel = ChannelId::new(4_055);
-        let reference = MessageId::new(90_062);
-        let value = serde_json::to_value(
-            channel_message_builder(
-                None,
-                "reply",
-                Some((channel, reference)),
-                Some("adktr01255500000250000000"),
-            )
-            .expect("reply builder"),
-        )
-        .expect("serialize create-message payload");
-        assert_eq!(
-            value.get("nonce").and_then(serde_json::Value::as_str),
-            Some("adktr01255500000250000000")
-        );
-        assert_eq!(
-            value
-                .get("enforce_nonce")
-                .and_then(serde_json::Value::as_bool),
-            Some(true)
-        );
-        assert!(
-            value.get("message_reference").is_some(),
-            "idempotent reply must retain its required card reference"
         );
     }
 
@@ -910,18 +749,11 @@ mod tests {
                 ),
                 "shared dispatch must preserve the exact HTTP status and Discord error code"
             );
-            assert!(
-                matches!(
-                    super::classify_required_reference_error(error),
-                    super::RequiredReferenceSendError::Other(super::serenity::Error::Http(_))
-                ),
-                "an ordinary HTTP rejection must not become an unknown-reference error"
-            );
         }
     }
 
     #[test]
-    fn agent_text_create_and_edit_follow_live_parent_but_controls_do_not() {
+    fn agent_text_follows_live_parent_but_controls_do_not() {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
         use crate::services::discord::formatting::text_reply;
         use crate::services::discord::test_fixtures::discord_http::MockDiscord;
@@ -949,12 +781,18 @@ mod tests {
                             fixture.reload();
                         }
                         for channel in [ChannelId::new(42), ChannelId::new(43)] {
-                            super::send_channel_message(&mock.http, channel, text, true)
-                                .await
-                                .unwrap();
-                            super::edit_channel_message(&mock.http, channel, id, text, true)
-                                .await
-                                .unwrap();
+                            super::dispatch_untrusted_channel_text(
+                                &mock.http,
+                                channel,
+                                text.to_owned(),
+                            )
+                            .await
+                            .unwrap();
+                            super::send_channel_message_pinging_only(
+                                &mock.http, channel, text, None, None,
+                            )
+                            .await
+                            .unwrap();
                             send_channel_message_with_components(&mock.http, channel, text, vec![])
                                 .await
                                 .unwrap();
@@ -967,17 +805,17 @@ mod tests {
                             )
                             .await
                             .unwrap();
-                            send_channel_message(&mock.http, channel, text, false)
+                            send_channel_message(&mock.http, channel, text)
                                 .await
                                 .unwrap();
-                            edit_channel_message(&mock.http, channel, id, text, false)
+                            edit_channel_message(&mock.http, channel, id, text)
                                 .await
                                 .unwrap();
                             let writes = mock.requests_for(channel.get());
                             let latest = &writes[writes.len() - 6..];
                             for (write, method, flags) in [
                                 (&latest[0], "POST ", if enabled { 0 } else { 4 }),
-                                (&latest[1], "PATCH ", if enabled { 0 } else { 4 }),
+                                (&latest[1], "POST ", if enabled { 0 } else { 4 }),
                                 (&latest[2], "POST ", 4),
                                 (&latest[3], "PATCH ", 4),
                                 (&latest[4], "POST ", 4),

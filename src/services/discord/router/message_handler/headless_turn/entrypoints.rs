@@ -177,11 +177,7 @@ pub(in crate::services::discord) async fn owner_start_pane(
         };
     }
     let key = headless_session_key(shared, channel, provider).await;
-    crate::services::discord::session_locator::headless_registration(
-        &mut pane,
-        key.as_deref(),
-        true,
-    );
+    crate::services::discord::session_locator::headless_registration(&mut pane, key.as_deref());
     Ok(pane.map(|pane| (pane, true)))
 }
 

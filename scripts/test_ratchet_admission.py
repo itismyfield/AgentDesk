@@ -159,7 +159,9 @@ class HotfileRatchetTest(unittest.TestCase):
         self.assertIn(f"WARNING: giant growth: {self.grown}: +1 raw lines (90 -> 91)", err)
 
     def test_mixed_hotfiles_use_one_blob_batch_and_warn_in_path_order(self):
-        existing = hotfile.REQUIRED_HOTFILES[1]
+        existing = "src/existing.rs"
+        self.caps[existing] = 100
+        self.write_caps()
         (self.root / existing).write_text("가\r\n나\u2028다", encoding="utf-8")
         self.init_git(inherited=90)
         added = "src/new file.rs"

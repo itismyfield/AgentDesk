@@ -1,73 +1,4 @@
 use super::*;
-use crate::services::session_host;
-
-// Probes that break whenever another test in the process touches STATE (resets or try_lock contention).
-const PRIVATE_REGISTRY_TESTS: &[&str] = &[
-    "services::tui_prompt_dedupe::shadow_peek::tests::existing_binding_peek_semantics_are_preserved",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_distinguishes_busy_without_mutating_state",
-    "services::tui_prompt_dedupe::shadow_peek::tests::detailed_binding_peek_recovers_poison_with_existing_optional_semantics",
-    "services::tui_prompt_dedupe::tests::reconcile_holds_source_authority_across_read_decision_and_replacement",
-];
-const PRIVATE_REGISTRY_CHILD: &str = "ADK_DEDUPE_PRIVATE_REGISTRY_TEST";
-// When set, each probe body appends its test name so the list can be checked end to end.
-const PRIVATE_REGISTRY_TRACE: &str = "ADK_DEDUPE_PRIVATE_REGISTRY_TRACE";
-
-fn listed_private_registry_test(test_name: &str) -> &str {
-    let test_name = test_name
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .expect("crate-qualified test name");
-    assert!(
-        PRIVATE_REGISTRY_TESTS.contains(&test_name),
-        "{test_name} must be listed in PRIVATE_REGISTRY_TESTS"
-    );
-    test_name
-}
-
-// A private process gives lock-state probes their own registry, including unguarded readers.
-// Returns true in the shared process, which must then return without running the body.
-pub(super) fn run_with_private_registry(test_name: &str) -> bool {
-    let test_name = listed_private_registry_test(test_name);
-    if std::env::var(PRIVATE_REGISTRY_CHILD).as_deref() == Ok(test_name) {
-        return false;
-    }
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test_name, "--format=pretty", "--color=never"])
-        .env(PRIVATE_REGISTRY_CHILD, test_name)
-        .output()
-        .expect("start private registry test process");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success()
-            && stdout
-                .lines()
-                .any(|line| line == format!("test {test_name} ... ok"))
-            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
-        "private registry test {test_name} failed ({status}):\n{stdout}\n{stderr}",
-        status = output.status,
-    );
-    true
-}
-
-// First line of a probe body: the body may only run inside its own private registry process.
-pub(super) fn assert_private_registry_body(test_name: &str) {
-    let test_name = listed_private_registry_test(test_name);
-    assert_eq!(
-        std::env::var(PRIVATE_REGISTRY_CHILD).as_deref(),
-        Ok(test_name),
-        "{test_name} body ran outside its private registry process"
-    );
-    if let Some(trace) = std::env::var_os(PRIVATE_REGISTRY_TRACE) {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(trace)
-            .expect("open private registry trace");
-        writeln!(file, "{test_name}").expect("write private registry trace");
-    }
-}
 
 fn reset_state() {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -334,115 +265,24 @@ fn evict_dead_tmux_mirror_drops_runtime_and_channel_then_allows_reregister() {
 }
 
 #[test]
-fn prompt_anchor_is_consumed_for_matching_tmux_and_channel() {
+fn ssh_direct_observation_marker_is_set_on_publish() {
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     reset_state();
 
-    record_prompt_anchor("Claude", "tmux-anchor", 42, 9001);
-
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 43),
-        None
-    );
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        Some(TuiPromptAnchor {
-            channel_id: 42,
-            message_id: 9001,
-        })
-    );
-    assert_eq!(
-        take_prompt_anchor_for_response("claude", "tmux-anchor", 42),
-        None
-    );
-}
-
-// #3174: the narrow ordering race — the watcher's lease-gated completion
-// fires BEFORE this turn's `record_prompt_anchor` lands (the provider
-// committed terminal output inside the `notify-post + ⏳-add` window). The
-// anchor-less completion must NOT silently drop the ⏳; it records a deferred
-// marker that the SAME turn's late anchor record drains.
-//
-// This reproduces the EXACT ordering: completion-before-anchor. Before the
-// fix `take_deferred_anchor_completion` did not exist and the anchor-less
-// completion had nowhere to defer to — the ⏳ was stranded (no later pass,
-// because the lease that gated the completion is cleared after delivery).
-#[test]
-fn deferred_anchor_completion_reconciles_when_anchor_recorded_after_completion() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let (pane, channel, message, own, newer) = ("tmux-anchor", 42, 9001, 100, 101);
-    assert_eq!(prompt_anchor_for_response("claude", pane, channel), None);
-    record_deferred_anchor_completion("Claude", pane, channel, own);
-    assert!(!take_deferred_anchor_completion("claude", pane, newer));
-    assert!(!deferred_anchor_completion_present_for_turn(
-        "claude", pane, newer
-    ));
-    assert!(deferred_anchor_completion_present_for_turn(
-        "claude", pane, own
-    ));
-
-    record_prompt_anchor("Claude", pane, channel, message);
-    assert!(take_deferred_anchor_completion("claude", pane, own));
-    assert_eq!(
-        prompt_anchor_for_response("claude", pane, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: message
-        }),
-    );
-    assert!(!take_deferred_anchor_completion("claude", pane, own));
-}
-
-#[test]
-fn ssh_direct_observation_marker_is_set_on_publish_and_cleared_with_anchor() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    // No observation yet → the bypass signal must stay false so the
-    // post-terminal suppress guard keeps catching ghost output.
     assert!(!is_ssh_direct_observation_pending("claude", "tmux-direct"));
 
     assert_eq!(
         observe_prompt_by_tmux("claude", "tmux-direct", "echo direct"),
         PromptObservation::PublishedSshDirect
     );
-    // observe → marker is set immediately, before the relay subscriber
-    // has even started its Discord notify await. This closes the race
-    // window where a very fast TUI response would otherwise hit the
-    // watcher with no anchor and get suppressed.
     assert!(is_ssh_direct_observation_pending("claude", "tmux-direct"));
 
     // Other (provider, tmux) pairs must not see the marker — cc/cdx
     // running side-by-side must not cross-bypass.
     assert!(!is_ssh_direct_observation_pending("codex", "tmux-direct"));
     assert!(!is_ssh_direct_observation_pending("claude", "tmux-other"));
-
-    // Consuming the full anchor (i.e., response delivered to Discord)
-    // also clears the pre-anchor marker so subsequent ghost output is
-    // again subject to the suppress guard.
-    let anchor = TuiPromptAnchor {
-        channel_id: 77,
-        message_id: 4242,
-    };
-    record_prompt_anchor(
-        "claude",
-        "tmux-direct",
-        anchor.channel_id,
-        anchor.message_id,
-    );
-    assert!(clear_prompt_anchor_for_response(
-        "claude",
-        "tmux-direct",
-        anchor
-    ));
-    assert!(!is_ssh_direct_observation_pending("claude", "tmux-direct"));
 }
 
 /// A running turn's input opens with `[User:` yet is never a new turn's relay echo or a machine
@@ -765,7 +605,6 @@ fn local_compact_entry_id_is_recorded_only_after_a_successful_note_delivery() {
         external_input_lease_generation: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
         ssh_direct_observation_generation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         hook_prompt_id: None,
-        row_prompt_id: None,
         native_turn_id: None,
         steer_echo: false,
         hosted_source: None,
@@ -1105,181 +944,6 @@ fn replayed_entry_id_is_suppressed_on_second_observe() {
             "{pane} {id}"
         );
     }
-}
-
-/// #3956: re-stamp-on-activity. A turn that streams continuously LONGER than
-/// `PROMPT_ANCHOR_SUBMIT_TTL` (4h) must keep a live submit anchor — the watcher
-/// calls `touch_prompt_anchor_on_activity` on every observed streamed chunk,
-/// advancing `recorded_at` so the anchor never reaches the 4h purge mid-stream.
-/// This keeps the #3885 same-input correlation peek resolving for the whole
-/// turn (no duplicate-prose requeue), making the correlation TTL-independent.
-#[test]
-fn streaming_activity_restamps_anchor_so_long_turn_never_loses_it() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-
-    let provider = "claude";
-    let tmux = "tmux-3956-restamp";
-    let channel = 4444_u64;
-    let msg = 5_555_u64;
-
-    let legacy_gap = Duration::from_secs(31 * 60);
-    assert!(legacy_gap > PROMPT_ANCHOR_TTL);
-    assert!(legacy_gap < PROMPT_ANCHOR_SUBMIT_TTL);
-    record_prompt_anchor_aged_for_tests(provider, tmux, channel, msg, legacy_gap);
-    assert_eq!(
-        prompt_anchor_for_response(provider, tmux, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: msg
-        })
-    );
-
-    // The turn has streamed for nearly the whole 4h ceiling.
-    record_prompt_anchor_aged_for_tests(
-        provider,
-        tmux,
-        channel,
-        msg,
-        PROMPT_ANCHOR_SUBMIT_TTL - Duration::from_secs(60),
-    );
-    // Control: WITHOUT a refresh, a turn that has streamed past the 4h ceiling
-    // already loses its anchor (the #3885 residual this fix closes). Pinned on
-    // a SEPARATE key so the refreshed-path assertions below are uncontaminated.
-    record_prompt_anchor_aged_for_tests(
-        provider,
-        "tmux-3956-norefresh",
-        channel,
-        msg,
-        PROMPT_ANCHOR_SUBMIT_TTL + Duration::from_secs(1),
-    );
-    assert_eq!(
-        prompt_anchor_for_response(provider, "tmux-3956-norefresh", channel),
-        None,
-        "without re-stamp, a >4h stream's anchor is purged (the #3885 residual)"
-    );
-
-    // Observed streaming activity re-stamps `recorded_at` to ~now.
-    assert!(
-        touch_prompt_anchor_on_activity(provider, tmux, channel),
-        "an existing anchor for this channel is re-stamped on activity"
-    );
-
-    // Simulate ANOTHER (4h - 60s) of continuous streaming elapsing AFTER that
-    // re-stamp by backdating the refreshed stamp. Because the re-stamp reset the
-    // clock, the effective age is now (4h - 60s) < 4h, so the anchor STILL
-    // resolves — whereas the un-refreshed control above (~8h wall-age) was purged.
-    {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        state
-            .prompt_anchor_by_tmux
-            .get_mut(&PromptKey::new(provider, tmux))
-            .expect("anchor present after touch")
-            .recorded_at =
-            state.aged_stamp_for_tests(PROMPT_ANCHOR_SUBMIT_TTL - Duration::from_secs(60));
-    }
-    assert_eq!(
-        prompt_anchor_for_response(provider, tmux, channel),
-        Some(TuiPromptAnchor {
-            channel_id: channel,
-            message_id: msg,
-        }),
-        "re-stamped anchor survives well past the wall-clock 4h a single stamp would not"
-    );
-
-    // Channel-scoped: a touch for a DIFFERENT channel must not refresh this anchor.
-    assert!(
-        !touch_prompt_anchor_on_activity(provider, tmux, channel + 1),
-        "touch is a no-op when the stored anchor's channel does not match"
-    );
-    // Refresh-only: a touch with no anchor recorded must NOT create one.
-    assert!(
-        !touch_prompt_anchor_on_activity(provider, "tmux-3956-absent", channel),
-        "touch never CREATES an anchor — refresh-on-activity only"
-    );
-}
-
-// #5264 PR-C: the r2 defect was a stale registry read followed by a *separately*
-// locked binding-only write, which leaves marker C paired with binding B. So the
-// fence has to linearize the read and the decision with the replacement, not just
-// the final insert. `try_with_tmux_source_authority` is a plain `try_lock`, so it
-// is refused while this same thread already holds the authority — the probes below
-// read `false` exactly when the funnel holds the fence at that point. A build that
-// takes the authority only for the write lets the `decide` probe succeed, so this
-// test fails if the acquisition is moved after the read.
-#[test]
-fn reconcile_holds_source_authority_across_read_decision_and_replacement() {
-    let name = concat!(
-        module_path!(),
-        "::reconcile_holds_source_authority_across_read_decision_and_replacement"
-    );
-    if run_with_private_registry(name) {
-        return;
-    }
-    assert_private_registry_body(name);
-    // The authority key follows the runtime root env, so no other test may move it mid-probe.
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    reset_state();
-    let tmux_session_name = "AgentDesk-reconcile-fence";
-    let unheld =
-        || session_host::try_with_tmux_source_authority(tmux_session_name, |_| ()).is_some();
-    let installed = TuiRuntimeBinding {
-        runtime_kind: RuntimeHandoffKind::CodexTui,
-        output_path: "installed.jsonl".to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("installed".to_string()),
-        last_offset: 11,
-        relay_last_offset: None,
-    };
-    let replacement = TuiRuntimeBinding {
-        output_path: "replacement.jsonl".to_string(),
-        session_id: Some("replacement".to_string()),
-        ..installed.clone()
-    };
-    register_tmux_runtime_binding(tmux_session_name, installed.clone());
-    assert!(
-        unheld(),
-        "negative control: the probe must observe an unheld authority before the call"
-    );
-
-    let mut observed_read = None;
-    let mut held_before_replace = None;
-    let returned = reconcile_rehydrated_tmux_runtime_binding(
-        "codex",
-        tmux_session_name,
-        7,
-        || held_before_replace = Some(unheld()),
-        |read| {
-            observed_read = Some((read, unheld()));
-            Some((replacement.clone(), true))
-        },
-    );
-
-    assert_eq!(
-        observed_read,
-        Some((Some(installed), false)),
-        "decide must receive the registered entry with the fence already held"
-    );
-    assert_eq!(
-        held_before_replace,
-        Some(false),
-        "the replacement must be written under the same held authority"
-    );
-    assert_eq!(returned.as_ref(), Some(&replacement));
-    assert_eq!(
-        runtime_binding_for_tmux_session(tmux_session_name).as_ref(),
-        Some(&replacement)
-    );
-    assert!(
-        unheld(),
-        "the fence must be released once the funnel returns"
-    );
 }
 
 /// A late withdrawal by an earlier observation keeps a newer reservation of another turn or of the

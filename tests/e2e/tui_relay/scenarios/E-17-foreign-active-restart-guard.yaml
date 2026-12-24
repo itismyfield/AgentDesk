@@ -10,8 +10,8 @@ destructive: true
 acceptance_criteria:
   - Hold a foreign claude-herdr turn active on a different channel/provider via the
     deterministic provider-hold witness primitive.
-  - Verify /api/health/detail reports the foreign mailbox active/cancel/inflight/
-    queue or relay-stall state.
+  - Verify /api/health/detail reports the foreign mailbox active/cancel/queue or
+    relay-stall state.
   - Attempt a codex-herdr destructive restart and prove the harness refuses before
     restart, naming the foreign mailbox evidence from /api/health/detail.
   - Release the foreign hold on teardown and verify both mailboxes return idle.

@@ -8,9 +8,7 @@ from tests.test_ci_script_check_shards import REPO_ROOT, load_jobs
 
 class ScriptCheckShardOwnership(unittest.TestCase):
     def test_relay_ratchets_run_once_per_pr_in_guards(self) -> None:
-        hotfile, inflight = "Hotfile LOC ratchet guard (#3565)", "Inflight blind-save ratchet guard (#4259)"
-        blocks = {"check_hotfile_ratchet.py": hotfile, "test_ratchet_admission": hotfile,
-                  "check_inflight_blind_save_ratchet.py": inflight, "test_inflight_blind_save_ratchet": inflight}
+        blocks = dict.fromkeys(("check_hotfile_ratchet.py", "test_ratchet_admission"), "Hotfile LOC ratchet guard (#3565)")
         pattern = re.compile(r"\b(" + "|".join(map(re.escape, blocks)) + r")\b")
 
         def runs(args: list[str], name: str) -> bool:

@@ -34,10 +34,6 @@ fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
     git_stdout_trimmed(repo_dir, &["rev-parse", "--verify", git_ref]).is_some()
 }
 
-pub fn git_head_commit(repo_dir: &str) -> Option<String> {
-    git_stdout_trimmed(repo_dir, &["rev-parse", "HEAD"])
-}
-
 pub fn origin_default_branch(repo_dir: &str) -> Option<String> {
     let target = GitCommand::new()
         .repo(repo_dir)

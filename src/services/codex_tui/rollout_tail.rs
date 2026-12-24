@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ReadOutputResult, cancel_requested};
 use crate::services::session_host::HostLiveness;
+pub use parser::RolloutRecordDecoder;
 use parser::{
     RolloutParseState, emit_done, process_rollout_line_bytes,
     task_complete_fallback_supersedes_final_text,
 };
-pub use parser::{RolloutRecordDecoder, recover_captured_rollout_response};
 
 mod parser;
 pub(crate) mod provenance;

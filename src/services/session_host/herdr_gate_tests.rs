@@ -1657,7 +1657,6 @@ fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
 
     let claude = idle_claude();
     let target = herdr_registry::registry().target(&claude.row).unwrap();
-    let channel = claude.row.owner.channel_id.parse().unwrap();
     let initial = std::fs::read_to_string(&claude.path).unwrap();
     let line = |row: Value| format!("{row}\n");
     let padding = line(
@@ -1710,9 +1709,11 @@ fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
         let proof = target.idle_cleanup_proven(&claude.row, 360);
         assert_eq!(proof.map_err(|why| why.as_str()), expected, "{name}");
         if expected != unknown {
-            let cached = activity::cached_for_channel(channel).unwrap();
+            let kept = activity::revision_for_tests(IDLE_CLAUDE);
             let background = expected.map_or(Background::ChildPending, |_| Background::Clear);
-            assert_eq!(cached.background, background, "{name}");
+            let seen = activity::observe(IDLE_CLAUDE).background;
+            assert_eq!(seen, background, "{name}");
+            assert_eq!(activity::revision_for_tests(IDLE_CLAUDE), kept, "{name}");
         }
     }
 }

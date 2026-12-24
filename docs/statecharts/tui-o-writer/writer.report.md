@@ -4,6 +4,7 @@
 
 
 # WriterWake — 소실 원본 park와 입력 재개
+<!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs -->
 
 코드 기준 SHA: `7a0c819e127964befd6bc0d022c5d4194d669c9c`. `ParkRule=FALSE`는 이 SHA의 missing resume 실패를 모델링하며, `TRUE`는 #7845 park-and-run 계약을 적용한다. 조사 모델 `WriterWake`를 옮겨 입력 승인을 새 세션 생성의 선행 조건으로 고쳤다. 이 모델은 코드 실행 시험을 대신하지 않는다.
 

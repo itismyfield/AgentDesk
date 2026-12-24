@@ -239,12 +239,7 @@ pub fn local(
     super::authority::local(&shared.token_hash, record)
 }
 
-async fn quiet(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    logical: &str,
-) -> Result<(), String> {
+async fn quiet(shared: &SharedData, channel: ChannelId, logical: &str) -> Result<(), String> {
     if let Some(mailbox) = shared.mailbox_peek(channel) {
         let state = mailbox
             .try_snapshot()
@@ -260,9 +255,6 @@ async fn quiet(
         {
             return Err("actor or dispatch is active".into());
         }
-    }
-    if super::super::inflight::legacy_channel_state_result(provider, channel.get())?.is_some() {
-        return Err("inflight execution exists".into());
     }
     if dedupe::herdr_claim_admission(logical, true).is_ok() {
         return Err("Herdr execution is admitted".into());
@@ -398,7 +390,7 @@ async fn recover_inner(
         if let Err(e) = current(pool, row).await {
             return held(e);
         }
-        if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+        if let Err(e) = quiet(shared, channel, &record.owner.logical_key).await {
             return held(e);
         }
         return cleanup(shared, &provider, row, record).await;
@@ -454,7 +446,7 @@ async fn recover_inner(
     let checks = async {
         local(shared, record)?;
         current(pool, row).await?;
-        quiet(shared, &provider, channel, &record.owner.logical_key).await?;
+        quiet(shared, channel, &record.owner.logical_key).await?;
         let proof_target = target.clone();
         let proof_record = record.clone();
         tokio::task::spawn_blocking(move || {
@@ -469,7 +461,7 @@ async fn recover_inner(
         #[cfg(any(test, feature = "test-support"))]
         run_probe(&AFTER_FINAL_PROOF).await;
         current(pool, row).await?;
-        quiet(shared, &provider, channel, &record.owner.logical_key).await
+        quiet(shared, channel, &record.owner.logical_key).await
     }
     .await;
     if let Err(e) = checks {
@@ -506,7 +498,7 @@ async fn recover_inner(
     if let Err(e) = current(pool, &retired).await {
         return Recovery::RetiredCleanupPending(e);
     }
-    if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
+    if let Err(e) = quiet(shared, channel, &record.owner.logical_key).await {
         return Recovery::RetiredCleanupPending(e);
     }
     cleanup(shared, &provider, &retired, &expected).await

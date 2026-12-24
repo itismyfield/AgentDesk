@@ -220,7 +220,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         for path in (
             "src/services/hang_forensics.rs",
             "src/services/discord/tui_direct_pending_start.rs",
-            "src/services/discord/placeholder_live_events/mod.rs",
+            "src/services/discord/task_notification_delivery/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
         ):
