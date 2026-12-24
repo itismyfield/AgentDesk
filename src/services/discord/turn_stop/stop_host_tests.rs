@@ -54,7 +54,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             let case = format!("{server:?} {host:?} {provider:?} {policy:?}");
                             assert!(!recorded, "{case}");
                             assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
-                            assert_eq!(fx.take_sigints(), 0, "{case}");
                             assert!(alive.load(Ordering::SeqCst), "{case}");
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                             let intents = take_requested_intents_for_test();

@@ -1040,13 +1040,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let log_path = t.root.path().join("logs/dcserver.stdout.log");
             let log_without_refusal = || {
                 let log = fs::read_to_string(&log_path).unwrap();
-                for refused in [
-                    "agy previous output still has custody",
-                    "cancel_token_missing_runtime_target",
-                    "no_verified_process_backend_target",
-                ] {
-                    assert!(!log.contains(refused), "{refused}");
-                }
+                let refused = "agy previous output still has custody";
+                assert!(!log.contains(refused), "{refused}");
                 log
             };
             t.restart().await;

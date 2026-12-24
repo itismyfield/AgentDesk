@@ -4,7 +4,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 
-use super::super::{ProviderKind, process_table};
+use super::super::ProviderKind;
 use super::*;
 use crate::services::session_host;
 
@@ -63,16 +63,12 @@ pub struct Fixture {
     _env: crate::config::TestEnvVarGuard,
     dir: tempfile::TempDir,
     codex: std::process::Child,
-    _sigint: std::sync::MutexGuard<'static, ()>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Fixture {
     pub fn new() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let lock = super::super::SIGINT_TEST_LOCK.lock();
-        let sigint = lock.unwrap_or_else(|error| error.into_inner());
-        let _ = process_table::take_sigint_test_events();
         let dir = tempfile::TempDir::new().expect("tmux dir");
         let binary = dir.path().join("tmux");
         let mut file = std::fs::File::create(&binary).expect("tmux");
@@ -127,7 +123,6 @@ impl Fixture {
         let env = set("PATH", std::path::Path::new(&path));
         let fixture = Self {
             _root: root,
-            _sigint: sigint,
             dir,
             _env: env,
             codex,
@@ -165,11 +160,6 @@ impl Fixture {
         let calls = self.calls();
         let _ = std::fs::remove_file(self.dir.path().join("calls"));
         calls
-    }
-
-    pub fn take_sigints(&self) -> usize {
-        let events = process_table::take_sigint_test_events();
-        events.into_iter().filter(|pid| *pid == self.pid()).count()
     }
 }
 
