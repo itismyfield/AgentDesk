@@ -244,13 +244,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             prior
         }
     };
-    let capacity = catch_up_remaining_queue_capacity(match phase {
-        Phase::Checkpoint(_) => mailbox_snapshot(shared, channel_id)
-            .await
-            .intervention_queue
-            .len(),
-        Phase::Unanswered(_) => mailbox.intervention_queue.len(),
-    });
+    let capacity = catch_up_remaining_queue_capacity(mailbox.intervention_queue.len());
     let current_bot = context.current_bot_user_id;
     let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
