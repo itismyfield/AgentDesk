@@ -65,6 +65,12 @@ def _peer_pid(stream):
     raise InstanceError("owned socket peer identity unavailable")
 
 
+def existing_resources(manifest):
+    root, pg, hosts = Path(manifest["root"]), manifest["postgres"], manifest["hosts"]
+    return (any(Path(pg["data_dir"]).iterdir()) or any(os.path.lexists(path) for path in
+            (root / (".s.PGSQL." + str(pg["port"])), hosts["herdr"]["socket"], hosts["tmux"]["socket"], root / host.OWNER_FILE)))
+
+
 class ResourceOwner:
     def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, disposable_pg=False):
         self.environment = child_environment(manifest, ambient or {})
@@ -197,10 +203,7 @@ class ResourceOwner:
         self._startup = min(self.deadline, time.monotonic() + self.spec["startup_timeout"])
         self._remaining()
         pg = self.manifest["postgres"]
-        alias = self.root / (".s.PGSQL." + str(pg["port"]))
-        if (alias.exists() or alias.is_symlink() or any(Path(pg["data_dir"]).iterdir()) or Path(self.manifest["hosts"]["herdr"]["socket"]).exists()
-                or os.path.lexists(self.manifest["hosts"]["tmux"]["socket"])
-                or (self.root / host.OWNER_FILE).exists()):
+        if existing_resources(self.manifest):
             self._blocked = True
             raise InstanceError("existing resources cannot be adopted")
         self._started = True
