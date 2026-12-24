@@ -51,9 +51,17 @@ pub struct RenderedSurface {
 
 #[derive(Debug)]
 pub enum Control {
-    Button { action: Value },
-    Modal { data: Value, close: bool },
-    ChoicePicker { path: String },
+    Button {
+        action: Value,
+    },
+    Modal {
+        data: Value,
+        close: bool,
+        numbers: Vec<String>,
+    },
+    ChoicePicker {
+        path: String,
+    },
 }
 
 impl Control {
@@ -87,9 +95,30 @@ pub(super) fn message<'a>(
             .map(|pos| &surface.nodes[pos])
             .ok_or(SurfaceError("missing or repeated component"))
     };
+    let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
     let mut mount =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
+            if open && node["component"] == "LinkButton" {
+                fields(node, &["id", "component", "url", "label"], &[])?;
+                let url = limited(surface.resolve(&node["url"])?, 512)?;
+                let label = limited(surface.resolve(&node["label"])?, 80)?;
+                let valid = url
+                    .strip_prefix("https://")
+                    .is_some_and(|s| !s.starts_with('/'))
+                    && !url
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+                    && reqwest::Url::parse(url).is_ok_and(|u| {
+                        u.has_host() && u.username().is_empty() && u.password().is_none()
+                    });
+                if !valid {
+                    return Err(SurfaceError(
+                        "expected an HTTPS link URL without credentials",
+                    ));
+                }
+                return Ok(json!({"type":2,"style":5,"url":url,"label":label}));
+            }
             let (mut payload, control) = control(surface, node, take, strict)?;
             let id = custom_id(node, controls.len());
             if id.is_empty() || discord_message_units(&id) > 100 || controls.contains_key(&id) {
@@ -108,11 +137,9 @@ pub(super) fn message<'a>(
         json!({"type":10,"content":content})
     };
     let mut charts = Vec::new();
-    let mut sections = 0;
     let mut accent = None;
     let mut pending = vec!["root"];
     let mut parts = Vec::new();
-    let open = surface.catalog == OPENUI;
     while let Some(id) = pending.pop() {
         let node = take(id)?;
         let part = match node["component"].as_str() {
@@ -136,8 +163,19 @@ pub(super) fn message<'a>(
             }
             Some("List") if open => {
                 let mut lines = Vec::new();
-                for item in components(&node["items"])? {
-                    let line = text(surface.resolve(item.get("text").unwrap_or(item))?)?;
+                let ordered = node
+                    .get("ordered")
+                    .map_or(Some(false), Value::as_bool)
+                    .ok_or(SurfaceError("expected a boolean ordered flag"))?;
+                for (i, item) in components(&node["items"])?.iter().enumerate() {
+                    let content = text(surface.resolve(item.get("text").unwrap_or(item))?)?;
+                    let line = if ordered {
+                        format!("{}. {content}", i + 1)
+                    } else if item.get("action").is_some() {
+                        content.to_owned()
+                    } else {
+                        format!("- {content}")
+                    };
                     if let Some(action) = item.get("action") {
                         if !lines.is_empty() {
                             parts.push(display(&lines.join("\n")));
@@ -147,12 +185,11 @@ pub(super) fn message<'a>(
                         if button["type"] != 2 {
                             return Err(SurfaceError("expected list button"));
                         }
-                        sections += 1;
                         parts.push(
-                            json!({"type":9,"components":[display(line)],"accessory":button}),
+                            json!({"type":9,"components":[display(&line)],"accessory":button}),
                         );
                     } else {
-                        lines.push(format!("- {line}"));
+                        lines.push(line);
                     }
                 }
                 if !lines.is_empty() {
@@ -185,6 +222,15 @@ pub(super) fn message<'a>(
             }
             Some("Text") => display(label(surface, node, usize::MAX)?),
             Some("Image") => image(surface, node)?,
+            Some("Section") if open => {
+                fields(node, &["id", "component", "text", "image"], &[])?;
+                let content = limited(surface.resolve(&node["text"])?, TEXT_LIMIT)?;
+                let url = text(surface.resolve(&node["image"])?)?;
+                if !IMAGE_URL.is_match(url) {
+                    return Err(SurfaceError("invalid thumbnail URL"));
+                }
+                json!({"type":9,"components":[display(content)],"accessory":{"type":11,"media":{"url":url}}})
+            }
             Some("Chart") if open => {
                 let chart = super::chart::Chart::parse(node).map_err(SurfaceError)?;
                 parts.push(display(&chart.caption()));
@@ -216,7 +262,11 @@ pub(super) fn message<'a>(
         };
         parts.push(part);
     }
-    let count = 1 + parts.len() + controls.len() + sections;
+    let count = parts.iter().fold(1, |n, p| {
+        n + 1
+            + p["components"].as_array().map_or(0, Vec::len)
+            + usize::from(p.get("accessory").is_some())
+    });
     if strict && (count > COMPONENT_LIMIT || characters > TEXT_LIMIT) {
         return Err(SurfaceError("oversized Discord message"));
     }
@@ -257,20 +307,7 @@ fn control<'a>(
             if !(1..=5).contains(&inputs.len()) {
                 return Err(SurfaceError("expected 1–5 modal fields"));
             }
-            let mut ids = HashSet::new();
-            let mut rows = Vec::new();
-            for field in inputs {
-                let id = limited(&field["id"], 100)?;
-                let label = limited(&field["label"], 45)?;
-                if !ids.insert(id) {
-                    return Err(SurfaceError("duplicate modal field"));
-                }
-                let required = field
-                    .get("required")
-                    .map_or(Some(true), Value::as_bool)
-                    .ok_or(SurfaceError("invalid modal required flag"))?;
-                rows.push(json!({"type":1,"components":[{"type":4,"custom_id":id,"label":label,"style":if field["multiline"]==true {2}else{1},"required":required}]}));
-            }
+            let (rows, numbers) = modal_rows(surface, inputs)?;
             let close = node["oneShot"]
                 .as_bool()
                 .or(surface.one_shot)
@@ -280,6 +317,7 @@ fn control<'a>(
                 Control::Modal {
                     data: json!({"title":title,"components":rows}),
                     close,
+                    numbers,
                 },
             )
         }
@@ -289,16 +327,24 @@ fn control<'a>(
             let data = fields(
                 node,
                 &["id", "component", "action", "child"],
-                if surface.publication {
+                if surface.catalog == OPENUI {
+                    &["variant", "style", "oneShot"]
+                } else if surface.publication {
                     &["variant", "oneShot"]
                 } else {
                     &["variant"]
                 },
             )?;
-            let style = if variant(data.get("variant"), "default", "primary")? {
-                1
-            } else {
-                2
+            if data.contains_key("style") && data.contains_key("variant") {
+                return Err(SurfaceError("provide only one button style"));
+            }
+            let style = match data.get("variant").or_else(|| data.get("style")) {
+                None => 2,
+                Some(v) if v == "default" || (surface.catalog == OPENUI && v == "secondary") => 2,
+                Some(v) if v == "primary" => 1,
+                Some(v) if surface.catalog == OPENUI && v == "success" => 3,
+                Some(v) if surface.catalog == OPENUI && v == "danger" => 4,
+                _ => return Err(SurfaceError("unsupported component variant")),
             };
             let label = label(surface, take(text(&data["child"])?)?, 80)?;
             (
@@ -335,6 +381,40 @@ fn image(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
     Ok(json!({"type": 12, "items": [item]}))
 }
 
+fn render_option<'a>(
+    surface: &Surface,
+    option: &'a Value,
+    seen: &mut HashSet<&'a str>,
+    selected: impl FnOnce(&str) -> bool,
+) -> Result<Value, SurfaceError> {
+    fields(
+        option,
+        &["value", "label"],
+        if surface.catalog == OPENUI {
+            &["description"]
+        } else {
+            &[]
+        },
+    )?;
+    let value = limited(&option["value"], 100)?;
+    if !seen.insert(value) {
+        return Err(SurfaceError("duplicate picker option"));
+    }
+    let label = limited(surface.resolve(&option["label"])?, 100)?;
+    let mut item = json!({"value":value, "label":label, "default":selected(value)});
+    if let Some(raw) = option.get("description") {
+        let description = limited(surface.resolve(raw)?, 100)?;
+        if description
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(SurfaceError("expected a single-line option description"));
+        }
+        item["description"] = json!(description);
+    }
+    Ok(item)
+}
+
 fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Control), SurfaceError> {
     let node = fields(
         node,
@@ -364,15 +444,9 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
     let mut values = HashSet::new();
     let mut rendered = Vec::with_capacity(options.len());
     for option in options {
-        fields(option, &["value", "label"], &[])?;
-        let value = limited(&option["value"], 100)?;
-        let label = limited(surface.resolve(&option["label"])?, 100)?;
-        if !values.insert(value) {
-            return Err(SurfaceError("duplicate picker option"));
-        }
-        rendered.push(
-            json!({"value": value, "label": label, "default": selected.iter().any(|v| v == value)}),
-        );
+        rendered.push(render_option(surface, option, &mut values, |v| {
+            selected.iter().any(|item| item == v)
+        })?);
     }
     if !selected
         .iter()
@@ -393,6 +467,97 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
             path: path.to_owned(),
         },
     ))
+}
+
+pub(super) fn modal_rows(
+    surface: &Surface,
+    inputs: &[Value],
+) -> Result<(Vec<Value>, Vec<String>), SurfaceError> {
+    let mut ids = HashSet::new();
+    let mut numbers = Vec::new();
+    let mut rows = Vec::new();
+    let labelled = inputs.iter().any(|field| field["type"] == "select");
+    for field in inputs {
+        let id = limited(&field["id"], 100)?;
+        let label = limited(surface.resolve(&field["label"])?, 45)?;
+        if !ids.insert(id) {
+            return Err(SurfaceError("duplicate modal field"));
+        }
+        let required = field
+            .get("required")
+            .map_or(Some(true), Value::as_bool)
+            .ok_or(SurfaceError("invalid modal required flag"))?;
+        let kind = field
+            .get("type")
+            .map_or(Some("text"), Value::as_str)
+            .ok_or(SurfaceError("invalid modal field type"))?;
+        let initial = field.get("value").map(|v| surface.resolve(v)).transpose()?;
+        let mut component = match kind {
+            "select" => {
+                let options = components(&field["options"])?.as_slice();
+                if !(1..=25).contains(&options.len()) {
+                    return Err(SurfaceError("expected 1–25 modal options"));
+                }
+                let selected = initial.map(text).transpose()?;
+                let mut seen = HashSet::new();
+                let mut rendered = Vec::new();
+                for option in options {
+                    rendered.push(render_option(surface, option, &mut seen, |v| {
+                        selected == Some(v)
+                    })?);
+                }
+                if selected.is_some_and(|value| !seen.contains(value)) {
+                    return Err(SurfaceError("invalid modal selection initial value"));
+                }
+                json!({"type":3,"custom_id":id,"min_values":u8::from(required),"max_values":1,
+                    "required":required,"options":rendered})
+            }
+            "text" | "number" => {
+                let number = kind == "number";
+                if number {
+                    numbers.push(id.to_owned());
+                }
+                let multiline = field
+                    .get("multiline")
+                    .map_or(Some(false), Value::as_bool)
+                    .ok_or(SurfaceError("invalid modal multiline flag"))?;
+                if number && multiline {
+                    return Err(SurfaceError("numeric modal input must be single-line"));
+                }
+                let mut item = json!({"type":4,"custom_id":id,"style":if multiline {2}else{1},"required":required});
+                if let Some(value) = initial {
+                    let value = if number && value.is_number() {
+                        value
+                            .as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| value.as_u64().map(|n| n.to_string()))
+                            .or_else(|| value.as_f64().map(|n| n.to_string()))
+                            .ok_or(SurfaceError("invalid modal number initial value"))?
+                    } else if !number {
+                        value
+                            .as_str()
+                            .ok_or(SurfaceError("invalid modal text initial value"))?
+                            .to_owned()
+                    } else {
+                        return Err(SurfaceError("invalid modal number initial value"));
+                    };
+                    if discord_message_units(&value) > 4000 {
+                        return Err(SurfaceError("modal initial value too long"));
+                    }
+                    item["value"] = json!(value);
+                }
+                item
+            }
+            _ => return Err(SurfaceError("invalid modal field type")),
+        };
+        if labelled {
+            rows.push(json!({"type":18,"label":label,"component":component}));
+        } else {
+            component["label"] = json!(label);
+            rows.push(json!({"type":1,"components":[component]}));
+        }
+    }
+    Ok((rows, numbers))
 }
 
 fn action(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
@@ -437,7 +602,14 @@ fn limited(value: &Value, limit: usize) -> Result<&str, SurfaceError> {
 fn openui_text(surface: &Surface, node: &Value) -> Result<String, SurfaceError> {
     let resolve = |value| text(surface.resolve(value)?);
     Ok(match node["component"].as_str() {
-        Some("Header") => format!("## {}", resolve(&node["text"])?),
+        Some("Header") => {
+            let size = node
+                .get("size")
+                .map_or(Some(2), Value::as_u64)
+                .filter(|n| (1..=3).contains(n))
+                .ok_or(SurfaceError("expected a header size of 1–3"))?;
+            format!("{} {}", "#".repeat(size as usize), resolve(&node["text"])?)
+        }
         Some("Context") => format!("-# {}", resolve(&node["text"])?),
         Some("Fields") => {
             let mut lines = Vec::new();

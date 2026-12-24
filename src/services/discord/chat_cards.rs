@@ -423,13 +423,18 @@ fn bound(data: &Data, id: u64, agent: &str) -> bool {
     binding(id.into()).is_some_and(|(a, p)| a == agent && p == data.provider)
 }
 
-fn form(card: &Active<'_>, id: &str) -> Result<Option<(Value, bool)>, Error> {
+fn form(card: &Active<'_>, id: &str) -> Result<Option<(Value, bool, Vec<String>)>, Error> {
     let mut rendered = card.surface.card(card.token, card.revision, false)?;
-    let Some(Control::Modal { mut data, close }) = rendered.controls.remove(id) else {
+    let Some(Control::Modal {
+        mut data,
+        close,
+        numbers,
+    }) = rendered.controls.remove(id)
+    else {
         return Ok(None);
     };
     data["custom_id"] = json!(id);
-    Ok(Some((data, close)))
+    Ok(Some((data, close, numbers)))
 }
 
 async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
@@ -453,7 +458,100 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     else {
         return Ok(None);
     };
-    Ok(form(&card, t.id)?.map(|(data, _)| json!({"type":9,"data":data})))
+    Ok(form(&card, t.id)?.map(|(data, _, _)| json!({"type":9,"data":data})))
+}
+
+fn modal_field(row: &Value) -> Option<&Value> {
+    match row["type"].as_u64()? {
+        1 => match row["components"].as_array()?.as_slice() {
+            [field] => Some(field),
+            _ => None,
+        },
+        18 => row.get("component"),
+        _ => None,
+    }
+}
+
+fn modal_number(value: &str) -> Option<Value> {
+    use std::sync::LazyLock;
+    static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\A-?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)\z")
+            .expect("valid decimal format")
+    });
+    let value = value.trim();
+    if !NUMBER.is_match(value) {
+        return None;
+    }
+    let value = value.replace(',', "");
+    value
+        .parse::<i64>()
+        .map(|n| json!(n))
+        .ok()
+        .or_else(|| value.parse::<u64>().map(|n| json!(n)).ok())
+        .or_else(|| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| json!(n))
+        })
+}
+
+fn modal_values(schema: &Value, numbers: &[String], components: &Value) -> Option<Value> {
+    let fields = schema["components"].as_array()?;
+    let rows = components.as_array()?;
+    if fields.len() != rows.len() || !(1..=5).contains(&rows.len()) {
+        return None;
+    }
+    let mut values = serde_json::Map::new();
+    for row in rows {
+        let input = modal_field(row)?;
+        let id = input["custom_id"].as_str()?;
+        let field = fields
+            .iter()
+            .filter_map(modal_field)
+            .find(|field| field["custom_id"] == id)?;
+        let required = field["required"].as_bool().unwrap_or(true);
+        let value = match input["type"].as_u64()? {
+            4 if field["type"] == 4 => {
+                let value = if input["value"].is_null() {
+                    ""
+                } else {
+                    input["value"].as_str()?
+                };
+                if value.encode_utf16().count() > 4000 || required && value.is_empty() {
+                    return None;
+                }
+                if numbers.iter().any(|n| n == id) {
+                    if value.trim().is_empty() && !required {
+                        Value::Null
+                    } else {
+                        modal_number(value)?
+                    }
+                } else {
+                    json!(value)
+                }
+            }
+            3 if field["type"] == 3 => match input["values"].as_array()?.as_slice() {
+                [] if !required => Value::Null,
+                [value]
+                    if value.is_string()
+                        && field["options"]
+                            .as_array()?
+                            .iter()
+                            .any(|option| option["value"] == *value) =>
+                {
+                    value.clone()
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if values.insert(id.to_owned(), value).is_some() {
+            return None;
+        }
+    }
+    Some(Value::Object(values))
 }
 
 async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
@@ -475,45 +573,32 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {
         return Ok(false);
     };
-    let Some((schema, close)) = form(&card, t.id)? else {
+    let Some((schema, close, numbers)) = form(&card, t.id)? else {
         return Ok(false);
     };
-    let mut values = serde_json::Map::new();
-    for row in &m.data.components {
-        let [ActionRowComponent::InputText(input)] = row.components.as_slice() else {
-            return Ok(false);
-        };
-        let value = input.value.as_deref().unwrap_or_default();
-        if value.encode_utf16().count() > 4000
-            || values
-                .insert(input.custom_id.clone(), json!(value))
-                .is_some()
-        {
-            return Ok(false);
-        }
-    }
-    let fields = schema["components"].as_array().ok_or("invalid form")?;
-    if fields.len() != values.len() {
+    if m.data.components.len() > 5 {
         return Ok(false);
     }
-    for row in fields {
-        let field = &row["components"][0];
-        let Some(value) = values.get(field["custom_id"].as_str().ok_or("missing field")?) else {
-            return Ok(false);
-        };
-        if field["required"] == true && value == "" {
-            return Ok(false);
-        }
-    }
-    let Some(token) = commit(
-        pool,
-        t,
-        provider,
-        card,
-        "a2ui-modal",
-        (Some(Value::Object(values)), close),
-    )
-    .await?
+    let components = Value::Array(
+        m.data
+            .components
+            .iter()
+            .map(|row| match u8::from(row.kind) {
+                18 if row.components.is_empty() => json!({"type":18,"component":row.component}),
+                1 if row.component.is_none() => match row.components.as_slice() {
+                    [ActionRowComponent::InputText(input)] => json!({"type":1,"components":[
+                        {"type":4,"custom_id":input.custom_id,"value":input.value}
+                    ]}),
+                    _ => Value::Null,
+                },
+                _ => Value::Null,
+            })
+            .collect(),
+    );
+    let Some(values) = modal_values(&schema, &numbers, &components) else {
+        return Ok(false);
+    };
+    let Some(token) = commit(pool, t, provider, card, "a2ui-modal", (Some(values), close)).await?
     else {
         return Ok(false);
     };

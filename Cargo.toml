@@ -9,6 +9,9 @@ license = "MIT"
 members = ["crates/adk-base", "crates/adk-discord", "crates/adk-engine", "crates/adk-failure-policy", "crates/adk-runtime", "crates/adk-store", "crates/adk-test-support", "crates/adk-upper-relay"]
 resolver = "3"
 
+[patch.crates-io]
+serenity = { git = "https://github.com/darkzmaj/Gaia-Discord-Bot.git", rev = "9990425bee7d4871fee788241fdf5aee60c9f603" }
+
 [lib]
 path = "src/lib.rs"
 

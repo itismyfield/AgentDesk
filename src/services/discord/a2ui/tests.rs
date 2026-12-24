@@ -33,8 +33,14 @@ fn upstream_surface_wire_contract() {
     let mut count = 0;
     for case in &cases {
         let name = case["name"].as_str().unwrap();
-        let mut surface =
-            Surface::new(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let create = |v: &Value| {
+            if v["createSurface"]["catalogId"] == super::OPENUI {
+                Surface::publication(v)
+            } else {
+                Surface::new(v)
+            }
+        };
+        let mut surface = create(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
         for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
             let op = step[0].as_str().unwrap();
             let at = format!("{name}, step {} ({op})", index + 1);
@@ -52,7 +58,7 @@ fn upstream_surface_wire_contract() {
                 "model" => assert_eq!(surface.model(), &step[1], "{at}"),
                 "restore" => {
                     let saved = serde_json::to_string(&surface.snapshot()).unwrap();
-                    surface = Surface::new(&serde_json::from_str(&saved).unwrap())
+                    surface = create(&serde_json::from_str(&saved).unwrap())
                         .unwrap_or_else(|err| panic!("{at}: {err}"));
                 }
                 "apply" => surface
@@ -83,7 +89,7 @@ fn upstream_surface_wire_contract() {
             count += 1;
         }
     }
-    assert_eq!((cases.len(), count), (5, 49));
+    assert_eq!((cases.len(), count), (6, 60));
 }
 
 #[test]
@@ -159,6 +165,31 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
         );
     }
     assert!(surface.render(|_| "duplicate".into()).is_err());
+    for (links, accepted) in [(2, true), (3, false)] {
+        let mut nodes = Vec::new();
+        let mut children = Vec::new();
+        for i in 0..12 {
+            let id = format!("s{i}");
+            children.push(id.clone());
+            nodes.push(json!({"id":id,"component":"Section","text":"X","image":"https://example.org/i.png"}));
+        }
+        children.push("row".into());
+        let ids: Vec<_> = (0..links).map(|i| format!("l{i}")).collect();
+        nodes.push(json!({"id":"root","component":"Card","children":children}));
+        nodes.push(json!({"id":"row","component":"Row","children":ids}));
+        nodes.extend(ids.iter().map(|id| json!({"id":id,"component":"LinkButton","url":"https://example.org/","label":"Link"})));
+        envelope["createSurface"]["catalogId"] = json!(super::OPENUI);
+        envelope["createSurface"]["components"] = json!(nodes);
+        let card = Surface::publication(&envelope).unwrap();
+        let result = card.render(|_| panic!("passive components have no custom ID"));
+        assert_eq!(result.is_ok(), accepted);
+        assert!(
+            card.fallback()
+                .unwrap()
+                .concat()
+                .contains("https://example.org/i.png")
+        );
+    }
 }
 
 #[test]
