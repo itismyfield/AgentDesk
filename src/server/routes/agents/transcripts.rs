@@ -189,11 +189,11 @@ async fn session_node_turns(
     owner: &str,
     id: &str,
     params: &LiveTranscriptQuery,
-) -> Result<Vec<Value>, String> {
+) -> Result<(Vec<Value>, Option<String>), String> {
     let target = match session_forwarding::resolve_forward_target(context, Some(owner), pool).await
     {
         ForwardResolution::Forward(target) => target,
-        ForwardResolution::Local => return Ok(Vec::new()),
+        ForwardResolution::Local => return Ok((Vec::new(), None)),
         ForwardResolution::Unavailable { status, body } => {
             return Err(forward_error((status, Json(body))));
         }
@@ -208,12 +208,13 @@ async fn session_node_turns(
         return Err(forward_error((status, Json(body))));
     }
     let source = &body["sources"]["session_node"];
-    if source["status"] != "ok" {
-        let error = source["error"].as_str();
-        return Err(error.unwrap_or("session_forward_invalid_response").into());
-    }
+    let error = (source["status"] != "ok").then(|| {
+        let code = source["error"].as_str();
+        code.unwrap_or("session_forward_invalid_response")
+            .to_owned()
+    });
     match body["turns"].take() {
-        Value::Array(turns) => Ok(turns),
+        Value::Array(turns) => Ok((turns, error)),
         _ => Err("session_forward_invalid_response".into()),
     }
 }
@@ -259,15 +260,14 @@ pub async fn agent_live_transcripts(
             else {
                 continue;
             };
-            match registry.live_turns(&provider, number, params.after).await {
-                Ok(live) => turns.extend(live.into_iter().map(|mut live| {
-                    live.turn.agent_id = Some(id.clone());
-                    json!(live)
-                })),
-                Err(detail) => {
-                    tracing::warn!(channel_id = number, %detail, "running turn not readable");
-                    error = Some("session_transcript_unreadable".to_owned());
-                }
+            let (live, unreadable) = registry.live_turns(&provider, number, params.after).await;
+            turns.extend(live.into_iter().filter_map(|mut live| {
+                let agent = live.turn.agent_id.get_or_insert_with(|| id.clone());
+                (*agent == id).then(|| json!(live))
+            }));
+            if let Some(detail) = unreadable {
+                tracing::warn!(channel_id = number, %detail, "running turn not readable");
+                error = Some("session_transcript_unreadable".to_owned());
             }
         }
     }
@@ -278,7 +278,10 @@ pub async fn agent_live_transcripts(
     }));
     for answer in remote.await {
         match answer.unwrap_or_else(|_| Err("session_forward_timeout".into())) {
-            Ok(remote) => turns.extend(remote),
+            Ok((remote, code)) => {
+                turns.extend(remote);
+                error = error.or(code);
+            }
             Err(code) => error = Some(code),
         }
     }

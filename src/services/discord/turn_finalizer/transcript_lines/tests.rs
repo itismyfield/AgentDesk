@@ -1062,7 +1062,8 @@ fn native_codex_completed_items_become_timed_spans() {
     assert_eq!(response, "answer");
 
     let events = serde_json::to_value(&tools.transcript_events).unwrap();
-    let (result, spans) = events.as_array().unwrap().split_last().unwrap();
+    let (result, rest) = events.as_array().unwrap().split_last().unwrap();
+    let spans: Vec<_> = rest.iter().filter(|e| e["kind"] == "task").collect();
     let span = |name: &str, id: &str, offset_ms: i64, exec_ms: u64| {
         json!({"kind":"task","tool_name":name,"is_error":false,"span_id":id,
             "offset_ms":offset_ms,"exec_ms":exec_ms})
@@ -1073,7 +1074,7 @@ fn native_codex_completed_items_become_timed_spans() {
         span("CommandExecution", "after-the-answer", 500, 400),
     ];
     assert_eq!(spans.len(), 512, "a turn keeps a bounded number of spans");
-    assert_eq!(spans[..3], expected);
+    assert!(spans.iter().copied().take(3).eq(&expected));
 
     let mut answer = result.clone();
     answer["kind"] = json!("assistant");

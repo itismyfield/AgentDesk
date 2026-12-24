@@ -32,7 +32,7 @@ pub(in crate::services::discord::turn_finalizer) fn stamp(
     Ok(open)
 }
 
-pub(super) fn still_holds(
+pub(in crate::services::discord::turn_finalizer) fn still_holds(
     source: &Source,
     file: &File,
     before: &Fingerprint,

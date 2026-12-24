@@ -167,7 +167,7 @@ pub struct Attribution {
 }
 
 impl Attribution {
-    pub fn native_ticket(&self) -> Option<native::Ticket> {
+    pub(super) fn native_ticket(&self) -> Option<native::Ticket> {
         Some(native::Ticket {
             channel_id: self.channel?,
             key: serde_json::to_value(&self.key).ok()?.into(),

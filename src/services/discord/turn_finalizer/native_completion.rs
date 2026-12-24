@@ -150,7 +150,7 @@ fn read_run(
 ) -> Result<CompletionPayload, String> {
     let start = run.map_or(start, |run| run.max(start));
     let mut fold = RunFold::open(source, run, (start, end), file)?;
-    fold.read((start, end), true, file)?;
+    fold.read((start, end), file)?;
     let closed_at = fold.tools.native_claude_through().or(fold.codex_time);
     fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
@@ -175,6 +175,7 @@ pub(in crate::services::discord::turn_finalizer) struct RunFold {
     kept: usize,
     codex_time: Option<chrono::DateTime<chrono::Utc>>,
     record_ids: Vec<String>,
+    digest: blake3::Hasher,
 }
 
 impl RunFold {
@@ -218,39 +219,30 @@ impl RunFold {
             kept: 0,
             codex_time: None,
             record_ids,
+            digest: blake3::Hasher::new(),
         })
     }
 
     pub(in crate::services::discord::turn_finalizer) fn read(
         &mut self,
         (start, end): (u64, u64),
-        closed: bool,
         file: &File,
-    ) -> Result<u64, String> {
+    ) -> Result<(), String> {
         let mut file = BufReader::new(file);
         file.seek(SeekFrom::Start(start))
             .map_err(|e| e.to_string())?;
         let mut input = file.take(end.saturating_sub(start));
-        let mut through = start;
-        let mut bytes = Vec::new();
+        let mut line = String::new();
         while input.limit() > 0 {
-            bytes.clear();
+            line.clear();
             let mut row = input.by_ref().take(MAX_CAPTURED_ROW_BYTES as u64);
-            let count = row
-                .read_until(b'\n', &mut bytes)
-                .map_err(|e| e.to_string())?;
-            if count == 0 {
+            if row.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 return Err("native completion range read short".into());
             }
-            if !bytes.ends_with(b"\n") {
-                if !closed && input.limit() == 0 {
-                    break;
-                }
-                bytes.push(b'\n');
+            self.digest.update(line.as_bytes());
+            if !line.ends_with('\n') {
+                line.push('\n');
             }
-            through += count as u64;
-            let mut line =
-                String::from_utf8(std::mem::take(&mut bytes)).map_err(|error| error.to_string())?;
             if self.codex && input.limit() == 0 {
                 self.codex_time = serde_json::from_str(&line)
                     .ok()
@@ -267,7 +259,22 @@ impl RunFold {
                 self.kept += event.content.len();
             }
         }
-        Ok(through)
+        Ok(())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn holds(
+        &self,
+        (start, end): (u64, u64),
+        mut file: &File,
+    ) -> std::io::Result<bool> {
+        let mut disk = blake3::Hasher::new();
+        file.seek(SeekFrom::Start(start))?;
+        std::io::copy(&mut file.take(end - start), &mut disk)?;
+        Ok(disk.finalize() == self.digest.finalize())
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn size(&self) -> (usize, usize) {
+        (self.tools.transcript_events.len(), self.body.len())
     }
 
     pub(in crate::services::discord::turn_finalizer) fn events(&self) -> &[SessionTranscriptEvent] {
@@ -630,7 +637,7 @@ impl CompletionPayload {
     }
 }
 
-async fn completion_scope(
+pub(in crate::services::discord::turn_finalizer) async fn completion_scope(
     shared: &Arc<SharedData>,
     turn: &ExecutionContext,
     turn_id: &str,

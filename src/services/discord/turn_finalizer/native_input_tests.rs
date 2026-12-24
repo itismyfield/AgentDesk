@@ -63,6 +63,7 @@ fn b2b_batch(f: &Fixture) -> Observation {
     Observation {
         devices: Vec::new(),
         receipts: Vec::new(),
+        running: Vec::new(),
         terminal: None,
         binding,
         generation: 3,

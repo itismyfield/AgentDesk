@@ -854,8 +854,8 @@ impl Port {
 }
 
 impl EvidencePort for Port {
-    fn source_grew(&self) {
-        super::live_turn::changed(&self.shared, self.channel);
+    fn running(&self, observed: &Observation) {
+        super::live_turn::observed(&self.shared, self.channel, observed);
     }
 
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {

@@ -304,9 +304,6 @@ where
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
                 actor.sources.offer_native_since(port, retry).await;
                 tick.native_observed(source_revision);
-                if source_revision != before_sources.0 {
-                    port.inner.source_grew();
-                }
                 true
             } else {
                 _offer == idle::Offer::Unchanged

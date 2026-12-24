@@ -26,7 +26,12 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
     let projection = seed.projection()?;
     let analysis = projection.analyze_closed(registrations, raw)?;
     let receipts = projection.receipts(registrations);
-    Ok((analysis.evidence, analysis.barriers, receipts))
+    Ok((
+        analysis.evidence,
+        analysis.running,
+        analysis.barriers,
+        receipts,
+    ))
 }
 
 #[test]

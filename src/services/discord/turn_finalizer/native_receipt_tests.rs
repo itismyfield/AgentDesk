@@ -1560,6 +1560,58 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
 }
 
 #[tokio::test]
+async fn a_growing_codex_turn_is_announced_at_most_once_a_second_pg() {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use sqlx::postgres::PgListener;
+
+    async fn op(listener: &mut PgListener) -> Value {
+        loop {
+            let notice = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+            let notice: Value = serde_json::from_str(notice.payload()).unwrap();
+            if notice["topic"] == "turn" {
+                return notice["op"].clone();
+            }
+        }
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_010_165;
+    let (shared, f, _, _owner) = codex_primary(&pool, &root, channel).await;
+    b2b_active(&f, &shared).await;
+    codex_rollout(&f);
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let closed = std::fs::read_to_string(path).unwrap();
+    let open = closed.trim_end().rfind('\n').unwrap() + 1;
+    let mut rollout = File::options().append(true).open(path).unwrap();
+    rollout.set_len(open as u64).unwrap();
+    let mut listener = PgListener::connect_with(&pool).await.unwrap();
+    listener.listen("adk_dashboard").await.unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let began = std::time::Instant::now();
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(op(&mut listener).await, "created");
+    for text in ["more", "still more"] {
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":text}]}});
+        writeln!(rollout, "{row}").unwrap();
+        native_poll(&mut capture, &shared).await;
+    }
+    assert_eq!(op(&mut listener).await, "updated");
+    assert!(began.elapsed() >= Duration::from_secs(1));
+    let turns = live(&shared, channel).await;
+    let events = turns[0]["events"].as_array().unwrap().iter();
+    let said: Vec<_> = events.filter(|e| e["kind"] == "assistant").collect();
+    let said: Vec<_> = said.iter().map(|e| e["content"].clone()).collect();
+    assert_eq!(said, ["codex answer", "more", "still more"]);
+    drop(listener);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
