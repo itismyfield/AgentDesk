@@ -105,6 +105,7 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 }
             }
         }
+        crate::github::sync::sync_projects(&pg_pool, None).await;
 
         record_periodic_job_execution_pg(
             &pg_pool,
