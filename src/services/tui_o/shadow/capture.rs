@@ -248,7 +248,7 @@ pub(crate) fn hash_prefix_into(
     Ok((hasher, read_at(file, len - guard_len, guard_len)?))
 }
 
-fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
+pub(crate) fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
     let limit = TAIL_GUARD_BYTES as usize;
     let tail = &chunk[chunk.len().saturating_sub(limit)..];
     guard.drain(..guard.len().saturating_sub(limit - tail.len()));
