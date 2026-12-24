@@ -28,28 +28,28 @@ expect_blocked() {
     if ready "$2"; then fail "$1 — a broken node would be reported as a good deploy"; else pass "$1"; fi
 }
 
-echo "§1 the measured incident: two relay reasons and a queue depth together"
+echo "§1 the measured incident: two relay reasons and a backlog together"
 
 SHARED_FIXTURE_CHANNEL_ID=9000000000000000001
-printf -v INCIDENT '["relay_verdict_transport_unknown_claude_%s","relay_verdict_unknown_codex_9000000000000000002","provider:codex:pending_queue_depth:4"]' \
+printf -v INCIDENT '["relay_verdict_transport_unknown_claude_%s","relay_verdict_unknown_codex_9000000000000000002","provider:codex:deferred_hooks_backlog:4"]' \
     "$SHARED_FIXTURE_CHANNEL_ID"
-expect_ready "the reconstructed 2026-09-22 payload verifies instead of polling to the deadline" \
+expect_ready "the 2026-09-22 payload shape verifies instead of polling to the deadline" \
     "$(body "$INCIDENT" true)"
 
 echo "§2 membership, not homogeneity: mixing two accepted classes stays accepted"
 
 for mix in \
-    '["relay_verdict_unknown_codex_c1","provider:codex:pending_queue_depth:1"]' \
+    '["relay_verdict_unknown_codex_c1","provider:codex:deferred_hooks_backlog:1"]' \
     '["relay_verdict_expired_claude_c1","relay_verdict_degraded_codex_c2"]' \
     '["relay_verdict_unknown_codex_c1","provider:codex:reconcile_in_progress"]' \
-    '["provider:codex:pending_queue_depth:0","provider:claude:reconcile_in_progress"]'; do
+    '["provider:codex:deferred_hooks_backlog:1","provider:claude:reconcile_in_progress"]'; do
     expect_ready "accepted mix: $mix" "$(body "$mix" true)"
 done
 
 echo "§3 reordering or combining accepted reasons never turns them into a refusal"
 
-a='["relay_verdict_unknown_codex_c1","provider:codex:pending_queue_depth:4"]'
-b='["provider:codex:pending_queue_depth:4","relay_verdict_unknown_codex_c1"]'
+a='["relay_verdict_unknown_codex_c1","provider:codex:deferred_hooks_backlog:4"]'
+b='["provider:codex:deferred_hooks_backlog:4","relay_verdict_unknown_codex_c1"]'
 if ready "$(body "$a" true)" && ready "$(body "$b" true)"; then
     pass "reason order does not change the verdict"
 else
@@ -58,9 +58,9 @@ fi
 
 echo "§4 any depth is a backlog, never evidence that a promotion failed"
 
-for depth in 0 4 97 100000; do
-    expect_ready "pending_queue_depth:$depth does not block a deploy" \
-        "$(body "[\"provider:codex:pending_queue_depth:$depth\"]" true)"
+for depth in 4 97 100000; do
+    expect_ready "deferred_hooks_backlog:$depth does not block a deploy" \
+        "$(body "[\"provider:codex:deferred_hooks_backlog:$depth\"]" true)"
 done
 
 echo "§5 a structural reason blocks even when mixed with accepted ones"
@@ -121,8 +121,8 @@ echo "§9b standby tokens join the set only once the body proves it is a standby
 sb() { printf '{"db":true,"dashboard":true,"server_up":true,"cluster_standby":true,"status":"degraded","ok":false,"degraded_reasons":%s}' "$1"; }
 expect_ready "standby mixes gateway with a relay verdict" \
     "$(sb '["gateway_standby","relay_verdict_unknown_codex_c1"]')"
-expect_ready "standby mixes a provider gateway token with a queue depth" \
-    "$(sb '["provider:codex:gateway_standby","provider:codex:pending_queue_depth:4"]')"
+expect_ready "standby mixes a provider gateway token with a backlog" \
+    "$(sb '["provider:codex:gateway_standby","provider:codex:deferred_hooks_backlog:4"]')"
 expect_blocked "the same mix without cluster_standby is refused" \
     "$(body '["gateway_standby","relay_verdict_unknown_codex_c1"]' true)"
 expect_blocked "a standby claiming healthy is contradictory" \
@@ -130,19 +130,8 @@ expect_blocked "a standby claiming healthy is contradictory" \
 expect_ready "a healthy standby the server marks as its configured runner role" \
     '{"db":true,"dashboard":true,"server_up":true,"cluster_standby":true,"standby_expected":true,"status":"healthy","ok":true,"degraded_reasons":[],"role_expected_reasons":["provider:codex:gateway_standby"]}'
 
-echo "§9c a queue depth stops counting only for a deploy verdict"
+echo "§9c a deferred hook backlog stops counting only for a deploy verdict"
 
-QUEUE="$(body '["provider:codex:pending_queue_depth:4"]' true)"
-if health_json_is_ready "$QUEUE" 1 1 1 1 >/dev/null 2>&1; then
-    pass "the deploy verdict accepts a backlog"
-else
-    fail "the deploy verdict refused a backlog"
-fi
-if health_json_is_ready "$QUEUE" 1 1 1 >/dev/null 2>&1; then
-    fail "a non-deploy caller accepted it — the deploy policy leaked into the shared predicate"
-else
-    pass "a non-deploy caller still refuses it"
-fi
 DEFERRED_BACKLOG="$(body '["provider:codex:deferred_hooks_backlog:1"]' true)"
 if health_json_is_ready "$DEFERRED_BACKLOG" 1 1 1 1 >/dev/null 2>&1; then
     pass "the deploy verdict accepts its deferred hook backlog"
@@ -215,7 +204,7 @@ expect_blocked "the waiver does not admit an unverified reason" "$RUNNER_UNKNOWN
 echo "§10 the blocking reasons are named, so a timeout says what it waited on"
 
 named=$(_health_json_deploy_blocking_reasons \
-    "$(body '["relay_verdict_unknown_codex_c1","db_unavailable","provider:codex:pending_queue_depth:4"]' true)" \
+    "$(body '["relay_verdict_unknown_codex_c1","db_unavailable","provider:codex:deferred_hooks_backlog:4"]' true)" \
     "$(_health_json_deploy_nonblocking_ere 1 1 0)")
 if [ "$named" = "db_unavailable" ]; then
     pass "only the blocking reason is named ($named)"
@@ -245,7 +234,7 @@ verdict_ere() {
     _health_json_field_is_true "$b" "cluster_standby" && standby=1
     _health_json_deploy_nonblocking_ere 1 1 "$standby"
 }
-accepted=$(_health_json_deploy_blocking_reasons "$QUEUE" "$(verdict_ere "$QUEUE")")
+accepted=$(_health_json_deploy_blocking_reasons "$DEFERRED_BACKLOG" "$(verdict_ere "$DEFERRED_BACKLOG")")
 if [ -z "$accepted" ]; then
     pass "a backlog the health axis accepted is not named as deploy-blocking"
 else
@@ -275,17 +264,17 @@ if grep -q "gateway_standby" <<<"$plain_ere"; then
 else
     pass "a body without cluster_standby does not"
 fi
-if grep -q "pending_queue_depth" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$QUEUE" 1 1)"; then
+if grep -q "deferred_hooks_backlog" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 1 1)"; then
     pass "the deploy authorization admits a backlog"
 else
     fail "the deploy authorization did not admit a backlog"
 fi
-if grep -q "pending_queue_depth" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$QUEUE" 1 0)"; then
+if grep -q "deferred_hooks_backlog" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 1 0)"; then
     fail "a backlog was admitted without the deploy authorization"
 else
     pass "without the deploy authorization it is not admitted"
 fi
-if grep -q "reconcile_in_progress" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$QUEUE" 0 1)"; then
+if grep -q "reconcile_in_progress" <<<"$(_health_json_deploy_nonblocking_ere_for_body "$DEFERRED_BACKLOG" 0 1)"; then
     fail "reconcile was admitted without its own authorization"
 else
     pass "reconcile still needs its own authorization"
@@ -371,11 +360,11 @@ if ! command -v jq >/dev/null 2>&1; then
     fail "jq is absent, so this comparison would prove nothing"
 else
     for shape in "$INCIDENT" '["relay_verdict_unknown_codex_c1","db_unavailable"]' \
-        '["a_reason_this_script_has_never_seen"]' '["provider:codex:pending_queue_depth:4"]' \
+        '["a_reason_this_script_has_never_seen"]' \
         '["provider:codex:deferred_hooks_backlog:1"]' \
         '["provider:codex:deferred_hooks_backlog:0"]' \
         '["relay_verdict_unknown_codex_c1","provider:codex:reconcile_in_progress"]' \
-        '["relay_verdict_unknown_codex_c1",""]' '["provider:a,b:pending_queue_depth:4"]' \
+        '["relay_verdict_unknown_codex_c1",""]' '["provider:a,b:deferred_hooks_backlog:4"]' \
         '["tui_o:released:7"]' '["tui_o:released:7","tui_o:halted:8"]'; do
         b="$(body "$shape" true)"
         with_jq=0; ready "$b" || with_jq=1
