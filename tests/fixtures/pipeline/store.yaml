@@ -12,6 +12,8 @@ workspaces:
       check: {argv: [check.sh], measures: [score]}
       batch: {params: {urgent: [true]}, argv: [land.sh, --batch], resource: land, batch_max: 4}
       paint: {argv: [paint.sh], paid: {usd: 2.0}}
+      merge: {argv: [merge.sh], fail_classes: [conflict]}
+      lane: {argv: [lane.sh], lane: [codex]}
 pipelines:
   video:
     pipeline: video
@@ -27,6 +29,15 @@ pipelines:
       - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}, limit: 1, on_limit: [accept, retry, stop]}
       - {id: check, name: 검사, judges: make, run: {tool: check}, pass: [{measure: score, op: ">=", value: 5}]}
       - {id: ship, name: 내보내기, needs: [make], run: {tool: join}, outputs: {done: data}}
+  reviewed:
+    pipeline: reviewed
+    roles:
+      judge: [{lane: lane, provider: codex}]
+    stages:
+      - {id: make, name: 만들기, run: {tool: write}, outputs: {doc: data}}
+      - {id: review, name: 리뷰, judges: make, run: {agent: judge, brief: 읽는다}, criteria: acceptance}
+      - {id: merge, name: 머지, needs: [make], run: {tool: merge}, outputs: {main: data}, on_fail: {default: merge, conflict: make}}
+      - {id: verify, name: 검증, judges: merge, needs: [make], run: {agent: judge, brief: 확인한다}, criteria: acceptance, on_fail: make}
   batched:
     pipeline: batched
     stages:

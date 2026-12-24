@@ -1,5 +1,3 @@
-//! Verify the shipped skills tree's manifest audit and provider links.
-
 use crate::runtime_layout::{
     SkillSyncReport,
     copy_skill_dir_resolving_symlinks_for_test as copy_skill_dir_resolving_symlinks,
@@ -24,7 +22,6 @@ fn entries_under(dir: &Path, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
-/// Boot and sync install the declared globals while preserving vault and dangling retired links.
 #[test]
 fn shipped_skills_tree_syncs_only_declared_global_links() {
     let temp = tempfile::tempdir().unwrap();
@@ -71,8 +68,6 @@ fn shipped_skills_tree_syncs_only_declared_global_links() {
         }
     }
 
-    // A retired skill's link dangles once deploy replaced the tree; a vault skill
-    // linked into the codex home is what the boot migration copies into the cache.
     let stale = home.join(".claude").join("commands").join("memory-read.md");
     let vault_link = home.join(".codex").join("skills").join("vault-skill");
     let vault_skill = temp.path().join("vault").join("vault-skill");

@@ -17,6 +17,7 @@ use crate::services::discord::outbound::send_gate::{
 use crate::services::provider::ProviderKind;
 
 mod js_handoff;
+mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {
@@ -152,6 +153,7 @@ pub(crate) enum ReplyRoute {
     Mailbox,
     /// Requester has no mailbox — report into the handoff's own channel.
     ChannelOnly,
+    Requester(u64),
 }
 
 /// Whether `agent_id` is a routable reply target: registered *and* resolving to
@@ -191,6 +193,9 @@ fn reply_expectation_contract(
     reply_route: ReplyRoute,
 ) -> String {
     match (expect_reply, reply_route) {
+        (true, ReplyRoute::Requester(channel)) => format!(
+            "──────────\n📨 **회신 필수 계약**: 작업 결과와 상세 결론을 원 요청 채널 <#{channel}>에 `agentdesk send --target channel:{channel} --content \"...\"`로 직접 게시하세요."
+        ),
         (true, ReplyRoute::Mailbox) => format!(
             "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. 회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
         ),
@@ -227,6 +232,20 @@ pub(crate) fn build_agent_handoff_content(
         ));
     }
     content
+}
+
+pub(crate) struct ThreadWorkerHandoff<'a> {
+    pub(crate) agent_id: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) source: Option<String>,
+    pub(crate) metadata: Option<Value>,
+    pub(crate) terms: DelegationTerms,
+    pub(crate) delegation: &'a crate::services::agents::delegation::Delegation,
+    pub(crate) parent: u64,
+    pub(crate) private: bool,
+    pub(crate) reused: Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
 }
 
 /// Successful outcome of a turn-trigger handoff (#3556). Unlike
@@ -378,6 +397,33 @@ fn map_turn_start_result(
     }
 }
 
+struct HandoffInput {
+    metadata: Option<Value>,
+    expect_reply: Option<bool>,
+}
+
+impl HandoffInput {
+    fn admit(
+        source: Option<&str>,
+        metadata: Option<Value>,
+        expect_reply: Option<bool>,
+        terms: &DelegationTerms,
+    ) -> Result<Self, AgentHandoffError> {
+        super::queue_io::decision_drain::reject_handoff_source(source, metadata.as_ref())
+            .map_err(AgentHandoffError::bad_request)?;
+        let expect_reply = terms
+            .expect_reply(expect_reply)
+            .map_err(AgentHandoffError::bad_request)?;
+        let metadata = InterruptPolicy::next_turn_unless_set(metadata)
+            .map(Some)
+            .map_err(AgentHandoffError::bad_request)?;
+        Ok(Self {
+            metadata,
+            expect_reply,
+        })
+    }
+}
+
 /// Turn-trigger handoff (#3556). Resolves the cc/cdx binding and reserves a
 /// headless turn directly on that mailbox — never posts an announce message —
 /// so the handoff is an authoritative, synchronous turn reservation rather than
@@ -398,14 +444,10 @@ pub(crate) async fn start_agent_handoff_turn(
     terms: &DelegationTerms,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
-    super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
-        .map_err(AgentHandoffError::bad_request)?;
-    let expect_reply = terms
-        .expect_reply(expect_reply)
-        .map_err(AgentHandoffError::bad_request)?;
-    let metadata = InterruptPolicy::next_turn_unless_set(metadata)
-        .map(Some)
-        .map_err(AgentHandoffError::bad_request)?;
+    let HandoffInput {
+        metadata,
+        expect_reply,
+    } = HandoffInput::admit(source.as_deref(), metadata, expect_reply, terms)?;
     let to_agent_id_trimmed = to_agent_id.trim();
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
         .await

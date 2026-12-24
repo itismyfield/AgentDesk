@@ -21,7 +21,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
+    actor::native_input::{
+        EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
+    },
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -465,7 +467,7 @@ impl Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Result<bool, String> {
+    ) -> Result<ReceiptReply, String> {
         let owner = self.owner().await?;
         let mut owner = owner.lock().await;
         let ordinals = self.check(&owner, &observed, &current, &origin)?;
@@ -508,7 +510,10 @@ impl Port {
             .await
         {
             Ok(_) => {}
-            Err(StoreError::Refused(Refusal::Contested(_))) => return Ok(false),
+            Err(StoreError::Refused(Refusal::Contested(_))) => {
+                return Ok(ReceiptReply::Contested);
+            }
+            Err(StoreError::Refused(Refusal::Unbound)) => return Ok(ReceiptReply::Unbound),
             Err(error) => return Err(store_error(error)),
         }
         let messages: Vec<_> = owner
@@ -528,7 +533,7 @@ impl Port {
                 .confirm_joined(&self.shared, self.channel, message)
                 .await;
         }
-        Ok(true)
+        Ok(ReceiptReply::Recorded)
     }
 
     async fn publish(
@@ -1013,7 +1018,7 @@ impl EvidencePort for Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Reply<'_, Result<bool, String>> {
+    ) -> Reply<'_, Result<ReceiptReply, String>> {
         Box::pin(self.record_receipt(observed, current, origin))
     }
 
