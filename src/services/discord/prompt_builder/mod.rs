@@ -150,7 +150,7 @@ impl PromptProfiles {
         }
     }
 
-    pub(in crate::services::discord) fn for_intake(
+    pub fn for_intake(
         dispatch: DispatchProfile,
         message: poise::serenity_prelude::MessageId,
         human: bool,
@@ -164,10 +164,7 @@ impl PromptProfiles {
         }
     }
 
-    pub(in crate::services::discord) fn with_delegation_origin(
-        self,
-        metadata: Option<&serde_json::Value>,
-    ) -> Self {
+    pub fn with_delegation_origin(self, metadata: Option<&serde_json::Value>) -> Self {
         use crate::services::agents::delegation::DelegationOrigin;
         use crate::services::agents::origin_metadata::{
             is_receipt_reference, metadata_receipt_origins,
