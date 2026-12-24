@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::health::routine_ports::{
-    build_routine_discord_logger, routine_bot_http_port, routine_target,
+    RoutineTarget, build_routine_discord_logger, routine_bot_http_port, routine_target,
 };
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
@@ -74,15 +74,20 @@ pub(super) async fn run_target(
     store: &RoutineStore,
     placement: &crate::services::routines::store::RunPlacement,
     local: &str,
-) -> anyhow::Result<Option<String>> {
-    routine_target(
+) -> anyhow::Result<Result<String, &'static str>> {
+    let target = routine_target(
         store.pool(),
         state.health_registry.as_deref(),
         placement.agent_id.as_deref(),
         placement.execution_mode.as_deref(),
-        Some(local),
     )
-    .await
+    .await?;
+    Ok(match target {
+        RoutineTarget::CallerDefault => Ok(local.to_owned()),
+        RoutineTarget::Node(node) if !node.trim().is_empty() => Ok(node),
+        RoutineTarget::Node(_) => Err("empty_execution_target"),
+        RoutineTarget::Unavailable(reason) => Err(reason),
+    })
 }
 
 pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
