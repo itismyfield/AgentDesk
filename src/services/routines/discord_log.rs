@@ -723,7 +723,10 @@ fn recovery_message(recovered: &RecoveredRoutineRun) -> String {
         vec![(
             "기본",
             vec![
-                field_line("reason", "서버 재시작 - routine을 다시 스케줄합니다"),
+                field_line(
+                    "reason",
+                    "실행 임대가 만료되어 이전 실행을 중단 처리했습니다.",
+                ),
                 field_line("routine", &compact(&recovered.name, 80)),
                 field_line("run", short_id(&recovered.run_id)),
                 field_line(
@@ -832,6 +835,20 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn recovery_message_names_the_expired_execution_lease() {
+        let message = recovery_message(&RecoveredRoutineRun {
+            run_id: "run-1".into(),
+            routine_id: "routine-1".into(),
+            name: "watch".into(),
+            script_ref: "watch.sh".into(),
+            agent_id: None,
+            discord_thread_id: None,
+        });
+        assert!(message.contains("reason: 실행 임대가 만료되어 이전 실행을 중단 처리했습니다."));
+        assert!(!message.contains("재시작"));
     }
 
     #[test]
