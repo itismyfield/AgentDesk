@@ -75,6 +75,7 @@ async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
         let stages = &mut body["pipeline"]["stages"];
         stages[0]["limit"] = json!(1);
         stages[0]["on_limit"] = json!("best");
+        stages[1]["run"]["with"] = json!({});
         stages[3] = json!({"id": "approve", "name": "승인", "judges": "land", "needs": ["make"],
             "run": {"decision": {"ask": "확정할까요?", "options": [
                 {"key": "approve", "label": "확정", "result": "pass"},
@@ -87,11 +88,9 @@ async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
     assert!(context.contains("- 구현: 1회차"), "{context}");
     let id = question["id"].as_str().unwrap();
     let (_, shown) = world.cli(&format!("agentdesk project run show {id}")).await;
-    let why = shown["work"]["why"].as_array().unwrap();
-    assert_eq!(why.len(), 1, "{why:?}");
-    assert!(
-        why[0].as_str().unwrap().starts_with("구현 1회차: "),
-        "{why:?}"
+    assert_eq!(
+        shown["work"]["why"],
+        json!(["구현 1회차: 제목이 빠졌습니다"])
     );
     world.close(server).await;
 }
