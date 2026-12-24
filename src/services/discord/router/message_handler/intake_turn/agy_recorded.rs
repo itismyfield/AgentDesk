@@ -2045,6 +2045,55 @@ mod tests {
         (shared, state, cancel)
     }
 
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn held_input_wakes_when_its_agy_setup_hold_ends() {
+        use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let cases: [(&str, SetupError, u64); 3] = [
+            (
+                "transition",
+                "agy recorded channel transition busy".into(),
+                1,
+            ),
+            ("relay", "pending_rpc".into(), 60),
+            ("previous turn", SetupError::PreviousTurnOpen, 1),
+        ];
+        for (index, (case, error, wakes_within)) in cases.into_iter().enumerate() {
+            let channel = ChannelId::new(10_196_901 + index as u64);
+            let (shared, state, cancel) =
+                unsettled_input(channel, MessageId::new(10_196_911 + index as u64), None).await;
+            shared.http.cached_bot_token.set("fixture".into()).unwrap();
+            let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
+            let _hook =
+                queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
+                    let kicked = kicked.clone();
+                    Box::pin(async move {
+                        if at == channel {
+                            kicked.send(()).unwrap();
+                        }
+                        Some(IdleQueueKickoffChannelOutcome::default())
+                    })
+                }));
+            let held = (case == "transition")
+                .then(|| UnplacedLease::try_acquire(shared.as_ref(), channel).unwrap());
+            super::super::intake_turn::replay_start::hand_back_setup(
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                error,
+                |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+            )
+            .await
+            .unwrap();
+            assert!(held.is_none() || kicks.try_recv().is_err(), "{case}: early");
+            drop(held);
+            tokio::time::timeout(Duration::from_secs(wakes_within + 1), kicks.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{case}: the held input never woke"));
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
         use crate::services::discord::mailbox_snapshot;

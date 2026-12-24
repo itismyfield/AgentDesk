@@ -429,3 +429,76 @@ async fn last_dispatch_lease_releases_preserved_input_once_during_shutdown() {
     assert_eq!(legacy.0.load(Ordering::SeqCst), 0);
     assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 1);
 }
+
+#[tokio::test]
+async fn held_input_wakes_when_its_hosted_execution_changes_pg() {
+    use crate::services::discord::pg_wakeup::{self, Topic};
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(7_676_210);
+    sqlx::query(
+        "INSERT INTO sessions (session_key, channel_id, provider, status, hosted_execution)
+         VALUES ('held-host', $1, 'claude', 'idle', '{\"state\":\"unknown\"}')",
+    )
+    .bind(channel.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hub = pg_wakeup::subscribe(&pool, Topic::Outbox);
+    let mut listening = pg_wakeup::dashboard_listening(&pool);
+    listening.wait_for(|on| *on).await.unwrap();
+    let (kicks, hook) = kicks(channel);
+    crate::services::discord::queue_io::QueueReleaseWatch::observe(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    )
+    .arm(None, "held_host");
+    sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE session_key = 'held-host'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kicks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a host change wakes the held input");
+    drop((hook, hub, shared));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn held_input_wakes_after_its_dropped_lease_failed_to_settle_once() {
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(7_676_209);
+    backlog(&shared, &ProviderKind::Claude, channel, 76_762_090).await;
+    let (kicks, _hook) = kicks(channel);
+    let take = async || {
+        crate::services::discord::mailbox_take_next_soft_intervention(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+        )
+        .await
+    };
+    let taken = take().await;
+    assert!(taken.intervention.is_some());
+    ChannelMailboxRegistry::fail_next_marker_settle(channel);
+    drop(taken);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(kicks.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        take()
+            .await
+            .intervention
+            .map(|input| input.message_id.get()),
+        Some(76_762_090)
+    );
+}
