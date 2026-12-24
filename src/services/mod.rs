@@ -89,7 +89,6 @@ pub use adk_runtime::services::stream_json_cli;
 pub use adk_runtime::services::termination_audit;
 pub use adk_runtime::services::tmux_common;
 
-// Output track: the shadow and the dormant writer store, each behind an off-by-default flag.
 pub use adk_engine::services::turn_cancel_finalizer;
 #[cfg(test)]
 pub use adk_engine::services::turn_cancel_queue_guard;

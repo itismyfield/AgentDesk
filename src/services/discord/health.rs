@@ -46,9 +46,9 @@ mod session_enrichment;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod thread_turn;
 pub(crate) mod waiting_inputs;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
-mod thread_turn;
 mod transcript_binding_stall;
 pub(crate) use thread_turn::ThreadTurnRuntime;
 mod relay_snapshot;

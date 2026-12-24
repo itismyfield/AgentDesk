@@ -171,9 +171,6 @@ pub(super) fn run_bot_build_shared_data(
         token_hash,
         health_registry: (&health_registry).into(),
         known_slash_commands: tokio::sync::OnceCell::new(),
-        // #2448: capacity 256 gives ~hundreds of in-flight turns headroom
-        // before a slow listener triggers `RecvError::Lagged`. The standby
-        // relay subscriber falls back to file polling on lag.
         recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: tokio::sync::broadcast::channel(
             crate::services::discord::turn_completion_events::TURN_COMPLETION_EVENT_BUS_CAPACITY,
