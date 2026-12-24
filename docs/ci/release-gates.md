@@ -239,7 +239,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
   `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
   명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
 - PR head에서는 생성 문서, cfg 기준선, E2E `scenario_catalog`가 재생성 결과와 달라도 통과한다. cfg 상한 증가, 생성기 실패, 수기 영역 훼손, 병합에서 삭제된 허용 행의 부활은 여전히 실패다.
-  착지 도구는 머지 뒤 main에서 `scripts/landing/regen_after_merge.py`를 실행해 재생성 PR을 연다. `--check` 단독 실행은 모든 산출물의 차이를 보고한다.
+  그날 첫 착지 묶음에서 `scripts/landing/regen_after_merge.py`를 실행해 바뀐 산출물을 같은 묶음에 담는다. 실패하면 다음 묶음에서 다시 시도한다. `--check` 단독 실행은 모든 산출물의 차이를 보고한다.
 
 ### Script checks Python runtime
 
