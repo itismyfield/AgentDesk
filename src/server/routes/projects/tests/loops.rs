@@ -5,8 +5,8 @@ use chrono::Utc;
 use tokio::sync::watch;
 
 use super::world::{
-    PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker, headless,
-    pending, reasons, registered_lanes, thread,
+    CommentFault, PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker,
+    headless, pending, reasons, registered_lanes, thread,
 };
 use super::*;
 use crate::config_live_reload::install;
@@ -397,19 +397,47 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     untrusted.push(json!({"body": "외부 사유", "author": actor("User", "outsider")}));
     let owner = comment("OWNER", actor("User", "owner"), "이전 사유");
     let member = comment("MEMBER", actor("User", "member"), WHY);
-    let mut comments = vec![owner.clone(), member];
-    comments.extend(untrusted.iter().cycle().take(18).cloned());
-    world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+    let crowd = |n| untrusted.iter().cycle().take(n).cloned();
+    let mut comments: Vec<_> = crowd(20).collect();
+    comments.extend([owner.clone(), member]);
+    comments.extend(crowd(40));
+    world.event_at = Some(Utc::now());
+    for fault in [
+        CommentFault::MissingCursor,
+        CommentFault::RepeatedCursor,
+        CommentFault::Unreachable,
+    ] {
+        let pages = world
+            .sync_comments("OPEN", "ReopenedEvent", comments.clone(), Some(fault))
+            .await;
+        assert_eq!(pages, ["comment:42"]);
+        let items = world.site.get("/projects/code/items").await;
+        assert_eq!(
+            items["sources"]["github"]["error"]["reason"],
+            "github_unreachable"
+        );
+        let item = world.site.get("/projects/code/items/issue-7").await;
+        assert_eq!(item["item"]["status"], "done");
+    }
+    let pages = world
+        .sync_comments("OPEN", "ReopenedEvent", comments.clone(), None)
+        .await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
     assert_eq!(given["item"]["body"], world.body);
     let wanted = given["criteria"].as_array().unwrap().iter();
     let wanted: Vec<_> = wanted.map(|by| &by["text"]).collect();
     assert_eq!(wanted, ["눌린다", "저장된다"]);
-    let given = reasons(&given);
-    assert!(given.len() == 1 && given[0].ends_with(WHY), "{given:?}");
+    let expected = format!("GitHub 이슈가 다시 열렸습니다. {WHY}");
+    assert_eq!(reasons(&given), [expected.as_str()]);
+    assert_eq!(pages, ["comment:42", "comment:22"]);
     let again = world.steps("code", "issue-7").await;
     assert_eq!(again[1..], [&PASSED[1..], &PASSED[..]].concat());
+    world
+        .sync_comments("OPEN", "ReopenedEvent", comments, None)
+        .await;
+    assert_eq!(world.steps("code", "issue-7").await, again);
+    world.event_at = None;
     let landed = world.called("land-issue-7", 2).await;
     let left = landed
         .iter()
@@ -419,19 +447,37 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     stale["createdAt"] = json!(Utc::now() - chrono::Duration::minutes(2));
     let bot = comment("NONE", actor("Bot", "github-actions"), "자동 검사");
     let collaborator = comment("COLLABORATOR", actor("User", "collaborator"), "협업 사유");
-    for (round, (candidate, crowd, reason)) in [
-        (owner.clone(), 6, "GitHub 이슈가 다시 열렸습니다. 이전 사유"),
-        (collaborator, 6, "GitHub 이슈가 다시 열렸습니다. 협업 사유"),
-        (bot, 6, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
-        (stale, 6, "GitHub 이슈가 다시 열렸습니다."),
-        (owner, 20, "GitHub 이슈가 다시 열렸습니다."),
+    let blank = comment("MEMBER", actor("User", "member"), "  ");
+    for (round, (candidates, crowd, reason)) in [
+        (
+            vec![owner.clone()],
+            6,
+            "GitHub 이슈가 다시 열렸습니다. 이전 사유",
+        ),
+        (
+            vec![collaborator],
+            6,
+            "GitHub 이슈가 다시 열렸습니다. 협업 사유",
+        ),
+        (vec![bot], 6, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
+        (vec![stale.clone()], 6, "GitHub 이슈가 다시 열렸습니다."),
+        (
+            vec![owner.clone()],
+            20,
+            "GitHub 이슈가 다시 열렸습니다. 이전 사유",
+        ),
+        (vec![owner, blank], 20, "GitHub 이슈가 다시 열렸습니다."),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut comments = vec![candidate];
+        let mut comments = vec![stale.clone(); 20];
+        comments.extend(candidates);
         comments.extend(untrusted.iter().cycle().take(crowd).cloned());
-        world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+        let pages = world
+            .sync_comments("OPEN", "ReopenedEvent", comments, None)
+            .await;
+        assert_eq!(pages.len(), usize::from(crowd == 20));
         let turn = world.turn().await;
         assert_eq!(reasons(&world.work(&turn).await), [reason]);
         world

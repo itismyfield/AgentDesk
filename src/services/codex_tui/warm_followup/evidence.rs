@@ -121,26 +121,7 @@ fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
     };
     let allowed = value == "<none>"
         || match field {
-            "model" => matches!(
-                value,
-                "default"
-                    | "gpt-5"
-                    | "gpt-5-codex"
-                    | "gpt-5.1-codex-max"
-                    | "gpt-5.1-codex-mini"
-                    | "gpt-5.2"
-                    | "gpt-5.2-codex"
-                    | "gpt-5.3-codex"
-                    | "gpt-5.3-codex-spark"
-                    | "gpt-5.4"
-                    | "gpt-5.4-mini"
-                    | "gpt-5.5"
-                    | "gpt-6-astra"
-                    | "gpt-6-luna"
-                    | "gpt-6-sol"
-                    | "o3"
-                    | "o4-mini"
-            ),
+            "model" => value == "default" || session::codex_model_is_installed(value),
             "reasoning_effort" => {
                 matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
             }
