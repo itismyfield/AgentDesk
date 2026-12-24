@@ -27,8 +27,8 @@ stateDiagram-v2
 | W3–W4 | `runtime/claimed.rs` execute_claimed_script_run, `trigger.rs` wake_action, `builtin_check.rs` evaluate |
 | W5 | `channel_input.rs` deliver, `store/once.rs` input_origin, `store/recovery.rs` close_run_guarded |
 | W6 | `store.rs` recover_stale_running_runs |
-| W7–W10 | `store/once.rs` recover_once, `discord_port.rs` previous_input and `src/services/agents/input_result.rs` lookup |
-| W11–W13 | `store/pause_resume.rs` pause_routine, `store.rs` extend_run_lease and input_admission_live, `runtime.rs` close_action, `store/once.rs` reject_input |
+| W7–W10 | `store/once.rs` interrupted_input, `runtime/claimed.rs` recover_once, `discord_port.rs` previous_input and `src/services/agents/input_result.rs` lookup |
+| W11–W13 | `store/pause_resume.rs` pause_routine, `store.rs` extend_run_lease and input_admission_live, `runtime.rs` close_action, `runtime/claimed.rs` reject_input, `store/once.rs` skip_input |
 | W14 | `store/recovery.rs` expire_inactive_routines and close_run_guarded |
 
 Paths without a prefix are relative to `src/services/routines/`. Waiting includes the interval until a retry. Stopped represents a confirmed pause until explicit resume. The final admission check and acceptance are atomic in this model. The model excludes global controls, requester isolation and cancellation of previously admitted turns, which belong to S4.
