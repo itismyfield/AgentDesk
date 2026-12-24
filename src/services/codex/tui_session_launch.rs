@@ -64,8 +64,6 @@ impl CodexHerdrLaunchable {
     }
 }
 
-/// Both hooks and daemon isolation are required, read from the binary's `resume --help`
-/// before anything is written.
 #[cfg(unix)]
 pub(super) fn codex_herdr_launch_admissible()
 -> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
