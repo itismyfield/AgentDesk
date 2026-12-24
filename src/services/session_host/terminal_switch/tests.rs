@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use tokio::task::block_in_place;
 
-use super::super::hosted_turn_launch::tests::Rig;
+use super::super::hosted_turn_launch::tests::{Rig, name_channel};
 use super::super::model::CreateSpec;
 use super::super::thread_host::end_switch;
 use super::*;
@@ -284,6 +284,7 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
 async fn a_moved_thread_goes_on_with_its_own_conversation() {
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_371..) {
         let parent = Some(7_583_370);
+        name_channel(7_583_370, "adk-cc");
         let rig = Rig::open(HostKind::HerdrCore, provider.clone(), channel, parent).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
@@ -292,6 +293,12 @@ async fn a_moved_thread_goes_on_with_its_own_conversation() {
             moved(&rig, engine).await;
             assert_eq!(rig.greeting(), Ok(()), "{provider:?} to {engine}");
             assert_eq!(rig.conversation(), conversation, "{provider:?} to {engine}");
+            let name = rig.core(host).world().sessions.last().unwrap().name.clone();
+            assert_eq!(
+                name,
+                format!("adk-cc-{channel}"),
+                "{provider:?} to {engine}"
+            );
             let now = (switching(channel), policy_host(channel));
             assert_eq!(now, (None, Some(host)), "{provider:?} to {engine}");
             assert_eq!(rig.turn(), Ok(()), "{provider:?} to {engine}");
