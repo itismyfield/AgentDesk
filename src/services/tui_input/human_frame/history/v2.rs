@@ -929,6 +929,9 @@ fn materialize(candidate: OwnedEntry<'_>, on_materialize: impl FnOnce()) -> Entr
 
 // Writer fixtures require Unix file identity and confirmed parent directory fsync.
 #[cfg(all(test, unix))]
+#[path = "v2/carried_tests.rs"]
+mod carried_tests;
+#[cfg(all(test, unix))]
 #[path = "v2_compaction_tests.rs"]
 mod compaction_tests;
 #[cfg(all(test, unix))]
