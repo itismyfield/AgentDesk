@@ -149,15 +149,18 @@ pub(super) async fn catch_up(
     let mut cursor: discord::MessageId = publication::parsed(&from.cloned())?;
     loop {
         let query = discord::GetMessages::new().after(cursor).limit(PAGE);
-        let mut page = match thread.messages(http, query).await {
-            Err(discord::Error::Http(discord::http::HttpError::UnsuccessfulRequest(response)))
-                if response.status_code.as_u16() == 404
-                    && matches!(response.error.code, 10003 | 10008) =>
+        let mut page =
+            match adk_runtime::services::discord_http::admitted(thread.messages(http, query)).await
             {
-                return Ok(store::close_deleted_post(pool, request.request_id).await?);
-            }
-            result => result?,
-        };
+                Err(discord::Error::Http(discord::http::HttpError::UnsuccessfulRequest(
+                    response,
+                ))) if response.status_code.as_u16() == 404
+                    && matches!(response.error.code, 10003 | 10008) =>
+                {
+                    return Ok(store::close_deleted_post(pool, request.request_id).await?);
+                }
+                result => result?,
+            };
         page.sort_unstable_by_key(|message| message.id);
         for message in &page {
             followup::confirm(pool, &posted, message).await?;

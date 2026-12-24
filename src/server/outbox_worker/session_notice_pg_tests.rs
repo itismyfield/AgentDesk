@@ -49,6 +49,7 @@ pub(crate) struct Discord {
     notify: Arc<Http>,
     provider: Arc<Http>,
     seen: Seen,
+    blocked: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::AbortHandle,
 }
 
@@ -64,8 +65,11 @@ impl Discord {
         let channels = channels.to_vec();
         let seen = Seen::default();
         let recorded = seen.clone();
+        let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refusing = blocked.clone();
         let app = axum::Router::new().fallback(move |request: Request<Body>| {
             let recorded = recorded.clone();
+            let refused = refusing.load(std::sync::atomic::Ordering::SeqCst);
             let channel = request
                 .uri()
                 .path()
@@ -74,6 +78,9 @@ impl Discord {
                 .and_then(|id| id.parse::<u64>().ok())
                 .filter(|id| channels.contains(id));
             async move {
+                if refused {
+                    return StatusCode::TOO_MANY_REQUESTS.into_response();
+                }
                 let method = request.method().clone();
                 let path = request.uri().path().to_string();
                 let authorization = request.headers().get("authorization")
@@ -119,6 +126,7 @@ impl Discord {
             notify,
             provider,
             seen,
+            blocked,
             task,
         }
     }
@@ -938,4 +946,64 @@ async fn outbox_wait_uses_deadline_without_short_idle_ticks() {
     let due = Instant::now() + Duration::from_secs(2);
     wait_for_outbox_batch(pending(), due).await;
     assert_eq!(Instant::now(), due);
+}
+
+#[tokio::test]
+async fn i10742_a_stall_notice_made_while_discord_blocks_arrives_with_the_time_it_was_made_pg() {
+    use crate::services::tui_o::{alarm::AlarmRouter, writer::WriterAlarm};
+    use std::sync::atomic::Ordering;
+
+    let _isolation = Isolation::new();
+    let (_db, pool) = database("stall notice made while Discord blocks").await;
+    let discord = Discord::new().await;
+    let registry = discord.registry().await;
+    discord.blocked.store(true, Ordering::SeqCst);
+    let clock = || {
+        let now = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul);
+        now.format("%H:%M").to_string()
+    };
+    let before = clock();
+    AlarmRouter::for_process(None, Some(pool.as_ref().clone())).raise_at_for_test(
+        CHANNEL,
+        &WriterAlarm::SpoolFull,
+        std::time::Instant::now(),
+    );
+    let after = clock();
+    let queued = crate::test_support::wait::poll_within(
+        async || {
+            sqlx::query_as::<_, (i64, String)>("SELECT id, content FROM message_outbox")
+                .fetch_optional(pool.as_ref())
+                .await
+                .unwrap()
+                .ok_or_else(|| "the notice is not queued yet".into())
+        },
+        std::time::Duration::from_secs(15),
+        "queued stall notice",
+    );
+    let (id, made) = queued.await.expect("the notice must be queued");
+    drain_message_outbox_once(&pool, &registry, "blocked-consumer").await;
+    assert!(discord.posts().is_empty());
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(status, "pending", "{error:?}");
+
+    discord.blocked.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE message_outbox SET next_attempt_at=NOW() WHERE id=$1")
+        .bind(id)
+        .execute(pool.as_ref())
+        .await
+        .unwrap();
+    drain_message_outbox_once(&pool, &registry, "recovered-consumer").await;
+    let posts = discord.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let arrived = posts[0].1["content"].as_str().unwrap();
+    assert!(arrived.contains(&made), "{arrived}");
+    assert!(
+        made.starts_with(&before) || made.starts_with(&after),
+        "{made}"
+    );
 }

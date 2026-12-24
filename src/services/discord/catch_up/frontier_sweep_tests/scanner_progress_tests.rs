@@ -311,3 +311,77 @@ fn transferred_checkpoint_retries_cannot_reintroduce_candidates() {
         "retry sources cannot reintroduce transferred channels"
     );
 }
+
+#[tokio::test]
+async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    use adk_runtime::services::discord_http::admitted;
+    use poise::serenity_prelude::{self as serenity, ChannelId, GuildId};
+    use tokio::sync::Semaphore;
+
+    use crate::config::decisions::DecisionsConfig;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::catch_up::o_threads::discovery_guilds;
+    use crate::services::discord::decision_forums::resolve_or_create;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let serve = move |uri: axum::http::Uri| {
+        seen.fetch_add(1, SeqCst);
+        async move {
+            let mut forum = serenity::GuildChannel::default();
+            forum.id = ChannelId::new(700);
+            forum.name = "decision".into();
+            forum.kind = serenity::ChannelType::Forum;
+            forum.parent_id = Some(ChannelId::new(600));
+            let forums = if uri.path().ends_with("/channels") {
+                vec![forum]
+            } else {
+                Vec::new()
+            };
+            axum::Json(forums)
+        }
+    };
+    let app = axum::Router::new().fallback(axum::routing::any(serve));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = serenity::HttpBuilder::new("fixture")
+        .proxy(origin)
+        .ratelimiter_disabled(true)
+        .build();
+    let http = Arc::new(http);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+
+    let (started, answers) = (Semaphore::new(0), Semaphore::new(0));
+    let in_flight = (0..10).map(|_| {
+        admitted(async {
+            started.add_permits(1);
+            answers.acquire().await.unwrap().forget();
+        })
+    });
+    let lists = async {
+        started.acquire_many(10).await.unwrap().forget();
+        let (guild, category) = (GuildId::new(500), ChannelId::new(600));
+        let config = DecisionsConfig::default();
+        tokio::join!(
+            discovery_guilds(&http, Vec::new()),
+            resolve_or_create(&pool, &http, &config, guild, category, "decision", None),
+        )
+    };
+    let release = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let sent_past_the_cap = requests.load(SeqCst);
+        answers.add_permits(10);
+        sent_past_the_cap
+    };
+    let (_, (_, forum), sent_past_the_cap) =
+        tokio::join!(futures::future::join_all(in_flight), lists, release);
+
+    assert_eq!(forum.unwrap().id, 700);
+    assert_eq!(requests.load(SeqCst), 2);
+    assert_eq!(sent_past_the_cap, 0);
+    db.drop().await;
+}

@@ -1334,17 +1334,6 @@ mod native_redesign_red {
         };
         use poise::serenity_prelude::{Http, Message, MessageId};
 
-        async fn stop(shared: Arc<SharedData>) {
-            let running = Arc::downgrade(&shared);
-            drop(shared);
-            let ended = async {
-                while running.strong_count() > 0 {
-                    tokio::task::yield_now().await;
-                }
-            };
-            await_within(ended, WAIT_CAP).await;
-        }
-
         async fn assert_no_catch_up_remove(shared: &Arc<SharedData>, target: TurnViewTarget) {
             let http = Arc::new(Http::new("Bot test-token"));
             let mut message = Message::default();
@@ -1432,7 +1421,7 @@ mod native_redesign_red {
             ).fetch_all(&pool).await.unwrap()
         };
         assert!(posts().await.is_empty());
-        stop(shared).await;
+        stop_shared(shared).await;
 
         let shared = r3_shared(&root, &singleton, None, 2);
         shared
@@ -1503,7 +1492,7 @@ mod native_redesign_red {
             }
         }
         assert!(posts().await.is_empty());
-        stop(shared).await;
+        stop_shared(shared).await;
 
         for generation in [3, 4] {
             let shared = r3_boot(&root, &singleton, &pool, generation);
@@ -1546,9 +1535,12 @@ mod native_redesign_red {
                 assert!(state["items"].as_array().unwrap().is_empty(), "{state}");
                 assert!(state["head_injection"].is_null(), "{state}");
                 if *receipt_at == 4 {
-                    assert_no_catch_up_remove(&shared, *target).await;
+                    let removed = (shared.turn_view_reconciler.ops().iter())
+                        .filter(|op| op.target == *target && op.emoji == '⏳' && !op.add)
+                        .count();
+                    assert_eq!(removed, usize::from(generation == 3));
                     assert!(
-                        shared
+                        !shared
                             .turn_view_reconciler
                             .early_persisted_for_tests(&shared, *target)
                     );
@@ -1594,12 +1586,156 @@ mod native_redesign_red {
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0].0, format!("channel:{channel}"));
             assert!(
-                rows[0].1.contains("재시작 시")
+                rows[0]
+                    .1
+                    .contains("이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다")
                     && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
                 "{rows:?}"
             );
-            stop(shared).await;
+            stop_shared(shared).await;
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn stop_shared(shared: Arc<SharedData>) {
+        let running = Arc::downgrade(&shared);
+        drop(shared);
+        let ended = async {
+            while running.strong_count() > 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        await_within(ended, WAIT_CAP).await;
+    }
+
+    #[tokio::test]
+    async fn upgrade_reuses_unacked_native_notice_pg() {
+        use crate::services::discord::{
+            host_teardown_gate::test_support::ResumeOwnerWakeProbe,
+            queue_dispatch::persistence_context, queue_io::retained_notice::enqueue,
+            router::message_handler::owner_recover,
+        };
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let dir = root.join("runtime");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let channel = ChannelId::new(
+            ((chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22) + 8_488,
+        );
+        let shared = r3_boot(&root, &singleton, &pool, 1);
+        let (fixture, id, key, _) = bound_fixture(&shared, &dir, channel.get()).await;
+        r3_keyed(&shared, channel.get(), &id, &key).await;
+        std::fs::write(&fixture.ticket.source.as_ref().unwrap().transcript, []).unwrap();
+        let (file, namespace) = crate::services::turn_orchestrator::v2_queue(
+            &persistence_context(&shared, &shared.provider, channel),
+            channel,
+        )
+        .unwrap();
+        stop_shared(shared).await;
+
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        old["retained_inputs"][0]["notice"] = json!({"kind": "restart_keyed", "enqueued": false});
+        std::fs::write(&file, old.to_string()).unwrap();
+        let entry = &old["retained_inputs"][0];
+        let posted = enqueue(&pool, "claude", channel.get(), &namespace, entry, None)
+            .await
+            .unwrap();
+
+        let shared = r3_boot(&root, &singleton, &pool, 2);
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        let mailbox = shared.mailbox(channel);
+        let (wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+        assert!(Box::pin(owner_recover(&shared, channel)).await);
+        let rows: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM message_outbox WHERE source='retained_input_notice' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            [posted],
+            "the upgraded release posted a second notice"
+        );
+        let state = mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let kept = &state["retained_inputs"][0];
+        assert_eq!(kept["notice"]["enqueued"], true, "{state}");
+        drop((wake, mailbox));
+        stop_shared(shared).await;
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn told_started_turn_recovers_transient_delete_pg() {
+        use crate::services::discord::{
+            host_teardown_gate::test_support::ResumeOwnerWakeProbe,
+            router::message_handler::owner_recover,
+            turn_view_reconciler::{
+                TurnViewDelivery, TurnViewReconciler, note_intake_turn_started_current,
+            },
+        };
+        use poise::serenity_prelude::{Http, MessageId};
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().canonicalize().unwrap();
+        let dir = root.join("runtime");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let channel = ChannelId::new(
+            ((chrono::Utc::now().timestamp_millis() as u64 - 1_420_070_400_000) << 22) + 8_489,
+        );
+        let shared = r3_boot(&root, &singleton, &pool, 1);
+        let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel.get()).await;
+        let http = Arc::new(Http::new("test-token"));
+        let message = MessageId::new(turn.user_msg_id);
+        assert!(
+            note_intake_turn_started_current(&shared, &http, channel, message, "fixture").await
+        );
+        r3_keyed(&shared, channel.get(), &id, &key).await;
+        std::fs::write(&fixture.ticket.source.as_ref().unwrap().transcript, []).unwrap();
+        stop_shared(shared).await;
+
+        let view = crate::services::discord::runtime_store::discord_turn_view_reconciler_root()
+            .unwrap()
+            .join("intake_user_message")
+            .join(format!("{channel}-{message}.json"));
+        assert!(view.is_file(), "the started turn kept no hourglass record");
+        let mut shared = r3_boot(&root, &singleton, &pool, 2);
+        Arc::get_mut(&mut shared).unwrap().turn_view_reconciler =
+            TurnViewReconciler::with_test_deliveries(vec![
+                TurnViewDelivery::Failed,
+                TurnViewDelivery::Delivered,
+            ]);
+        let mailbox = shared.mailbox(channel);
+        let (wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+        assert!(Box::pin(owner_recover(&shared, channel)).await);
+        let posted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(posted, 1);
+        assert!(
+            !view.exists(),
+            "one failed DELETE left the hourglass behind"
+        );
+        drop((wake, mailbox));
+        stop_shared(shared).await;
         pool.close().await;
         db.drop().await;
     }

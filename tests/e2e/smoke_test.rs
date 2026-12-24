@@ -1812,26 +1812,30 @@ mod fake_discord {
             assert!(state["state"]["attempts"].as_array().unwrap().iter().any(|attempt| {
                 attempt[0]["key"] == nonce && attempt[1]["phase"].get("Keyed").is_some()
             }), "{state}");
-            let notice = "자동으로 다시 보내지 않습니다";
+            let notice = "이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다";
             assert_eq!(t.count(notice), 0);
             t.assert_inputs(&[marker]);
             assert!(t.reactions(&event).contains("⏳"));
 
             t.restart().await;
             t.visible(notice).await;
+            t.until("hourglass removed with retained notice", || {
+                !t.reactions(&event).contains("⏳")
+            }).await;
             assert!(held());
             assert_eq!(t.count(notice), 1);
-            assert!(t.reactions(&event).contains("⏳"));
             t.assert_inputs(&[marker]);
 
             t.release();
             t.visible(answer).await;
             t.completed(&event).await;
             t.until("late receipt removed retained original", || !held()).await;
+            t.until("settled original hourglass", || {
+                !t.reactions(&event).contains("⏳")
+            }).await;
             assert_eq!(t.count(answer), 1);
             assert_eq!(t.count(notice), 1);
             t.assert_inputs(&[marker]);
-            assert!(!t.reactions(&event).contains("⏳"));
         }, WAIT_CAP).await;
     }
 
@@ -2462,7 +2466,7 @@ mod fake_discord {
             }
         };
         let mut messages = Vec::new();
-        let mut reactions = Vec::new();
+        let mut reactions = std::collections::BTreeSet::new();
         for line in wire
             .split_inclusive('\n')
             .filter(|line| line.ends_with('\n'))
@@ -2501,12 +2505,20 @@ mod fake_discord {
                     .and_then(|s| s.split_once("/messages/")),
             ) && let Some((message, reaction)) = tail.split_once("/reactions/")
             {
-                reactions.push(json!([method, stable(message.parse().unwrap()), reaction]));
+                let shown = (stable(message.parse().unwrap()), reaction.to_owned());
+                if method == "PUT" {
+                    reactions.insert(shown);
+                } else {
+                    reactions.remove(&shown);
+                }
             }
         }
         assert!(messages.iter().any(|w| w[0] == "post"));
-        assert!(reactions.iter().any(|w| w[0] == "PUT"));
-        (messages, reactions)
+        assert!(!reactions.is_empty());
+        (
+            messages,
+            reactions.into_iter().map(|shown| json!(shown)).collect(),
+        )
     }
 
     #[tokio::test]

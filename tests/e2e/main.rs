@@ -819,6 +819,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(prior[last]["session_id"], prior[last - 1]["session_id"]);
             let idle = "중지할 활성 턴이 없어요.";
             let refused = "호스트를 확인하지 못해 중지하지 않았어요.";
+            t.expect_idle_queue_hold(false).await;
             t.send("!stop");
             t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
                 .await;

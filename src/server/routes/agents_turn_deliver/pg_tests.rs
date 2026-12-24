@@ -311,6 +311,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     let generation = runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
+    let _worker = claim_kinded(&host.shared, worker.get(), ActiveTurnKind::UserOrAgent).await;
     let worker_id = {
         let prompt = "delegate worker parent fixture";
         let body = json!({
