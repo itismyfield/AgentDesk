@@ -4,8 +4,7 @@ import { eventBodyLabel, formatAxisOffset, orderTicks, timeAxis, turnSpans } fro
 
 const tr = (_ko: string, en: string) => en;
 const transcript = (turn: string, createdAt: string, durationMs: number | null): SessionTranscript => ({
-  id: 1, turn_id: turn, session_key: null, channel_id: null, agent_id: null, provider: "codex", dispatch_id: null, kanban_card_id: "card",
-  dispatch_title: null, card_title: null, github_issue_number: null, user_message: "", assistant_message: "", events: [], duration_ms: durationMs, created_at: createdAt,
+  id: 1, turn_id: turn, session_key: null, channel_id: null, agent_id: null, provider: "codex", dispatch_id: null, user_message: "", assistant_message: "", events: [], duration_ms: durationMs, created_at: createdAt,
 });
 
 describe("turn transcript time axis", () => {
