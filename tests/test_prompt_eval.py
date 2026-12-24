@@ -11,7 +11,7 @@ from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.prompt_eval import assembler, extract_candidates, pr_watch, run_eval
+from scripts.prompt_eval import adapters, assembler, extract_candidates, pr_watch, run_eval
 from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset
 
 EXAMPLES = (
@@ -222,6 +222,30 @@ class PromptEvalTests(unittest.TestCase):
             text="<adk:tool-output-efficiency>\n[Old tool]\nOld rule\n</adk:tool-output-efficiency>")])
         self.assertEqual(assembler.assemble(audit, {path: "[New tool]\nNew rule\n"}, {path: "[Old tool]\nOld rule\n"}),
                          "<adk:tool-output-efficiency>\n[New tool]\nNew rule\n</adk:tool-output-efficiency>")
+
+    def test_every_prompt_file_is_accepted_and_reaches_the_candidate(self):
+        root = Path(__file__).resolve().parents[1]
+        paths = [p.relative_to(root).as_posix() for p in (root / "prompts").rglob("*.md")] + ["prompts/nested/review-rules.md"]
+        self.assertEqual(assembler.changes([dict(filename=p, status="modified") for p in paths]), {p: (True, True) for p in paths})
+        audit = dict(origin="current_session", sections=[
+            dict(name="context_compression", text="<adk:compression>\nOLD\n</adk:compression>"),
+            dict(name="runtime", text="KEEP\n\n<adk:secretary-delegation>\nOLD\n</adk:secretary-delegation>\n\nTAIL"),
+            dict(name="api_friction_guidance", text="<adk:api>\nOLD prompts/adk-api-usage.md\n</adk:api>")])
+        before = {p: f"OLD {p}\n" for p in paths}
+        rendered = assembler.assemble(audit, {p: f"NEW {p}\n" for p in paths}, before)
+        self.assertTrue(rendered.startswith(
+            "<adk:compression>\nNEW prompts/context-compression.md\n</adk:compression>\n\nKEEP\n\n<adk:secretary-delegation>\n"
+            "NEW prompts/secretary-delegation.md\n</adk:secretary-delegation>\n\nTAIL\n\n<adk:api>\nNEW prompts/adk-api-usage.md\n</adk:api>"))
+        self.assertEqual([rendered.count(f"NEW {p}\n") for p in paths], [1] * len(paths))
+        self.assertNotIn("OLD", rendered)
+
+    def test_claude_generator_forwards_the_selected_config_dir(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps(dict(result="ok", total_cost_usd=0)), "")
+        for selected in ({"CLAUDE_CONFIG_DIR": "/fixture/account-2"}, {}):
+            with patch.dict(os.environ, {"PATH": "/fixture", **selected}, clear=True), \
+                    patch("subprocess.run", return_value=done) as run:
+                adapters.ClaudeCliGenerator()(prompt="p", input_text="i")
+            self.assertEqual(run.call_args.kwargs["env"], {"PATH": "/fixture", **selected})
 
     def test_watch_counts_skill_changes_but_not_manifest_only(self):
         manifest = "skills/manifest.json"

@@ -17,8 +17,8 @@ pub use live::{LiveReplay, LiveTransport};
 mod producer;
 #[cfg(unix)]
 pub use producer::{
-    ApprovedTurn, Placement, ProduceFailure, can_reattach, footer_quota, prepare_recorded,
-    produce_recorded, recorded_conversation, recorded_resume_selector,
+    ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
+    prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
 };
 
 #[cfg(unix)]
@@ -37,6 +37,8 @@ use std::task::Poll;
 
 pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
+use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
+use crate::services::agy_acp::protocol::RecordedToolSpan;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
@@ -144,6 +146,40 @@ pub enum Effect {
     ReleaseLease,
 }
 
+fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono::Utc>> {
+    source
+        .started_at
+        .parse()
+        .ok()
+        .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
+}
+
+fn transcript_events(
+    body: Option<&str>,
+    model: Option<&str>,
+    spans: &[RecordedToolSpan],
+) -> Vec<SessionTranscriptEvent> {
+    let mut events: Vec<_> = spans
+        .iter()
+        .map(|span| SessionTranscriptEvent {
+            tool_name: Some(span.tool_name.clone()),
+            span_id: Some(span.call_id.clone()),
+            offset_ms: span.offset_ms,
+            status: span.status.clone(),
+            is_error: span.status.as_deref() == Some("failed"),
+            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+        })
+        .collect();
+    if let Some(body) = body.filter(|body| !body.trim().is_empty()) {
+        events.push(SessionTranscriptEvent {
+            content: body.to_owned(),
+            model: model.map(str::to_owned),
+            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+        });
+    }
+    events
+}
+
 pub trait Projection {
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         None
@@ -166,7 +202,10 @@ pub trait Projection {
         _: crate::db::turns::TerminalOutcome,
         _: Option<&str>,
         _: (&[u64], [u8; 32]),
-        _: (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
+        _: (
+            Option<crate::db::turns::TurnTokenUsage>,
+            &[SessionTranscriptEvent],
+        ),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -342,14 +381,26 @@ impl<'a> Replay<'a> {
                             && let Some((execution, inputs)) = &live
                         {
                             let recorded = plan.stamp().recorded;
+                            let outcome = plan.outcome();
+                            let body = plan.done_body();
+                            let events = transcript
+                                .as_ref()
+                                .map(|_| {
+                                    transcript_events(
+                                        body,
+                                        recorded.model.as_deref(),
+                                        &recorded.tool_spans,
+                                    )
+                                })
+                                .unwrap_or_default();
                             projection
                                 .confirm_delivery(
                                     lease,
                                     (*execution, inputs, transcript.as_ref()),
-                                    plan.outcome(),
-                                    plan.done_body(),
+                                    outcome,
+                                    body,
                                     (&recorded.steered, plan.fingerprint),
-                                    (recorded.usage, recorded.model.as_deref()),
+                                    (recorded.usage, &events),
                                 )
                                 .await?;
                         }
