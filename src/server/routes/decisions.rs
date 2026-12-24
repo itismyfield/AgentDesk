@@ -107,10 +107,7 @@ pub async fn ask(
         Err(AskError::Conflict) => fail(StatusCode::CONFLICT, "idempotency_conflict"),
         Err(AskError::Storage(error)) => {
             tracing::warn!(%error, "decision ask was not stored");
-            fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "decision_store_unavailable",
-            )
+            store_unavailable()
         }
     }
 }
@@ -133,13 +130,10 @@ pub async fn show(
             body["ok"] = true.into();
             (StatusCode::OK, Json(body))
         }
-        Ok(None) => fail(StatusCode::FORBIDDEN, "not_request_owner"),
+        Ok(None) => not_request_owner(),
         Err(error) => {
             tracing::warn!(%error, "decision read failed");
-            fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "decision_store_unavailable",
-            )
+            store_unavailable()
         }
     }
 }
@@ -154,8 +148,7 @@ fn owned<'a>(
     let id = uuid::Uuid::parse_str(id.trim())
         .map_err(|_| fail(StatusCode::BAD_REQUEST, "invalid_request_id"))?;
     let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
-    let capability = (presented.and_then(requester::hash))
-        .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not_request_owner"))?;
+    let capability = (presented.and_then(requester::hash)).ok_or_else(not_request_owner)?;
     Ok((pool, id, capability))
 }
 
@@ -197,6 +190,17 @@ pub async fn close(
     }
 }
 
+fn store_unavailable() -> Reply {
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "decision_store_unavailable",
+    )
+}
+
+fn not_request_owner() -> Reply {
+    fail(StatusCode::FORBIDDEN, "not_request_owner")
+}
+
 fn answer(result: Result<bool, followup::Refused>) -> Reply {
     use followup::Refused::{Conflict, Invalid, NotOwner, Storage};
     match result {
@@ -208,15 +212,12 @@ fn answer(result: Result<bool, followup::Refused>) -> Reply {
             };
             (status, Json(json!({"ok": true, "created": created})))
         }
-        Err(NotOwner) => fail(StatusCode::FORBIDDEN, "not_request_owner"),
+        Err(NotOwner) => not_request_owner(),
         Err(Conflict(reason)) => fail(StatusCode::CONFLICT, reason),
         Err(Invalid(reason)) => fail(StatusCode::UNPROCESSABLE_ENTITY, reason),
         Err(Storage(error)) => {
             tracing::warn!(%error, "decision followup was not stored");
-            fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "decision_store_unavailable",
-            )
+            store_unavailable()
         }
     }
 }

@@ -25,22 +25,18 @@ pub(super) fn normalize_memento_endpoint(endpoint: &str) -> String {
 }
 
 pub(super) fn mcp_url(endpoint: &str) -> String {
-    format!(
-        "{}{}",
-        normalize_memento_endpoint(endpoint),
-        MEMENTO_MCP_PATH
-    )
+    normalize_memento_endpoint(endpoint) + MEMENTO_MCP_PATH
 }
 
 #[derive(Clone)]
-pub(super) struct MementoRuntimeConfig {
-    pub(super) endpoint: String,
-    pub(super) access_key: String,
-    pub(super) workspace_override: Option<String>,
+pub struct MementoRuntimeConfig {
+    pub endpoint: String,
+    pub access_key: String,
+    pub workspace_override: Option<String>,
 }
 
 impl MementoRuntimeConfig {
-    pub(super) fn load() -> Result<Self, String> {
+    pub fn load() -> Result<Self, String> {
         if crate::config::test_instance::requested() {
             return Err("Memento is unavailable in a test instance".to_string());
         }
@@ -56,14 +52,13 @@ impl MementoRuntimeConfig {
 
     pub(super) fn from_mcp(mcp: &crate::config::McpMemoryConfig) -> Result<Self, String> {
         let endpoint = normalize_memento_endpoint(&mcp.endpoint);
-        if endpoint.is_empty() {
-            return Err("memento endpoint is not configured; skipping memento backend".to_string());
-        }
         let access_key_env = mcp.access_key_env.trim();
-        if access_key_env.is_empty() {
-            return Err(
-                "memento access key env is not configured; skipping memento backend".to_string(),
-            );
+        for (value, name) in [(&*endpoint, "endpoint"), (access_key_env, "access key env")] {
+            if value.is_empty() {
+                return Err(format!(
+                    "memento {name} is not configured; skipping memento backend"
+                ));
+            }
         }
         let access_key = env_var_value(access_key_env)
             .ok_or_else(|| format!("{access_key_env} is not set; skipping memento backend"))?;

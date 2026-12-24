@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Row};
 
 use super::AppState;
+use super::respond::{Reply, ok, trimmed_nonempty};
 use crate::error::{AppError, AppResult};
 use crate::services::memory::MementoRememberRequest;
 
@@ -80,7 +81,7 @@ pub struct RememberBody {
 pub async fn memory_recall(
     State(state): State<AppState>,
     Json(body): Json<RecallBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<Reply> {
     let backend = detect_memory_backend();
 
     if backend == MemoryBackend::Memento {
@@ -91,27 +92,26 @@ pub async fn memory_recall(
         .await
         .map_err(|error| AppError::database(format!("local recall failed: {error}")))?;
 
-    let response = json!({
+    Ok(ok(json!({
         "fragments": fragments,
         "source": MemoryBackend::Local.as_str(),
         "detected_backend": backend.as_str(),
-    });
-    Ok((StatusCode::OK, Json(response)))
+    })))
 }
 
 /// POST /api/memory/remember
 pub async fn memory_remember(
     State(state): State<AppState>,
     Json(body): Json<RememberBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    if body.content.trim().is_empty() {
-        return Err(AppError::bad_request("content is required"));
-    }
-    if body.topic.trim().is_empty() {
-        return Err(AppError::bad_request("topic is required"));
-    }
-    if body.kind.trim().is_empty() {
-        return Err(AppError::bad_request("type is required"));
+) -> AppResult<Reply> {
+    for (value, error) in [
+        (&body.content, "content is required"),
+        (&body.topic, "topic is required"),
+        (&body.kind, "type is required"),
+    ] {
+        if value.trim().is_empty() {
+            return Err(AppError::bad_request(error));
+        }
     }
 
     let backend = detect_memory_backend();
@@ -126,13 +126,10 @@ pub async fn memory_remember(
                 // current `remember` wrapper, so we return an opaque
                 // backend-qualified token to satisfy the API contract.
                 let id = format!("memento:{}", body.topic.trim());
-                return Ok((
-                    StatusCode::OK,
-                    Json(json!({
-                        "id": id,
-                        "source": MemoryBackend::Memento.as_str(),
-                    })),
-                ));
+                return Ok(ok(json!({
+                    "id": id,
+                    "source": MemoryBackend::Memento.as_str(),
+                })));
             }
             Err(error) => {
                 tracing::warn!(
@@ -146,23 +143,16 @@ pub async fn memory_remember(
     let id = local_remember_pg(&state, &body)
         .await
         .map_err(|error| AppError::database(format!("local remember failed: {error}")))?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "id": id,
-            "source": MemoryBackend::Local.as_str(),
-            "detected_backend": backend.as_str(),
-        })),
-    ))
+    Ok(ok(json!({
+        "id": id,
+        "source": MemoryBackend::Local.as_str(),
+        "detected_backend": backend.as_str(),
+    })))
 }
 
 fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     let global = body.global.unwrap_or(false);
-    let workspace = body
-        .workspace
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let workspace = trimmed_nonempty(body.workspace.as_deref());
     if global && workspace.is_some() {
         return Some("global=true cannot be combined with workspace".to_string());
     }
@@ -182,7 +172,7 @@ fn validate_memento_remember_scope(body: &RememberBody) -> Option<String> {
     None
 }
 
-fn memento_recall_unsupported() -> (StatusCode, Json<Value>) {
+fn memento_recall_unsupported() -> Reply {
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
@@ -201,43 +191,25 @@ fn memento_recall_unsupported() -> (StatusCode, Json<Value>) {
 // ── Local backend (PostgreSQL) ───────────────────────────────────
 
 async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Value>, String> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err("postgres pool unavailable".to_string());
-    };
+    let pool = local_pool(state)?;
     let limit = body.limit.map(|value| value.clamp(1, 200)).unwrap_or(20) as i64;
     let mut query = QueryBuilder::new(
         "SELECT id, content, topic, kind, importance, workspace, keywords::TEXT AS keywords, created_at::TEXT AS created_at
            FROM local_memory WHERE 1=1",
     );
 
-    if let Some(ws) = body
-        .workspace
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
+    if let Some(ws) = trimmed_nonempty(body.workspace.as_deref()) {
         query.push(" AND workspace = ").push_bind(ws);
     }
 
-    let mut keyword_terms: Vec<String> = Vec::new();
-    if let Some(keywords) = body.keywords.as_ref() {
-        for kw in keywords {
-            let trimmed = kw.trim();
-            if !trimmed.is_empty() {
-                keyword_terms.push(trimmed.to_string());
-            }
-        }
-    }
-    if let Some(text) = body
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        keyword_terms.push(text.to_string());
-    }
-
-    for term in &keyword_terms {
+    let terms = body
+        .keywords
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(body.text.as_deref())
+        .filter_map(|value| trimmed_nonempty(Some(value)));
+    for term in terms {
         let like = format!("%{term}%");
         query
             .push(" AND (content ILIKE ")
@@ -283,10 +255,8 @@ async fn local_recall_pg(state: &AppState, body: &RecallBody) -> Result<Vec<Valu
 }
 
 async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<String, String> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err("postgres pool unavailable".to_string());
-    };
-    let id = format!("mem-{}", uuid_like());
+    let pool = local_pool(state)?;
+    let id = format!("mem-{}", uuid::Uuid::new_v4());
 
     let keywords_json = body
         .keywords
@@ -294,8 +264,7 @@ async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<Stri
         .map(|kws| {
             let cleaned: Vec<String> = kws
                 .iter()
-                .map(|kw| kw.trim().to_string())
-                .filter(|kw| !kw.is_empty())
+                .filter_map(|kw| trimmed_nonempty(Some(kw)).map(str::to_string))
                 .collect();
             serde_json::to_string(&cleaned).unwrap_or_else(|_| "[]".to_string())
         })
@@ -319,8 +288,10 @@ async fn local_remember_pg(state: &AppState, body: &RememberBody) -> Result<Stri
     Ok(id)
 }
 
-fn uuid_like() -> String {
-    uuid::Uuid::new_v4().to_string()
+fn local_pool(state: &AppState) -> Result<&sqlx::PgPool, String> {
+    state
+        .pg_pool_ref()
+        .ok_or_else(|| "postgres pool unavailable".to_string())
 }
 
 async fn memento_remember(body: &RememberBody) -> Result<(), String> {
@@ -341,18 +312,10 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
         kind: body.kind.trim().to_string(),
         importance: body.importance,
         keywords: body.keywords.clone().unwrap_or_default(),
-        workspace: body
-            .workspace
-            .as_ref()
-            .map(|w| w.trim().to_string())
-            .filter(|w| !w.is_empty()),
+        workspace: trimmed_nonempty(body.workspace.as_deref()).map(str::to_string),
         global: body.global.unwrap_or(false),
         channel_id: body.channel_id,
-        channel_name: body
-            .channel_name
-            .as_ref()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty()),
+        channel_name: trimmed_nonempty(body.channel_name.as_deref()).map(str::to_string),
         ..MementoRememberRequest::default()
     };
 

@@ -29,12 +29,8 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf) {
         "fixture-worktree/target/debug",
     ] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.join(directory), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
-        }
+        std::fs::set_permissions(root.join(directory), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
     }
     let id = root.file_name().unwrap().to_str().unwrap();
     let manifest = json!({
