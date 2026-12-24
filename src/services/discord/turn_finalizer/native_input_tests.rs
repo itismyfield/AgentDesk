@@ -1996,7 +1996,7 @@ mod native_redesign_red {
         assert!(old.lock().await.settlement().input_not_sent(b + 1));
         drop(old);
 
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 2);
         let (interrupted, _) =
             r3_reserve(&shared, b, "interrupted-handoff", &successor, false, false).await;
@@ -2071,7 +2071,7 @@ mod native_redesign_red {
             assert!(after.source_route(&physical).is_none());
             assert!(after.settlement().native_retry_pending());
         }
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 3);
         {
             let owner = r3_channel(&shared, b).await;
@@ -2107,7 +2107,7 @@ mod native_redesign_red {
             .unwrap();
         r3_keyed(&shared, b, &right, &right_key).await;
 
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 4);
         let right_owner = r3_channel(&shared, b).await;
         let ticket = right_owner.lock().await.native_ticket(&right).unwrap();
@@ -2284,7 +2284,8 @@ mod native_redesign_red {
         }
         drop(right_owner);
         drop(a_owner);
-        drop(shared);
+        crate::services::discord::turn_finalizer::active_supply::resume_at_boot(shared.clone(), b);
+        stop_shared(shared).await;
         let shared = r3_boot(&root, &singleton, &pool, 5);
         assert!(matches!(
             make_port(&shared, b + 1000).inner.notice_owner(
