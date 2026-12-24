@@ -231,22 +231,19 @@ fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
     flow.case.cap_usd = Some(1000.0);
     let first = flow.only("clip[s01]");
     let report = flow.good(first);
-    for _ in 0..2 {
-        let made = flow.only("clip[s01]");
-        flow.settle(made, report.clone()).unwrap();
-        flow.plan();
-        flow.miss("clip_check[s01]", "default", &[]);
-    }
+    flow.settle(first, report.clone()).unwrap();
+    flow.plan();
+    flow.miss("clip_check[s01]", "default", &[]);
+    let second = flow.only("clip[s01]");
+    flow.settle(second, report.clone()).unwrap();
     let mut flow = until(flow, "compose_check");
+    assert!(flow.run(second).accepted(), "{:#?}", flow.trace());
     flow.miss("compose_check", "clip", &["s01"]);
     flow.choose("compose", "remake");
     for _ in 0..2 {
         let again = flow.only("clip[s01]");
         flow.settle(again, report.clone()).unwrap();
         flow.plan();
-        if flow.at("clip_check", "s01").iter().any(|run| run.open()) {
-            flow.miss("clip_check[s01]", "default", &[]);
-        }
     }
     let trace = flow.trace();
     let mut clips = flow.at("clip", "s01").into_iter();
