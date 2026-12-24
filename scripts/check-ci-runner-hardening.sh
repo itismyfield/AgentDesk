@@ -38,12 +38,12 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/actions_supply_chain.rb cfd177ec0d0c7e984366f58ec97362a2b98d414ea2543521c5d37e15418f30a5 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 66dc5c7c693903f15b6a039d8948cb63262568a7042c53eb913da94aaa2eba85 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 03c184bee96b93fbff86e9045695c0c91d20b2542d29b59d10a8009be78cecc7 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py c2ca4eea9ca284ba97e6db13a79f09493f37ba074b85253abc338874c3eddcda || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 25e0e916ffd9aac6e642603b9ba9fa4d19010112d9f5a2fe6b5b44f96f1a9405 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 9d1a586dbb3c033831b9f9799a2ee4d7d2d7fd119e3b3fc7972eae59de99bd27 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 986fa096df96d123b6cfd0928ca333be63e722f747c94f4519da6f24e8799086 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 88e6d8c28d357a592b09f35a880566586f9f57aa6f8964c75bbb3a097b3142d6 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -124,8 +124,8 @@ end
 def validate_runner_memory_wiring(memory_json, pr_path, main_path, nightly_path)
 phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
 targets = {
-  pr_path => phases.merge("test_non_lib" => ["Non-lib tests and doctests"]),
-  main_path => phases.slice("lint", "scripts").merge("rust_build" => ["Archive, list and plan"], "test_non_lib" => ["Non-lib tests and doctests"]),
+  pr_path => phases,
+  main_path => phases.slice("lint", "scripts").merge("rust_build" => ["Archive, list and plan"]),
   nightly_path => phases.slice("rust_build").merge("relay_authority_mutations_full" => phases.fetch("relay_authority_mutations"))
 }
 errors = []
@@ -164,7 +164,7 @@ targets.each do |path, jobs_with_memory|
     end
     expected.concat([specs.fetch("Summarize runner memory"), specs.fetch("Upload runner memory")])
     errors << "#{path}: job #{job_id} must retain exact runner memory observer steps" unless observer_steps == expected
-    start_index = path == main_path || (path == pr_path && job_id == "test_non_lib") ? 2 : 1
+    start_index = path == main_path ? 2 : 1
     errors << "#{path}: job #{job_id} must start memory observation immediately after checkout" unless steps[start_index] == expected.first
     errors << "#{path}: job #{job_id} must summarize and upload memory last" unless steps.last(2) == expected.last(2)
   end
@@ -407,7 +407,7 @@ cross_os_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.r
 label_gate = "github.event.action != 'labeled' || github.event.label.name == 'ci-retest'"
 expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
-  "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
+  "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
 }.merge(script_needs.to_h { |id| [id, script_gate] }).merge({
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
@@ -493,7 +493,7 @@ required_source = if required_key_node
 end
 required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "f71f671e0df369118a1a49030b215e83798a6013347d4f4bbd48a21b9b16d974"
+unless required_source_sha256 == "fc144f452e4787b79ccaff28d26ecb280fa0874a49a0de5d01498525d3f2ebe4"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -705,7 +705,7 @@ expected_uploads = {
 }
 jobs.each do |job_id, job|
   uploads = Array(job["steps"]).select { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/upload-artifact") }
-  uploads = uploads.reject { |step| (%w[rust_build base_compare pg15_owner_proof lint scripts relay_authority_mutations test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (%w[pg15_owner_proof lint].include?(job_id) && step == memory_specs.fetch("Upload runner memory checkpoint")) }
+  uploads = uploads.reject { |step| (%w[rust_build base_compare pg15_owner_proof lint scripts relay_authority_mutations].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (%w[pg15_owner_proof lint].include?(job_id) && step == memory_specs.fetch("Upload runner memory checkpoint")) }
   next if job_id == "scripts" || (uploads.empty? && !expected_uploads.key?(job_id))
   unless uploads == expected_uploads[job_id]
     warn "#{path}: artifact uploads must stay in approved jobs with their exact names"
@@ -942,46 +942,35 @@ memory_specs = PrNextestWiring.memory_steps(memory_json, upload_action)
 pr_jobs = cached_yaml(pr_path).fetch("jobs", {})
 nightly_jobs = cached_yaml(nightly_path).fetch("jobs", {})
 errors = []
-depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2, "test_non_lib" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts].include?(s) ? 0 : 2 })
+depths = {"rust_build" => 2, "rust_tests" => nil, "test_inventory" => nil, "test_evidence" => nil, "lint" => 2}.merge(PrNextestWiring::SCRIPT_JOBS.transform_values { |s| %w[guards contracts].include?(s) ? 0 : 2 })
 checkout_pairs = depths.transform_values { |depth| PrNextestWiring.checkout_pair(checkout_action, depth) }
-[[main_path, main_jobs, checkout_pairs], [pr_path, pr_jobs, checkout_pairs.slice("test_non_lib")]].each do |path, jobs, pairs|
-  pairs.each do |job_id, pair|
-    steps = Array(jobs.dig(job_id, "steps"))
-    matches = steps.select { |step| step.is_a?(Hash) && (step["uses"] == checkout_action || step["id"] == "checkout" || step["name"] == "Retry checkout") }
-    errors << "#{path} job #{job_id} must retain the exact bounded checkout and fail-closed retry" unless steps.first(2) == pair && matches == pair
-  end
+checkout_pairs.each do |job_id, pair|
+  steps = Array(main_jobs.dig(job_id, "steps"))
+  matches = steps.select { |step| step.is_a?(Hash) && (step["uses"] == checkout_action || step["id"] == "checkout" || step["name"] == "Retry checkout") }
+  errors << "#{main_path} job #{job_id} must retain the exact bounded checkout and fail-closed retry" unless steps.first(2) == pair && matches == pair
 end
 expected_concurrency = {"group" => 'ci-main-${{ github.ref }}-${{ github.sha }}', "cancel-in-progress" => false}
 errors << "main must retain its per-SHA concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
 reuse_shape = PrNextestWiring.job_fingerprint(main_jobs["reuse_pr_sweep"])
 errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA
-tests_name = "Non-lib tests and doctests"
-{"lint" => "Main lint and non-lib tests", "test_non_lib" => "Main non-lib tests"}.each do |job_id, name|
-  job = main_jobs[job_id]
-  unless job.is_a?(Hash)
-    errors << "job #{job_id} is missing"
-    next
+lint = main_jobs["lint"]
+if lint.is_a?(Hash)
+  errors << 'job lint must be named "Main lint"' unless lint["name"] == "Main lint"
+  %w[continue-on-error strategy].each { |key| errors << "job lint must not set #{key}" if lint.key?(key) }
+  unless lint["needs"] == "reuse_pr_sweep" && lint["if"] == PrNextestWiring::MAIN_SWEEP_GATE
+    errors << "job lint must run when no PR sweep was reused"
   end
-  errors << "job #{job_id} must be named #{name.inspect}" unless job["name"] == name
-  %w[continue-on-error strategy].each { |key| errors << "job #{job_id} must not set #{key}" if job.key?(key) }
-  unless job["needs"] == "reuse_pr_sweep" && job["if"] == PrNextestWiring::MAIN_SWEEP_GATE
-    errors << "job #{job_id} must run when no PR sweep was reused"
-  end
-  Array(job["steps"]).each do |step|
+  Array(lint["steps"]).each do |step|
     next unless step.is_a?(Hash)
     next if memory_specs.key?(step["name"])
-    next if checkout_pairs.fetch(job_id).include?(step) || step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
-    next if job_id == "test_non_lib" && step == PrNextestWiring::SHARED_SCCACHE
-    label = "job #{job_id} step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
+    next if checkout_pairs.fetch("lint").include?(step) || step == MAIN_CACHE_SETUP.merge("name" => "Setup sccache") || step == MAIN_CACHE_FALLBACK
+    label = "job lint step #{(step["name"] || step["uses"] || step["run"]).to_s.inspect}"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
       "always()"
     end
     errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
-end
-lint = main_jobs["lint"]
-if lint.is_a?(Hash)
   lint_steps = Array(lint["steps"]).select { |step| step.is_a?(Hash) }
   ["just fmt-check", "just lint"].each do |name|
     errors << "job lint must have exactly one #{name.inspect} step" unless lint_steps.count { |step| step["name"] == name } == 1
@@ -1007,28 +996,18 @@ if lint.is_a?(Hash)
     toolchain = steps.find { |step| step["name"] == "Install Rust toolchain" }
     errors << "#{label} Clippy diff gate requires the pinned toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
   end
+else
+  errors << "job lint is missing"
 end
-non_lib_run = <<~TESTS
-  cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres
-  cargo test --doc ClaudeBinary
-TESTS
-expected_tests = {"name" => tests_name, "shell" => "bash", "env" => {"CARGO_PROFILE_DEV_DEBUG" => "0", "CARGO_PROFILE_TEST_DEBUG" => "0"}, "run" => non_lib_run}
-test_steps = Array(main_jobs.dig("test_non_lib", "steps"))
-errors << "job test_non_lib must retain the exact non-lib tests and doctests step" unless test_steps.select { |step| step.is_a?(Hash) && step["name"] == tests_name } == [expected_tests]
-errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
-if main_jobs["test_non_lib"].is_a?(Hash)
-  expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
-  errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
-end
+tests_name = "Non-lib tests and doctests"
 fake = cached_yaml(PrNextestWiring::FAKE_WORKFLOW)
 PrNextestWiring.check_fake_e2e(main_jobs, pr_jobs, fake, errors)
 PrNextestWiring.check_shared_sccache(main, cached_yaml(pr_path), fake, errors)
-jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
-jobs_outside_non_lib.each do |job_id, job|
+main_jobs.merge("PR lint" => pr_jobs["lint"]).each do |job_id, job|
   next unless job.is_a?(Hash)
 
   if Array(job["steps"]).any? { |step| step.is_a?(Hash) && (step["name"] == tests_name || step["run"].to_s.match?(/\bcargo test\s+(?:--bins\b|--doc\b)/)) }
-    errors << "#{job_id} must keep non-lib tests and doctests in the dedicated job"
+    errors << "#{job_id} must keep non-lib tests and doctests in fake E2E"
   end
 end
 # Main and Nightly each run a full sweep with their own job layout and retry policy.
@@ -1167,7 +1146,7 @@ if action
   end
 end
 
-{pr_path => %w[test_non_lib], main_path => %w[rust_build lint test_non_lib scripts scripts_windows]}.each do |path, bounded|
+{pr_path => [], main_path => %w[rust_build lint scripts scripts_windows]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"
