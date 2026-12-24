@@ -1491,7 +1491,7 @@
         "type": "string"
       },
       "parent_turn_id": {
-        "description": "Optional delegation parent on the requesting agent. If blank or omitted, only a single active turn on its bound channels is linked. An unverified or ambiguous parent is omitted.",
+        "description": "Optional delegation parent on the requesting agent. A verified requester_channel_id scopes the parent to that channel or thread. If parent_turn_id is blank or omitted, it uses only the active foreground, non-cancelled turn there, or the sole active turn among the agent's bound channels when no requester channel is supplied. An unverified or ambiguous parent is omitted.",
         "location": "body",
         "required": false,
         "type": "string"
