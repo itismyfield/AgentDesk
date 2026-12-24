@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts.prompt_eval import adapters, assembler, extract_candidates, pr_watch, run_eval
-from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset
+from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset, parse_case
 
 EXAMPLES = (
     dict(id="case-a", surface="system_prompt", input="Return a shape label.", user_correction="Use only the requested label.",
@@ -168,6 +168,20 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual((draft["source_turn_id"], draft["must_follow"]), ("original", ["use circles"]))
         self.assertNotIn("fixture@example.invalid", str(decide.call_args) + str(draft))
 
+    def test_promoted_draft_is_judged_with_its_correction_and_criteria(self):
+        event = dict(session_key="one", provider="claude", channel_context=True, user_message="ask",
+                     assistant_message="reply", turn_id="original")
+        corrected = event | {"turn_id": "correction", "user_message": "use circles"}
+        draft, = extract_candidates.extract_candidates([event, corrected], decide=Mock(return_value=True))
+        promoted = {key: value for key, value in draft.items() if key not in ("status", "correction_turn_id")}
+        case = parse_case(promoted | dict(surface="system_prompt", tags=[]), 1)
+        api = Mock()
+        api.post.return_value = dict(answer=True, confidence=.9)
+        run_eval.compare([case], ["before"], ["after"], generator=lambda **_: "reply",
+                         judge=adapters.DecisionApiJudge(api))
+        state = api.post.call_args.args[1]["state"]
+        self.assertEqual((state.get("must_follow"), state.get("user_correction")), (["use circles"], "use circles"))
+
     def dry_watch(self, *diffs):
         repo, base = "fixture/source", "a" * 40
         pulls = []
@@ -246,6 +260,85 @@ class PromptEvalTests(unittest.TestCase):
                     patch("subprocess.run", return_value=done) as run:
                 adapters.ClaudeCliGenerator()(prompt="p", input_text="i")
             self.assertEqual(run.call_args.kwargs["env"], {"PATH": "/fixture", **selected})
+
+    def test_generator_runs_the_agents_model_and_effort(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps(dict(result="ok", total_cost_usd=0)), "")
+        with patch("subprocess.run", return_value=done) as run:
+            adapters.ClaudeCliGenerator()(prompt="p", input_text="i")
+        command = run.call_args.args[0]
+        self.assertEqual([command[command.index(flag) + 1] for flag in ("--model", "--effort")],
+                         ["claude-opus-5-6", "medium"])
+
+    def test_generator_prices_usage_when_the_cli_reports_no_cost(self):
+        usage = dict.fromkeys(("input_tokens", "output_tokens", "cache_read_input_tokens",
+                               "cache_creation_input_tokens"), 1_000_000)
+        done = subprocess.CompletedProcess([], 0, json.dumps(dict(result="ok", usage=usage)), "")
+        subject = adapters.ClaudeCliGenerator()
+        with patch("subprocess.run", return_value=done):
+            subject(prompt="p", input_text="i")
+        self.assertEqual(subject.cost_usd, 29.2)
+
+    def test_private_terms_file_must_stay_outside_git_and_may_use_home(self):
+        (self.root / "terms").write_text("Fixture Name\n")
+        with patch.dict(os.environ, {"HOME": str(self.root), "ADK_PROMPT_EVAL_PRIVATE_TERMS": "~/terms"}):
+            self.assertEqual(adapters.private_terms(), ("Fixture Name",))
+        with patch.dict(os.environ, {"ADK_PROMPT_EVAL_PRIVATE_TERMS": str(Path(__file__).resolve())}):
+            with self.assertRaises(EvalError):
+                adapters.private_terms()
+
+    def test_skill_case_carries_its_skill_body(self):
+        write_cases(self.dataset, [EXAMPLES[0], dict(EXAMPLES[1], skill="example")])
+        (self.root / "skills/example").mkdir(parents=True)
+        (self.root / "skills/example/SKILL.md").write_text("SKILL BODY")
+        seen = []
+        def record(*, prompt, input_text):
+            seen.append(prompt)
+            return generate(prompt="before", input_text=input_text)
+        run = lambda: self.cli("--run", generator=record, judge=judge)
+        with patch.dict(os.environ, {"ADK_PROMPT_EVAL_SKILLS": str(self.root / "skills")}):
+            self.assertEqual(run()[0], 0)
+        attached = "\n\n[Skill: skills/example/SKILL.md]\nSKILL BODY"
+        self.assertEqual(seen, ["BEFORE", "candidate", "BEFORE" + attached, "candidate" + attached])
+        with patch.dict(os.environ):
+            os.environ.pop("ADK_PROMPT_EVAL_SKILLS", None)
+            self.assertIn("ADK_PROMPT_EVAL_SKILLS", run()[2])
+
+    def test_watch_attaches_the_installed_skill_unless_the_pr_changes_it(self):
+        write_cases(self.dataset, [dict(EXAMPLES[1], skill="example")])
+        cases = load_dataset(self.dataset, self.repo)
+        (self.root / "skills/example").mkdir(parents=True)
+        (self.root / "skills/example/SKILL.md").write_text("INSTALLED")
+        api = Mock()
+        api.get.return_value = dict(agent_id="a", origin="current_session", sections=[dict(name="base", text="BASE")])
+        api.post.return_value = dict(answer=True, confidence=.9)
+        path = "skills/example/SKILL.md"
+        for before, after, expected in (({}, {}, ["INSTALLED"] * 2), ({path: "OLD"}, {path: "NEW"}, ["OLD", "NEW"])):
+            with patch.dict(os.environ, {"ADK_PROMPT_EVAL_SKILLS": str(self.root / "skills")}), \
+                    patch.object(adapters.LoopbackApi, "from_env", return_value=api), \
+                    patch.object(adapters.ClaudeCliGenerator, "__call__", return_value="green") as run:
+                pr_watch.evaluate(cases, before, after, None, "a", 0)
+            self.assertEqual([call.kwargs["prompt"] for call in run.call_args_list],
+                             [f"BASE\n\n[Skill: {path}]\n{body}" for body in expected])
+
+    def test_judge_asks_the_case_question_and_redacts_private_terms(self):
+        terms = self.root / "terms"
+        terms.write_text("Fixture Name\n")
+        api = Mock()
+        api.post.return_value = dict(answer=True, confidence=.9)
+        ask = dict(surface="skill", input_text="i", user_correction="c", must_follow=("f",), must_avoid=())
+        with patch.dict(os.environ, {"ADK_PROMPT_EVAL_PRIVATE_TERMS": str(terms)}):
+            subject = adapters.DecisionApiJudge(api)
+        self.assertTrue(subject(**ask, answer="for fixture name", judge_question="Is it kept?"))
+        payload = api.post.call_args.args[1]
+        self.assertEqual((payload["question"], payload["state"], subject.redactions),
+                         ("Is it kept?", {"input": "i", "answer": "for [REDACTED]"}, 1))
+        subject(**ask, answer="plain")
+        payload = api.post.call_args.args[1]
+        self.assertEqual((payload["question"], payload["state"]["must_follow"], subject.redactions),
+                         (adapters.JUDGE_QUESTION, ["f"], 1))
+        with patch.dict(os.environ, {"ADK_PROMPT_EVAL_PRIVATE_TERMS": str(self.root / "missing")}):
+            with self.assertRaises(EvalError):
+                adapters.DecisionApiJudge(api)
 
     def test_watch_counts_skill_changes_but_not_manifest_only(self):
         manifest = "skills/manifest.json"
