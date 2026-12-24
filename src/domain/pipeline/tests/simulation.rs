@@ -450,6 +450,9 @@ fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() 
         let status = flow.drive(|flow, id| {
             let run = flow.run(id);
             let again = run.at("frame_check", "s03") && flow.case.round(run) > 1;
+            if nth(flow, id, "clip_review[s03]", 1) {
+                return Some(flow.bad(id, "frame", &[]));
+            }
             let fails = run.at("frame_review", "s03") || run.at("clip_review", "s02") || again;
             fails.then(|| flow.bad(id, "default", &[]))
         });
@@ -462,6 +465,9 @@ fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() 
         };
         assert_eq!(used("frame", "s03"), [true, false, false], "{trace:#?}");
         assert_eq!(used("clip", "s02"), [false, true], "{trace:#?}");
+        assert_eq!(used("clip", "s03"), [true], "{trace:#?}");
+        let mut missed = flow.at("clip", "s03")[0].failures.iter().flatten();
+        assert!(missed.any(|by| by.reasons == ["틀렸다"]), "{trace:#?}");
         let asked = asked_to_approve(&flow);
         assert_eq!(asked.len(), 1);
         for place in ["장면 정지 그림: s03 1회차", "영상 생성: s02 2회차"] {
@@ -469,6 +475,30 @@ fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() 
         }
         finished(&flow);
     }
+}
+
+#[test]
+fn the_final_approval_never_cuts_a_long_list_of_scenes() {
+    let mut flow = Flow::new("youtube_video", 0);
+    flow.case.cap_usd = Some(1000.0);
+    let scenes = (0..32).map(|index| scene(&format!("s{index:039}"), "a"));
+    flow.scenes = scenes.collect();
+    let status = flow.drive(|flow, id| {
+        let fails = flow.run(id).stage_id == "clip_review";
+        fails.then(|| flow.bad(id, "default", &[]))
+    });
+    assert_eq!(status, ItemStatus::Done);
+    let asked = asked_to_approve(&flow);
+    let options = &flow.at("approve", "")[0]
+        .input
+        .ask
+        .as_ref()
+        .unwrap()
+        .options;
+    assert!(crate::domain::decision_options::fits(
+        [&asked[0], "", "", ""],
+        options
+    ));
 }
 
 #[test]
