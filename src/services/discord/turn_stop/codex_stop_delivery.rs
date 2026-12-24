@@ -17,6 +17,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
 };
 use crate::services::agents::turn::AgentHerdrStop;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_cancel_enabled,
     herdr_stop_settlement_available,
@@ -100,12 +101,10 @@ impl StopTarget {
         }
     }
 
-    fn covered(&self) -> bool {
+    fn pane(&self) -> &dyn CodexPane {
         match self {
-            Self::Pane(pane) => pane
-                .capture_ansi(-160)
-                .is_some_and(|screen| crate::services::codex_tui::input::herdr_stop_modal(&screen)),
-            Self::Core(_) => false,
+            Self::Pane(pane) => pane,
+            Self::Core(core) => core.as_ref(),
         }
     }
 
@@ -255,9 +254,6 @@ pub(super) async fn stop_restarted(
             {
                 return Err(RestartedStop::Refused);
             }
-            if target.covered() {
-                return Err(RestartedStop::Refused);
-            }
             if target.ended() {
                 return Err(RestartedStop::Idle);
             }
@@ -268,7 +264,8 @@ pub(super) async fn stop_restarted(
             if now.stopped(&nonce) {
                 return Err(RestartedStop::Idle);
             }
-            Ok(())
+            turn.unasked(&nonce, target.pane())
+                .map_err(|_| RestartedStop::Refused)
         };
         let foreground = (provider == ProviderKind::Claude)
             .then(|| ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding)));
@@ -940,10 +937,7 @@ fn deliver(
                     if target.ended() {
                         return Err(Idle);
                     }
-                    turn.recheck(nonce)?;
-                    if target.covered() {
-                        return Err(Unobserved);
-                    }
+                    turn.recheck(nonce, target.pane())?;
                 }
                 _ => return Err(NotAdmitted),
             }
@@ -964,11 +958,7 @@ fn deliver(
                 if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
                     action();
                 }
-                if target.covered() {
-                    target.discard_pin();
-                    return Err(Unobserved);
-                }
-                if let Err(reason) = turn.recheck(nonce) {
+                if let Err(reason) = turn.recheck(nonce, target.pane()) {
                     target.discard_pin();
                     return Err(reason);
                 }

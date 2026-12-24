@@ -2,6 +2,7 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,11 +146,17 @@ impl CodexStopTurnIdentity {
         )
     }
 
-    pub(super) fn recheck(&self, nonce: &str) -> Result<(), HerdrNotSent> {
+    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
         if self.current()?.stopped(nonce) {
-            Err(HerdrNotSent::Unobserved)
-        } else {
-            Ok(())
+            return Err(HerdrNotSent::Unobserved);
+        }
+        self.unasked(nonce, pane)
+    }
+
+    pub(super) fn unasked(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HerdrNotSent> {
+        match awaits_answer(pane, nonce, &self.path) {
+            Ok(false) => Ok(()),
+            Ok(true) | Err(_) => Err(HerdrNotSent::Unobserved),
         }
     }
 

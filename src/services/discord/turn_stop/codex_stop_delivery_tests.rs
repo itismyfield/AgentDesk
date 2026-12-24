@@ -82,6 +82,15 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
                 "{kind:?}"
             );
             core.world().sessions[0].live = true;
+            if case.provider == ProviderKind::Codex {
+                core.world().sessions[0].report("blocked");
+                assert_eq!(
+                    runtime.block_on(interrupt_herdr(pool, &case.token, &case.provider)),
+                    HerdrDelivery::NotSent(HerdrNotSent::Unobserved),
+                    "{kind:?}"
+                );
+                core.world().sessions[0].report("working");
+            }
             for expected in [
                 HerdrDelivery::Sent,
                 HerdrDelivery::NotSent(HerdrNotSent::Duplicate),
@@ -165,16 +174,7 @@ fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
         if case.provider != ProviderKind::Codex {
             return;
         }
-        let next = [
-            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a"}}),
-            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-b"}}),
-        ];
-        let lines: String = next.iter().map(|line| format!("{line}\n")).collect();
-        let mut rollout = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&case.path)
-            .unwrap();
-        std::io::Write::write_all(&mut rollout, lines.as_bytes()).unwrap();
+        case.next_codex_turn()();
         assert_eq!(
             user_stop(case, runtime, "!stop"),
             HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Identity))
@@ -202,12 +202,13 @@ fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
         if case.provider != ProviderKind::Codex {
             return;
         }
-        case.rig.answer("pane.read", json!({"type":"unknown"}));
+        case.show_approval_text();
         assert_eq!(
             user_stop(case, runtime, "!stop"),
             HerdrStop::Requested(HerdrDelivery::Sent)
         );
         assert_eq!(case.escapes(), 1);
+        assert_eq!(case.screen_reads(), 0);
     });
 }
 
@@ -309,17 +310,40 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
 
 #[test]
 fn codex_stop_retains_modal_guard() {
-    with_cases(|case, _fx, runtime| {
-        if case.provider != ProviderKind::Codex {
-            return;
-        }
-        case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":crate::services::session_host::herdr_socket_rig_tests::PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":"Approval required\n› 1. Allow command\n  2. Deny\nenter select · esc back","revision":3,"truncated":false}}));
-        assert_eq!(
-            user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved))
-        );
-        assert_eq!(case.escapes(), 0);
-    });
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
+    const ASKS: Option<&str> = Some("[ ! ] Action Required | work");
+    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
+        with_cases(|case, _fx, runtime| {
+            if case.provider != ProviderKind::Codex {
+                return;
+            }
+            let refusal = match mode {
+                "asks" => {
+                    case.rig.show_titles(&[ASKS]);
+                    HerdrNotSent::Unobserved
+                }
+                "asks after pin" => {
+                    case.rig.show_titles(&[Some("work"), ASKS]);
+                    HerdrNotSent::Unobserved
+                }
+                "unread" => {
+                    case.rig.answer("pane.get", json!({"type":"unknown"}));
+                    HerdrNotSent::Unobserved
+                }
+                _ => {
+                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
+                    HerdrNotSent::Identity
+                }
+            };
+            assert_eq!(
+                user_stop(case, runtime, "!stop"),
+                HerdrStop::Requested(HerdrDelivery::NotSent(refusal)),
+                "{mode}"
+            );
+            assert_eq!(case.escapes(), 0, "{mode}");
+            assert_eq!(case.screen_reads(), 0, "{mode}");
+        });
+    }
 }
 
 #[test]
@@ -392,15 +416,17 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
     use crate::services::session_host::herdr_socket_rig_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
-    for mode in 0..4 {
+    for mode in 0..6 {
         with_cases(|case, _fx, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
             }
             match mode {
-                0 => case.screen(false),
+                0 => case.show_approval_text(),
                 1 => stop_hook_for_tests(&case.path, &case.record.execution_nonce, "turn-a", chrono::Utc::now()),
                 2 => std::fs::write(&case.path, format!("{}\n", json!({"timestamp":"2000-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}}))).unwrap(),
+                4 => case.rig.show_titles(&[Some("work"), Some("[ ! ] Action Required | work")]),
+                5 => *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn()),
                 _ => {
                     let (path, nonce) = (case.path.clone(), case.record.execution_nonce.clone());
                     *AFTER_CODEX_PIN.lock().unwrap() = Some(Box::new(move || {
@@ -431,12 +457,13 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
             assert!(
                 match mode {
                     0 => matches!(stop, CommandStop::Observed(true)),
-                    2 => matches!(stop, CommandStop::HostRefused),
+                    2 | 4 | 5 => matches!(stop, CommandStop::HostRefused),
                     _ => matches!(stop, CommandStop::NoActiveTurn),
                 },
                 "mode {mode}"
             );
             assert_eq!(case.escapes(), usize::from(mode == 0));
+            assert_eq!(case.screen_reads(), 0, "mode {mode}");
         });
     }
 }

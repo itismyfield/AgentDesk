@@ -132,7 +132,6 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
             revision: 1,
             cwd: None,
             foreground_cwd: None,
-            agent_status: None,
             terminal_title: None,
         };
         let result = match &call.request {

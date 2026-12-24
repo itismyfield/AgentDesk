@@ -500,7 +500,15 @@ impl Seat for CoreExecution {
     }
 }
 
-impl CodexPane for CoreExecution {}
+impl CodexPane for CoreExecution {
+    fn asks_approval(&self) -> Result<bool, HostError> {
+        match self.host().observe_status(self.session()) {
+            HostStatusObservation::Unavailable(error) => Err(error),
+            HostStatusObservation::Reported(now) => Ok(now.state == Osc7501State::Blocked),
+            _ => Ok(false),
+        }
+    }
+}
 
 impl CodexSeat for CoreExecution {
     fn type_in(

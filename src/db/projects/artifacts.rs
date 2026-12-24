@@ -4,6 +4,8 @@ use sqlx::{FromRow, PgPool};
 use super::error::Result;
 
 #[derive(Clone, Debug, FromRow, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectStoredArtifact"))]
 pub struct Stored {
     pub hash: String,
     pub node_id: String,

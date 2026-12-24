@@ -596,9 +596,12 @@ async fn resume_inner(
                             return Err(HostedResumeError::TransitionBusy);
                         }
                         let next = pin.clone();
-                        tokio::task::spawn_blocking(move || verify_resume_target(&next))
-                            .await
-                            .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
+                        tokio::task::spawn_blocking(move || {
+                            verify_resume_target(&next)?;
+                            check_age(&next, false).map(drop)
+                        })
+                        .await
+                        .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
                         let saved = resume_plan::save_operator_target_pg(
                             &pool,
                             request.row_id,
@@ -947,55 +950,85 @@ fn find_resume_target(
     } else {
         stored
     };
-    let Some((event, nonce, source)) = known.clone().find(|(_, _, source)| {
+    let cwds = request.candidate_cwds();
+    let mut seen = std::collections::HashSet::new();
+    for (event, nonce, source) in known.clone().filter(|(_, _, source)| {
         requested.map_or(
             Some(source.session_id.as_str()) != live_bound_session,
             |id| id == source.session_id,
+        ) && seen.insert(source.session_id.as_str())
+    }) {
+        if known
+            .clone()
+            .any(|(_, _, other)| other.session_id == source.session_id && other != source)
+        {
+            return Err(resume_refusal());
+        }
+        let context = execution_context(provider.as_str(), nonce).map_err(|_| resume_refusal())?;
+        if context.host.as_deref() != Some("herdr")
+            || context.channel_id != Some(channel)
+            || context.tmux_session != record.owner.logical_key
+            || context.owner_runtime_root != record.owner.runtime_root
+            || context.provider_root.as_ref() != Some(&root)
+        {
+            return Err(resume_refusal());
+        }
+        let mut target = OperatorTarget {
+            owner: record.owner.clone(),
+            predecessor: record.execution_nonce.clone(),
+            source: OperatorSource {
+                session_id: source.session_id.clone(),
+                path: source.path.clone(),
+                dev: source.dev,
+                ino: source.ino,
+                binding_seq: event.seq,
+                binding_nonce: nonce.to_owned(),
+            },
+            cwd: String::new(),
+            provider_root: root.clone(),
+            profile: overlay.profile_id.clone(),
+            clear_generation,
+            clear_token,
+            launch_nonce: None,
+            completed: false,
+        };
+        verify_worktree(&mut target, &cwds)?;
+        if check_age(&target, requested.is_none())? {
+            return Ok(target);
+        }
+    }
+    Err(if requested.is_some() {
+        HostedResumeError::TargetTranscriptMissing(
+            "no verified source for that session on this channel".into(),
         )
-    }) else {
-        return Err(if requested.is_some() {
-            HostedResumeError::TargetTranscriptMissing(
-                "no verified source for that session on this channel".into(),
-            )
-        } else {
-            HostedResumeError::NoPreviousSession
-        });
-    };
-    if known
-        .clone()
-        .any(|(_, _, other)| other.session_id == source.session_id && other != source)
-    {
+    } else {
+        HostedResumeError::NoPreviousSession
+    })
+}
+
+fn check_age(target: &OperatorTarget, auto: bool) -> Result<bool, HostedResumeError> {
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+    use std::os::unix::fs::MetadataExt;
+    let source = &target.source;
+    let (metadata, _, expired) =
+        transcript_evidence::inspect(&source.path, std::time::SystemTime::now())
+            .map_err(|e| HostedResumeError::Filesystem(e.to_string()))?
+            .ok_or_else(resume_refusal)?;
+    if (metadata.dev(), metadata.ino()) != (source.dev, source.ino) {
         return Err(resume_refusal());
     }
-    let context = execution_context(provider.as_str(), nonce).map_err(|_| resume_refusal())?;
-    if context.host.as_deref() != Some("herdr")
-        || context.channel_id != Some(channel)
-        || context.tmux_session != record.owner.logical_key
-        || context.owner_runtime_root != record.owner.runtime_root
-        || context.provider_root.as_ref() != Some(&root)
-    {
-        return Err(resume_refusal());
+    if expired && !auto {
+        return Err(HostedResumeError::TargetTranscriptMissing(
+            "세션 기록이 만료되었습니다.".into(),
+        ));
     }
-    let mut target = OperatorTarget {
-        owner: record.owner,
-        predecessor: record.execution_nonce,
-        source: OperatorSource {
-            session_id: source.session_id.clone(),
-            path: source.path.clone(),
-            dev: source.dev,
-            ino: source.ino,
-            binding_seq: event.seq,
-            binding_nonce: nonce.to_owned(),
-        },
-        cwd: String::new(),
-        provider_root: root,
-        profile: overlay.profile_id,
-        clear_generation,
-        clear_token,
-        launch_nonce: None,
-        completed: false,
-    };
-    let cwds = request.candidate_cwds();
+    Ok(!expired)
+}
+
+fn verify_worktree(
+    target: &mut OperatorTarget,
+    cwds: &[std::path::PathBuf],
+) -> Result<(), HostedResumeError> {
     if cwds.is_empty() {
         return Err(HostedResumeError::MissingCwd);
     }
@@ -1013,7 +1046,7 @@ fn find_resume_target(
             continue;
         }
         target.cwd = cwd;
-        if verify_resume_target(&target).is_ok() {
+        if verify_resume_target(target).is_ok() {
             if matched.replace(target.cwd.clone()).is_some() {
                 return Err(resume_refusal());
             }
@@ -1024,7 +1057,7 @@ fn find_resume_target(
             "the selected provider transcript is unverified in the requested worktree".into(),
         )
     })?;
-    Ok(target)
+    Ok(())
 }
 
 fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError> {

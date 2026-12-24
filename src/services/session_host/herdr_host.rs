@@ -230,13 +230,9 @@ fn idle_workspace_panes<'a>(
         .collect();
     (!panes.is_empty()
         && panes.len() == workspace.pane_count as usize
-        && panes.iter().all(|pane| {
-            !request.current.iter().any(|(id, _)| id == &pane.pane_id)
-                && matches!(
-                    pane.agent_status.as_deref(),
-                    Some("idle" | "done" | "unknown")
-                )
-        }))
+        && panes
+            .iter()
+            .all(|pane| !request.current.iter().any(|(id, _)| id == &pane.pane_id)))
     .then_some(panes)
 }
 
