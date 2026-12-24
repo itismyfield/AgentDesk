@@ -613,7 +613,14 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
         settled_coord: None,
     };
     let ends: [(fn(u64) -> LedgerEntry, Option<u16>, bool); 6] = [
-        (|serial| LedgerEntry::NotSent { serial }, None, false),
+        (
+            |serial| LedgerEntry::NotSent {
+                serial,
+                retry_at: None,
+            },
+            None,
+            false,
+        ),
         (
             |serial| LedgerEntry::Unresolved {
                 serial,

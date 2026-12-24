@@ -107,21 +107,28 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             PostOutcome::Refused(status) => format!("image_refused:{status}"),
             PostOutcome::Uncertain(detail) => format!("image_unconfirmed: {detail}"),
             PostOutcome::Withheld(reason) => reason,
-            PostOutcome::NotSent(reason) => return self.record_not_sent(serial, &reason),
+            PostOutcome::NotSent(reason, retry_at) => {
+                return self.record_not_sent(serial, &reason, retry_at);
+            }
         };
         tracing::warn!(channel = self.channel, serial, %reason, "[tui_o] image upload unconfirmed");
         self.record(LedgerEntry::Unresolved { serial, reason })
             .map_or_else(|step| step, |()| Step::Done)
     }
 
-    fn record_not_sent(&mut self, serial: u64, reason: &str) -> Step {
+    fn record_not_sent(
+        &mut self,
+        serial: u64,
+        reason: &str,
+        retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Step {
         tracing::warn!(
             channel = self.channel,
             serial,
             reason,
             "[tui_o] piece not sent; it stays owed"
         );
-        if let Err(step) = self.record(LedgerEntry::NotSent { serial }) {
+        if let Err(step) = self.record(LedgerEntry::NotSent { serial, retry_at }) {
             return step;
         }
         let local = self.store.ledger().piece(serial);
@@ -262,7 +269,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     settled_coord,
                 }
             }
-            PostOutcome::NotSent(reason) => return self.record_not_sent(serial, &reason),
+            PostOutcome::NotSent(reason, retry_at) => {
+                return self.record_not_sent(serial, &reason, retry_at);
+            }
             PostOutcome::Withheld(reason) => {
                 if let Err(step) = self.record(LedgerEntry::Unresolved {
                     serial,

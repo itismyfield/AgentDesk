@@ -100,10 +100,13 @@ impl LedgerState {
                 matches!(piece.outcome, Some(PieceOutcome::Rejected(_))),
             )
         });
-        let unposted = previous
-            .is_none_or(|(previous, rejected)| self.unsent_originals.remove(&previous) || rejected);
-        if queued && unposted {
-            self.unsent_originals.insert(serial);
+        let resumes = match previous {
+            None => Some(None),
+            Some((previous, true)) => Some(self.approval(previous).map(|_| previous)),
+            Some((previous, false)) => self.unsent_originals.remove(&previous),
+        };
+        if queued && let Some(resumes) = resumes {
+            self.unsent_originals.insert(serial, resumes);
         }
     }
 
@@ -183,7 +186,7 @@ impl LedgerState {
         };
         self.budget_roots.retain(other_unit);
         if reason.as_str() != IMAGE_ATTEMPTED {
-            self.unsent_originals.retain(other_unit);
+            self.unsent_originals.retain(|serial, _| other_unit(serial));
         }
         self.excluded.record(key, reason);
     }

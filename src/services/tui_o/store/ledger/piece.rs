@@ -22,6 +22,7 @@ pub struct PieceRecord {
     pub local_retry: Option<LocalRetryMark>,
     pub notice_origin: Option<Box<NoticeOrigin>>,
     pub outcome_at: Option<DateTime<Utc>>,
+    pub retry_at: Option<DateTime<Utc>>,
 }
 
 impl PieceRecord {
@@ -49,8 +50,10 @@ impl PieceRecord {
         &self,
         delay: std::time::Duration,
     ) -> Option<DateTime<Utc>> {
-        self.outcome_at?
-            .checked_add_signed(chrono::Duration::from_std(delay).ok()?)
+        let due = self
+            .outcome_at?
+            .checked_add_signed(chrono::Duration::from_std(delay).ok()?)?;
+        Some(self.retry_at.map_or(due, |at| at.max(due)))
     }
 
     pub(in crate::services::tui_o::store) fn release_posted_payload(&mut self) {
@@ -81,7 +84,8 @@ impl super::LedgerState {
         index: u32,
     ) -> Option<(u64, &PieceRecord)> {
         self.latest_piece(key, index).filter(|(serial, piece)| {
-            piece.outcome == Some(PieceOutcome::NotSent) && self.unsent_originals.contains(serial)
+            piece.outcome == Some(PieceOutcome::NotSent)
+                && self.unsent_originals.contains_key(serial)
         })
     }
 

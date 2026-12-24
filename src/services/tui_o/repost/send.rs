@@ -226,8 +226,7 @@ pub enum WireOutcome {
     Withheld(String),
     /// 400, 403 or 404: the channel refuses the bot.
     Refused(u16),
-    /// Only confirmed 429s without a usable retry time: Discord created nothing.
-    Throttled,
+    Throttled(Option<chrono::DateTime<chrono::Utc>>),
     /// A request left and its result is unknown; it may have posted.
     Uncertain(String),
     /// No counted request left: the guard withdrew it or it could not be built.

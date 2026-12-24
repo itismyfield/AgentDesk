@@ -177,7 +177,7 @@ async fn owner_guarded(
     let guard = match acquire_output(scope.as_ref(), channel, &content, origin.as_ref()).await {
         Ok(guard) => guard,
         Err(WireOutcome::Withheld(reason)) => return PostOutcome::Withheld(reason),
-        Err(WireOutcome::Unsent(reason)) => return PostOutcome::NotSent(reason),
+        Err(WireOutcome::Unsent(reason)) => return PostOutcome::NotSent(reason, None),
         Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
     };
     guard
@@ -293,7 +293,7 @@ impl DiscordPort for GatewayPort {
             };
             let client = match client {
                 Ok(client) => client,
-                Err(error) => return PostOutcome::NotSent(error),
+                Err(error) => return PostOutcome::NotSent(error, None),
             };
             let guard = AttemptGuard::until(deadline);
             let sent = create_message(
@@ -305,11 +305,11 @@ impl DiscordPort for GatewayPort {
             );
             let response = match sent.await {
                 Ok(response) => response,
-                Err(WireOutcome::Throttled) if agy.is_none() => {
-                    return PostOutcome::NotSent("only 429 answers".into());
+                Err(WireOutcome::Throttled(retry_at)) if agy.is_none() => {
+                    return PostOutcome::NotSent("only 429 answers".into(), retry_at);
                 }
                 Err(WireOutcome::Unsent(reason)) if agy.is_none() => {
-                    return PostOutcome::NotSent(reason);
+                    return PostOutcome::NotSent(reason, None);
                 }
                 Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
             };

@@ -45,7 +45,10 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
             serial: 0,
             candidates: vec![1, 2],
         },
-        LedgerEntry::NotSent { serial: 0 },
+        LedgerEntry::NotSent {
+            serial: 0,
+            retry_at: None,
+        },
         LedgerEntry::Rejected {
             serial: 0,
             status: 403,

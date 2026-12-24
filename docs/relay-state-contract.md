@@ -369,7 +369,9 @@ state.
   `sym:tui_o::writer::PostOutcome::Withheld` are recorded and stop the writer.
   `sym:tui_o::writer::PostOutcome::NotSent` — PostgreSQL did not answer before the
   request, or Discord answered only 429 — means that no message exists, so the
-  piece stays owed and is sent again.
+  piece stays owed and is sent again after 30 seconds, or after the later time
+  Discord named in `Retry-After`. A piece an operator approved stays owed under
+  that approval, across restarts.
   `sym:tui_o::writer::PostOutcome::Uncertain` — a server error, a timeout or a
   broken connection — means the message may exist, so the writer reads the
   channel's history and records what it found: posted, not found, ambiguous or

@@ -1,8 +1,8 @@
 ---------------------- MODULE WriterToolCardProjection ----------------------
 EXTENDS Naturals, Sequences
 
-CONSTANTS ThrottledEnds, EndingReceipts
-VARIABLES phase, native, projected, saved, receipt, posts, unknown, edit
+CONSTANTS ThrottledEnds, EndingReceipts, RefillsBudget
+VARIABLES phase, native, projected, saved, receipt, posts, unknown, edit, budget
 vars == <<phase, native, projected, saved, receipt, posts, unknown, edit>>
 
 Results == {"success", "failure", "unconfirmed"}
@@ -69,7 +69,7 @@ LosePrepared ==
     /\ UNCHANGED <<native, projected, saved, receipt, posts, edit>>
 
 ThrottlePrepared ==
-    /\ phase = "prepared"
+    /\ phase \in {"prepared", "retry"}
     /\ phase' = IF ThrottledEnds THEN "settled" ELSE "unsent"
     /\ receipt' = IF ThrottledEnds THEN "Unresolved" ELSE "NotSent"
     /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
@@ -103,7 +103,7 @@ RecordPosted ==
 
 ConfirmMissing ==
     /\ AwaitsHistory /\ posts = <<>>
-    /\ \/ phase' = "retry" /\ UNCHANGED receipt
+    /\ \/ ~budget.retried /\ phase' = "retry" /\ UNCHANGED receipt
        \/ phase' = "settled" /\ receipt' = "NotFound"
     /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
 
@@ -135,6 +135,12 @@ Next ==
     \/ LosePrepared \/ ThrottlePrepared \/ ResendUnsent \/ ExcludeStaleUnsent \/ Crash \/ RecordPosted
     \/ ConfirmMissing \/ HistoryUnproved \/ SkipAcked \/ ObserveEdit \/ EndEdit
 
+CountBudget ==
+    budget' = [retried |-> \/ phase' = "retry"
+                           \/ budget.retried /\ ~(RefillsBudget /\ receipt = "NotSent" /\ receipt' = "Prepared"),
+               counted |-> IF phase \in {"prepared", "retry"} /\ phase' = "sent" /\ budget.counted < 3
+                           THEN budget.counted + 1 ELSE budget.counted]
+
 FailureVisible ==
     (phase \in {"projected", "prepared", "unsent", "sent", "retry", "settled"} /\ native.result = "failure")
     => \E i \in 1..Len(projected): projected[i] = "Poll failure"
@@ -149,6 +155,7 @@ PreparedBytesPreserved ==
 
 AtMostOnePost == Len(posts) <= 1
 UnsentStaysOwed == receipt \in {"Unresolved", "Ambiguous", "NotFound"} => unknown
+OneCountedRetry == budget.counted <= 2
 EditDebtEnds == (phase = "settled" /\ edit = "due") => ENABLED EndEdit
 
 CONSTANTS CloseOnCalls, WindowSeconds
@@ -159,12 +166,15 @@ InitialBatch == [phase |-> "collecting", time |-> 0, calls |-> 0,
              id |-> 0, durableId |-> 0, results |-> 0, applied |-> 0,
              editId |-> 0, firstResult |-> 0]
 
-ProjectionInit == Init /\ batch = InitialBatch
-ProjectionNext == Next /\ UNCHANGED batch
+ProjectionInit ==
+    /\ Init /\ batch = InitialBatch
+    /\ budget = [retried |-> FALSE,
+                 counted |-> IF native.prior \in {"sent", "Posted"} THEN 1 ELSE 0]
+ProjectionNext == Next /\ CountBudget /\ UNCHANGED batch
 
 CallInit == /\ batch = InitialBatch
             /\ phase = 0 /\ native = 0 /\ projected = 0
-            /\ saved = 0 /\ receipt = 0 /\ posts = 0 /\ unknown = 0 /\ edit = 0
+            /\ saved = 0 /\ receipt = 0 /\ posts = 0 /\ unknown = 0 /\ edit = 0 /\ budget = 0
 
 ObserveCall ==
     /\ batch.phase = "collecting" /\ batch.calls < 8 /\ batch.time < WindowSeconds
@@ -216,7 +226,7 @@ EditCallCard ==
 
 CallNext == /\ ObserveCall \/ CloseOnTime \/ CloseOnBody \/ AdvanceTime \/ PublishCallCard
                \/ ReplayCallCard \/ CrashCallCard \/ ObserveResult \/ EditCallCard
-            /\ UNCHANGED vars
+            /\ UNCHANGED <<vars, budget>>
 
 CallDeadline == (batch.calls = 8 \/ (batch.calls > 0 /\ batch.time >= WindowSeconds))
                 => batch.phase # "collecting"

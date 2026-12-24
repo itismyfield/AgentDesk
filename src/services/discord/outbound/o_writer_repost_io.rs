@@ -290,11 +290,12 @@ pub async fn create_message(
         )),
         None => None,
     };
+    let mut retry_at = None;
     loop {
         if let Some(bucket) = &bucket {
             let turn = async { bucket.lock().await.pre_hook(&request, &no_callback).await };
             if before(deadline, turn).await.is_none() {
-                return Err(WireOutcome::Throttled);
+                return Err(WireOutcome::Throttled(retry_at));
             }
         }
         let built = request
@@ -311,7 +312,7 @@ pub async fn create_message(
         let response = match before(deadline, &mut sent).await {
             Some(response) => response?,
             None if guard.in_flight() => sent.await?,
-            None => return Err(WireOutcome::Throttled),
+            None => return Err(WireOutcome::Throttled(retry_at)),
         };
         if response.status() != StatusCode::TOO_MANY_REQUESTS {
             if let Some(bucket) = &bucket
@@ -325,16 +326,20 @@ pub async fn create_message(
             return Ok(response);
         }
         guard.throttled();
+        let wait = retry_after(&response);
+        retry_at = wait.and_then(|wait| {
+            chrono::Utc::now().checked_add_signed(chrono::Duration::from_std(wait).ok()?)
+        });
         let Some(bucket) = &bucket else {
-            return Err(WireOutcome::Throttled);
+            return Err(WireOutcome::Throttled(retry_at));
         };
         let now = Instant::now();
-        let limit = deadline.map(|at| match retry_after(&response) {
+        let limit = deadline.map(|at| match wait {
             Some(wait) if now + wait >= at => now,
             _ => at,
         });
         if before(limit, wait_out(&response, bucket, &request)).await != Some(true) {
-            return Err(WireOutcome::Throttled);
+            return Err(WireOutcome::Throttled(retry_at));
         }
     }
 }

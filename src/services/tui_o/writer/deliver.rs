@@ -1028,11 +1028,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
             };
             if matches!(
                 report.outcome,
-                WireOutcome::Unsent(_) | WireOutcome::Throttled
+                WireOutcome::Unsent(_) | WireOutcome::Throttled(_)
             ) && report.counted == 0
                 && report.wire == report.throttled
             {
-                let _ = self.record(LedgerEntry::NotSent { serial });
+                let _ = self.record(LedgerEntry::NotSent {
+                    serial,
+                    retry_at: None,
+                });
                 return;
             }
             let payload = open.payload.clone();

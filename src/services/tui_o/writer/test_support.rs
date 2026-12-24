@@ -222,7 +222,7 @@ impl DiscordPort for FakePort {
             }
             Reply::Unsent => PostOutcome::Uncertain("connection reset".into()),
             Reply::Refused(status) => PostOutcome::Refused(status),
-            Reply::NotSent => PostOutcome::NotSent("postgres unavailable".into()),
+            Reply::NotSent => PostOutcome::NotSent("postgres unavailable".into(), None),
             Reply::Transformed => PostOutcome::Created(self.say(BOT, &content.to_uppercase())),
             Reply::CreatedByOther => PostOutcome::Created(self.say(BOT + 1, &content)),
             Reply::CreatedBehind => PostOutcome::Created(SeenMessage {

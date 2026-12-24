@@ -31,17 +31,18 @@ Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 
 
 ## #7651 보내지 못한 카드와 끝나지 않는 편집
 
-수정 전 코드 기준은 `3ea608c8c5`다. 응답이 모두 429였거나 PostgreSQL이 답하지 않아 요청이 나가지 않은 게시는 `NotSent`로 기록한다. 이 카드는 부재가 확정된 상태이므로 30초 뒤 같은 저장 바이트로 다시 보낸다. 요청이 한 번이라도 나갔고 응답을 잃은 게시는 이전처럼 이력으로만 부재를 확인한다. 편집은 게시가 `Unresolved`·`Ambiguous`·`NotFound`로 끝났거나 PATCH가 400·403·404로 거절되면 끝난다. 다시 보낼 게시가 남은 동안에는 편집도 남는다.
+수정 전 코드 기준은 `3ea608c8c5`다. 응답이 모두 429였거나 PostgreSQL이 답하지 않아 요청이 나가지 않은 게시는 `NotSent`로 기록한다. 이 카드는 부재가 확정된 상태이므로 30초와 Discord가 지정한 `Retry-After` 중 늦은 시각 뒤에 같은 저장 바이트로 다시 보낸다. 요청이 나간 뒤 부재가 확인된 게시의 추가 시도는 한 번이며, 그 시도가 `NotSent`로 끝나도 횟수는 다시 채워지지 않는다. 요청이 한 번이라도 나갔고 응답을 잃은 게시는 이전처럼 이력으로만 부재를 확인한다. 편집은 게시가 `Unresolved`·`Ambiguous`·`NotFound`로 끝났거나 PATCH가 400·403·404로 거절되면 끝난다. 다시 보낼 게시가 남은 동안에는 편집도 남는다.
 
 | 전이 | 코드 |
 | --- | --- |
-| `ThrottlePrepared` | [o_writer_io.rs:309](../../../src/services/discord/outbound/o_writer_io.rs#L309)과 [o_writer_repost_io.rs:355](../../../src/services/discord/outbound/o_writer_repost_io.rs#L355)가 보내지 못한 게시를 가르고, [prepared.rs:124](../../../src/services/tui_o/writer/deliver/prepared.rs#L124)가 `NotSent`를 기록한다. |
-| `ResendUnsent` | [piece.rs:36](../../../src/services/tui_o/store/ledger/piece.rs#L36)가 다시 보낼 게시를 정하고, [local_retry.rs:153](../../../src/services/tui_o/writer/local_retry.rs#L153)가 저장 바이트로 보낸다. |
+| `ThrottlePrepared` | [o_writer_io.rs:309](../../../src/services/discord/outbound/o_writer_io.rs#L309)과 [o_writer_repost_io.rs:360](../../../src/services/discord/outbound/o_writer_repost_io.rs#L360)가 보내지 못한 게시를 가르고, [prepared.rs:131](../../../src/services/tui_o/writer/deliver/prepared.rs#L131)가 `NotSent`를 기록한다. |
+| `ResendUnsent` | [piece.rs:37](../../../src/services/tui_o/store/ledger/piece.rs#L37)가 다시 보낼 게시와 남은 횟수를 정하고, [local_retry.rs:153](../../../src/services/tui_o/writer/local_retry.rs#L153)가 저장 바이트로 보낸다. |
+| `CountBudget` | [ledger.rs:644](../../../src/services/tui_o/store/ledger.rs#L644)가 직전 시도에서 이어지지 않는 추가 시도를 거절한다. |
 | `ExcludeStaleUnsent` | [deliver.rs:339](../../../src/services/tui_o/writer/deliver.rs#L339)가 재시작 뒤 오래된 진행 카드를 제외한다. |
 | `LosePrepared`, `HistoryUnproved` | [deliver.rs:755](../../../src/services/tui_o/writer/deliver.rs#L755)가 이력을 읽고 확정하지 못한 게시를 `Unresolved`·`Ambiguous`로 끝낸다. |
 | `ObserveEdit`, `EndEdit` | [card_edits.rs:10](../../../src/services/tui_o/writer/deliver/card_edits.rs#L10)가 끝난 게시의 편집을 끝낸다. [card_edits.rs:115](../../../src/services/tui_o/writer/deliver/card_edits.rs#L115)는 거절된 PATCH를 끝낸다. 모델은 PATCH 응답을 따로 두지 않는다. |
 
-[수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 81번). [수정 후 구성](WriterToolCardProjection.cfg)에서는 두 규칙과 기존 네 규칙이 모두 성립한다.
+[수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 81번). [추가 시도 횟수를 다시 채우던 구성](WriterToolCardRefillBefore.cfg)은 `OneCountedRetry`를 어긴다. [수정 후 구성](WriterToolCardProjection.cfg)에서는 이 세 규칙과 기존 네 규칙이 모두 성립한다.
 
 ## 기존 표시와 정산 모델
 

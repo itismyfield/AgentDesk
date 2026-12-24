@@ -72,7 +72,7 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
         PostOutcome::Refused(status) => {
             Post::NotSent(format!("agy Discord {action} refused ({status})"))
         }
-        PostOutcome::Withheld(reason) | PostOutcome::NotSent(reason) => Post::NotSent(reason),
+        PostOutcome::Withheld(reason) | PostOutcome::NotSent(reason, _) => Post::NotSent(reason),
         PostOutcome::Uncertain(reason) => Post::Unknown(reason),
     }
 }

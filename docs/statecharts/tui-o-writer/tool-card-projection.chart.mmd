@@ -7,13 +7,13 @@ stateDiagram-v2
     Prepared --> Sent: POST prepared payload
     Sent --> Published: Record Posted and message ID
     Prepared --> Unsent: Only 429 answers or PostgreSQL unavailable, record NotSent
-    Unsent --> Prepared: After 30 seconds, resend the saved payload
+    Unsent --> Prepared: After 30 seconds or a later Retry-After, resend the saved payload with the same budget
     Unsent --> Replay: Restart before the resend
     Replay --> Settled: Exclude a stale unsent progress card
     Sent --> Settled: History leaves Unresolved, Ambiguous or a final NotFound
     Prepared --> Replay: Restart before receipt
     Sent --> Replay: Restart before receipt
-    Replay --> Prepared: Confirm absent, retry saved payload
+    Replay --> Prepared: Confirm absent, spend the one counted retry on the saved payload
     Replay --> Published: Restore Posted ID or confirm from history
     Published --> Published: Restart restores membership and the same ID
     Published --> EditDue: Matching late result
