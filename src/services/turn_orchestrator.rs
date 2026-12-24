@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -82,7 +82,6 @@ use dispatch_reservation::{
 };
 pub use episode_identity::TokenFinish;
 use episode_identity::{matching_cancel_token, persist_queue_or_restore};
-use front_requeue::requeue_intervention_front;
 pub use headless_start::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome, HeadlessTurnStartStatus,
 };
@@ -2240,6 +2239,7 @@ mod actor_hydrate_regression_tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::sync::MutexGuard;
+    use std::sync::atomic::Ordering;
     use std::time::SystemTime;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
@@ -3656,6 +3656,7 @@ mod actor_hydrate_regression_tests {
 mod active_turn_kind_tests {
     use super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
     use super::*;
+    use std::sync::atomic::Ordering;
 
     // #3167 BLOCKER-3 — serialize every test in this module that mutates the
     // process-global `AGENTDESK_ROOT_DIR` env (the durable-queue persistence
@@ -4513,6 +4514,7 @@ mod enqueue_refusal_reason_tests {
 // queue (as `Overflow` since #4260 dual r1).
 #[cfg(test)]
 mod no_ttl_evict_tests {
+    use super::front_requeue::requeue_intervention_front;
     use super::*;
 
     fn intervention_at(message_id: u64, created_at: Instant) -> Intervention {
