@@ -16,6 +16,7 @@ use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
+    codex_async_question,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -1021,52 +1022,6 @@ fn image_work(
             filename,
         }),
     ))
-}
-
-// Async question UI has no response_item Body that could seal its announcement.
-fn codex_async_question(value: &serde_json::Value) -> bool {
-    let item = &value["payload"]["item"];
-    value["type"] == "event_msg"
-        && value["payload"]["type"] == "item_completed"
-        && item["type"] == "AgentMessage"
-        && item["delivery"] == "async"
-        && item["id"].as_str().is_some_and(|id| !id.is_empty())
-        && item.get("text").is_none()
-        && item["questions"].as_array().is_some_and(|questions| {
-            !questions.is_empty()
-                && questions
-                    .iter()
-                    .all(|question| question["title"].is_string())
-                && item
-                    .get("content")
-                    .is_none_or(|content| codex_rendered_question(questions, content))
-        })
-}
-
-// Older rollouts also stored the single-question UI's title and option list as Text.
-fn codex_rendered_question(questions: &[serde_json::Value], content: &serde_json::Value) -> bool {
-    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
-        return false;
-    };
-    let (Some(title), Some(options), Some(text)) = (
-        question["title"].as_str(),
-        question["options"].as_array(),
-        part["text"].as_str(),
-    ) else {
-        return false;
-    };
-    if part["type"] != "Text" || options.is_empty() {
-        return false;
-    }
-    let mut rendered = title.to_owned();
-    for option in options {
-        let Some(option) = option.as_str() else {
-            return false;
-        };
-        rendered.push_str("\n- ");
-        rendered.push_str(option);
-    }
-    text == rendered
 }
 
 // Code-mode `exec` reports only the script's outcome; a completed script may still hold a
