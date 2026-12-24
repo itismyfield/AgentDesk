@@ -31,7 +31,7 @@ pub(super) async fn clear(
     if !root_replaced::supports_recovery(provider) {
         return false;
     }
-    let PolicyHost::Herdr { via_parent, .. } = parent_policy(channel.get()) else {
+    let PolicyHost::Hosted { via_parent, .. } = parent_policy(channel.get()) else {
         return false;
     };
     let Some(pool) = shared.pg_pool.as_ref() else {

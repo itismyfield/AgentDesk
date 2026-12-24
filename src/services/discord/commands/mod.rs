@@ -91,7 +91,7 @@ pub(in crate::services::discord) use node::{
     channel_node_override, handle_node_picker_interaction, is_node_picker_custom_id,
 };
 pub(super) use receipt::cmd_usage;
-pub(super) use restart::cmd_restart;
+pub(super) use restart::{cmd_restart, cmd_terminal};
 pub(super) use session::{cmd_pwd, cmd_resume};
 pub(super) use sidecar::cmd_sidecar;
 pub(super) use skill::cmd_skill;
@@ -110,10 +110,12 @@ pub(in crate::services::discord) use restart::herdr::resume as resume_herdr;
 #[cfg(unix)]
 pub(in crate::services::discord) use restart::herdr_seed_permit;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use restart::restart_channel_for_tests;
-#[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{SayProbe, restart_channel_probed_for_tests};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use restart::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests,
+};
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use restart::{
+    restart_channel_for_tests, switch_terminal_for_tests,
 };

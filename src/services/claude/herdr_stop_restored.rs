@@ -1,8 +1,7 @@
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop;
-use crate::services::claude_tui::host_input::{InputRun, empty_composer};
-use crate::services::session_host::HerdrTarget;
+use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 
 const PUT_BACK: Duration = Duration::from_millis(500);
 
@@ -16,26 +15,26 @@ fn put_back(transcript: &str, submitted_at: chrono::DateTime<chrono::Utc>) -> bo
 }
 
 pub(crate) fn clear_put_back(
-    target: &HerdrTarget,
+    target: &dyn HostedPane,
     logical: &str,
     transcript: &str,
     submitted_at: chrono::DateTime<chrono::Utc>,
 ) -> Option<InputRun> {
     crate::services::claude_tui::composer_lock::with_composer_mutation_lock(logical, || {
-        put_back(transcript, submitted_at).then(|| empty_composer(target))
+        put_back(transcript, submitted_at).then(|| target.empty_composer())
     })
 }
 
 /// The best-effort cleanup after a delivered stop, off the stop's own thread.
 pub fn spawn(
-    target: HerdrTarget,
+    target: Box<dyn HostedPane>,
     logical: String,
     transcript: String,
     submitted_at: chrono::DateTime<chrono::Utc>,
 ) {
     let cleanup = move || {
         std::thread::sleep(PUT_BACK);
-        let run = clear_put_back(&target, &logical, &transcript, submitted_at);
+        let run = clear_put_back(&*target, &logical, &transcript, submitted_at);
         tracing::info!(
             event = "herdr_stop_restored_input",
             logical = %logical,

@@ -19,6 +19,7 @@ pub use first_input::{
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::launched_source_for_test;
 
+use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -36,6 +37,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_published_source_pg,
     load_hosted_execution_pg,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord};
 use crate::services::agent_protocol::{
@@ -43,14 +45,14 @@ use crate::services::agent_protocol::{
 };
 use crate::services::claude::session_handoff;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
-use crate::services::claude_tui::host_input::InputRun;
+use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchOutcome, OwnerPort, UnsentChild, clear_epoch, launch_herdr_session,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
@@ -158,6 +160,7 @@ pub fn boot_launch_host() -> Option<Arc<dyn HerdrLaunchHost>> {
 }
 
 /// One turn; `row` is the record the turn host read for the channel's sessions row.
+#[derive(Clone)]
 pub struct HerdrTurn<'a> {
     pub pool: &'a PgPool,
     pub owner: HostedOwner,
@@ -179,13 +182,14 @@ pub struct HerdrTurn<'a> {
     pub cancel: Option<Arc<CancelToken>>,
 }
 
-/// The stored execution whose launched session the turn asks to attach, and its pane gate.
+pub type Confirmed<'a> = &'a (dyn Fn() -> bool + Sync);
+
 pub struct AttachRequest<'a> {
     pub owner: &'a HostedOwner,
     pub record: &'a HostedExecution,
     pub session_id: &'a str,
     pub transcript: &'a Path,
-    pub target: &'a HerdrTarget,
+    pub confirmed: Confirmed<'a>,
 }
 
 /// What a turn takes from its caller: launch host, hook events and the source reconcile.
@@ -199,7 +203,7 @@ pub trait HerdrTurnPorts {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &HerdrTarget,
+        confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
     /// The account and home a launch on `logical` runs under.
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
@@ -224,38 +228,82 @@ pub trait HerdrTurnPorts {
         None
     }
     fn observe_model(&self, _: &str, _: &serde_json::Value) {}
-    fn provider_exited(&self, record: &HostedExecution) -> bool {
-        gate(record)
-            .is_ok_and(|target| target.provider_absent() == Ok(true) && !target.execution_alive())
+    fn provider_exited(&self, gone: &dyn Fn() -> bool) -> bool {
+        gone()
     }
 }
 
 /// Enqueues the notice of hold `(execution nonce, hold id)`; a repeat returns the same row.
 pub type HoldNotice = dyn Fn(&str, &str) -> Result<i64, String> + Send + Sync;
 
+pub(crate) trait Seat: HostedPane + Sized + 'static {
+    fn of(record: &HostedExecution) -> Result<Self, String>;
+    fn confirmed(&self) -> bool;
+    fn gone(&self) -> bool;
+    fn moved(_channel: u64) -> Option<EffortResume> {
+        None
+    }
+    fn write(
+        input: (&str, Option<&CancelToken>),
+        to: (Attached<Self>, bool),
+        prompt: &str,
+        sender: &Sender<StreamMessage>,
+        notice: Option<&first_input::Notice>,
+    ) -> first_input::Written<Self>;
+}
+
+impl Seat for HerdrTarget {
+    fn of(record: &HostedExecution) -> Result<Self, String> {
+        gate(record)
+    }
+
+    fn confirmed(&self) -> bool {
+        self.execution_confirmed()
+    }
+
+    fn gone(&self) -> bool {
+        self.provider_absent() == Ok(true) && !self.execution_alive()
+    }
+
+    fn write(
+        (logical, cancel): (&str, Option<&CancelToken>),
+        (attached, _): (Attached, bool),
+        prompt: &str,
+        sender: &Sender<StreamMessage>,
+        notice: Option<&first_input::Notice>,
+    ) -> first_input::Written<Self> {
+        first_input::write(logical, cancel, attached, prompt, sender, notice)
+    }
+}
+
 #[cfg(not(any(test, feature = "test-support")))]
-use attached::Attached;
+pub(crate) use attached::Attached;
 #[cfg(any(test, feature = "test-support"))]
 pub use attached::Attached;
 pub use attached::ChildExecution;
 
 /// Defined once here; the uses above name it only inside `herdr_turn` outside test builds.
 mod attached {
-    use super::{Arc, HerdrTarget, PathBuf};
+    use super::{Arc, HerdrTarget, Path, PathBuf};
 
     pub trait ChildExecution: Send + Sync {
-        fn check_pending(&self, attached: &Attached, publish: bool) -> Result<(), String>;
+        fn check_pending(
+            &self,
+            execution: (&str, Option<&(String, String)>),
+            source: (&str, &Path),
+            publish: bool,
+        ) -> Result<(), String>;
         fn is_child(&self) -> bool;
         fn can_bind(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool;
         fn seed(&self);
     }
 
     /// The source a prompt goes to.
-    pub struct Attached {
-        pub(super) nonce: String,
+    pub struct Attached<T = HerdrTarget> {
+        pub(crate) nonce: String,
         pub(super) session_id: String,
-        pub(super) transcript: PathBuf,
-        pub(super) target: HerdrTarget,
+        pub(crate) transcript: PathBuf,
+        pub(crate) target: T,
         pub(super) bound: bool,
         /// The new process emitted its own SessionStart(resume) before this attachment.
         pub(super) resumed: bool,
@@ -287,7 +335,7 @@ pub fn owned_prompt_for_tests(
         child: None,
     };
     let (sender, _receiver) = std::sync::mpsc::channel();
-    first_input::submit_owned(turn, hook, (lineage, None), attached, &sender).map(drop)
+    first_input::submit_owned(turn, hook, (lineage, None), (attached, false), &sender).map(drop)
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -322,15 +370,17 @@ fn physical(record: &HostedExecution) -> Option<(String, String)> {
 
 /// A Bound execution keeps the source attached when it launched, or takes the session its own
 /// clear awaits; a restart reattach is not here.
-fn bound_source(
+pub(crate) fn bound_source<T: Seat>(
     turn: &HerdrTurn<'_>,
     ports: &dyn HerdrTurnPorts,
     record: &HostedExecution,
-) -> Result<Attached, String> {
-    let target = gate(record).inspect_err(|_| OWNER_BOUND_FAILURE.with(|flag| flag.set(true)))?;
-    ports
-        .confirm_bound(&turn.owner, record, &target)
-        .inspect_err(|_| OWNER_BOUND_FAILURE.with(|flag| flag.set(true)))?;
+) -> Result<Attached<T>, String> {
+    let confirmed = || {
+        let target = T::of(record)?;
+        ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
+        Ok::<_, String>(target)
+    };
+    let target = confirmed().inspect_err(|_| OWNER_BOUND_FAILURE.with(|flag| flag.set(true)))?;
     let child = ports.child(turn, &record.execution_nonce)?;
     let logical = &turn.owner.logical_key;
     if let Some(awaited) = awaited_clear(turn.channel_id, logical, &record.execution_nonce) {
@@ -408,12 +458,12 @@ pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<Awaited
 
 /// The cleared session of a Bound execution: nothing is attached until its first prompt writes
 /// the transcript, whose registration then resolves the Pending.
-fn cleared_source(
+fn cleared_source<T>(
     turn: &HerdrTurn<'_>,
     record: &HostedExecution,
-    (target, child): (HerdrTarget, Option<Arc<dyn ChildExecution>>),
+    (target, child): (T, Option<Arc<dyn ChildExecution>>),
     awaited: AwaitedClear,
-) -> Result<Attached, String> {
+) -> Result<Attached<T>, String> {
     let session_id = awaited.session_id;
     let home = launch_home(&record.execution_nonce)?;
     let working_dir = Path::new(turn.working_dir);
@@ -635,7 +685,7 @@ fn check_session_start_wait(
 
 /// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
 /// that ran out, not one cancelled, is refused as this launch's own timeout.
-fn session_started(
+fn session_started<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     hooks: &mut broadcast::Receiver<HookEvent>,
@@ -676,7 +726,7 @@ fn session_started(
                 load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true).ok();
         }
         if let Some(record) = &execution
-            && ports.provider_exited(record)
+            && ports.provider_exited(&|| T::of(record).is_ok_and(|seat| seat.gone()))
         {
             return Err(timed_out(&format!(
                 "herdr turn: provider exited before SessionStart of {session_id}"
@@ -756,30 +806,29 @@ pub(crate) fn resolve_unplaced_for_turn(
 }
 
 /// Attaches `nonce`'s session; a refused attach sends nothing.
-fn attach(
+pub(crate) fn attach<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
     (session_id, resumed): (&str, bool),
-) -> Result<Attached, String> {
+) -> Result<Attached<T>, String> {
     let record = load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true)?;
     if record.owner != turn.owner || record.state != HostedState::Pending {
         return Err("herdr turn: pending owner moved on".into());
     }
     let child = ports.child(turn, nonce)?;
-    let target = gate(&record)?;
+    let target = T::of(&record)?;
     let home = launch_home(nonce)?;
     let transcript =
         claude_transcript_path(Path::new(turn.working_dir), session_id, home.as_deref())?;
-    let request = AttachRequest {
+    let bound = ports.attach(&AttachRequest {
         owner: &turn.owner,
         record: &record,
         session_id,
         transcript: &transcript,
-        target: &target,
-    };
-    let bound = ports.attach(&request)?;
+        confirmed: &|| target.confirmed(),
+    })?;
     Ok(Attached {
         nonce: nonce.to_owned(),
         session_id: session_id.to_owned(),
@@ -801,10 +850,10 @@ fn launch_home(nonce: &str) -> Result<Option<PathBuf>, String> {
 
 /// One gated paste and Enter, then the transcript until the turn ends, then the watcher handoff.
 /// Before its first prompt a cold start has no transcript; the prompt makes it.
-fn prompt_and_read(
+fn prompt_and_read<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
-    attached: Attached,
+    attached: Attached<T>,
     (lineage, notice): (
         crate::services::claude_tui::owner_input::Lineage,
         Option<Arc<HoldNotice>>,
@@ -812,14 +861,12 @@ fn prompt_and_read(
     sender: Sender<StreamMessage>,
     ports: &dyn HerdrTurnPorts,
 ) -> Result<(), String> {
-    let records_model = matches!(
-        lineage,
-        crate::services::claude_tui::owner_input::Lineage::Created
-            | crate::services::claude_tui::owner_input::Lineage::Replaced { .. }
-    );
+    use crate::services::claude_tui::owner_input::Lineage;
+    let created = matches!(lineage, Lineage::Created | Lineage::Replaced { .. });
+    let first = created || matches!(lineage, Lineage::PendingAttached { .. });
     let submitted = with_input_admission(|| {
         crate::services::claude_tui::owner_input::dispatch_owned_or_direct(
-            attached,
+            (attached, first),
             |hook, attached| {
                 first_input::submit_owned(turn, hook, (lineage, notice), attached, &sender)
                     .map(Some)
@@ -830,7 +877,7 @@ fn prompt_and_read(
     let Some(submitted) = submitted else {
         return Ok(());
     };
-    let observe = records_model.then_some(|selector: &str, answer: &serde_json::Value| {
+    let observe = created.then_some(|selector: &str, answer: &serde_json::Value| {
         ports.observe_model(selector, answer);
     });
     first_input::observe(turn, runtime, submitted, sender, observe)
@@ -940,6 +987,54 @@ impl HerdrTurnLines {
         let result = self.stream.final_result.clone().unwrap_or_default();
         (result, self.stream.last_session_id.clone())
     }
+}
+
+pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> std::io::Result<bool> {
+    let read = std::fs::File::open(transcript).and_then(|mut file| {
+        file.seek(SeekFrom::Start(before))?;
+        for line in BufReader::new(file).split(b'\n') {
+            let row = serde_json::from_str(&String::from_utf8_lossy(&line?));
+            if row.is_ok_and(|row| ClaudeRecord::new(&row).human_prompt()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    });
+    match read {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        read => read,
+    }
+}
+
+fn never_spoke(record: &HostedExecution) -> bool {
+    let events = (record.owner.channel_id.parse().ok())
+        .filter(|_| record.state == HostedState::Retired)
+        .and_then(|channel| binding_events_since(channel, 0).ok());
+    events.is_some_and(|events| {
+        let own = events.iter().filter(|event| {
+            event.tmux_session == record.owner.logical_key
+                && event.execution_nonce.as_ref() == Some(&record.execution_nonce)
+        });
+        own.map(|event| &event.new).all(|target| match target {
+            BindingTarget::Rejected { .. } => true,
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+                matches!(prompt_recorded(&source.path, 0), Ok(false))
+            }
+            BindingTarget::Pending {
+                payload_transcript_path: path,
+                ..
+            } => (path.as_deref())
+                .is_some_and(|path| matches!(prompt_recorded(path.as_ref(), 0), Ok(false))),
+        })
+    })
+}
+
+fn took_no_input(record: &HostedExecution) -> bool {
+    record.location.is_none() && record.expected.is_none() || never_spoke(record)
+}
+
+pub(crate) fn unsent_child(record: &HostedExecution, parent: u64) -> Result<UnsentChild, String> {
+    UnsentChild::of(record, parent, took_no_input(record))
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this

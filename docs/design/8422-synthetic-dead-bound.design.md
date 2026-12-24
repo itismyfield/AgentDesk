@@ -117,7 +117,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 
 - 부팅 재연결(herdr_reader.rs:440-470): Missing만 retire(B3), MissingMarker·RootReplaced는 각자 회수. lone root shell은 Bound로 남는다. 이 설계는 부팅 경로를 바꾸지 않는다. 다음 synthetic·사람 입력이 그 채널을 열 때 공통 함수가 정리한다.
 - `boot_ready` gate(A1)와 restart gate·writer boot hold(H1~H3): 재시작 중 hold는 bootstrap probe와 boot ready wake로 풀린다. 수리는 이 앞단을 건드리지 않는다. 공통 함수는 `start_waits`의 boot 검사를 지난 뒤에만 불린다.
-- incarnation: `recovered_missing`의 MISSING 목록(retire.rs:107-121)과 `withhold_herdr_execution`은 프로세스 메모리다. 새 프로세스는 DB 행만 다시 읽는다. 공통 함수의 CAS는 nonce·owner를 같이 보므로(retire.rs:93) 다른 incarnation이 이미 retire·relaunch한 행은 Stale로 거절된다(Retry → watch).
+- incarnation: `recovered_missing`의 MISSING 목록(`herdr_launch/retire.rs`)과 `withhold_herdr_execution`은 프로세스 메모리다. 새 프로세스는 DB 행만 다시 읽는다. 공통 함수의 CAS는 nonce·owner를 같이 보므로(`herdr_launch/retire.rs` `on_reading`) 다른 incarnation이 이미 retire·relaunch한 행은 Stale로 거절된다(Retry → watch).
 - S3b-1 `pending_recovery`(B9): Pending만 받는다. 이 설계는 그 계약을 바꾸지 않는다(Bound는 계속 받지 않는다).
 - Cancel(HTTP force B8)·Terminate(B5·B6)·clear(B7): `capture_turn`으로 턴을 잡고 retire하고 RetiredWake로 깨운다. 공통 함수는 이 기계를 부르지 않는다. 다만 같은 행을 두고 경합할 때는 둘 다 nonce CAS(`retire_pg`)를 쓰므로 한쪽만 Written이 된다. 공통 함수 쪽이 Stale이면 Retry로 watch에 남고, B5의 RetiredWake가 깨운다.
 - stop(`/stop`): 활성 턴의 cancel token을 끊는다. hosted 행을 바꾸지 않는다. 턴이 끝나면 turn 경계 wake(C4·C6)가 front를 다시 판정한다.

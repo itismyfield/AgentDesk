@@ -1,78 +1,122 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::model::{
-    HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostSessionRef,
+    CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
+    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
+    HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 
-/// Observation and non-destructive input on one hosted session. Synchronous:
-/// callers keep their own `spawn_blocking`, timeouts and fallback values.
-pub trait InteractiveSessionHost: Send + Sync {
-    fn submit(
-        &self,
-        target: super::submit::AuthorizedHostTarget<'_>,
-        payload: super::submit::SubmitPayload<'_>,
-    ) -> super::submit::SubmitOutcome {
-        super::submit::submit(self.kind(), target, payload)
-    }
-    /// Starts a launch its owner prepared and admitted; the reply is the create's, never a bind.
-    fn create(&self, request: super::create::HostCreate<'_>) -> super::create::CreateOutcome {
-        super::create::create(self.kind(), request)
-    }
-    fn kind(&self) -> HostKind;
-    fn capabilities(&self) -> HostCapabilities;
-    fn idle_cleanup_support(&self) -> Result<(), &'static str> {
-        super::idle_cleanup::support(self.kind(), self.capabilities())
-    }
-    /// Closes only the proved idle execution; a new input after proof must veto the close.
-    /// Repeating a close for the same execution must not close again.
-    fn cleanup_idle(
-        &self,
-        request: super::IdleCleanupRequest<'_>,
-    ) -> Result<bool, super::IdleCleanupPreserved> {
-        self.idle_cleanup_support()
-            .map_err(|reason| (reason, None))?;
-        super::idle_cleanup::cleanup(self.kind(), request)
-    }
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
-    fn send_text(&self, session: HostSessionRef<'_>, text: &str)
-    -> Result<HostMutation, HostError>;
-    fn send_keys(
-        &self,
-        session: HostSessionRef<'_>,
-        keys: &[&str],
-    ) -> Result<HostMutation, HostError>;
-    fn interrupt(&self, session: HostSessionRef<'_>) -> Result<HostMutation, HostError>;
-    /// Consumes the existing owner's warrant; close replies remain distinct from proven exit.
-    fn terminate(
-        &self,
-        warrant: crate::services::termination_audit::host_terminate::HostTerminateWarrant<'_>,
-    ) -> crate::services::termination_audit::host_terminate::HostTerminateEffect {
-        super::termination::terminate(self.kind(), warrant)
-    }
-    /// Reads a durable execution on its stored endpoint again; nothing is created, sent or closed.
+pub trait HostOscEventStream: Send {
+    fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
+}
+
+pub(super) type Captured = (&'static str, Result<String, HostError>);
+
+pub trait RecordedExecution: Send {
     #[cfg(unix)]
-    fn recover(&self, request: super::recover::HostRecover<'_>) -> super::recover::HostRecovery {
-        super::recover::recover(self.kind(), request)
-    }
-    /// `scroll_back` follows `platform::tmux::capture_pane` (negative = history).
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        scroll_back: i32,
-    ) -> Result<String, HostError>;
-    fn current_working_dir(
-        &self,
-        session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError>;
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
-    fn window_title(&self, _session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
-        Err(HostError::Unsupported(self.kind(), "window_title"))
+    fn retired_ended(&self) -> bool;
+    fn working_dir(&self) -> Option<PathBuf>;
+    fn presence(&self) -> Option<HostPresence>;
+    fn kept_dir(&self) -> Option<Option<PathBuf>>;
+    #[cfg(unix)]
+    fn keeps_turn_target(&self) -> bool;
+    fn capture(&self, history_lines: u32) -> Option<Captured>;
+}
+
+pub trait InteractiveSessionHost: Send + Sync {
+    fn kind(&self) -> HostKind;
+    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
+
+    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
+        self.liveness(session).into()
     }
 
-    /// Checks that the pinned hosted execution still owns its provider process.
-    #[cfg(unix)]
-    fn verify_stale_turn_execution(&self, _target: &super::HerdrTarget) -> bool {
-        false
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::default()
+    }
+
+    fn answers(&self) -> Result<(), HostError> {
+        Err(HostError::Unsupported(self.kind(), "answers"))
+    }
+
+    fn create(&self, _spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
+        Err(CreateError::Unsupported)
+    }
+
+    fn find_by_idempotency_key(
+        &self,
+        _host_name: &str,
+        _key: &str,
+    ) -> Result<Option<CreatedSession>, HostError> {
+        Err(HostError::Unsupported(
+            self.kind(),
+            "find_by_idempotency_key",
+        ))
+    }
+
+    fn submit_input(
+        &self,
+        _session: HostSessionRef<'_>,
+        _text: &str,
+    ) -> Result<SubmitAck, HostError> {
+        Err(HostError::Unsupported(self.kind(), "submit_input"))
+    }
+
+    fn send_keys(
+        &self,
+        _session: HostSessionRef<'_>,
+        _keys: &[HostKey],
+    ) -> Result<HostMutation, HostError> {
+        Ok(HostMutation::Refused(HostRefusal::Unsupported {
+            kind: self.kind(),
+            op: "send_keys",
+        }))
+    }
+
+    fn interrupt(
+        &self,
+        _session: HostSessionRef<'_>,
+        _timeout: Duration,
+    ) -> Result<InterruptOutcome, HostError> {
+        Err(HostError::Unsupported(self.kind(), "interrupt"))
+    }
+
+    fn terminate(&self, _session: HostSessionRef<'_>) -> Result<TerminateOutcome, HostError> {
+        Err(HostError::Unsupported(self.kind(), "terminate"))
+    }
+
+    fn observe_status(&self, _session: HostSessionRef<'_>) -> HostStatusObservation {
+        HostStatusObservation::Unsupported
+    }
+
+    fn observe_resume_command(&self, _session: HostSessionRef<'_>) -> HostResumeObservation {
+        HostResumeObservation::Unsupported
+    }
+
+    fn subscribe_osc_events(
+        &self,
+        _session: HostSessionRef<'_>,
+    ) -> Result<Box<dyn HostOscEventStream>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "subscribe_osc_events"))
+    }
+
+    fn capture_screen(
+        &self,
+        _session: HostSessionRef<'_>,
+        _history_lines: u32,
+    ) -> Result<String, HostError> {
+        Err(HostError::Unsupported(self.kind(), "capture_screen"))
+    }
+
+    fn current_working_dir(
+        &self,
+        _session: HostSessionRef<'_>,
+    ) -> Result<Option<PathBuf>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "current_working_dir"))
+    }
+
+    fn execution_pid(&self, _session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "execution_pid"))
     }
 }

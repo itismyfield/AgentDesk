@@ -215,7 +215,7 @@ pub(super) async fn emit_planned_session_strategy(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
-    let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    let awaits_proof = matches!(host, TurnHost::Hosted(_) | TurnHost::Refused(_));
     let planned_fresh = (selection.0.is_none() && selection.2.is_some())
         .then(|| session_strategy_lifecycle_event(None, selection.1, selection.2));
     if selection.0.is_none()

@@ -105,8 +105,6 @@ fn provider_reset_transition<'a>(
     }
 }
 
-/// Apply pending launch settings, or defer them to a new session when the channel uses Herdr.
-/// A reset refused for an unconfirmed host keeps its flags for a later turn.
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -133,9 +131,10 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     }
     if host_decision_of(shared, provider, channel_id.get())
         .await
-        .is_herdr()
+        .endpoint()
+        .is_some()
     {
-        if defer_herdr_settings(shared, provider, channel_id, fast_mode_channel_id).await
+        if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
             && let Err(error) = crate::services::discord::http::send_channel_message(
                 http,
                 channel_id,
@@ -172,7 +171,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
 }
 
 /// Consume tmux reset markers together with their stored copies before posting the notice.
-async fn defer_herdr_settings(
+async fn defer_session_settings(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
@@ -278,14 +277,14 @@ pub(in crate::services::discord) async fn clear_channel_session_state(
 }
 
 #[cfg(unix)]
-fn native_clear_is_herdr(
+fn native_clear_endpoint(
     shared: &SharedData,
     channel: serenity::ChannelId,
-) -> adk_discord::services::discord::shared_state::PortFuture<'_, bool> {
+) -> adk_discord::services::discord::shared_state::PortFuture<'_, Option<String>> {
     Box::pin(async move {
         host_decision_of(shared, &ProviderKind::Claude, channel.get())
             .await
-            .is_herdr()
+            .endpoint()
     })
 }
 

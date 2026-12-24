@@ -46,7 +46,7 @@ impl BindingContext {
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {
-        if self.provider != "claude" || self.launch_mode != "fresh" {
+        if self.provider != "claude" || !matches!(self.launch_mode.as_str(), "fresh" | "resume") {
             return None;
         }
         self.source_policy

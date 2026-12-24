@@ -18,7 +18,7 @@ pub(super) async fn diagnostic_pane(
 ) -> (&'static str, Option<String>) {
     use super::host_key_derivation::derive_hosted_lookup;
     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
-    use crate::services::session_host::model::HostPresence;
+    use crate::services::session_host::{model::HostPresence, registry};
 
     let Some(name) = tmux_name else {
         return ("unknown", None);
@@ -34,11 +34,11 @@ pub(super) async fn diagnostic_pane(
     let HostedRecord::Known(record) = row.record else {
         return ("unsupported-host", None);
     };
-    let endpoints = crate::services::session_host::herdr_endpoints();
-    tokio::task::spawn_blocking(move || match endpoints.execution_presence(&record) {
+    let execution = registry::recorded(&record);
+    tokio::task::spawn_blocking(move || match execution.presence() {
         Some(HostPresence::Present) => {
             let cwd = include_cwd
-                .then(|| endpoints.working_dir(&record))
+                .then(|| execution.working_dir())
                 .flatten()
                 .and_then(|path| path.into_os_string().into_string().ok())
                 .filter(|path| !path.trim().is_empty());
@@ -135,9 +135,9 @@ pub(super) async fn managed_reset_refusal(
     }
     match host_decision_of(shared, provider, channel_id.get()).await {
         HostDecision::Unconfigured => {}
-        HostDecision::Herdr { endpoint_key, .. } => {
+        HostDecision::Hosted { endpoint_key, .. } => {
             return Some(format!(
-                "Herdr 실행은 등록된 호스트에서만 초기화할 수 있어요({endpoint_key})"
+                "실행 중인 세션은 등록된 호스트에서만 초기화할 수 있어요({endpoint_key})"
             ));
         }
         HostDecision::Hold(reason) => {

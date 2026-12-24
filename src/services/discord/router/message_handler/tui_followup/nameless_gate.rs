@@ -23,7 +23,7 @@ pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
     )
     .await
     {
-        HostDecision::Herdr { .. } => false,
+        HostDecision::Hosted { .. } => false,
         HostDecision::Hold(_) => true,
         HostDecision::Unconfigured => {
             let key = crate::services::discord::adk_session::turn_session_key(

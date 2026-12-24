@@ -69,6 +69,7 @@ pub(super) fn stored(server: &Server, state: HostedState) -> HostedExecution {
     };
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state,
         execution_nonce: NONCE.into(),

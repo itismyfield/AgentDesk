@@ -63,8 +63,9 @@ If a config still exceeds the default 300-second budget after bounding its const
 T3 retires the old managed tmux session and cross-host migration models. Current guarantees live in
 [Herdr session lifecycle](session-lifecycle/HerdrSession.tla),
 [session host selection and remote mirror approval](session-lifecycle/SessionHostSelection.tla),
-[exact Herdr effort resume](session-lifecycle/EffortHerdrResume.tla), and
-[Herdr thread placement](thread-host/ThreadHostS1b.tla).
+[exact Herdr effort resume](session-lifecycle/EffortHerdrResume.tla),
+[thread placement on Herdr and the session cores](thread-host/ThreadHostS1b.tla), and
+[the move of a channel to another session core](host-migration/TerminalSwitch.tla).
 The service socket, isolation and naming probes in `TmuxSocketBoot`, `SessionNameDualRead` and
 `SessionNaming` remain in scope; their appearances of tmux do not authorize a managed TUI session.
 

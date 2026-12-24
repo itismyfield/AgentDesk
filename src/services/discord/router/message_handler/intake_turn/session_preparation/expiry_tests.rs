@@ -7,7 +7,8 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
         HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch,
     };
     let plan = |row| {
-        TurnHost::Herdr(Box::new(HerdrTurnPlan {
+        TurnHost::Hosted(Box::new(HerdrTurnPlan {
+            host: crate::services::session_host::HostKind::Herdr,
             endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
                 execution_node: "fixture-node".into(),
                 config_key: "fixture".into(),

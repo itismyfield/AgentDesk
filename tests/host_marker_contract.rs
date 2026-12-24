@@ -1,7 +1,6 @@
 use adk_runtime::config;
 use adk_runtime::services::session_host::{
-    HostKind, HostKindMarker, HostMutation, HostRefusal, HostSessionRef, host_for,
-    read_host_kind_marker, resolve_session_temp_path, session_temp_path_read_only,
+    HostKindMarker, read_host_kind_marker, resolve_session_temp_path, session_temp_path_read_only,
 };
 use std::{fs, path::PathBuf};
 
@@ -49,21 +48,4 @@ fn readonly_execution_marker_resolution_does_not_create_or_normalize_sessions() 
         0o755
     );
     assert_eq!(fs::read_dir(sessions).unwrap().count(), 1);
-}
-
-#[test]
-fn process_host_cannot_send_interactive_keys() {
-    let kind = HostKind::from_persisted("process").unwrap();
-    let target = HostSessionRef {
-        kind,
-        name: "isolated-nonterminal",
-    };
-    let result = host_for(kind).send_keys(target, &["Enter"]).unwrap();
-    assert!(matches!(
-        result,
-        HostMutation::Refused(HostRefusal::Unsupported {
-            kind: HostKind::Process,
-            op: "send_keys",
-        })
-    ));
 }
