@@ -210,6 +210,7 @@ async fn i9075_terminal_outcome_delivery_tmux_quota_is_owned_by_o() {
         tx,
         Some(state.cancel_token.clone()),
         || true,
+        None,
     )
     .unwrap() else {
         panic!("the quota record ends the turn")

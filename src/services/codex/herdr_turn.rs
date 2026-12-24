@@ -1,6 +1,3 @@
-//! A Codex turn on a Herdr pane behind the default-off `runtime.herdr_codex_turn_enabled` switch:
-//! one prompt to a launch's ready composer, its hold ending only once the hook Source is bound;
-
 #[cfg(unix)]
 pub mod busy;
 mod first_input;
@@ -16,7 +13,6 @@ use restart_intent::Previous;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -38,11 +34,12 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
+use crate::services::codex_tui::busy_inject::Veto;
 use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, run_herdr};
 use crate::services::codex_tui::input::{
-    PROMPT_READY_CANCELLED_ERROR, pane_looks_ready_for_codex_prompt,
-    pane_shows_codex_interactive_modal, plan_prompt_submit, with_composer_mutation_lock,
+    PROMPT_READY_CANCELLED_ERROR, plan_prompt_submit, with_composer_mutation_lock,
 };
+use crate::services::codex_tui::signal;
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
@@ -61,7 +58,7 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
 };
 
-const COMPOSER_READY_WAIT: Duration = Duration::from_secs(15);
+const START_WAIT: Duration = Duration::from_secs(15);
 const SOURCE_WAIT: Duration = Duration::from_secs(60);
 
 /// One turn; `row` is the record the turn host read for the channel's sessions row.
@@ -565,78 +562,30 @@ fn current_record(
         |_| true,
     )
 }
-/// Polls the pane until Codex's composer is ready and returns that screen. A modal waits on a
-/// person, so it stops the turn at once; a cancel or the deadline stops it too, nothing written.
-fn composer_ready(
+
+fn await_start(
     target: &HerdrTarget,
     cancel: Option<&CancelToken>,
     wait: Duration,
     working_dir: &str,
-) -> Result<String, String> {
+) -> Result<(), String> {
     use std::ops::ControlFlow;
-    composer::wait_for(cancel, wait, || match target.capture(-80) {
-        Some(screen) => {
-            if let Some(error) = startup_prompt_error(&screen, working_dir) {
-                ControlFlow::Break(Err(error))
-            } else if pane_looks_ready_for_codex_prompt(&screen) {
-                ControlFlow::Break(Ok(screen))
-            } else if pane_shows_codex_interactive_modal(&screen) {
-                ControlFlow::Break(Err("herdr turn: a codex modal holds the composer".into()))
-            } else {
-                ControlFlow::Continue(())
-            }
-        }
-        None => ControlFlow::Continue(()),
+    composer::wait_for(cancel, wait, || match signal::title(target) {
+        Ok(Some(title)) if !title.is_empty() => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
     })
-    .unwrap_or_else(|stop| {
-        Err(match stop {
-            composer::WaitStop::Cancelled => PROMPT_READY_CANCELLED_ERROR.to_string(),
-            composer::WaitStop::TimedOut => {
-                "herdr turn: the codex composer did not become ready".into()
-            }
-        })
+    .map_err(|stop| match stop {
+        composer::WaitStop::Cancelled => PROMPT_READY_CANCELLED_ERROR.to_string(),
+        composer::WaitStop::TimedOut => format!(
+            "herdr turn: Codex sent no start signal in {working_dir}. Open Codex in that folder, \
+             finish its sign-in, folder trust or update window, then retry."
+        ),
     })
-}
-
-fn startup_prompt_error(screen: &str, working_dir: &str) -> Option<String> {
-    let (reason, remedy) = crate::services::codex_tui::input::modal::startup_modal(screen)?;
-    Some(format!(
-        "Codex startup blocked by {reason} dialog in {working_dir}. {remedy}"
-    ))
 }
 
 fn owned_hold(reason: &'static str) -> SubmissionError {
     crate::services::claude_tui::owner_input::vetoed(reason);
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
-}
-
-fn owned_composer(
-    target: &HerdrTarget,
-    cancel: Option<&CancelToken>,
-    working_dir: &str,
-) -> Result<(), SubmissionError> {
-    if cancel_requested(cancel) {
-        return Err(owned_hold("cancelled"));
-    }
-    let capture = target
-        .capture_ansi(-80)
-        .ok_or_else(|| owned_hold("capture_unavailable"))?;
-    if let Some(error) = startup_prompt_error(&capture, working_dir) {
-        crate::services::claude_tui::owner_input::vetoed("startup_modal");
-        return Err(SubmissionError::Legacy(error));
-    }
-    owned_admission(&capture)
-}
-
-fn owned_admission(capture: &str) -> Result<(), SubmissionError> {
-    use crate::services::codex_tui::busy_inject::{Veto, admit};
-    admit(capture, true).map_err(|veto| {
-        owned_hold(if veto == Veto::Modal {
-            "Modal"
-        } else {
-            "capture_unavailable"
-        })
-    })
 }
 
 /// The launch of `turn`, for tests outside this module.
@@ -704,13 +653,6 @@ pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(
 #[cfg(all(test, unix))]
 pub(super) mod verified_support {
     use super::*;
-    pub(in crate::services::codex) fn verified_composer_for_test(
-        target: &HerdrTarget,
-        wait: Duration,
-    ) -> Result<String, String> {
-        composer_ready(target, None, wait, ".")
-    }
-
     pub(in crate::services::codex) fn verified_read_for_test(
         turn: &CodexHerdrTurn<'_>,
         target: &HerdrTarget,
@@ -723,6 +665,7 @@ pub(super) mod verified_support {
             path,
             0,
             "81280700-0000-0000-0000-000000000001".into(),
+            None,
             sender,
         )
     }
@@ -755,8 +698,6 @@ pub fn owned_first_prompt_for_tests(
     first_input::submit_owned(turn, hook, lineage, record).map(drop)
 }
 
-/// The first prompt of execution `nonce`: one gated write on a ready composer, then its own hook
-/// Source, the attach, the hold's end and the new rollout from its start.
 fn first_prompt(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
@@ -801,8 +742,6 @@ fn clear_end_effect() -> Option<clear_epoch::EffectPermit> {
         .ok()
 }
 
-/// A later prompt to a Bound execution: its match, source, launch options and an empty ready
-/// composer are confirmed before one gated write. Only a submitted write ends its hold at once.
 fn followup(
     turn: &CodexHerdrTurn<'_>,
     target: &HerdrTarget,
@@ -827,18 +766,8 @@ fn followup(
         Some((path, session_id)) => (std::path::PathBuf::from(path), session_id),
         None => return Err(refused(PromptRefused::NoSource)),
     };
-    let hook = crate::services::claude_tui::owner_input::launch_hook();
-    if hook.is_none() {
-        composer_ready(
-            target,
-            turn.cancel.as_deref(),
-            COMPOSER_READY_WAIT,
-            turn.working_dir,
-        )?;
-    }
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
-    let before = Arc::new(AtomicU64::new(meta.len()));
-    match hook {
+    let written = match crate::services::claude_tui::owner_input::launch_hook() {
         // The owner waiting on this thread writes the prompt as its own effect.
         Some(hook) => {
             use std::os::unix::fs::MetadataExt;
@@ -852,23 +781,21 @@ fn followup(
             let source = serde_json::json!({"kind":"existing","session_id":session_id,
                 "transcript":path.display().to_string(),"file":[meta.dev(), meta.ino()],
                 "offset":meta.len()});
-            let (logical, nonce, path, target, start) = (
+            let (logical, nonce, path, target) = (
                 logical.to_owned(),
                 nonce.to_owned(),
                 path.clone(),
                 target.clone(),
-                before.clone(),
             );
             let cancel = turn.cancel.clone();
-            let working_dir = turn.working_dir.to_owned();
-            hook(
+            Some(crate::services::claude_tui::owner_input::run_herdr_hook(
+                hook,
                 Lineage::Existing,
                 attempt,
                 source,
-                Some(format!("{socket}#{pane}")),
-                Box::new(clear_epoch::scoped_effect(move |frame| {
+                format!("{socket}#{pane}"),
+                clear_epoch::scoped_effect(move |frame: String| {
                     let written = with_composer_mutation_lock(&logical, || {
-                        owned_composer(&target, cancel.as_deref(), &working_dir)?;
                         if crate::services::tui_input::human_frame::history::v2::scoped_source()
                             .is_some_and(|source| source.is_err())
                         {
@@ -878,50 +805,42 @@ fn followup(
                         let at = std::fs::metadata(&path)
                             .map_err(|_| owned_hold("source_unavailable"))?
                             .len();
-                        start.store(at, Ordering::SeqCst);
-                        let at = (path.as_path(), at);
                         followup_write(
                             &logical,
                             &nonce,
                             cancel.as_deref(),
-                            at,
+                            (&path, at),
                             &target,
                             (&frame, &plan),
                         )
                     })?;
-                    match written {
-                        true => Ok(()),
-                        false => Err("herdr turn: the input closed before its first key"
-                            .to_string()
-                            .into()),
-                    }
-                })),
-            )?;
+                    written.ok_or_else(|| {
+                        SubmissionError::Legacy(
+                            "herdr turn: the input closed before its first key".into(),
+                        )
+                    })
+                }),
+            )?)
         }
-        None => {
-            let written = with_composer_mutation_lock(logical, || {
-                let at = std::fs::metadata(&path)
-                    .map_err(|_| refused(PromptRefused::NoSource))?
-                    .len();
-                before.store(at, Ordering::SeqCst);
-                let at = (path.as_path(), at);
-                followup_write(
-                    logical,
-                    nonce,
-                    turn.cancel.as_deref(),
-                    at,
-                    target,
-                    (turn.prompt, &plan),
-                )
-                .map_err(SubmissionError::into_legacy)
-            })?;
-            if !written {
-                return Ok(());
-            }
-        }
-    }
-    let before = before.load(Ordering::SeqCst);
-    read_reply(turn, target, &path, before, session_id, sender)
+        None => with_composer_mutation_lock(logical, || {
+            let at = std::fs::metadata(&path)
+                .map_err(|_| refused(PromptRefused::NoSource))?
+                .len();
+            followup_write(
+                logical,
+                nonce,
+                turn.cancel.as_deref(),
+                (&path, at),
+                target,
+                (turn.prompt, &plan),
+            )
+            .map_err(SubmissionError::into_legacy)
+        })?,
+    };
+    let Some((offset, held)) = written else {
+        return Ok(());
+    };
+    read_reply(turn, target, &path, offset, session_id, Some(held), sender)
 }
 
 type CheckedEpoch = (
@@ -942,21 +861,23 @@ fn followup_write(
     logical: &str,
     nonce: &str,
     cancel: Option<&CancelToken>,
-    (path, before): (&std::path::Path, u64),
+    (path, before): (&Path, u64),
     target: &HerdrTarget,
     (prompt, plan): (&str, &[crate::services::codex_tui::input::TuiInputAction]),
-) -> Result<bool, SubmissionError> {
+) -> Result<Option<(u64, input_hold::Own)>, SubmissionError> {
+    signal::admit(target, path).map_err(|veto| {
+        owned_hold(match veto {
+            Veto::Modal => "Modal",
+            _ => "pane_unavailable",
+        })
+    })?;
     let epoch = checked_epoch()?;
-    input_hold::record(logical, nonce, prompt, Some((path, before)))?;
-    write_guarded(
-        (logical, nonce),
-        cancel,
-        epoch,
-        target,
-        plan,
-        Some((path, before)),
-    )
+    let start = Some((path, before));
+    let held = input_hold::record(logical, nonce, prompt, start)?;
+    let written = write_guarded((logical, nonce), cancel, epoch, target, plan, start)?;
+    Ok(written.then_some((before, held)))
 }
+
 fn write_guarded(
     (logical, nonce): (&str, &str),
     cancel: Option<&CancelToken>,
@@ -965,7 +886,6 @@ fn write_guarded(
     plan: &[crate::services::codex_tui::input::TuiInputAction],
     start: Option<(&Path, u64)>,
 ) -> Result<bool, SubmissionError> {
-    let followup = start.is_some();
     #[cfg(any(test, feature = "test-support"))]
     crate::services::provider::herdr_before_start::test_input_boundary(cancel);
     let mut denied = false;
@@ -1019,7 +939,7 @@ fn write_guarded(
             return Ok(false);
         }
     };
-    if (followup && run.run == InputRun::Applied) || run.composer_untouched() {
+    if run.composer_untouched() {
         warn_release(logical, release_hold(nonce));
     }
     if crate::services::claude_tui::owner_input::active() && run.composer_untouched() {
@@ -1037,6 +957,7 @@ fn read_reply(
     path: &Path,
     offset: u64,
     session_id: String,
+    held: Option<input_hold::Own>,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     if let Some(token) = turn.cancel.as_deref() {
@@ -1048,7 +969,7 @@ fn read_reply(
     });
     // Under settlement only the provider's terminal or the row pass's wake ends the read; the
     // tail asks whether the provider lives only of a final record that lacks its newline.
-    let held =
+    let settled =
         crate::services::provider::herdr_provider_terminal_only(turn.cancel.as_deref()).is_some();
     let gone = || target.provider_absent() == Ok(true) && !target.execution_alive();
     let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
@@ -1058,12 +979,13 @@ fn read_reply(
         sender.clone(),
         turn.cancel.clone(),
         || {
-            if held {
+            if settled {
                 !gone()
             } else {
                 target.execution_alive()
             }
         },
+        held.map(input_hold::Own::until_recorded),
     )?;
     let ReadOutputResult::Completed { offset } = read else {
         return Ok(());

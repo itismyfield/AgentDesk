@@ -6,23 +6,15 @@ pub use crate::services::tui_input::prompt_plan::{
 
 #[cfg(unix)]
 pub mod compact;
-pub(crate) mod composer_content;
 mod composer_lock;
 pub mod submission;
-pub use submission::{owned_prompt_plan, submission_readiness_from_ansi_pane};
-mod composer_status;
+pub use submission::owned_prompt_plan;
 mod herdr_cancel;
-pub(crate) mod modal;
-use composer_content::Composer;
-pub use composer_content::submission_modal_in_pane;
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 pub(crate) use composer_lock::with_composer_mutation_lock;
 pub use herdr_cancel::herdr_stop_modal;
-pub(crate) use modal::pane_shows_codex_interactive_modal;
 
-const PROMPT_READY_DEBUG_TAIL_LINES: usize = 24;
-const PROMPT_READY_DEBUG_TAIL_BYTES: usize = 4096;
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
@@ -48,132 +40,10 @@ pub enum CodexFollowupPromptSubmitOutcome {
     },
 }
 
-pub fn pane_looks_ready_for_codex_prompt(pane: &str) -> bool {
-    Composer::parse(pane).prompt_ready()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodexPaneBusySignal {
-    Fresh,
-    Idle,
-    Expired,
-    Unavailable,
-}
-
-fn prompt_ready_debug_tail(pane: &str) -> String {
-    let tail =
-        crate::services::tui_input::prompt_plan::debug_tail(pane, PROMPT_READY_DEBUG_TAIL_LINES);
-    crate::utils::format::safe_suffix(&tail, PROMPT_READY_DEBUG_TAIL_BYTES).to_string()
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::tui_input::prompt_plan::DEFAULT_LITERAL_CHUNK_CHARS;
-    const CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS: std::time::Duration =
-        std::time::Duration::from_secs(90);
-
-    #[derive(Debug)]
-    pub(crate) struct CodexPaneBusySignalTracker {
-        last_marker: Option<String>,
-        last_marker_changed_at: Option<std::time::Instant>,
-        freshness: std::time::Duration,
-    }
-
-    impl Default for CodexPaneBusySignalTracker {
-        fn default() -> Self {
-            Self::with_freshness(CODEX_ACTIVE_TURN_SIGNAL_FRESHNESS)
-        }
-    }
-
-    impl CodexPaneBusySignalTracker {
-        pub(crate) fn with_freshness(freshness: std::time::Duration) -> Self {
-            Self {
-                last_marker: None,
-                last_marker_changed_at: None,
-                freshness,
-            }
-        }
-
-        pub(crate) fn observe_capture_at(
-            &mut self,
-            pane: &str,
-            observed_at: std::time::Instant,
-        ) -> CodexPaneBusySignal {
-            let Some(marker) = Composer::parse(pane).active_marker() else {
-                self.last_marker = None;
-                self.last_marker_changed_at = None;
-                return CodexPaneBusySignal::Idle;
-            };
-            let marker = normalize_codex_active_turn_marker(marker);
-
-            if self.last_marker.as_deref() != Some(marker.as_str()) {
-                self.last_marker = Some(marker);
-                self.last_marker_changed_at = Some(observed_at);
-                return CodexPaneBusySignal::Fresh;
-            }
-
-            if self
-                .last_marker_changed_at
-                .is_some_and(|changed_at| observed_at.duration_since(changed_at) <= self.freshness)
-            {
-                CodexPaneBusySignal::Fresh
-            } else {
-                CodexPaneBusySignal::Expired
-            }
-        }
-    }
-
-    fn normalize_codex_active_turn_marker(marker: &str) -> String {
-        let Some(open_paren) = marker.find('(') else {
-            return marker.to_string();
-        };
-        let elapsed_start = open_paren + 1;
-        let Some(separator_offset) = marker[elapsed_start..].find('•') else {
-            return marker.to_string();
-        };
-        let elapsed_end = elapsed_start + separator_offset;
-        let elapsed = marker[elapsed_start..elapsed_end].trim();
-        if !codex_elapsed_time_component(elapsed) {
-            return marker.to_string();
-        }
-
-        format!(
-            "{}(<elapsed> {}",
-            &marker[..open_paren],
-            &marker[elapsed_end..]
-        )
-    }
-
-    fn codex_elapsed_time_component(candidate: &str) -> bool {
-        let mut rest = candidate;
-        let mut components = 0;
-        for suffix in ['h', 'm', 's'] {
-            let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
-            if digits == 0 {
-                continue;
-            }
-            let (number, after_number) = rest.split_at(digits);
-            let Some(after_suffix) = after_number.strip_prefix(suffix) else {
-                continue;
-            };
-            if number.parse::<u64>().is_err() {
-                return false;
-            }
-            components += 1;
-            rest = after_suffix.trim_start();
-        }
-        components > 0 && rest.is_empty()
-    }
-
-    fn pane_looks_ready_for_codex_prompt_with_ansi(pane: &str) -> bool {
-        pane_looks_ready_for_codex_prompt(
-            &crate::services::tui_input::ansi::strip_ansi_escape_sequences(pane),
-        )
-    }
-
-    // ------------------------------------------------------------------
-    // plan_prompt_submit
-    // ------------------------------------------------------------------
 
     // U-5 8 KiB single-line prompt → Literal chunks bounded by
     // DEFAULT_LITERAL_CHUNK_CHARS, followed by Enter, reassembling
@@ -203,128 +73,5 @@ mod tests {
             }
         }
         assert_eq!(reassembled, prompt);
-    }
-
-    // ------------------------------------------------------------------
-    // Readiness detector
-    // ------------------------------------------------------------------
-
-    /// Realistic Codex TUI bottom-of-pane snapshot when waiting for the
-    /// user's next prompt. The composer is the rounded box; the footer
-    /// hint sits under it.
-    const CODEX_TUI_READY_PANE: &str = "\
-some earlier output\n\
-more output\n\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ ▌                                                            │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-    #[test]
-    fn codex_pane_busy_signal_expires_when_marker_stops_changing() {
-        let started_at = std::time::Instant::now();
-        let mut tracker =
-            CodexPaneBusySignalTracker::with_freshness(std::time::Duration::from_millis(100));
-        let busy = "• Working (5m 00s • esc to interrupt)";
-
-        assert_eq!(
-            tracker.observe_capture_at(busy, started_at),
-            CodexPaneBusySignal::Fresh
-        );
-        assert_eq!(
-            tracker.observe_capture_at(busy, started_at + std::time::Duration::from_millis(50)),
-            CodexPaneBusySignal::Fresh
-        );
-        assert_eq!(
-            tracker.observe_capture_at(busy, started_at + std::time::Duration::from_millis(101)),
-            CodexPaneBusySignal::Expired
-        );
-        assert_eq!(
-            tracker.observe_capture_at(
-                "• Working (5m 01s • esc to interrupt)",
-                started_at + std::time::Duration::from_millis(102),
-            ),
-            CodexPaneBusySignal::Expired,
-            "elapsed-only marker changes must not reset freshness"
-        );
-        assert_eq!(
-            tracker.observe_capture_at(
-                "• Running tests (5m 02s • esc to interrupt)",
-                started_at + std::time::Duration::from_millis(103),
-            ),
-            CodexPaneBusySignal::Fresh,
-            "meaningful marker changes must reset freshness"
-        );
-        assert_eq!(
-            tracker.observe_capture_at(CODEX_TUI_READY_PANE, started_at),
-            CodexPaneBusySignal::Idle
-        );
-    }
-
-    #[test]
-    fn quoted_compact_prompt_with_status_footer_is_not_ready() {
-        let pane = "\
-The documentation example ends with:
-
-> › Run /review on my current changes
-
-  gpt-5.5 · gpt-5.5 xhigh · ~/.adk/release/workspaces/agentdesk · agentdesk · main";
-
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn codex_box_composer_with_text_is_ready() {
-        let pane = "\
-╭──────────────────────────────────────────────────────────────╮
-│ hello world ▌                                                │
-╰──────────────────────────────────────────────────────────────╯
-  Esc to interrupt   Ctrl+J newline   ⏎ send";
-
-        assert!(pane_looks_ready_for_codex_prompt(pane));
-    }
-
-    #[test]
-    fn current_codex_idle_pane_accepts_dim_text() {
-        let pane = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
-
-        assert!(pane_looks_ready_for_codex_prompt_with_ansi(pane));
-    }
-
-    // ------------------------------------------------------------------
-    // Timeout policy
-    // ------------------------------------------------------------------
-
-    // ------------------------------------------------------------------
-    // Cancellation contract (no tmux required — uses dead session name
-    // and a pre-cancelled token to drive the wait loop deterministically).
-    // ------------------------------------------------------------------
-
-    // ------------------------------------------------------------------
-    // Adversarial false-positive fixtures
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn copied_tui_frame_in_assistant_output_during_active_turn_is_not_ready() {
-        // Model output literally copies a Codex TUI frame for documentation
-        // purposes while the turn is still active. In a live Codex TUI the
-        // composer/footer always anchor at the bottom of the pane; during an
-        // active turn the bottom rows show the working/thinking status
-        // instead. The detector must NOT confuse the embedded frame for
-        // readiness when the bottom is occupied by status output.
-        let pane = "\
-Here's what the prompt looks like in Codex TUI:\n\
-╭──────────────────────────────────────────────────────────────╮\n\
-│ ▌ example prompt                                             │\n\
-╰──────────────────────────────────────────────────────────────╯\n\
-  Esc to interrupt   Ctrl+J newline   ⏎ send\n\
-\n\
-Continuing to work on your task — running tests now.\n\
-⠙ Working...   tokens 1234   ctx 12%\n\
-running cargo test ...\n\
-test result: ok. 5 passed\n\
-⠹ Working...   tokens 1456   ctx 13%\n\
-finalising response";
-        assert!(!pane_looks_ready_for_codex_prompt(pane));
     }
 }

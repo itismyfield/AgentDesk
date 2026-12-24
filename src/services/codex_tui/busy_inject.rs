@@ -2,7 +2,6 @@
 //! Native steer or queue admission succeeds locally; later receipts identify the receiving turn.
 
 mod rollout;
-pub mod screen;
 
 use std::path::Path;
 
@@ -98,21 +97,6 @@ pub(crate) fn inject_with(
         Outcome::NotSent(Veto::LockContended),
         || super::input::try_with_composer_mutation_lock(request.session, || body(text)),
     )
-}
-
-pub(crate) fn admit(capture: &str, owned: bool) -> Result<(), Veto> {
-    if crate::services::codex_tui::input::modal::startup_modal(capture).is_some() {
-        return Err(Veto::Modal);
-    }
-    let veto = if owned {
-        if capture.trim().is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        screen::delivery_veto(capture)
-    } else {
-        screen::read(capture).modal.then_some(Veto::Modal)
-    };
-    veto.map_or(Ok(()), Err)
 }
 
 pub(crate) fn turn(request: &Request<'_>) -> Result<(), Veto> {

@@ -36,6 +36,8 @@ pub struct RolloutTailOutcome {
     pub session_id: Option<String>,
 }
 
+pub type UserMessageSink = Box<dyn FnMut(&str) + Send>;
+
 pub struct RolloutTailOptions {
     pub terminal_drain: Duration,
     /// Maximum time the tailer waits at EOF for the assistant text to begin
@@ -76,13 +78,7 @@ pub struct RolloutTailOptions {
     /// the tail keeps a turn-local copy until the matching rollout user
     /// message is observed.
     pub discord_origin_prompt: Option<String>,
-    /// Optional pane-busy probe. Only `Fresh` vetoes the pending-tool recovery
-    /// Done; idle, expired, and unavailable evidence preserve the legacy
-    /// fail-open completion behavior.
-    pub pane_busy_probe: Option<Box<dyn FnMut() -> super::input::CodexPaneBusySignal + Send>>,
-    /// Hard wall-clock cap for the continuous `Fresh` veto interval after the
-    /// pending-tool deadline. Once reached, recovery fails open to `Done`.
-    pub pane_busy_veto_cap: Duration,
+    on_user_message: Option<UserMessageSink>,
     terminal_range_eligible: bool,
     /// The Codex native turn a direct input's tail answers; its reply ends with that turn.
     own_turn: Option<String>,
@@ -116,6 +112,7 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
     sender: Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
     is_alive: impl FnMut() -> L,
+    on_user_message: Option<UserMessageSink>,
 ) -> Result<ReadOutputResult, String> {
     tail_rollout(
         rollout_path,
@@ -124,7 +121,10 @@ pub fn tail_rollout_file_from_offset<L: Into<HostLiveness>>(
         &sender,
         cancel_token,
         is_alive,
-        RolloutTailOptions::default(),
+        RolloutTailOptions {
+            on_user_message,
+            ..Default::default()
+        },
     )
     .map(|result| result.0)
 }
@@ -420,11 +420,12 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, _rx) = mpsc::channel();
         let mut calls = 0;
-        let result = tail_rollout_file_from_offset(file.path(), 0, None, tx, None, || {
+        let dead = || {
             calls += 1;
             HostLiveness::DeadOrAbsent
-        })
-        .unwrap();
+        };
+        let result =
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, dead, None).unwrap();
         assert!(matches!(
             result,
             ReadOutputResult::SessionDied { offset: 0 }
@@ -437,7 +438,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
         let mut calls = 0;
-        let result = tail_rollout_file_from_offset(file.path(), 0, None, tx, None, || {
+        let dead = || {
             calls += 1;
             if calls == 3 {
                 std::fs::write(file.path(), concat!(
@@ -446,7 +447,9 @@ mod tests {
                 )).unwrap();
             }
             HostLiveness::DeadOrAbsent
-        }).unwrap();
+        };
+        let result =
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, dead, None).unwrap();
         assert!(
             matches!(result, ReadOutputResult::Completed { .. }),
             "growth during the death probe was lost: {result:?}"
@@ -466,7 +469,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (tx, rx) = mpsc::channel();
         let mut probes = 0;
-        let result = tail_rollout_file_from_offset(file.path(), 0, None, tx, None, || {
+        let seen = || {
             probes += 1;
             match probes {
                 1 => HostLiveness::DeadOrAbsent,
@@ -484,8 +487,9 @@ mod tests {
                 }
                 _ => HostLiveness::DeadOrAbsent,
             }
-        })
-        .unwrap();
+        };
+        let result =
+            tail_rollout_file_from_offset(file.path(), 0, None, tx, None, seen, None).unwrap();
         assert!(probes >= 3);
         assert!(
             matches!(result, ReadOutputResult::Completed { offset } if offset == file.as_file().metadata().unwrap().len())
@@ -1233,73 +1237,6 @@ mod tests {
                 "slow launch prompt",
             ),
             crate::services::tui_prompt_dedupe::PromptObservation::SuppressedRecentDuplicate
-        );
-    }
-
-    fn pending_tool_rollout() -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let rollout = dir.path().join("rollout-stuck.jsonl");
-        std::fs::write(
-            &rollout,
-            concat!(
-                r#"{"type":"session_meta","payload":{"id":"stuck-tool","cwd":"/tmp/repo"}}"#,
-                "\n",
-                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}}"#,
-                "\n",
-                r#"{"type":"response_item","payload":{"type":"function_call","name":"never_returns","arguments":"{}","call_id":"c-stuck"}}"#,
-                "\n",
-            ),
-        )
-        .unwrap();
-        (dir, rollout)
-    }
-
-    #[test]
-    fn fresh_pane_busy_signal_vetoes_pending_tool_deadline_done() {
-        let (_dir, rollout) = pending_tool_rollout();
-        let (tx, rx) = mpsc::channel();
-        let (cancel_tx, cancel_rx) = mpsc::channel();
-        let path = rollout.clone();
-        let handle = std::thread::spawn(move || {
-            tail_rollout(
-                &path,
-                0,
-                None,
-                &tx,
-                None,
-                || true,
-                RolloutTailOptions {
-                    terminal_drain: Duration::from_secs(60),
-                    assistant_response_deadline: Some(Duration::from_secs(60)),
-                    pending_tool_call_deadline: Some(Duration::from_millis(100)),
-                    legacy_terminal_drain: None,
-                    pane_busy_probe: Some(Box::new(move || {
-                        if cancel_rx.try_recv().is_ok() {
-                            super::super::input::CodexPaneBusySignal::Idle
-                        } else {
-                            super::super::input::CodexPaneBusySignal::Fresh
-                        }
-                    })),
-                    ..RolloutTailOptions::default()
-                },
-            )
-        });
-
-        std::thread::sleep(Duration::from_millis(250));
-        let early = rx.try_iter().collect::<Vec<_>>();
-        assert!(
-            early
-                .iter()
-                .all(|message| !matches!(message, StreamMessage::Done { .. })),
-            "fresh pane-busy evidence must veto deadline Done: {early:?}"
-        );
-
-        cancel_tx.send(()).unwrap();
-        let (result, _outcome) = handle.join().unwrap().unwrap();
-        assert!(matches!(result, ReadOutputResult::Completed { .. }));
-        assert!(
-            rx.iter()
-                .any(|message| matches!(message, StreamMessage::Done { .. }))
         );
     }
 
