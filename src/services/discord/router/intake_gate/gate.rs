@@ -424,8 +424,8 @@ mod tests {
             Some(TurnMessageRejection::SystemKind)
         ));
 
+        use super::serenity::model::channel::MessageType;
         use crate::services::cluster::intake_turn::IntakePromptOrigin;
-        use serenity::model::channel::MessageType;
 
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(940_000_007_290_501);

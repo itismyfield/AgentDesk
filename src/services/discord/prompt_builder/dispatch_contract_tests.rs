@@ -1,6 +1,7 @@
 use super::manifest::{prompt_manifest_content_sha256, recovery_context_manifest_layer};
 use super::runtime_guide::template_fixtures::{
-    install_prompt_templates, runtime_with_prompt_templates, runtime_with_tool_output_template,
+    SECRETARY_ACK, SECRETARY_POLICY, install_prompt_templates, runtime_with_prompt_templates,
+    runtime_with_tool_output_template,
 };
 use super::*;
 use crate::db::prompt_manifests::PromptContentVisibility;
@@ -405,9 +406,9 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         const PRIORITY: &str =
             "말투·업무 범위는 역할이, 결제·발송·비밀값 처리는 내장 안전 규칙이 우선한다.";
         assert!(
-            runtime_guide::SECRETARY_POLICY.chars().count()
+            SECRETARY_POLICY.chars().count()
                 + 1
-                + runtime_guide::SECRETARY_ACK.chars().count()
+                + SECRETARY_ACK.chars().count()
                 + shipped_delegation.chars().count()
                 <= 2_500
         );

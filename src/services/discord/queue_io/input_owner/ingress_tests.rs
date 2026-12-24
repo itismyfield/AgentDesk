@@ -286,7 +286,9 @@ async fn cancelled_source_is_not_reenqueued_by_its_committed_ticket() {
         reobserved.admit(&handle).await,
         Admission::Accepted(_)
     ));
-    reobserved.item.source_message_queued_generations[0].origin = Some("http_start".into());
+    let mut foreign = serde_json::to_value(&reobserved.item).unwrap();
+    foreign["source_message_queued_generations"][0]["origin"] = json!("http_start");
+    reobserved.item = serde_json::from_value(foreign).unwrap();
     assert!(matches!(
         reobserved.admit(&handle).await,
         Admission::Rejected(_)
