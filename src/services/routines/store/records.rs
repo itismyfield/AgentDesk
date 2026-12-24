@@ -61,6 +61,10 @@ pub struct RoutineRunRecord {
     /// Incident state on a headless streak's first failed run; only `list_runs` reads it.
     #[sqlx(default)]
     pub failure_incident: Option<String>,
+    #[sqlx(default)]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_wait: Option<Value>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
