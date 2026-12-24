@@ -52,7 +52,13 @@ impl State {
             recorded.footer.clone(),
             recorded.usage,
         )
-        .and_then(|plan| plan.with_metadata(recorded.model.clone(), recorded.tool_spans.clone()))
+        .and_then(|plan| {
+            plan.with_metadata(
+                recorded.model.clone(),
+                recorded.tool_spans.clone(),
+                recorded.thought_cards.clone(),
+            )
+        })
         .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
         Ok(plan)
@@ -89,6 +95,11 @@ impl Plan {
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
             version: match self.recorded.terminal {
+                _ if !self.recorded.thought_cards.is_empty()
+                    || self.recorded.tool_spans.iter().any(|s| s.ordinal.is_some()) =>
+                {
+                    9
+                }
                 _ if self.recorded.tool_spans.iter().any(|s| s.exec_ms.is_some()) => 8,
                 _ if !self.recorded.tool_spans.is_empty() => 7,
                 Terminal::Done { posted: 1.., .. } => 6,
@@ -235,6 +246,7 @@ impl Plan {
                 usage,
                 model: None,
                 tool_spans: Vec::new(),
+                thought_cards: Vec::new(),
             },
             body,
             footer,
@@ -245,6 +257,7 @@ impl Plan {
         mut self,
         model: Option<String>,
         tool_spans: Vec<RecordedToolSpan>,
+        thought_cards: Vec<usize>,
     ) -> Result<Self, &'static str> {
         if let Some(model) = &model {
             let mut identity = Sha256::new();
@@ -260,6 +273,16 @@ impl Plan {
             identity.update(serde_json::to_vec(&tool_spans).map_err(|_| "invalid agy tool spans")?);
             self.fingerprint = identity.finalize().into();
         }
+        if !thought_cards.is_empty() {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-thought-cards-v1");
+            for &ordinal in &thought_cards {
+                identity.update((ordinal as u64).to_be_bytes());
+            }
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.thought_cards = thought_cards;
         self.recorded.model = model;
         self.recorded.tool_spans = tool_spans;
         Ok(self)
