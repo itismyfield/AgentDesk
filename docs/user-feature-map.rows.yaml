@@ -344,8 +344,8 @@ features:
   pending_assertions:
   - assertion_id: routine_fired_observed
     issue: '#8120'
-    reason: AgentDesk due claim·중복 방지·결과 로그 시험은 main에 있다. 실행 provenance는 routine이며 인간 입력 source와 다르다. E-13 ScheduleWakeup은
-      별개라 실제 routine/run/host/output 관측은 pending이다.
+    reason: AgentDesk due claim·중복 방지·결과 로그 시험은 main에 있다. 실행 provenance는 routine이며 인간 입력 source와 다르다.
+      실제 routine/run/host/output 관측은 pending이다.
     input_sources:
     - human
 - feature_id: herdr-handoff
@@ -389,7 +389,7 @@ features:
   test_names:
   - src/services/discord/commands/config/effort_settings_tests.rs::codex_effort_persists_and_restores_on_its_channel
   - src/services/claude_tui/session/effort_launch_tests.rs::ultra_persists_and_normal_effort_turns_ultracode_off
-  - scripts/e2e/tui_relay/test_driver_health.py::E37CodexModelLocalControl.test_passes_when_model_stays_local_and_prompt_with_empty_sources_is_admitted
+  - src/services/discord/router/message_handler/pre_admission_control.rs::route_branch_table_is_pinned
   applicable:
   - host: herdr
     provider: claude
@@ -405,8 +405,7 @@ features:
   pending_assertions:
   - assertion_id: effort_model_effect_observed
     issue: '#8120'
-    reason: effort/model 저장·다음 턴 전달 시험은 main에 있다. E-37은 Codex local-control 이후 입력 처리만 확인하므로 현재 Claude/human/tui_o
-      칸의 실제 설정 적용 witness는 pending이다.
+    reason: 저장·다음 턴 전달과 Codex /model 라우팅은 기존 시험이 확인한다. Claude/human/tui_o에서 실제 설정 적용은 아직 관측하지 않았다.
     input_sources:
     - human
 - feature_id: campaigns
@@ -761,7 +760,7 @@ host_parity:
     tmux: row/marker/inflight 검사로 재연결
     herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
     verdict: 다름
-    owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-61/E-63의 실제 세대·입력·출력 증거'
+    owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
     evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:189,210`,
       `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
   - feature_id: reset-clear
@@ -913,8 +912,8 @@ host_parity:
     tmux: Codex local 컴포저 안내
     herdr: 같은 local 컴포저 안내
     verdict: 같음
-    owner: '#8120 E-37은 안내 뒤 입력 admission의 부분 명세'
-    evidence: '`src/services/discord/router/message_handler/pre_admission_control.rs:129,133`, `tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml:14`'
+    owner: '#8120 Codex 로컬 제어 라우팅과 안내'
+    evidence: '`src/services/discord/router/message_handler/pre_admission_control.rs:87,91,207,208`'
   - feature_id: effort-model
     scope: Codex `/effort`·ultra
     tmux: effort 저장 및 후속 적용 경로
