@@ -106,7 +106,7 @@ pub async fn transfer(
         .find(|item| item.id == id)
         .map_or(0, |item| item.revision);
     match wanted.expected_revision {
-        Some(expected) => fresh(expected, lead)?,
+        Some(expected) => fresh("item", expected, lead)?,
         None if wanted.dry_run => {}
         None => return Err(invalid("revision_missing", "expected_revision을 적으세요.")),
     }

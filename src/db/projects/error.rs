@@ -39,10 +39,20 @@ impl ProjectError {
 impl From<sqlx::Error> for ProjectError {
     fn from(error: sqlx::Error) -> Self {
         let broken = error.as_database_error();
-        if let Some(broken) = broken.filter(|broken| broken.is_unique_violation()) {
-            let index = broken.constraint().unwrap_or_default().to_owned();
-            return conflict("already_exists", "같은 값이 이미 있습니다.")
-                .with_context("index", index);
+        let constraint = broken.and_then(|broken| broken.constraint());
+        match constraint.unwrap_or_default() {
+            "projects_pkey" => {
+                return conflict("project_exists", "같은 ID의 프로젝트가 이미 있습니다.");
+            }
+            "projects_repo_umbrella_issue_key" | "project_items_one_closer" => return taken(),
+            "projects_owner_user_id_fkey" => {
+                return invalid("owner_not_found", "담당자로 적은 사용자가 없습니다.");
+            }
+            index if broken.is_some_and(|broken| broken.is_unique_violation()) => {
+                return conflict("already_exists", "같은 값이 이미 있습니다.")
+                    .with_context("index", index);
+            }
+            _ => {}
         }
         tracing::error!(%error, "project store failed");
         Self::new(Cause::Database, "project store failed")
@@ -63,7 +73,14 @@ pub fn conflict(reason: &str, message: impl Into<String>) -> ProjectError {
     ProjectError::new(Cause::Conflict, message).with_context("reason", reason)
 }
 
+pub(super) fn taken() -> ProjectError {
+    conflict(
+        "issue_in_other_project",
+        "이 이슈는 이미 다른 자리에 있습니다.",
+    )
+}
+
 pub fn missing(what: &str, id: impl std::fmt::Display) -> ProjectError {
     ProjectError::new(Cause::Missing, format!("{what} {id} 없음"))
-        .with_context("reason", format!("{what}_missing"))
+        .with_context("reason", format!("{what}_not_found"))
 }
