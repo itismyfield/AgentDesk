@@ -1,7 +1,9 @@
 //! Owned busy admission shared by the early and late entries.
 use super::*;
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyState};
-use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use crate::services::discord::queue_io::input_owner::{
+    claude_handoff, drive::GrantFence, held_watch,
+};
 
 #[path = "owned_busy/missing_watch.rs"]
 mod missing_watch;
@@ -49,7 +51,8 @@ pub(super) async fn handoff(
     (row, origin): (RunningTarget, InputOrigin),
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
-    retry_front(mailbox, front, |front| {
+    let shutdown = runtime.map(|shared| GrantFence::for_runtime(&shared.restart));
+    retry_front(mailbox, front, shutdown, |front| {
         let (pool, row) = (pool.clone(), row.clone());
         async move {
             let transition =
@@ -99,14 +102,18 @@ pub(super) fn transient_refusal(error: &Failure) -> bool {
 pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
     mailbox: &ChannelMailboxHandle,
     front: Front,
+    shutdown: Option<GrantFence>,
     mut attempt: impl FnMut(Front) -> F,
 ) -> (Attempt, Option<u64>) {
+    use crate::services::discord::queue_io::input_owner::drive::{
+        during_grant, shutting_down, withdraw_on_shutdown,
+    };
     use tokio::time::{Duration, Instant};
     let mut result = Box::pin(attempt(front.clone())).await;
     let limit = Instant::now() + Duration::from_millis(300);
     let mut latest_grant = None;
     for pause in [30, 60, 120] {
-        if !result.as_ref().is_err_and(transient_refusal) {
+        if shutting_down(shutdown.as_ref()) || !result.as_ref().is_err_and(transient_refusal) {
             break;
         }
         let due = Instant::now() + Duration::from_millis(pause);
@@ -123,6 +130,7 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
             break;
         }
         let expected = front.clone();
+        let reader = shutdown.clone();
         let granted = mailbox
             .v2_request(move |slot| {
                 if Instant::now() >= limit {
@@ -135,19 +143,25 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
                 else {
                     return Ok(None);
                 };
-                if owner.front_outstanding()
-                    || owner.retry_waiting_for_recheck(&next)
-                    || !owner.take_held(next.1.message_id)
-                    || !owner.grant_front(&next)?
-                {
-                    return Ok(None);
-                }
-                Ok(owner.grant_number_of(&next).map(|number| (next, number)))
+                during_grant(reader.as_ref(), || {
+                    if owner.front_outstanding()
+                        || owner.retry_waiting_for_recheck(&next)
+                        || !owner.take_held(next.1.message_id)
+                        || !owner.grant_front(&next)?
+                    {
+                        return Ok(None);
+                    }
+                    Ok(owner.grant_number_of(&next).map(|number| (next, number)))
+                })
+                .unwrap_or(Ok(None))
             })
             .await;
         let Ok(Some((next, number))) = granted else {
             break;
         };
+        if withdraw_on_shutdown(mailbox, shutdown.as_ref(), &next, Some(number)).await {
+            break;
+        }
         latest_grant = Some(number);
         if Instant::now() >= limit {
             break;

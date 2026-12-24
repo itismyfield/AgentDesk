@@ -34,6 +34,7 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
     let reads = Arc::new(AtomicUsize::new(0));
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: queue.clone(),
         channel,
         settled: None,
@@ -94,10 +95,11 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
-    for (offset, (refusal, retry)) in [
+    for (offset, (refusal, retry, stop)) in [
         (
             Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended")),
             true,
+            false,
         ),
         (
             Failure::veto(NoKey::new(
@@ -105,12 +107,23 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
                 "busy_target_identity_unavailable: source_authority_busy",
             )),
             true,
+            false,
         ),
         (
             Failure::veto(NoKey::new(Cause::TurnChanged, "TurnChanged")),
             true,
+            false,
         ),
-        (Failure::from("WriteUncertain(\"TurnChanged\")"), false),
+        (
+            Failure::from("WriteUncertain(\"TurnChanged\")"),
+            false,
+            false,
+        ),
+        (
+            Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended")),
+            false,
+            true,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -147,32 +160,41 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
         let (log, _rest) = recording_mock(message + 10, channel).await;
         let started = tokio::time::Instant::now();
         let mut attempts = 0;
-        let (result, regrant) = owned_busy::retry_front(&mailbox, front.clone(), |front| {
-            attempts += 1;
-            let first = attempts == 1;
-            let refusal = refusal.clone();
-            let queue = mailbox.clone();
-            async move {
-                assert_eq!(front.1.message_id, message);
-                if first {
+        let (result, regrant) = owned_busy::retry_front(
+            &mailbox,
+            front.clone(),
+            Some(GrantFence::for_runtime(&shared.restart)),
+            |front| {
+                attempts += 1;
+                let first = attempts == 1;
+                let refusal = refusal.clone();
+                let queue = mailbox.clone();
+                let shared = shared.clone();
+                async move {
+                    assert_eq!(front.1.message_id, message);
+                    if first {
+                        queue
+                            .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                            .await?;
+                        if stop {
+                            shared.restart.legacy_sigterm();
+                        }
+                        return Err(refusal);
+                    }
+                    let claim = claim_turn(&queue, message, &front).await?.unwrap();
                     queue
-                        .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
-                        .await?;
-                    return Err(refusal);
+                        .v2_request(move |slot| {
+                            let owner = slot.as_mut().unwrap();
+                            Ok(owner.complete_claimed_locally(
+                                (claim.front(), claim.number()),
+                                claim.followers().len(),
+                            ))
+                        })
+                        .await?
+                        .map_err(Failure::from)
                 }
-                let claim = claim_turn(&queue, message, &front).await?.unwrap();
-                queue
-                    .v2_request(move |slot| {
-                        let owner = slot.as_mut().unwrap();
-                        Ok(owner.complete_claimed_locally(
-                            (claim.front(), claim.number()),
-                            claim.followers().len(),
-                        ))
-                    })
-                    .await?
-                    .map_err(Failure::from)
-            }
-        })
+            },
+        )
         .await;
         assert_eq!(result.is_ok(), retry);
         assert_eq!(regrant.is_some(), retry);

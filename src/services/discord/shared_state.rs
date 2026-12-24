@@ -538,6 +538,9 @@ pub struct RestartLifecycle {
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
     /// Global shutdown flag — when set, watchers exit quietly via cancel path
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    pub input_grant_gate: Arc<Mutex<bool>>,
+    #[cfg(unix)]
+    pub input_grant_changes: tokio::sync::watch::Sender<()>,
     /// Provider-local intake tick activity; the deferred-restart poller uses
     /// it to fence admissions before consuming this provider's shutdown slot.
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
@@ -589,19 +592,29 @@ pub type GatewayHandbackHealth = Arc<std::sync::RwLock<Option<(std::time::Instan
 /// that only *observe* shutdown (intake poll loop, voice
 /// sensitivity/progress/rejoin workers), so they cannot flip the flag for the
 /// whole process.
-///
-/// [`ShutdownReader::load`] and `Clone` are the entire surface — no `Deref`,
-/// `AsRef`, `From<Arc<_>>`, `store`, or `swap`. Readers see the same
-/// allocation the writer stores into; cloning yields another reader, not the
-/// wrapped `Arc`.
 #[derive(Clone)]
-pub(in crate::services) struct ShutdownReader(Arc<std::sync::atomic::AtomicBool>);
+pub(in crate::services) struct ShutdownReader(
+    Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)] Arc<Mutex<bool>>,
+    #[cfg(unix)] tokio::sync::watch::Sender<()>,
+);
 
 impl ShutdownReader {
     /// Read the live shutdown flag. `order` stays the caller's choice so the
     /// migrated observers keep the orderings they already had.
     pub(in crate::services) fn load(&self, order: Ordering) -> bool {
         self.0.load(order)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services) fn while_running<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let terminal = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        (!*terminal && !self.load(Ordering::SeqCst)).then(f)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.2.subscribe()
     }
 }
 
@@ -728,12 +741,35 @@ impl RestartLifecycle {
     /// nothing outside can forge observer capability or unwrap it into a
     /// writer.
     pub(in crate::services) fn shutdown_reader(&self) -> ShutdownReader {
-        ShutdownReader(self.shutting_down.clone())
+        ShutdownReader(
+            self.shutting_down.clone(),
+            #[cfg(unix)]
+            self.input_grant_gate.clone(),
+            #[cfg(unix)]
+            self.input_grant_changes.clone(),
+        )
+    }
+
+    fn publish_shutdown(&self, shutdown: bool, terminal: bool, pending: Option<bool>) {
+        let mut stopped = self
+            .input_grant_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *stopped && !shutdown {
+            return;
+        }
+        *stopped |= terminal;
+        self.shutting_down.store(shutdown, Ordering::SeqCst);
+        if let Some(pending) = pending {
+            self.restart_pending.store(pending, Ordering::SeqCst);
+        }
+        #[cfg(unix)]
+        self.input_grant_changes.send_replace(());
     }
 
     /// Deferred-restart poller admission-fence publish (`begin_deferred_restart`).
     pub fn legacy_deferred_begin(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
+        self.publish_shutdown(true, false, None);
     }
 
     /// Deferred-restart poller health-visible ack (`prepare_deferred_restart`).
@@ -752,8 +788,7 @@ impl RestartLifecycle {
         {
             waiter.withdraw();
         }
-        self.shutting_down.store(false, Ordering::SeqCst);
-        self.restart_pending.store(false, Ordering::SeqCst);
+        self.publish_shutdown(false, false, Some(false));
     }
 
     /// Standby promotion fence, applied to every provider runtime.
@@ -769,15 +804,12 @@ impl RestartLifecycle {
     /// Gateway lease loss self-fence: shuts down and leaves the restart
     /// request behind so launchd brings the process back.
     pub fn legacy_lease_lost(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.publish_shutdown(true, true, Some(true));
     }
 
     /// SIGTERM handler.
     pub fn legacy_sigterm(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
-        // Drain mode: no new queue/checkpoint mutations during shutdown.
-        self.restart_pending.store(true, Ordering::SeqCst);
+        self.publish_shutdown(true, true, Some(true));
     }
 }
 

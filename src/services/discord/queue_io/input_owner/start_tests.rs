@@ -12,6 +12,7 @@ fn drive(mailbox: &ChannelMailboxHandle, channel: u64, woken: Arc<AtomicUsize>) 
         Box::pin(async { Err("left queued".into()) })
     });
     Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,

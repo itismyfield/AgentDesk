@@ -33,6 +33,25 @@ impl TurnViewReconciler {
         assert!(self.test_reaction_route.set(Route::Http(http)).is_ok());
     }
 
+    #[cfg(unix)]
+    pub async fn note_early_for_tests(
+        &self,
+        shared: &super::SharedData,
+        target: TurnViewTarget,
+    ) -> bool {
+        self.note_accept_pending(shared, target, "test").await
+    }
+
+    #[cfg(unix)]
+    pub fn early_persisted_for_tests(
+        &self,
+        shared: &super::SharedData,
+        target: TurnViewTarget,
+    ) -> bool {
+        self.persisted_accept_pending(shared, Some(target.channel_id))
+            .contains(&target)
+    }
+
     pub fn ops(&self) -> Vec<TestReactionOp> {
         self.ops.lock().expect("turn view test op lock").clone()
     }
