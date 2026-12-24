@@ -226,6 +226,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
             has_reply_boundary: true,
             dm_hint: Some(false),
             turn_kind: TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: true,
         },
         move || {

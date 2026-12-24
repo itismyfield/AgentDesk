@@ -486,6 +486,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
     config.github.repos = vec!["itismyfield/AgentDesk".to_string()];
     config.agents = vec![crate::config::AgentDef {
         id: "pg-agent".to_string(),
+        kind: None,
         name: "PG Agent".to_string(),
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),

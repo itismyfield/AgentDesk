@@ -34,6 +34,12 @@ pub(super) fn router(
             .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
     );
     if include_hook_receiver {
+        crate::services::claude_tui::hook_server::install_failed_stop(
+            crate::services::tui_o::writer::physical_end::prepare_failure,
+        );
+        crate::services::claude_tui::readiness::install_failed_opener(
+            crate::services::tui_o::writer::physical_end::failed_opener,
+        );
         app = app.merge(
             crate::services::claude_tui::hook_server::hook_receiver_router().route_layer(
                 axum::middleware::from_fn_with_state(state, routes::auth::auth_middleware),

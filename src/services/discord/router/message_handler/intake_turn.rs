@@ -70,8 +70,11 @@ pub(super) async fn handle_text_message(
             has_reply_boundary,
             dm_hint,
             turn_kind,
+            prompt_origin,
             preserve_on_cancel,
         } = request;
+        let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
+        let verified_single_human_origin = verified_human_origin && (source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id]);
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
@@ -395,6 +398,7 @@ pub(super) async fn handle_text_message(
             (
                 reply_to_user_message,
                 preserve_on_cancel,
+                verified_single_human_origin,
                 (_queued_drain, route),
             ),
             (session_id, memento_context_loaded, current_path),
@@ -560,7 +564,7 @@ pub(super) async fn handle_text_message(
                         http, shared, token, &provider, channel_id, channel_id,
                         turn_kind, request_owner, user_msg_id, user_text, &reply_context,
                         has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
-                        preserve_on_cancel, race_loss::QueuedIntakeCause::ExpiryDeferred,
+                        preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
                     ).await.map(|_| IntakeExecution::Executed);
                 }
@@ -705,6 +709,7 @@ pub(super) async fn handle_text_message(
                 &pending_uploads,
                 reply_to_user_message,
                 preserve_on_cancel,
+                verified_single_human_origin,
                 race_loss::QueuedIntakeCause::RaceLoss,
                 route,
             )
@@ -943,7 +948,7 @@ pub(super) async fn handle_text_message(
             memory_scope_channel_id,
             token,
             role_binding.as_ref(),
-            PromptProfiles::foreground(dispatch_profile)
+            PromptProfiles::for_intake(dispatch_profile, user_msg_id, verified_human_origin)
                 .in_thread(shared.pg_pool.as_ref(), final_thread_parent.as_ref().map(|_| channel_id))
                 .await,
             sak_for_system,

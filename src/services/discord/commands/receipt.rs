@@ -113,7 +113,9 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
                 model.display_name,
                 model.provider,
                 usage_fmt_tokens(model.total_tokens),
-                receipt_fmt_cost(model.cost)
+                model
+                    .cost
+                    .map_or_else(|| "no listed price".to_string(), receipt_fmt_cost)
             ));
         }
     }

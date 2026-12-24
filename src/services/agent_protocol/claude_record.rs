@@ -95,6 +95,12 @@ impl<'a> ClaudeRecord<'a> {
         self.kind == ClaudeKind::Assistant && !self.meta && !self.sidechain && !self.api_refusal()
     }
 
+    pub(crate) fn failed_reply(self, session: &str) -> bool {
+        self.assistant_reply()
+            && self.session_id().is_none_or(|id| id == session)
+            && crate::domain::provider_error::claude_failure(self.raw).is_some()
+    }
+
     pub(crate) fn refusal(self) -> bool {
         self.api_refusal() || (self.kind == ClaudeKind::Refusal && !self.sidechain)
     }

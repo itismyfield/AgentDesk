@@ -24,8 +24,29 @@ pub(crate) fn claude_result_error(row: &Value) -> Option<(String, FailureEvidenc
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureCause {
+    Limit,
+    Model,
+    Authentication,
+    Other,
+}
+
+impl FailureCause {
+    fn from_code(code: &str) -> Self {
+        match code {
+            "rate_limit" => Self::Limit,
+            "model_not_found" => Self::Model,
+            "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
+                Self::Authentication
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureEvidence {
-    Recorded(bool),
+    Recorded(FailureCause),
     Diagnostic(bool),
     Excluded,
 }
@@ -35,7 +56,7 @@ impl FailureEvidence {
         if row["isSidechain"] == true || row["message"]["stop_reason"] == "refusal" {
             Self::Excluded
         } else if let Some(code) = row.get("error").filter(|code| !code.is_null()) {
-            Self::Recorded(code.as_str() == Some("rate_limit"))
+            Self::Recorded(FailureCause::from_code(code.as_str().unwrap_or_default()))
         } else {
             Self::Diagnostic(diagnostic())
         }
@@ -51,7 +72,7 @@ impl FailureEvidence {
 
     pub(crate) fn limit(self) -> Option<bool> {
         match self {
-            Self::Recorded(limited) => Some(limited),
+            Self::Recorded(cause) => Some(cause == FailureCause::Limit),
             Self::Diagnostic(true) => Some(true),
             Self::Diagnostic(false) => None,
             Self::Excluded => Some(false),
