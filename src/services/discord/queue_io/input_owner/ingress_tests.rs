@@ -36,6 +36,7 @@ fn request(channel: u64, message: u64) -> IntakeRequest {
         has_reply_boundary: true,
         dm_hint: None,
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: true,
     }
 }
@@ -144,6 +145,71 @@ async fn real_enqueue_keeps_pending_raw_and_reuses_the_source_after_restart() {
             .remove("queue_notice_claimed");
     }
     assert_eq!(after, before);
+
+    use crate::services::cluster::intake_turn::IntakePromptOrigin;
+    let original_message = 940_000_007_290_501;
+    let mut req = self::request(channel, original_message);
+    assert!(
+        !crate::services::discord::router::input_payload::owned_original(
+            &req,
+            false,
+            Vec::new(),
+            false,
+        )
+        .verified_human_origin()
+    );
+    req.prompt_origin = IntakePromptOrigin::DiscordHuman;
+    let proved = crate::services::discord::router::input_payload::owned_original(
+        &req,
+        false,
+        Vec::new(),
+        false,
+    );
+    assert!(proved.verified_human_origin());
+    let restored = original(&ProviderKind::Claude, req.channel_id, None, &proved).unwrap();
+    let restored = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+        restored.item,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    assert!(restored.verified_human_origin());
+    let mut second = req.clone();
+    second.user_msg_id = MessageId::new(original_message + 1);
+    let second = crate::services::discord::router::input_payload::owned_original(
+        &second,
+        false,
+        Vec::new(),
+        false,
+    );
+    let mut merged = proved.clone();
+    merged.message_id = second.message_id;
+    merged.source_message_ids.extend(second.source_message_ids);
+    merged
+        .source_message_queued_generations
+        .extend(second.source_message_queued_generations);
+    assert!(merged.verified_human_origin());
+    merged.source_message_queued_generations[0].verified_human = false;
+    assert!(!merged.verified_human_origin());
+    assert!(
+        !crate::services::discord::router::input_payload::owned_original(
+            &req,
+            true,
+            Vec::new(),
+            false,
+        )
+        .verified_human_origin()
+    );
+    req.source_message_ids
+        .push(MessageId::new(original_message + 1));
+    assert!(
+        !crate::services::discord::router::input_payload::owned_original(
+            &req,
+            false,
+            Vec::new(),
+            false,
+        )
+        .verified_human_origin()
+    );
 }
 
 #[tokio::test]
@@ -190,7 +256,7 @@ async fn cancelled_source_is_not_reenqueued_by_its_committed_ticket() {
     seed_generation();
     let shared = make_shared_data_for_tests();
     let (handle, path) = adopt(&shared, 727_453).await;
-    let req = request(727_453, 727_453_001);
+    let req = request(727_453, 940_000_727_453_001);
     let raw =
         crate::services::discord::router::input_payload::owned_original(&req, false, vec![], false);
     let admitted = original(&ProviderKind::Claude, req.channel_id, None, &raw).unwrap();
@@ -213,6 +279,17 @@ async fn cancelled_source_is_not_reenqueued_by_its_committed_ticket() {
     assert!(matches!(
         admitted.admit(&handle).await,
         Admission::Accepted(_)
+    ));
+    let mut reobserved = admitted.clone();
+    reobserved.item.source_message_queued_generations[0].verified_human = true;
+    assert!(matches!(
+        reobserved.admit(&handle).await,
+        Admission::Accepted(_)
+    ));
+    reobserved.item.source_message_queued_generations[0].origin = Some("http_start".into());
+    assert!(matches!(
+        reobserved.admit(&handle).await,
+        Admission::Rejected(_)
     ));
     assert!(
         snapshot(&handle).await["items"]

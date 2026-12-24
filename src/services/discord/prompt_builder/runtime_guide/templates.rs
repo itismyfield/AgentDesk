@@ -183,8 +183,31 @@ pub(in crate::services::discord) fn render_section(
     Some(rendered)
 }
 
-pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<&'static str>) {
-    match section {
+pub(in crate::services::discord::prompt_builder) const SECRETARY_POLICY: &str = r#"[Secretary Policy]
+말투·업무 범위는 역할이, 결제·발송·비밀값 처리는 내장 안전 규칙이 우선한다. 해석·근거를 밝히고 넓게 살펴 이번 턴 확인값만 짧게 보고한다. 도구 제공은 로그인·조회 성공이 아니다. 상태 변경·결제·발송 전 확인받고 결과가 불확실하면 먼저 조회한다. 중단을 존중하고 비밀값을 숨긴다. 후속 예약은 도구로 등록한 뒤에만 약속한다."#;
+pub(in crate::services::discord::prompt_builder) const SECRETARY_ACK: &str =
+    "먼저 짧게 접수를 알린 뒤 작업한다.";
+
+pub(in crate::services::discord::prompt_builder) fn render_secretary_policy(
+    human: bool,
+) -> Rendered {
+    let mut body = SECRETARY_POLICY.to_owned();
+    if human {
+        body.push('\n');
+        body.push_str(SECRETARY_ACK);
+    }
+    Rendered {
+        text: PromptSection::SecretaryPolicy.frame(&body),
+        source: "builtin:secretary_policy".to_owned(),
+        visibility: PromptContentVisibility::AdkProvided,
+        truncated: false,
+    }
+}
+
+pub(super) fn section_template(
+    section: PromptSection,
+) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match section {
         PromptSection::Base => ("base-discord.md", None),
         PromptSection::Compression => ("context-compression.md", None),
         PromptSection::Rules => ("shared-agent-rules-index.md", None),
@@ -212,20 +235,21 @@ pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<
             "longterm-memory.md",
             Some("prompt_builder.longterm_memory_contract"),
         ),
+        PromptSection::SecretaryPolicy => return None,
         PromptSection::SecretaryDelegation => (
             "secretary-delegation.md",
             Some("settings.render_secretary_delegation"),
         ),
         PromptSection::ToolOutputEfficiency => (TOOL_OUTPUT_FILE, None),
         PromptSection::RuntimeGuide => (GUIDE_FILE, None),
-    }
+    })
 }
 
 pub(in crate::services::discord::prompt_builder) fn render_section_body(
     section: PromptSection,
     values: &Bindings,
 ) -> Option<Rendered> {
-    let (file, default_source) = section_template(section);
+    let (file, default_source) = section_template(section)?;
     let root = crate::config::runtime_root()?;
     let path = template_path(&root, file);
     let source = path

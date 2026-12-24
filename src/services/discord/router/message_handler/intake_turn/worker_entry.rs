@@ -142,6 +142,7 @@ pub(crate) async fn start_exact_retry(
         has_reply_boundary: false,
         dm_hint: None,
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     };
     let token = shared

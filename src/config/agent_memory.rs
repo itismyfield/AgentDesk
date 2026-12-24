@@ -3,9 +3,23 @@ use serde::de::Deserializer;
 use super::agent_channels::is_true;
 use super::*;
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Secretary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretaryScope {
+    Agent,
+    LegacyChannel,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AgentDef {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AgentKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o_home: Option<String>,
     /// Shared Memento workspace; absent or blank retains the legacy cwd scope.
@@ -113,6 +127,30 @@ fn default_ltm_root() -> String {
 }
 
 impl Config {
+    pub fn secretary_scope(
+        &self,
+        channel_id: u64,
+        bound_agent: Option<&str>,
+    ) -> Option<SecretaryScope> {
+        let mut roles = self
+            .agents
+            .iter()
+            .filter(|agent| Some(agent.id.as_str()) == bound_agent);
+        if roles
+            .next()
+            .is_some_and(|agent| agent.kind == Some(AgentKind::Secretary))
+            && roles.next().is_none()
+        {
+            Some(SecretaryScope::Agent)
+        } else {
+            self.discord
+                .secretary_channels
+                .iter()
+                .any(|id| id.trim().parse::<u64>().ok() == Some(channel_id))
+                .then_some(SecretaryScope::LegacyChannel)
+        }
+    }
+
     /// Memento is available when the MCP catalog handed to agents (yaml, or the
     /// default server added when `MEMENTO_ACCESS_KEY` is set) names `memento` with a URL.
     pub(crate) fn memento_available(&self) -> bool {
