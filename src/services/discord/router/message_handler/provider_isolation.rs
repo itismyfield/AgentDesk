@@ -432,6 +432,42 @@ mod thread_role_inheritance_tests {
         );
     }
     #[test]
+    fn explicit_thread_binding_precedes_its_explicit_parent() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let parent = (ChannelId::new(43_170_201), Some("parent".into()));
+        let child = ChannelId::new(43_170_202);
+        let agent = |id: &str, channel: ChannelId| {
+            serde_json::json!({
+                "id": id, "name": id, "provider": "claude",
+                "channels": {"claude": {"id": channel.to_string(), "thread_inherit": true,
+                    "prompt_file": root.path().join(format!("{id}.md")), "workspace": root.path().join(id)}}
+            })
+        };
+        let agents =
+            serde_json::json!([agent("parent-role", parent.0), agent("child-role", child)]);
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(agents).unwrap();
+        crate::config_live_reload::install(config);
+
+        let inherited =
+            resolve_thread_role_binding(ChannelId::new(43_170_203), None, Some(&parent));
+        assert_eq!(inherited.role_binding.unwrap().role_id, "parent-role");
+        let direct = resolve_thread_role_binding(child, None, Some(&parent));
+        assert_eq!(direct.memory_channel_id(child), child);
+        let binding = direct.role_binding.unwrap();
+        assert_eq!(binding.role_id, "child-role");
+        assert_eq!(
+            std::path::Path::new(&binding.prompt_file),
+            root.path().join("child-role.md")
+        );
+        assert_eq!(
+            resolve_thread_workspace(child, None, Some(&parent)).as_deref(),
+            root.path().join("child-role").to_str()
+        );
+    }
+
+    #[test]
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
