@@ -177,7 +177,6 @@ def _judge(
                         or type(evidence.get("current_input_holds")) is not int
                         or evidence["current_input_holds"] != 0):
                     raise ValueError("detail/CLI evidence incomplete")
-                cell_driver.herdr.clean_turn(evidence.get("herdr", {}))
             provider = cell_driver.cell_provider(observed_cell)
             cell_driver.herdr.execution_identity(observations[-1], channel=expected_channel, provider=provider)
             cell_driver.herdr.validate_warm_turn_lineage((result or {}).get("herdr_turn_lineage"),
