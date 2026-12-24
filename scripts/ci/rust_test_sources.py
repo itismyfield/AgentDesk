@@ -31,6 +31,10 @@ PLATFORMS = {"linux": "linux", "macos": "macos", "windows": "windows"}
 RAW_STRING = re.compile(r'b?r(#{0,255})"')
 CHAR_LITERAL = re.compile(r"'(?:\\u\{[0-9A-Fa-f_]{1,6}\}|\\x[0-9A-Fa-f]{2}|\\.|[^\\'\n])'")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PLAIN_TOKEN = re.compile(r'(?!b?r#{0,255}"|b"|r#)[A-Za-z_][A-Za-z0-9_]*|[#!\[\]{}();=:]')
+TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\,*$<>.]+)+")
+EXTENDED_TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\]+)+")
+WALK_TOKENS = {"#", "{", "}", ";", "fn", "mod", "include"}
 # cfg_attr payload attributes that change which files compile or which fns are tests.
 GATING_CFG_ATTR = {"path", "test", "cfg"}
 MANIFEST_DIR_INCLUDE = ("concat", "!", "(", "env", "!", "(", "CARGO_MANIFEST_DIR", ")")
@@ -63,16 +67,17 @@ class RustToken:
 
 def rust_tokens(text, *, extended=False):
     """Tokenize the Rust subset needed for attributes, items, macros and brace scopes."""
-    tokens, index, line = [], 0, 1
+    tokens, index, line, trivia_pattern = [], 0, 1, EXTENDED_TRIVIA if extended else TRIVIA
     while index < len(text):
-        char = text[index]
-        if char.isspace():
-            line += char == "\n"
-            index += 1
+        trivia = trivia_pattern.match(text, index)
+        if trivia:
+            line, index = line + trivia.group().count("\n"), trivia.end()
             continue
-        if text.startswith("//", index):
-            end = text.find("\n", index)
-            index = len(text) if end < 0 else end
+        char = text[index]
+        plain = PLAIN_TOKEN.match(text, index)
+        if plain:
+            tokens.append(RustToken(plain.group(), line, "ident" if char == "_" or char.isalpha() else "punct", index))
+            index = plain.end()
             continue
         if text.startswith("/*", index):
             depth, index = 1, index + 2
@@ -119,7 +124,7 @@ def rust_tokens(text, *, extended=False):
             tokens.append(RustToken(ident.group(), line, "ident", index))
             index = ident.end()
             continue
-        if char in "#![]{}();=:" or extended and char in ",*$<>.'":
+        if extended and char in ",*$<>.'":
             tokens.append(RustToken(char, line, "punct", index))
         index += 1
     return tokens
@@ -282,19 +287,15 @@ class Inventory:
     # Test ID -> every (site, cfg chain) that declares it; cfg-disjoint duplicates keep one entry each.
     tests: dict = field(default_factory=dict)
     reached: set = field(default_factory=set)
-    # Reached file -> every cfg chain it is reached under.
     file_cfgs: dict = field(default_factory=dict)
     # Reached file -> each chain's cfg source texts (`_cfg_text`); all test-only means the whole file is test code.
     file_cfg_texts: dict = field(default_factory=dict)
     # Reached file -> every module path its items live in; more than one means one file, several modules.
     modules: dict = field(default_factory=dict)
-    # A file can own different child directories under plain mod and #[path] loads.
     module_dirs: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
-    # The subset of errors that name a mod or include! target file that does not exist.
     missing_files: list = field(default_factory=list)
     unreadable: list = field(default_factory=list)
-    # Declaration site -> its ignore conditions: () for a plain #[ignore], else a cfg_attr predicate.
     ignores: dict = field(default_factory=dict)
     # Test declaration site -> its outer attributes in order, as (kind, value) tokens.
     attrs: dict = field(default_factory=dict)
@@ -324,7 +325,7 @@ def module_directory(source, *, explicit_path=False, crate_root=False):
     return source.parent if owns_dir else source.parent / source.stem
 
 
-def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None):
+def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None, read=None):
     """Add every test the crate root reaches to the inventory, following mod, #[path] and include!."""
     root, repo_root = root.resolve(), repo_root.resolve()
     inv = inventory if inventory is not None else Inventory()
@@ -364,7 +365,7 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                         diagnostic_path=source.relative_to(repo_root).as_posix())
                 text, tokens = inv.source_texts[resolved], inv.source_tokens[resolved]
             else:
-                text = source.read_text("utf-8")
+                text = source.read_text("utf-8") if read is None else read(resolved)
                 tokens = rust_tokens(text)
         except (OSError, UnicodeError) as exc:
             if not production:
@@ -376,7 +377,6 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         if production:
             inv.sources.append((resolved, outer, file_cfgs))
             inv.logical_modules.add(outer)
-        # A `#[path = "../x.rs"]` load must name the file the same way as a plain `mod` does.
         rel = resolved.relative_to(repo_root) if resolved.is_relative_to(repo_root) else source.relative_to(repo_root)
         scopes, cfg_stack = [], [(0, file_cfgs, file_texts)]
         depth, pending_path, pending_test, pending_cfgs, pending_ignore, pending_attrs = 0, None, False, (), (), ()
@@ -384,9 +384,11 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         index = 0
         while index < len(tokens):
             token = tokens[index]
+            if token.value not in WALK_TOKENS or token.kind == "string":
+                index += 1
+                continue
             names = outer + tuple(s[1] for s in scopes)
             directory = scopes[-1][2] if scopes else base_dir
-            # A #[path] in an inline module resolves under that module; at file level, beside the file.
             redirect_dir = scopes[-1][2] if scopes else path_dir
             cfgs, texts = cfg_stack[-1][1], cfg_stack[-1][2]
             site = f"{rel}:{token.line}"
@@ -467,7 +469,6 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                     inv.errors.append(f"{site} include! names missing file {target}")
                     inv.missing_files.append(inv.errors[-1])
                 else:
-                    # Included text keeps this module's names, but rustc resolves its mod and #[path] beside the included file.
                     queue.append((target, names, target.parent, target.parent, cfgs + pending_cfgs, texts + pending_texts))
             if token.kind == "punct" and token.value == "{":
                 depth += 1
@@ -475,7 +476,6 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
                     cfg_stack.append((depth, cfgs + pending_cfgs, texts + pending_texts))
                 pending_cfgs, pending_attrs, pending_texts = (), (), ()
             elif token.kind == "punct" and token.value == "}":
-                # A tail-expression attribute ends with its block; it must not reach the next item.
                 depth, pending_cfgs, pending_attrs, pending_texts = depth - 1, (), (), ()
                 while scopes and scopes[-1][0] > depth:
                     scopes.pop()
