@@ -192,12 +192,14 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
-        let mut unresolved = message.clone();
-        unresolved.id = serenity::MessageId::new(id + 8);
-        unresolved.author.id = serenity::UserId::new(allowed);
-        unresolved.author.bot = true;
-        router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: unresolved }, &data).await.unwrap();
-        assert!(!mailbox::historical_message(Some(&pool), id + 8).await.unwrap());
+        for (offset, author, flagged) in [(8, command, true), (9, allowed, false)] {
+            let mut sample = message.clone();
+            sample.id = serenity::MessageId::new(id + offset);
+            sample.author.id = serenity::UserId::new(author);
+            sample.author.bot = flagged;
+            router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
+            assert!(mailbox::historical_message(Some(&pool), id + offset).await.unwrap(), "known sender {author} lost while the notify bot is unresolved");
+        }
         registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify).await;
         let mut other = message.clone();
         other.author.id = serenity::UserId::new(205);
@@ -226,7 +228,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
 
         let event = serenity::FullEvent::Message { new_message: message };
-        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false)")
+        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false) NOT VALID")
             .execute(&pool).await.unwrap();
         assert!(router::handle_event(&ctx, &event, &data).await.is_err());
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
@@ -262,6 +264,12 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let body = json!({"role_id":target, "message":"hello"}).to_string();
         let (status, _) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
         assert_eq!(status, "404 Not Found");
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('remote-bound', 'Remote', 'claude', $1)")
+            .bind(channel.get().to_string()).execute(&pool).await.unwrap();
+        let body = json!({"role_id":"remote-bound", "message":"hello"}).to_string();
+        let (status, reply) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
+        assert_eq!(status, "403 Forbidden");
+        assert!(reply.contains("channel not in role-map"), "{reply}");
         assert!(posts.lock().unwrap().is_empty());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild, bot + 1)).await.is_err());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild + 1, bot)).await.is_err());
@@ -310,7 +318,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         await_within(async {
             loop {
                 let settled: i64=sqlx::query_scalar("SELECT count(*) FROM remote_agent_requests WHERE outbox_id IS NOT NULL").fetch_one(&pool).await.unwrap();
-                if settled==3 {break;}
+                if settled==5 {break;}
                 events.next().await.unwrap().unwrap();
             }
         },WAIT_CAP).await;
@@ -320,13 +328,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
             JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
-        assert_eq!(delivered,["delivery_unknown","final","registration_failed"]);
+        assert_eq!(delivered,["delivery_unknown","final","final","final","registration_failed"]);
         assert_eq!(wire.lock().unwrap().iter().filter(|s|s.as_str()=="uncertain").count(),1);
         {
             let posts = posts.lock().unwrap();
-            assert_eq!(posts.len(),3);
+            assert_eq!(posts.len(),5);
             let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
-            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),3);
             assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
             assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
             for post in posts.iter() {
