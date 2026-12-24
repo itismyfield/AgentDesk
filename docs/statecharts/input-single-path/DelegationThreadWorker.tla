@@ -9,7 +9,7 @@ Init == /\ requests = 0 /\ opened = 0 /\ recorded = 0 /\ worker = "none" /\ star
 Place == /\ requests < 2 /\ recorded = 0
     /\ requests' = requests + 1 /\ opened' = opened + 1
     /\ (IF Mode = "StartBeforeRecord"
-       THEN recorded' = 0 /\ worker' = "accepted" /\ starts' = starts + 1
+       THEN recorded' = 0 /\ worker' = (IF worker = "none" THEN "accepted" ELSE worker) /\ starts' = starts + 1
        ELSE recorded' = opened + 1 /\ worker' = "placed" /\ starts' = starts)
     /\ UNCHANGED <<parent, nested, cards>>
 Retry == /\ requests < 2 /\ recorded # 0 /\ requests' = requests + 1
