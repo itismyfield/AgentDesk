@@ -14,7 +14,7 @@ notes: |
   An unobserved exit cause or missing transcript witness is not live GREEN.
 acceptance_criteria:
   - Observe the current Bash call and stop only its bound Claude provider process.
-  - Attribute the actual provider exit without restarting dcserver.
+  - Match the bound SIGKILL receipt to the same execution, PID, start time, Herdr end event and shell status 137 without restarting dcserver.
   - Compare relay output with the pre-exit transcript and relay frontier; no restart notice.
   - Resume the same session and witness the interrupted placeholder before the actual result for the same tool_use_id.
   - Observe an accepting writer, no writer-stop or SchemaBlocked, and one AFTER provider body.

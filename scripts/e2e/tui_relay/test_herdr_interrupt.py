@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -53,6 +54,7 @@ class HerdrInterrupt(HerdrCase):
                     if label == "bound":
                         dispatch()
                         self.assertTrue(send_signal.called)
+                        identity = interruption.identity()
                     else:
                         with self.assertRaises(driver.assertions.AssertionError):
                             dispatch()
@@ -111,13 +113,16 @@ class HerdrInterrupt(HerdrCase):
         before_messages = []
         exit_messages = [message(41, interrupted_live.EXIT_NOTICE)]
         known_exit = ('event="herdr_provider_exit" provider=claude channel_id=41 execution_nonce=initial '
-                      'provider_pid=1000 provider_start="start-time" exit_code=unknown signal=SIGKILL '
-                      'herdr_event=provider_exited\n')
+                      'provider_pid=1000 provider_start="start-time" exit_code=137 '
+                      'herdr_event="provider_exited"\n')
+        source = Path(__file__).resolve().parents[3] / "src/services/discord/turn_finalizer/provider_exit.rs"
+        fields = source.read_text().split('event = "herdr_provider_exit"', 1)[1].split(");", 1)[0]
+        for key in interrupted_live._fields(known_exit).keys() - {"event"}:
+            self.assertRegex(fields, rf"(?m)^\s*{re.escape(key)}\s*[,=]")
         writer_rows = [{"provider": "claude", "channel_id": "41", "accepts": True, "hold_reason": None}]
         observed = dict(run_id="case", session_id="local-session", after=after, rows=rows,
                         messages=exit_messages + [message(42, after)], writer_rows=writer_rows,
-                        log_text=known_exit, exit_identity=dict(channel_id="41", execution_nonce="initial",
-                                                               provider_pid=1000, provider_start="start-time"),
+                        log_text=known_exit, exit_identity=identity,
                         server_before="boot-same", server_after="boot-same", before_rows=[start, call], exit_rows=[start, call, placeholder],
                         bot_id=bot_id, before_messages=before_messages, exit_messages=exit_messages,
                         resumed_session_id="local-session")
@@ -128,14 +133,16 @@ class HerdrInterrupt(HerdrCase):
         self.assertEqual(report["exit_delivery"]["case"], "no_residual")
 
         residual = entry(5, "assistant", [{"type": "text", "text": "not posted before provider exit"}])
-        published = [message(41, "not posted before provider exit")]
+        output = message(43, "not posted before provider exit")
+        published = [output, *exit_messages]
         residual_input = {**observed, "before_rows": [start, call, residual],
                           "messages": published + [message(42, after)], "exit_messages": published,
                           "post_signal_messages": [], "exit_rows": [start, call, residual]}
         report = interrupted_live.evaluate(**residual_input)
         self.assertEqual(report["verdict"], "PASS", report)
         self.assertEqual(report["exit_delivery"]["case"], "residual")
-        for changed_messages in ([], published + [message(44, interrupted_live.EXIT_NOTICE)]):
+        for changed_messages in ([], [output], exit_messages,
+                                 published + [message(44, interrupted_live.EXIT_NOTICE)]):
             report = interrupted_live.evaluate(**{**residual_input, "exit_messages": changed_messages})
             self.assertEqual(report["verdict"], "FAIL", report)
         raced = interrupted_live.evaluate(**{**observed, "exit_rows": [start, call, residual]})
@@ -144,7 +151,7 @@ class HerdrInterrupt(HerdrCase):
             "messages": [*residual_input["messages"], message(44, interrupted_live.EXIT_NOTICE)]})
         self.assertEqual(late["verdict"], "FAIL")
         self.assertEqual(late["exit_delivery"]["late_exit_notice_ids"], ["44"])
-        for ambiguous_timing in (None, published):
+        for ambiguous_timing in (None, [output]):
             report = interrupted_live.evaluate(**{**residual_input, "post_signal_messages": ambiguous_timing})
             self.assertEqual(report["verdict"], "UNEVALUABLE", report)
 
@@ -152,8 +159,11 @@ class HerdrInterrupt(HerdrCase):
             ("witness absent", {"rows": rows[:-1]}, "UNEVALUABLE"),
             ("different session", {"rows": rows[:-1] + [(7, {**actual[1], "sessionId": "other"})]}, "UNEVALUABLE"),
             ("duplicate AFTER", {"messages": observed["messages"] + [message(43, after)]}, "FAIL"),
-            ("unknown exit cause", {"log_text": known_exit.replace("SIGKILL", "unknown")}, "UNEVALUABLE"),
-            ("invalid signal name", {"log_text": known_exit.replace("SIGKILL", "SIGNOTOBSERVED")}, "UNEVALUABLE"),
+            ("unknown exit cause", {"log_text": known_exit.replace("137", "unknown")}, "UNEVALUABLE"),
+            ("missing exit status", {"log_text": known_exit.replace('exit_code=137 ', "")}, "UNEVALUABLE"),
+            ("different status", {"log_text": known_exit.replace("137", "0")}, "UNEVALUABLE"),
+            ("missing kill receipt", {"exit_identity": {**identity, "requested_signal": None}}, "UNEVALUABLE"),
+            ("invalid signal name", {"log_text": known_exit.replace("exit_code=137", "signal=SIGNOTOBSERVED")}, "UNEVALUABLE"),
             ("late restart warning", {"messages": observed["messages"] + [message(44, "⚠️ 서버 재시작")]}, "FAIL"),
             ("exit log wrong identity", {"log_text": known_exit.replace("provider_pid=1000", "provider_pid=1001")}, "UNEVALUABLE"),
             ("misleading restart notice", {"exit_messages": exit_messages + [message(43, "⚠️ 서버 재시작")]}, "FAIL"),
@@ -192,7 +202,7 @@ class HerdrInterrupt(HerdrCase):
             with self.assertRaises(driver.assertions.AssertionError):
                 cold_run.idle({**cold_idle, **changes})
         for label, verdict in (("mock live end-to-end", "PASS"),
-                                              ("unknown diagnosed exit", "UNEVALUABLE"),
+                                              ("undiagnosed exit", "UNEVALUABLE"),
                                               ("preflight writer held", None), ("preflight target held", None)):
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
@@ -240,7 +250,7 @@ class HerdrInterrupt(HerdrCase):
 
                 def provider_ends():
                     write_rows([start, call, placeholder])
-                    log.write_text(known_exit if verdict == "PASS" else known_exit.replace("SIGKILL", "unknown"))
+                    log.write_text(known_exit if verdict == "PASS" else known_exit.replace('exit_code=137 ', ""))
                     messages.append(message(102, interrupted_live.EXIT_NOTICE))
 
                 send.send.side_effect = prompt

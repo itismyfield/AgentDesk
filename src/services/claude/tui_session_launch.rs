@@ -157,7 +157,8 @@ pub(crate) fn prepare_claude_herdr_launch(
     Ok(HerdrLaunchCommand {
         cwd: working_dir_path.to_path_buf(),
         command: crate::services::claude_tui::session::launch_script_command(&path),
-    })
+    }
+    .with_exit_status(&prepared.path))
 }
 
 #[cfg(all(test, unix))]

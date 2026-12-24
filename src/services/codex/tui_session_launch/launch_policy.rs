@@ -231,7 +231,8 @@ pub fn prepare_codex_herdr_launch(
     Ok(HerdrLaunchCommand {
         cwd: cwd.ok_or("codex herdr launch: no working directory")?,
         command: format!("bash {}", shell_escape(&path)),
-    })
+    }
+    .with_exit_status(&prepared.path))
 }
 
 /// Fresh panes must carry no resume command, even if the renderer changes its option order.
