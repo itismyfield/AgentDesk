@@ -51,10 +51,6 @@ impl Fixture {
         fs::create_dir_all(nonce.parent().unwrap()).unwrap();
         fs::write(&nonce, &context.execution_nonce).unwrap();
         dedupe::register_tmux_channel(&tmux, channel);
-        dedupe::set_codex_delivery_permission_for_tests(
-            &context,
-            dedupe::CodexDeliveryPermissionForTests::Allowed,
-        );
         let marker = PathBuf::from(tc(&tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT));
         fs::write(&marker, br#"{"output_path":"pre-hook","last_offset":12}"#).unwrap();
         let native = PathBuf::from(tc(&tmux, "out"));

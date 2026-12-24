@@ -191,44 +191,6 @@ pub trait BindingEvents: Send + Sync + 'static {
         index.validate()?;
         Ok(index)
     }
-    #[cfg(unix)]
-    fn verify_native_origin(
-        &self,
-        channel: u64,
-        (seq, session, nonce, source): (u64, &str, &str, &SourceId),
-    ) -> Result<(), String> {
-        let index = self.native_bindings(channel)?;
-        let event = index.at(seq).ok_or("native binding missing")?;
-        let bound = match &event.record {
-            BindingRecord::Bound { new, .. } => match new {
-                BindingTarget::Source(source) => Some(source),
-                BindingTarget::Pending { .. } => index.first_resolution(event.seq),
-            },
-            _ => None,
-        };
-        if event.channel_id != channel
-            || event.provider == ShadowProvider::Antigravity
-            || event.tmux_session != session
-            || event.execution_nonce != nonce
-            || seq == 0
-            || nonce.is_empty()
-            || bound != Some(source)
-        {
-            return Err("native source binding superseded".into());
-        }
-        if index
-            .refreshed_after(session, source, seq)
-            .is_some_and(|new| new != source)
-        {
-            return Err("native source refresh superseded the proof".into());
-        }
-        Ok(())
-    }
-    #[cfg(unix)]
-    fn latest_native_binding_seq(&self, channel: u64) -> Result<Option<u64>, String> {
-        let index = self.native_bindings(channel)?;
-        Ok(index.latest_bound().map(|event| event.seq))
-    }
     /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
 }
@@ -693,14 +655,6 @@ impl NativeBindings {
         self.at.get(&seq).map(|index| &self.events[*index])
     }
 
-    fn first_resolution(&self, seq: u64) -> Option<&SourceId> {
-        let index = self.resolved.get(&seq)?;
-        match &self.events[*index].record {
-            BindingRecord::Resolved { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-
     pub(super) fn latest_bound(&self) -> Option<&BindingEvent> {
         self.latest_bound.map(|index| &self.events[index])
     }
@@ -732,24 +686,6 @@ impl NativeBindings {
     ) -> Option<&BindingEvent> {
         let index = self.sources.get(source)?.targeted.get(owner)?.get(nonce)?;
         Some(&self.events[*index])
-    }
-
-    fn refreshed_after(&self, session: &str, source: &SourceId, after: u64) -> Option<&SourceId> {
-        let rows = self.refreshes.get(session)?.get(&(
-            source.session_id.clone(),
-            source.path.clone(),
-            source.ino,
-        ))?;
-        if rows.max_seq <= after {
-            return None;
-        }
-        let row = rows
-            .rows
-            .iter()
-            .rev()
-            .map(|i| &self.events[*i])
-            .find(|row| row.seq > after)?;
-        row.source_refresh().map(|(_, new)| new)
     }
 }
 

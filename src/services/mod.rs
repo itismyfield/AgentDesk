@@ -42,11 +42,11 @@ pub mod observability {
     pub use adk_runtime::services::observability::{
         AgentQualityEvent, InvariantSeverity, InvariantViolation, emit, emit_agent_quality_event,
         emit_intake_latency_spans, emit_relay_delete, emit_relay_delete_result,
-        emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced, events,
-        init_observability, metrics, record_campaign_node_limit_near, record_cluster_event,
+        emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, events, init_observability,
+        metrics, record_campaign_node_limit_near, record_cluster_event,
         record_idle_cleanup_preserved, record_invariant_check,
         record_invariant_check_with_severity, report_relay_signal_threshold_crossings_pg,
-        retention, session_inventory, turn_lifecycle, watcher_latency,
+        retention, session_inventory, turn_lifecycle,
     };
     #[cfg(any(test, feature = "test-support"))]
     #[allow(unused_imports)]

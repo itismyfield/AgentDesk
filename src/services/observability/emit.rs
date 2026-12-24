@@ -75,25 +75,6 @@ pub fn record_cluster_event(
     );
 }
 
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
-    );
-}
-
 pub fn emit_turn_cancelled(
     provider: Option<&str>,
     channel_id: Option<u64>,

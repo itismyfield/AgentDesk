@@ -332,10 +332,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
         && resolve_tmux_session_name(provider, command_session_id.trim()).as_deref() != Some(tmux)
     {
         pop_front(tmux);
-        // A restored Pending dropped here is seeded again by the next pass once its alias returns.
-        if request.pending && request.pending_record.is_some() {
-            crate::services::tui_prompt_dedupe::pending::forget_seeded_restore(tmux);
-        }
         let http = AdoptionHttp::Skipped(AdoptSkip::UnmappedCommandSession);
         return SettleOutcome {
             http,
@@ -485,28 +481,6 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
             }
         }
     }
-}
-
-/// Queues a Pending restored from the log as recorded, so the poll adopts it once its transcript
-/// is verified and a hook naming another session replaces it. The restore holds the pane's authority.
-pub(crate) fn seed_restored(
-    authority: &session_host::TmuxSourceAuthority<'_>,
-    command_session_id: &str,
-    payload_session_id: &str,
-    hook: &HookSignal,
-    execution_nonce: &str,
-    pending_record: (u64, u64),
-) {
-    let request = DeferredAdoption {
-        command_session_id: command_session_id.to_owned(),
-        payload_session_id: payload_session_id.to_owned(),
-        hook: hook.clone(),
-        execution_nonce: Some(execution_nonce.to_owned()),
-        pending_record: Some(pending_record),
-        recorded: true,
-        pending: true,
-    };
-    queue_behind(authority.session(), &request);
 }
 
 /// Re-runs each pane's deferred adoptions in hook order with their original evidence.

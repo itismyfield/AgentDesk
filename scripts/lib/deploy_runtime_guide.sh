@@ -11,7 +11,6 @@ RUNTIME_GUIDE_PATHS=(
     prompts/shared-agent-rules-index.md
     prompts/adk-api-usage.md
     prompts/review-rules.md
-    prompts/review-tuning.md
     prompts/lite-channel-rules.md
     prompts/shared-agent-rules.md
     prompts/channel-role-binding.md

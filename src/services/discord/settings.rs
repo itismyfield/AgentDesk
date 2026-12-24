@@ -22,7 +22,6 @@ use super::DiscordBotSettings;
 use super::agentdesk_config;
 use super::formatting::normalize_allowed_tools;
 use super::org_schema;
-use super::runtime_store;
 use super::runtime_store::{bot_settings_path, discord_uploads_root};
 
 use crate::domain::memory::ResolvedMemorySettings;
@@ -30,13 +29,12 @@ pub use crate::services::channel_roles::resolve_agent_memory_settings;
 use crate::utils::discord::discord_token_hash;
 pub(super) use content::render_secretary_delegation;
 pub use content::{
-    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_review_tuning_guidance,
-    load_role_prompt, load_shared_prompt_for_profile, read_canon_prompt,
-    render_peer_agent_guidance,
+    channel_upload_dir, cleanup_channel_uploads, cleanup_old_uploads, load_role_prompt,
+    load_shared_prompt_for_profile, read_canon_prompt, render_peer_agent_guidance,
 };
 pub(in crate::services::discord) use content::{
-    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
-    load_shared_prompt_with_bindings, matching_profile_sections, render_profile_prompt_text,
+    load_role_prompt_with_status, load_shared_prompt_with_bindings, matching_profile_sections,
+    render_profile_prompt_text,
 };
 pub use memory::memory_settings_for_binding;
 pub use read::{load_bot_settings, load_last_session_path_async};

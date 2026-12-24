@@ -50,7 +50,7 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 
 - `src/db/dispatched_sessions/canonical_identity.rs:459,535`
 - `src/db/dispatched_sessions/hosted_execution.rs:814,835,838`
-- `src/db/dispatched_sessions/key_promotion.rs:182`
+- `src/db/dispatched_sessions/key_promotion.rs`
 - `src/db/dispatched_sessions/provider_resume_fence.rs:138`
 - `src/db/dispatched_sessions/thread_gc.rs:33`
 - `src/services/discord/session_locator.rs:58`

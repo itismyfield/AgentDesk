@@ -7,17 +7,11 @@ pub mod bot_http;
 pub mod completed_turn_ledger; // #4564
 pub mod confirmation;
 pub mod delivery;
-pub mod delivery_record; // #3089 B0
 pub use adk_runtime::services::discord::outbound::image_format;
 #[cfg(test)]
 mod image_format_tests;
 pub(crate) mod manual_delivery;
 pub mod message;
-pub use adk_runtime::services::discord::outbound::notification_policy;
-#[cfg(unix)]
-pub mod o_delivery_evidence;
-#[cfg(unix)]
-pub(in crate::services::discord) mod o_delivery_manifest;
 pub mod o_writer_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
@@ -64,5 +58,17 @@ pub fn install_engine_ports() {
 }
 
 pub fn delivery_record_rollout_health_json() -> serde_json::Value {
-    delivery_record::delivery_record_rollout_health_json()
+    serde_json::json!({
+        "shadow_enabled": false,
+        "authority_enabled": true,
+        "mode": "authority_only",
+        "dedup_authority": "durable_delivery_record_frontier",
+        "same_turn_backward_write_enforcement": "enforcing",
+        "flag_source": {
+            "shadow": "compiled_default",
+            "authority": "compiled_default",
+        },
+        "warning_count": 0,
+        "configuration_warnings": [],
+    })
 }

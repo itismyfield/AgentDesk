@@ -1,4 +1,6 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
+
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_text_idempotency.rs src/services/discord/recovery_paths/controller_cutover.rs src/services/discord/recovery_paths/restart.rs src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_bridge/mod.rs src/services/discord/outbound/delivery_frontier_probe.rs src/services/discord/outbound/turn_output_controller.rs -->
 
 > Last refreshed: 2026-12-24 (against #7651 old relay removal).
