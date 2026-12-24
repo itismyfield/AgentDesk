@@ -1,5 +1,6 @@
 use super::SelectorFileActivity;
 use crate::db::dispatched_sessions::ProviderSessionIds;
+use crate::services::agy_acp::session_files;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 use std::{
     collections::BTreeSet,
@@ -185,6 +186,14 @@ pub async fn idle_cleanup_session_is_unoccupied(pool: &sqlx::PgPool, session_key
     .unwrap_or(false)
 }
 
+pub fn agy_profile() -> Option<PathBuf> {
+    let login = crate::config::test_instance::environment::provider_home("antigravity").ok()?;
+    session_files::profile_dir(|key| match &login {
+        Some(home) => (key == session_files::HOME_KEY).then(|| home.into()),
+        None => std::env::var_os(key),
+    })
+}
+
 #[derive(Clone, Copy)]
 enum ExpiryProvider {
     Claude,
@@ -290,9 +299,8 @@ impl Probe {
                 }
             }
             ExpiryProvider::Antigravity => {
-                use crate::services::agy_acp::{installed_profile, session_files::transcript_path};
-                let profile = installed_profile().ok_or(())?;
-                paths.insert(transcript_path(&profile, &self.id).ok_or(())?);
+                let profile = agy_profile().ok_or(())?;
+                paths.insert(session_files::transcript_path(&profile, &self.id).ok_or(())?);
             }
             ExpiryProvider::Codex => return self.codex(now),
         }

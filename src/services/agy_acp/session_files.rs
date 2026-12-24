@@ -38,9 +38,9 @@ pub(super) fn managed_path(
     None
 }
 
-pub(super) const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
-pub(super) fn profile_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+pub fn profile_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     if ["GEMINI_HOME", "GEMINI_CLI_HOME"]
         .into_iter()
         .any(|key| env(key).is_some_and(|value| !value.is_empty()))

@@ -12,13 +12,13 @@ use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     record_recent_context_boundary,
 };
-use crate::services::agy_acp::{installed_profile, session_files};
+use crate::services::agy_acp::session_files;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]
 use adk_engine::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 use adk_engine::services::session_selector_validity::{
-    AgeEvidence, Expired, Probe, selected_provider_session,
+    AgeEvidence, Expired, Probe, agy_profile, selected_provider_session,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -319,7 +319,7 @@ fn find_transcript(provider: &ProviderKind, id: &str, cwd: Option<&Path>) -> Opt
         ProviderKind::Codex => {
             crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?
         }
-        ProviderKind::Antigravity => session_files::transcript_path(&installed_profile()?, id)?,
+        ProviderKind::Antigravity => session_files::transcript_path(&agy_profile()?, id)?,
         ProviderKind::Unsupported(_) => return None,
     };
     matching_transcript(provider, id, &path, None)
@@ -341,7 +341,7 @@ fn matching_transcript(
             crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
         }
         ProviderKind::Antigravity => {
-            installed_profile().map(|profile| session_files::conversations_root(&profile))
+            agy_profile().map(|profile| session_files::conversations_root(&profile))
         }
         ProviderKind::Unsupported(_) => None,
     })?;
