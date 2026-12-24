@@ -1,11 +1,11 @@
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::JsonRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
 use super::AppState;
@@ -17,7 +17,7 @@ use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use dashboard_response::{
     CampaignDeleteResponse, CampaignDetailResponse, CampaignListResponse, CampaignLive,
-    CampaignStaleResponse, CampaignSummaryListResponse, CampaignWriteResponse,
+    CampaignStaleResponse, CampaignWriteResponse,
 };
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
@@ -142,38 +142,42 @@ pub async fn list(
     let offset = i64::from(query.offset.unwrap_or(0));
     let pool = state.require_pg_pool()?;
     let owner = state.config.discord.owner_id;
-    let body = match query.view {
-        ListView::Full => {
-            let campaigns = campaigns::list(pool, limit, offset).await.map_err(error)?;
-            let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
-            serialized(&CampaignListResponse {
-                campaigns,
-                live,
-                issue_drift,
-                stale,
-                limit,
-                offset,
-            })
-        }
+    let (campaigns, documents) = match query.view {
+        ListView::Full => (
+            campaigns::list(pool, limit, offset).await.map_err(error)?,
+            None,
+        ),
         ListView::Summary => {
-            let (campaigns, documents): (Vec<_>, Vec<_>) =
+            let (campaigns, documents) =
                 campaigns::list_summary(pool, limit, offset, &SUMMARY_OMITTED_NODE_FIELDS)
                     .await
                     .map_err(error)?
                     .into_iter()
                     .unzip();
-            let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
-            serialized(&CampaignSummaryListResponse {
-                campaigns: documents,
-                live,
-                issue_drift,
-                stale,
-                limit,
-                offset,
-            })
+            (campaigns, Some(documents))
         }
-    }?;
-    Ok(revalidated_json(&headers, body))
+    };
+    let (live, issue_drift, stale) = list_annotations(pool, owner, &campaigns).await?;
+    let documents = match documents {
+        Some(documents) => CampaignDocuments::Summary(documents),
+        None => CampaignDocuments::Full(&campaigns),
+    };
+    let body = serialized(&CampaignListResponse {
+        campaigns: documents,
+        live,
+        issue_drift,
+        stale,
+        limit,
+        offset,
+    })?;
+    Ok(super::etag::revalidated_serialized(&headers, body))
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CampaignDocuments<'a> {
+    Full(&'a [campaigns::Campaign]),
+    Summary(Vec<Box<RawValue>>),
 }
 
 async fn list_annotations(
@@ -241,7 +245,7 @@ pub async fn get(
         priority_stall,
         gates,
     })?;
-    Ok(revalidated_json(&headers, body))
+    Ok(super::etag::revalidated_serialized(&headers, body))
 }
 
 fn serialized(body: &impl Serialize) -> AppResult<String> {
@@ -249,18 +253,6 @@ fn serialized(body: &impl Serialize) -> AppResult<String> {
         tracing::error!(%error, "campaign response serialization failed");
         AppError::internal("campaign response serialization failed")
     })
-}
-
-/// `live` and `issue_drift` change without a new revision, so the ETag hashes the whole body.
-fn revalidated_json(headers: &HeaderMap, body: String) -> Response {
-    let etag = super::etag::json_etag(&body);
-    let mut response = super::etag::revalidate(headers, &etag, || {
-        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-    });
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    response
 }
 
 pub async fn history(
@@ -287,15 +279,8 @@ pub async fn create(
     let body = ledger_body(body)?;
     body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let pool = state.require_pg_pool()?;
-    let targets = crate::server::campaign_deploy_checks::targets(
-        &state.config,
-        state.cluster_instance_id.as_deref(),
-    );
-    let write = campaigns::create_with_warning(pool, id, body.campaign, &targets)
-        .await
-        .map_err(error)?;
-    Ok((StatusCode::CREATED, campaign_write_response(write)))
+    let response = write_campaign(&state, id, None, body.campaign).await?;
+    Ok((StatusCode::CREATED, response))
 }
 
 pub async fn replace(
@@ -310,7 +295,7 @@ pub async fn replace(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
         ));
     }
-    replace_campaign(&state, &id, body.expected_revision, body.campaign).await
+    write_campaign(&state, id, Some(body.expected_revision), body.campaign).await
 }
 
 /// Responds with JSON like every other campaign route, so clients parse one body shape.
@@ -381,13 +366,13 @@ pub async fn patch_node(
         auto_queue: Some(campaign.auto_queue),
         nodes: campaign.nodes.into_iter().map(|node| node.input).collect(),
     };
-    replace_campaign(&state, &id, body.expected_revision, input).await
+    write_campaign(&state, id, Some(body.expected_revision), input).await
 }
 
-async fn replace_campaign(
+async fn write_campaign(
     state: &AppState,
-    id: &str,
-    expected_revision: i64,
+    id: String,
+    expected_revision: Option<i64>,
     input: CampaignInput,
 ) -> AppResult<Json<CampaignWriteResponse>> {
     let pool = state.require_pg_pool()?;
@@ -395,9 +380,13 @@ async fn replace_campaign(
         &state.config,
         state.cluster_instance_id.as_deref(),
     );
-    let write = campaigns::replace_with_warning(pool, id, expected_revision, input, &targets)
-        .await
-        .map_err(error)?;
+    let write = match expected_revision {
+        Some(revision) => {
+            campaigns::replace_with_warning(pool, &id, revision, input, &targets).await
+        }
+        None => campaigns::create_with_warning(pool, id, input, &targets).await,
+    }
+    .map_err(error)?;
     Ok(campaign_write_response(write))
 }
 

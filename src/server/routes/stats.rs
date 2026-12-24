@@ -1,6 +1,6 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Row, postgres::PgRow};
 use std::collections::HashSet;
 
 use super::AppState;
@@ -12,6 +12,10 @@ use crate::services::session_activity::SessionActivityResolver;
 struct AgentStatsRow {
     id: String,
     status: Option<String>,
+}
+
+fn optional_text(row: &PgRow, column: &str) -> Option<String> {
+    row.try_get::<Option<String>, _>(column).ok().flatten()
 }
 
 async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String> {
@@ -30,7 +34,7 @@ async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String
         .into_iter()
         .map(|row| AgentStatsRow {
             id: row.try_get::<String, _>("id").unwrap_or_default(),
-            status: row.try_get::<Option<String>, _>("status").ok().flatten(),
+            status: optional_text(&row, "status"),
         })
         .collect())
 }
@@ -66,17 +70,11 @@ async fn load_working_session_rows_pg(
         .into_iter()
         .map(|row| {
             (
-                row.try_get::<Option<String>, _>("session_key")
-                    .ok()
-                    .flatten(),
+                optional_text(&row, "session_key"),
                 row.try_get::<String, _>("agent_id").unwrap_or_default(),
-                row.try_get::<Option<String>, _>("status").ok().flatten(),
-                row.try_get::<Option<String>, _>("active_dispatch_id")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<String>, _>("last_heartbeat")
-                    .ok()
-                    .flatten(),
+                optional_text(&row, "status"),
+                optional_text(&row, "active_dispatch_id"),
+                optional_text(&row, "last_heartbeat"),
             )
         })
         .collect())
@@ -90,7 +88,7 @@ pub struct DashboardStats {
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct AgentStatusCounts {
     total: i64,
     working: i64,
@@ -122,33 +120,26 @@ async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
         }
     }
 
-    let total = agent_rows.len() as i64;
-    let mut working = 0i64;
-    let mut on_break = 0i64;
-    let mut offline = 0i64;
-    let mut idle = 0i64;
+    let mut agents = AgentStatusCounts {
+        total: agent_rows.len() as i64,
+        ..Default::default()
+    };
     for agent in &agent_rows {
         let effective_working = working_session_agents.contains(&agent.id)
             || agent.status.as_deref().is_some_and(is_active_status);
         if effective_working {
-            working += 1;
+            agents.working += 1;
             continue;
         }
         match agent.status.as_deref() {
-            Some("break") => on_break += 1,
-            Some("offline") => offline += 1,
-            _ => idle += 1,
+            Some("break") => agents.on_break += 1,
+            Some("offline") => agents.offline += 1,
+            _ => agents.idle += 1,
         }
     }
 
     Ok(DashboardStats {
-        agents: AgentStatusCounts {
-            total,
-            working,
-            idle,
-            on_break,
-            offline,
-        },
+        agents,
         dispatched_count,
     })
 }

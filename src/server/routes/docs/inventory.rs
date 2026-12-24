@@ -1,10 +1,11 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
 
+use super::super::respond::present;
 use super::taxonomy::{canonical_category, effective_category};
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -19,16 +20,10 @@ pub(crate) struct ParamDoc {
     pub enum_values: Option<Vec<String>>,
     #[serde(
         default,
-        deserialize_with = "deserialize_param_default",
+        deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     pub default: Option<Value>,
-}
-
-fn deserialize_param_default<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, Serialize)]
