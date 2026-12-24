@@ -1,27 +1,16 @@
-use super::{Baseline, Taken, Takeover};
+use super::{Taken, Takeover};
 use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo};
 use crate::services::tui_o::writer::{activation, adoption};
 
-pub(super) async fn take<I: HostIo>(
-    takeover: &Takeover<'_, I>,
-    at: Baseline,
-) -> Result<bool, Taken> {
+pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> Result<bool, Taken> {
     let (io, channel, provider) = (takeover.io, takeover.channel, takeover.provider);
     let (candidate, gate, store) = (takeover.candidate, takeover.gate, takeover.store);
-    let still_host = || candidate.first_ready() && takeover.newest(at) == at;
-    let sends = {
-        let _adoption = candidate.lock();
-        if !still_host() {
-            return Ok(false);
-        }
-        candidate.sends()
-    };
-    if activation::body_in_flight(sends) {
-        return Err(Taken::Retry("body send in flight".into()));
+    if !candidate.first_ready() {
+        return Ok(false);
     }
     let events = takeover.events()?;
     let Some((source, binding)) =
-        adoption::current_binding(&events).filter(|(_, binding)| binding.seq <= at.seq)
+        adoption::current_binding(&events).filter(|(_, binding)| binding.seq <= after)
     else {
         return Ok(false);
     };
@@ -56,7 +45,7 @@ pub(super) async fn take<I: HostIo>(
                 detail
             })?;
             let current = adoption::current_binding(&events).map(|(_, event)| event);
-            if current != Some(&binding) || candidate.sends() != sends || !still_host() {
+            if current != Some(&binding) || !candidate.first_ready() {
                 return Err("the bound rollout changed before EOF activation".into());
             }
             pinned.unchanged()?;

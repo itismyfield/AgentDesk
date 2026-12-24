@@ -1,4 +1,6 @@
 # Multinode Transition
+
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs src/services/discord/tui_direct_pending_start.rs -->
 <!-- doc-path-refs: removed src/server/routes/dispatches/thread_reuse.rs src/services/discord/commands/voice.rs src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
 <!-- doc-path-refs: removed src/services/discord/voice_barge_in/progress_playback.rs src/services/dispatches/discord_delivery/thread_reuse.rs src/voice/tts/edge.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/model.rs src/services/discord/relay_owner_observability.rs -->

@@ -145,17 +145,6 @@ pub fn run_async(
     adapter().run_async(args, timeout, timeout_context)
 }
 
-fn close_issue_with(
-    adapter: &dyn GitHubAdapter,
-    repo: &str,
-    issue_number: i64,
-) -> Result<(), String> {
-    let issue_number = issue_number.to_string();
-    adapter
-        .run(&["issue", "close", &issue_number, "--repo", repo])
-        .map(|_| ())
-}
-
 fn issue_state_with(
     adapter: &dyn GitHubAdapter,
     repo: &str,
@@ -275,10 +264,6 @@ pub fn gh_available() -> bool {
 pub struct CreatedIssue {
     pub number: i64,
     pub url: String,
-}
-
-pub fn close_issue(repo: &str, issue_number: i64) -> Result<(), String> {
-    close_issue_with(adapter(), repo, issue_number)
 }
 
 pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {

@@ -1,6 +1,5 @@
 use super::settings::{
-    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
-    load_shared_prompt_with_bindings, render_secretary_delegation,
+    load_role_prompt_with_status, load_shared_prompt_with_bindings, render_secretary_delegation,
 };
 use super::*;
 use crate::config::SecretaryScope;
@@ -330,23 +329,6 @@ pub fn build_system_prompt_with_manifest(
                     &mut system_prompt_owned,
                     &mut prompt_manifest_layers,
                     "review_rules",
-                    None,
-                );
-            }
-            if let Some(guidance) = load_review_tuning_guidance_with_status()
-                && let Some(mut rule) = render_section(
-                    PromptSection::ReviewTuning,
-                    &view_model
-                        .bindings()
-                        .clone()
-                        .value("guidance", Some(guidance.text)),
-                )
-            {
-                rule.truncated = guidance.truncated;
-                rule.append_to(
-                    &mut system_prompt_owned,
-                    &mut prompt_manifest_layers,
-                    "review_tuning",
                     None,
                 );
             }

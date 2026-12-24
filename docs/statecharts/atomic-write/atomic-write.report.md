@@ -1,4 +1,6 @@
 # Atomic write: prepare, publish
+
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs src/services/discord/status_panel_singleton_store.rs src/services/tui_prompt_dedupe/handoff.rs -->
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/stall_liveness/redrive_grace.rs -->
 <!-- doc-path-refs: removed src/services/discord/formatting/rollback_journal.rs src/services/discord/inflight/relay_circuit_evidence.rs -->
 <!-- doc-path-refs: removed src/services/discord/terminal_delivery_custody.rs src/services/discord/queued_placeholders_store.rs -->
@@ -39,8 +41,6 @@
 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:344` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/runtime_store.rs:542` | 함수 포인터 등록; 실행 runtime_store.rs:612 |
 | `src/services/discord/status_panel_orphan_store.rs:165` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:69` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:94` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:258` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:348` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/turn_view_reconciler/store.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |

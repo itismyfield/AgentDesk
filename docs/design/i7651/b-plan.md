@@ -1,4 +1,6 @@
 # #7651 B 설계
+
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs -->
 <!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_watchdog_task.rs src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/relay_auto_heal.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal/producer_resume_pass.rs src/services/discord/health/watcher_respawn.rs -->

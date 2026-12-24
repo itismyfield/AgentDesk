@@ -32,7 +32,6 @@ pub(in crate::services::memory) fn with_configured_memento(
         serde_json::to_vec(&memory).unwrap(),
     )
     .unwrap();
-    // Both the canonical declaration and its supported JSON fallback name the private sink.
     let loaded = runtime_layout::load_memory_backend(&instance.root);
     assert_eq!(loaded.backend, "memento");
     assert_eq!(loaded.mcp.endpoint, endpoint);

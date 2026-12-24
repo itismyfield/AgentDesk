@@ -1,8 +1,3 @@
-//! #2049: `emit_*` family + invariant violation recorder split out of
-//! `mod.rs`. Each function still talks to the same global runtime via
-//! `super::runtime()`. Public re-exports preserve `crate::services::
-//! observability::emit_turn_started` import paths.
-
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -33,7 +28,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
     );
-    // #1070: atomic success/fail counters for dispatch outcome.
     if is_success {
         metrics::record_success(channel_id, provider);
     } else {
@@ -59,7 +53,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
     );
 }
 
-/// Cluster liveness event (DB reachability, lease self-fence); `component` and `reason` join the payload.
 pub fn record_cluster_event(
     event_type: &str,
     component: &str,
@@ -82,29 +75,6 @@ pub fn record_cluster_event(
     );
 }
 
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    // #1070: atomic watcher-replacement counter for claim_or_replace stale cancel.
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
-    );
-}
-
-/// Records a cancellation attempt/result from shared lifecycle paths. Callers
-/// should pass correlation IDs when they own them; lower-level stop helpers may
-/// only know provider/channel and still emit a channel-scoped event.
 pub fn emit_turn_cancelled(
     provider: Option<&str>,
     channel_id: Option<u64>,
@@ -134,31 +104,17 @@ pub fn record_invariant_check(condition: bool, violation: InvariantViolation<'_>
 }
 
 enum_labels!(
-    /// The tracing level and the persisted `invariant_violation` payload's `severity`.
-    ///
-    /// `record_invariant_check` defaults to `Error`; callers pick `Warn`/`Debug` for lower-level conditions.
-    /// All levels emit the event and share the `guard_fires` bucket; `Warn` adds `INVARIANT_WARN_DOWNGRADE_SUFFIX`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum InvariantSeverity {
         Error => "error",
         Warn => "warn",
         Debug => "debug",
     }
-    /// Stable wire name for the persisted `invariant_violation` payload.
-    ///
-    /// #5500: the analytics event previously carried no severity at all, so the
-    /// level a violation was logged at was unrecoverable from a stored event —
-    /// the WARN and ERROR records were byte-for-byte identical. These strings
-    /// are part of the event contract; changing them silently re-partitions
-    /// every stored event.
-    ///
-    /// The field reports the level the call site chose.
     pub fn as_str(self) -> &'static str
 );
 
 const INVARIANT_WARN_DOWNGRADE_SUFFIX: &str = "(downgraded to WARN)";
 
-// Keep the tracing call and its deterministic test witness together.
 macro_rules! emit_invariant_log {
     ($level:ident, $severity:ident, $invariant:expr, $violation:expr $(, $path:expr)?) => {{
         tracing::$level!(
@@ -310,14 +266,6 @@ pub fn record_invariant_check_with_severity(
             "invariant": invariant,
             "code_location": violation.code_location,
             "message": violation.message,
-            // #5500: carry the tracing level this call site chose. It used to
-            // exist ONLY as a log LEVEL, so every stored event was byte-for-byte
-            // identical across Error and Warn and the choice could not be read
-            // back off the record at all. What the level MEANS is the
-            // invariant's own business (see `InvariantSeverity`) — this field
-            // only makes the choice recoverable. Events written before this
-            // change have no `severity` key; absence means UNKNOWN, never
-            // "fine".
             "severity": severity.as_str(),
             "details": violation.details,
         }),
@@ -325,17 +273,6 @@ pub fn record_invariant_check_with_severity(
     false
 }
 
-/// #1984 (codex C — observation): record a structured event whenever a
-/// Discord placeholder POST fails inside one of the intake/queue/race code
-/// paths. Each call site sets a stable `phase` label so the resulting PG
-/// rows can be aggregated into a daily failure count, and a `recovery`
-/// label so we can confirm whether the user message stayed in queue, the
-/// mailbox slot was released, or it dropped on the floor.
-///
-/// This is the measurement instrumentation the retro asked for before
-/// considering whether to re-apply the rolled-back 7f8184b9 retry guard.
-/// The event payload is intentionally minimal — we want raw counts, not a
-/// full incident timeline.
 pub fn emit_intake_placeholder_post_failed(
     provider: &str,
     channel_id: u64,
@@ -414,7 +351,6 @@ pub fn emit_relay_delete(
     );
 }
 
-/// Observe a delete result; an empty provider is valid for unscoped monitoring messages.
 pub fn emit_relay_delete_result<E: std::fmt::Display>(
     provider: &str,
     channel_id: u64,
@@ -584,7 +520,6 @@ fn insert_if_absent(fields: &mut Map<String, Value>, key: &str, value: Option<&s
     }
 }
 
-/// Emit scenarios upper-crate stress tests drive (KRX-TS); the unit tests below wrap them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -625,9 +560,6 @@ pub(crate) mod tests {
                 severity,
             ));
 
-            // Isolation-robust: filter by this iteration's unique marker rather
-            // than demanding a single invariant_violation ring-wide — other tests
-            // push their own events into the shared global ring in parallel.
             let events = events::recent(50);
             let mine: Vec<_> = events
                 .iter()
@@ -651,11 +583,6 @@ pub(crate) mod tests {
 
     #[test]
     fn relay_delete_records_required_fields_and_outcome() {
-        // #3607: every wired delete site funnels through emit_relay_delete. The
-        // event must carry the required relay fields (channel_id / message_id /
-        // source / operation_kind / outcome) and surface the outcome as both the
-        // payload value and the correlation status so committed deletes and
-        // guard-skips are queryable apart.
         let _guard = super::super::test_runtime_lock();
         super::super::reset_for_tests();
 
@@ -686,23 +613,14 @@ pub(crate) mod tests {
         assert_eq!(event.payload["operation_kind"], "delete_nonterminal");
         assert_eq!(event.payload["outcome"], "skipped_committed_terminal");
         assert_eq!(event.payload["detail"], "guarded");
-        // outcome doubles as the correlation status.
         assert_eq!(event.payload["status"], "skipped_committed_terminal");
     }
 
     #[test]
     fn warn_severity_invariant_still_emits_event_without_error_level() {
-        // #3552: a violation recorded at WARN must keep structured-event
-        // visibility. With provider and channel present, it also updates the
-        // same `guard_fires` bucket as ERROR. Since #5500 the payload's
-        // `severity` field names the chosen level, so the two records are no
-        // longer indistinguishable; every other recorded field is unchanged.
-        // The recorder still returns `false` (violation observed), so
-        // callers/debug_asserts behave exactly as before.
         let _guard = super::super::test_runtime_lock();
         super::super::reset_for_tests();
 
-        // Holds true regardless of severity → no event recorded.
         assert!(record_invariant_check_with_severity(
             true,
             InvariantViolation {
@@ -718,7 +636,6 @@ pub(crate) mod tests {
             InvariantSeverity::Warn,
         ));
 
-        // Violation downgraded to WARN → returns false AND records the event.
         assert!(!record_invariant_check_with_severity(
             false,
             InvariantViolation {
@@ -734,17 +651,6 @@ pub(crate) mod tests {
             InvariantSeverity::Warn,
         ));
 
-        // Isolation-robust: assert THIS test's specific WARN-downgraded event is
-        // present in the (shared, global) recent-events ring — filtered by a
-        // unique marker (`details.downgraded` + the verbatim message) — rather
-        // than demanding exactly one `invariant_violation` event ring-wide. Other
-        // tests that don't hold `test_runtime_lock()` can concurrently push their
-        // own `invariant_violation` events into the same global ring on a parallel
-        // (self-hosted) runner, which would otherwise inflate the count past 1.
-        // Presence of this exact event — emitted despite the WARN downgrade — is
-        // what proves the test's intent; the `severity` field that now separates
-        // the two records is pinned by
-        // `invariant_violation_persists_its_severity_5500`.
         let events = events::recent(50);
         let downgraded_events: Vec<_> = events
             .iter()
@@ -766,9 +672,6 @@ pub(crate) mod tests {
             downgraded_event.payload["invariant"],
             "last_offset_monotonic"
         );
-        // The downgrade changes the tracing level and, since #5500, the payload's
-        // `severity`; every other recorded field — provider/channel included — is
-        // unaffected by it.
         assert_eq!(downgraded_event.provider.as_deref(), Some("codex"));
         assert_eq!(downgraded_event.channel_id, Some(7));
     }

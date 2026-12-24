@@ -70,6 +70,3 @@ fn the_agents_md_record_codex_writes_before_the_prompt_is_not_a_prompt() {
     let prompt_end = lines[..5].iter().map(|line| line.len() as u64 + 1).sum();
     assert_eq!(eligible_prompt_end(&lines), Some(prompt_end));
 }
-
-#[path = "buffered_tests.rs"]
-mod buffered_tests;

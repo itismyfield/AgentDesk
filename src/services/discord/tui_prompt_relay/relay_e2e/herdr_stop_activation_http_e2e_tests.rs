@@ -212,12 +212,11 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         stamped(done.clone()),
     ]);
     use crate::services::tui_prompt_dedupe::{binding_events, pane_registration};
-    let context = launch_context(&tmux, &session, &home.join("projects"));
+    launch_context(&tmux, &session, &home.join("projects"));
     assert!(pane_registration::register_launched_claude_pane(
         &tmux,
         CHANNEL_ID,
         claude(&transcript, &session),
-        Some(&context),
     ));
     let events = binding_events::binding_events_since(CHANNEL_ID, 0).unwrap();
     let event = events.last().expect("the bound launch recorded its source");

@@ -1,10 +1,3 @@
-//! Durable, conservative receipts for AgentDesk's Memento remember writer.
-//!
-//! A successful receipt has no TTL. A pending receipt is deliberately *not* a
-//! successful duplicate: after an interrupted/ambiguous write, a caller must
-//! reconcile the result instead of submitting the same write again. Receipts
-//! contain no memory text or credentials and never modify Memento's database.
-
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
@@ -17,8 +10,6 @@ use sha2::{Digest, Sha256};
 const PENDING: u8 = b'P';
 const CONFIRMED: u8 = b'C';
 
-/// The held file lock spans the complete remote write. Never unlink receipt
-/// files: a contender may already have opened the same inode before locking it.
 #[derive(Debug)]
 pub struct WriterClaim {
     file: File,
@@ -30,8 +21,6 @@ impl WriterClaim {
         Self::acquire(directory, key)
     }
 
-    /// `None` means a previous write was confirmed successful. In-flight and
-    /// unresolved writes return errors, so callers cannot report false success.
     pub(crate) fn acquire(directory: &Path, key: &str) -> Result<Option<Self>, String> {
         if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("memento writer receipt requires a SHA-256 key".to_string());
@@ -52,7 +41,6 @@ impl WriterClaim {
         file.try_lock().map_err(|error| {
             format!("memento remember is in flight or its receipt cannot be locked: {error}")
         })?;
-        // Own the lock at once so every early return below unlocks via Drop.
         let mut claim = Self { file };
         let mut state = Vec::new();
         (&mut claim.file)
@@ -71,8 +59,6 @@ impl WriterClaim {
         }
 
         claim.write_state(PENDING)?;
-        // Persist the directory entry before the request is allowed to leave.
-        // Also persist creation of the receipt directory itself on first use.
         #[cfg(unix)]
         {
             sync_parent_directory(&receipt)?;
@@ -91,14 +77,10 @@ impl WriterClaim {
         self.complete()
     }
 
-    /// Call only after an unambiguous remote success. Dropping a claim without
-    /// completing it leaves a pending receipt and blocks unsafe retries.
     pub(crate) fn complete(mut self) -> Result<(), String> {
         self.write_state(CONFIRMED)
     }
 
-    /// The request provably never left the client (for example, MCP session
-    /// initialization failed). This is the only safe automatic release path.
     pub(crate) fn release_before_send(self) -> Result<(), String> {
         self.file
             .set_len(0)
@@ -116,31 +98,23 @@ impl WriterClaim {
 }
 
 impl Drop for WriterClaim {
-    /// A child spawned while the claim was open shares its lock until it execs,
-    /// so closing alone can leave the lock held; unlocking releases it for every holder.
     fn drop(&mut self) {
         let _ = self.file.unlock();
     }
 }
 
-/// Flushes the directory holding `entry` through `fsync_parent_dir`.
 #[cfg(unix)]
 fn sync_parent_directory(entry: &Path) -> Result<(), String> {
     crate::domain::file_sync::fsync_parent_dir(entry)
         .map_err(|error| format!("memento writer receipt directory persist: {error}"))
 }
 
-/// Preserve every semantic/scope field, including future fields, rather than
-/// relying on a fixed allowlist that could silently discard new fact metadata.
-/// Only source and importance vary without changing the remembered knowledge.
-/// Endpoint and credential identity isolate separate stores/tenants.
 pub(crate) fn remember_fingerprint(endpoint: &str, auth_identity: &str, args: &Value) -> String {
     let mut canonical_args = canonical_value(args);
     if let Some(object) = canonical_args.as_object_mut() {
         object.remove("source");
         object.remove("importance");
     }
-    // Structured serialization avoids delimiter collisions in user text.
     let identity = serde_json::json!([
         "agentdesk-memento-remember-v1",
         normalized_endpoint(endpoint),
@@ -162,11 +136,6 @@ fn generation_path(directory: &Path, endpoint: &str) -> std::path::PathBuf {
     ))
 }
 
-/// Keep exact content bytes: normalization belongs to the caller that actually
-/// sends normalized text. Direct MCP code/string facts can depend on whitespace.
-/// A mutation changes the store generation so old receipts cannot suppress a
-/// legitimate remember after amend/forget. Old in-flight completions remain in
-/// their old generation and never restore stale suppression.
 pub fn writer_fingerprint(
     directory: &Path,
     endpoint: &str,
@@ -202,11 +171,6 @@ pub fn writer_fingerprint(
     ))
 }
 
-/// Local receipt metadata only; this never contacts or mutates Memento.
-/// Atomic replacement also supports concurrent mutation hooks without torn reads.
-/// Invalidate the entire endpoint because a privileged maintenance credential
-/// can consolidate facts written under other client credentials. Fingerprints
-/// still isolate credentials: this can permit extra writes, never merge tenants.
 pub fn invalidate_writer_receipts(directory: &Path, endpoint: &str) -> Result<(), String> {
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let generation = format!("{:032x}", rand::random::<u128>());
@@ -292,7 +256,6 @@ mod tests {
             let claim = WriterClaim::acquire(dir.path(), &key).unwrap().unwrap();
             if round % 2 == 0 {
                 claim.complete().unwrap();
-                // A confirmed lookup must also release, or the next lookup sees "in flight".
                 for lookup in 0..4 {
                     let reopened = WriterClaim::acquire(dir.path(), &key);
                     assert!(

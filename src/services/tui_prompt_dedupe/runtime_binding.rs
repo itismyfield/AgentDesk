@@ -13,7 +13,6 @@ pub use codex_policy::{
     codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
     codex_verified_events_allowed, codex_verified_input_blocked, codex_verified_o_source_allowed,
     codex_verified_requires_proof, codex_verified_requires_proof_under_source_authority,
-    codex_verified_source_allowed_under_source_authority,
 };
 mod codex_hook;
 #[cfg(unix)]
@@ -33,15 +32,8 @@ pub use codex_hook::{
     observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
 };
-#[cfg(any(test, feature = "test-support"))]
 pub use codex_verified::{
-    DeliveryPermission as CodexDeliveryPermissionForTests,
-    set_permission_for_tests as set_codex_delivery_permission_for_tests,
-};
-pub use codex_verified::{
-    observe_verified_codex_hook, recover_discovered_codex_binding,
-    recover_discovered_codex_binding_under_source_authority,
-    resolve_registered_claims as resolve_codex_claims,
+    observe_verified_codex_hook, resolve_registered_claims as resolve_codex_claims,
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
@@ -141,6 +133,7 @@ fn with_runtime_binding_state_under_source_authority<R>(
     operation(&mut publication.staged)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn with_runtime_binding_authority<R>(
     tmux_session_name: &str,
     operation: impl FnOnce(&mut TuiPromptDedupeState) -> R,
@@ -462,6 +455,7 @@ pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<
 /// command UUID and to the payload's own transcript, which must pass the Claude
 /// source check under the bound transcript's projects root; a session the pane
 /// left comes back only on a hook published after the pane's last transition.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn adopt_claude_continuation_session(
     command_session_id: &str,
     payload_session_id: &str,
@@ -605,6 +599,7 @@ fn adopt_continuation(
     Some((tmux_session_name, new_output_path))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn clear_tmux_runtime_binding(tmux_session_name: &str) -> bool {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() {
@@ -619,41 +614,11 @@ pub fn clear_tmux_runtime_binding(tmux_session_name: &str) -> bool {
     })
 }
 
-/// Forget both runtime and channel mirrors for an independently judged dead pane.
-/// Return whether anything was removed; legitimate later registration can recreate the mirrors.
-pub fn evict_dead_tmux_mirror(tmux_session_name: &str) -> bool {
-    let tmux_session_name = tmux_session_name.trim();
-    if tmux_session_name.is_empty() {
-        return false;
-    }
-    with_runtime_binding_authority(tmux_session_name, |state| {
-        remove_tmux_mirror(state, tmux_session_name)
-    })
-}
-
+#[cfg(unix)]
 fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str) -> bool {
     let runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
     pane_registration::forget_restore_scope(state, tmux_session_name);
     let channel = state.channel_by_tmux.remove(tmux_session_name).is_some();
     let sessions = state.remove_provider_session_mappings_for_tmux(tmux_session_name);
     runtime || channel || sessions
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn advance_tmux_runtime_binding_offset(
-    tmux_session_name: &str,
-    output_path: &str,
-    last_offset: u64,
-) -> bool {
-    let tmux_session_name = tmux_session_name.trim();
-    if tmux_session_name.is_empty() || output_path.trim().is_empty() {
-        return false;
-    }
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        advance_tmux_runtime_binding_offset_under_source_authority(
-            authority,
-            output_path,
-            last_offset,
-        )
-    })
 }

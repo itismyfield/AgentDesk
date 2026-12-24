@@ -1,5 +1,7 @@
 # Idle observer attachment — slice F6 (#7676)
 
+<!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending.rs -->
+
 Base: `90fe565acb`. The existing ownership columns and action names remain unchanged.
 The added `observer` record and `ObserverInit`/`ObserverNext` isolate one queued original on
 an idle Claude pane during boot or a later binding publication. `attached` means a readable
@@ -31,7 +33,7 @@ re-registering the same already-ready source add no wake.
 A second boundary has no tuple change: a durable `Pending` names the exact same file and session
 before the file exists, then that file becomes readable and its record becomes `Resolved`.
 The held-binding restore branch in `tui_prompt_dedupe/pending.rs::restore_under_source_authority`
-(`pending.rs:605-628`) captures `pending_seq: Some`, persists the source as `Persisted::Logged`,
+(`pending.rs`) captures `pending_seq: Some`, persists the source as `Persisted::Logged`,
 and emits the observer-ready callback only after `pending_seq` becomes `None`. The hook's
 `runtime_binding/claude_source.rs::Candidate::judge` captures whether this exact source has a
 durable Pending before `record_verified`. Its callback requires that prior Pending, a successful

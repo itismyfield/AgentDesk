@@ -57,7 +57,6 @@ fn guard_records_failure() {
 
 #[test]
 fn dropping_an_unfinished_guard_still_releases_the_slot() {
-    // Models a cancelled `/api/health` request dropped mid-query.
     let _serial = exclusive();
     let before = snapshot();
     drop(DbProbeGuard::new());
@@ -73,8 +72,6 @@ fn dropping_an_unfinished_guard_still_releases_the_slot() {
     );
 }
 
-/// Base value for tests that vary one field; distinct values keep a rendered
-/// field identifiable in assertions.
 fn crumbs() -> Breadcrumbs {
     Breadcrumbs {
         db_in_flight: 0,
@@ -88,7 +85,6 @@ fn crumbs() -> Breadcrumbs {
     }
 }
 
-/// A failed probe that reached the read timeout.
 fn no_response() -> HealthProbeOutcome {
     HealthProbeOutcome::NoResponse {
         elapsed_ms: 5_000,
@@ -158,7 +154,6 @@ fn age_sentinel_treats_zero_as_never() {
 
 #[test]
 fn accepted_but_silent_server_is_classified_as_no_response() {
-    // Accepted, but nothing is written back, as with a handler blocked on Postgres.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr").to_string();
     let accepted = std::thread::spawn(move || {
@@ -186,7 +181,6 @@ fn accepted_but_silent_server_is_classified_as_no_response() {
 
 #[test]
 fn dead_port_is_classified_as_connect_failed() {
-    // Bind then drop, so the port is almost certainly unused.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr").to_string();
     drop(listener);
@@ -252,8 +246,6 @@ fn unparseable_address_is_connect_failed_not_a_panic() {
     assert_eq!(outcome.stage(), "connect_failed", "got {outcome:?}");
 }
 
-/// A live `RequestFailed` needs the peer to vanish between `connect` and
-/// `write`, a race, so the table is pinned by construction.
 #[test]
 fn every_stage_reports_its_own_label_elapsed_error_and_verdict_input() {
     let cases = [
@@ -313,8 +305,6 @@ fn every_stage_reports_its_own_label_elapsed_error_and_verdict_input() {
     }
 }
 
-/// The server drains the request before shutting down: closing with unread
-/// bytes would make the kernel send RST, taking the `Err` arm, not `Ok(0)`.
 #[test]
 fn a_peer_that_takes_the_request_and_closes_without_answering_is_a_failure() {
     use std::io::Read;
@@ -345,12 +335,8 @@ fn a_peer_that_takes_the_request_and_closes_without_answering_is_a_failure() {
     );
 }
 
-/// The kernel completes the handshake from the listen backlog with no
-/// `accept`, so a runtime that stopped polling its acceptor is `no_response`.
-/// If this ever fails, [`verdict`]'s reasoning is wrong.
 #[test]
 fn a_never_accepted_connection_is_no_response_not_connect_failed() {
-    // Held open for the whole probe, never accepted.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr").to_string();
 
@@ -371,7 +357,6 @@ fn a_never_accepted_connection_is_no_response_not_connect_failed() {
     assert!(!outcome.is_ok());
 }
 
-/// Same stage, opposite root cause: only the beacon splits them.
 #[test]
 fn the_beacon_splits_a_wedged_runtime_from_a_blocked_handler() {
     let no_response = no_response();
@@ -400,9 +385,6 @@ fn the_beacon_splits_a_wedged_runtime_from_a_blocked_handler() {
     );
 }
 
-// Beacon thresholds are pinned to literals: an expectation computed from
-// the constant under test moves with it and never fails.
-
 #[test]
 fn the_beacon_constants_are_pinned_in_absolute_units() {
     assert_eq!(
@@ -425,7 +407,6 @@ fn the_beacon_constants_are_pinned_in_absolute_units() {
     );
 }
 
-/// Pins the watchdog constants the beacon thresholds are derived from.
 #[test]
 fn the_stale_threshold_matches_the_watchdogs_own_probe_timeout() {
     use crate::services::discord::health::self_watchdog;
@@ -458,7 +439,6 @@ fn the_stale_threshold_matches_the_watchdogs_own_probe_timeout() {
     assert_eq!(self_watchdog::DUMP_TIMEOUT, Duration::from_secs(5));
 }
 
-/// Beacon classification remains independent of the two exit-policy thresholds.
 #[test]
 fn a_runtime_that_stopped_ticking_reads_as_stalled_before_the_watchdog_kills() {
     for age_ms in [5_001_u64, 10_000, 35_000, 60_000, 300_000] {
@@ -478,7 +458,6 @@ fn a_runtime_that_stopped_ticking_reads_as_stalled_before_the_watchdog_kills() {
             "at {age_ms}ms stale"
         );
     }
-    // The other side: a threshold mutated *down* must also be caught.
     for age_ms in [0_u64, 1, 999, 1_000, 4_999, 5_000] {
         let crumbs = Breadcrumbs {
             runtime_tick_age_ms: Some(age_ms),
@@ -525,10 +504,8 @@ fn verdict_without_a_beacon_concludes_nothing() {
     );
 }
 
-/// Every cell of the [`verdict`] table.
 #[test]
 fn every_stage_and_liveness_combination_has_a_pinned_verdict() {
-    // (label, breadcrumbs)
     let liveness = [
         (
             "no beacon",
@@ -576,7 +553,6 @@ fn every_stage_and_liveness_combination_has_a_pinned_verdict() {
         },
         no_response(),
     ];
-    // Rows are stages in the order above; columns are liveness states.
     let expected = [
         ["responsive", "responsive", "responsive", "responsive"],
         [
@@ -619,7 +595,6 @@ fn every_stage_and_liveness_combination_has_a_pinned_verdict() {
         }
     }
 
-    // Every verdict the watchdog can print, in one place.
     let mut rendered: Vec<&str> = expected.iter().flatten().copied().collect();
     rendered.sort_unstable();
     rendered.dedup();
@@ -696,7 +671,6 @@ fn recording_a_tick_advances_the_beacon() {
     ));
 }
 
-/// Time is paused, so the 5s window costs no wall clock.
 #[test]
 fn the_spawned_beacon_keeps_ticking() {
     let _serial = exclusive();
@@ -718,8 +692,6 @@ fn the_spawned_beacon_keeps_ticking() {
             before.runtime_ticks,
             after.runtime_ticks
         );
-        // No age assertion: under `start_paused`, every tick lands within a
-        // millisecond of real "now", so any age bound would pass vacuously.
         after
             .runtime_tick_age_ms
             .expect("a running beacon must leave a timestamp");
@@ -766,10 +738,6 @@ fn arming_the_beacon_off_a_runtime_is_reported_not_fatal() {
     );
 }
 
-// The hang dump beside these fields is only readable if the release build
-// keeps our symbols, which `[profile.release]` decides.
-
-/// Returns the body of `[profile.release]` from the workspace manifest.
 fn release_profile_section() -> String {
     let manifest = include_str!("../../../../Cargo.toml");
     let start = manifest
@@ -782,8 +750,6 @@ fn release_profile_section() -> String {
     }
 }
 
-/// Truncates the value at `#`, so `strip = true # keep symbols` reads as
-/// `true`; none of the values read here contain `#`.
 fn release_profile_key(key: &str) -> Option<String> {
     release_profile_section()
         .lines()
@@ -813,8 +779,6 @@ fn an_inline_comment_cannot_forge_a_release_profile_value() {
 
 #[test]
 fn release_profile_keeps_the_mach_o_symbol_table() {
-    // `sample`/`atos` name frames from LC_SYMTAB or a UUID-matched .dSYM;
-    // LC_SYMTAB is the one that cannot get separated from the binary.
     let strip = release_profile_key("strip")
         .expect("[profile.release] must state `strip` explicitly, not inherit it");
     assert!(
@@ -829,8 +793,6 @@ fn release_profile_keeps_the_mach_o_symbol_table() {
 
 #[test]
 fn release_profile_emits_a_dsym_for_line_numbers() {
-    // File:line needs debug info, which `split-debuginfo = "packed"`
-    // collects into the .dSYM.
     let debug = release_profile_key("debug")
         .expect("[profile.release] must set `debug` so a .dSYM has content");
     assert!(

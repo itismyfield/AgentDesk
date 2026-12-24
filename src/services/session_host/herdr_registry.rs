@@ -199,20 +199,6 @@ impl HerdrRegistry {
         self.endpoints.is_empty()
     }
 
-    /// Reads whole registered endpoints. A changed server or exceeded budget is not a census.
-    pub fn read_pane_census(&self, limit: usize) -> Result<Vec<(String, Vec<String>)>, String> {
-        let mut census = Vec::new();
-        self.visit_panes(limit, |registered, before, panes| {
-            census.push((
-                format!("{}:{before:?}", registered.endpoint.config_key()),
-                panes,
-            ));
-            Ok(())
-        })?;
-        census.sort();
-        Ok(census)
-    }
-
     pub fn live_working_dirs(&self) -> Result<Vec<PathBuf>, String> {
         let mut paths = Vec::new();
         self.visit_panes(65_536, |registered, witness, panes| {
@@ -400,17 +386,6 @@ impl HerdrRegistry {
             })
     }
 
-    #[cfg(unix)]
-    pub fn verify_stale_turn_execution(&self, stored: &HostedExecution) -> bool {
-        if !self.stale_turn_target_matches(stored, None) {
-            return false;
-        }
-        let host = self.host_for_execution(stored);
-        let target = self.target_with_evidence(stored, ExistingMutationEvidence::default());
-        host.zip(target)
-            .is_some_and(|(host, target)| host.verify_stale_turn_execution(&target))
-    }
-
     /// Read the stored pane through the registered endpoint that owns its location.
     pub fn execution_presence(&self, stored: &HostedExecution) -> Option<HostPresence> {
         let location = stored.location.as_ref()?;
@@ -524,15 +499,6 @@ impl HerdrRegistry {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn target_with_evidence_for_test(
-        &self,
-        stored: &HostedExecution,
-        evidence: ExistingMutationEvidence,
-    ) -> Option<HerdrTarget> {
-        self.target_with_evidence(stored, evidence)
-    }
-
-    /// Preloaded evidence only; constructing or judging a target performs no store lookup.
-    pub fn target_with_evidence(
         &self,
         stored: &HostedExecution,
         evidence: ExistingMutationEvidence,

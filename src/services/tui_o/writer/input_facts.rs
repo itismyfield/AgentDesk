@@ -30,7 +30,6 @@ fn new_queue_tracker() -> queued::QueuedInputs {
     queued::QueuedInputs::default()
 }
 pub use native::{QueueRecord, classify as classify_queued_record};
-pub mod reactions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnState {

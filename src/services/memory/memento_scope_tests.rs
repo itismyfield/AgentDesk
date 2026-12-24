@@ -85,7 +85,6 @@ async fn scoped_calls_with_group_change(
     let path = runtime_layout::memory_backend_path(root.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, json!({"version":2,"backend":"memento","mcp":{"endpoint":endpoint,"access_key_env":"I7131_FIXTURE_KEY"}}).to_string()).unwrap();
-    // The HTTP adapter starts with global settings and resolves scope from the channel.
     let backend = MementoBackend::new(ResolvedMemorySettings {
         memory_group: None,
         ..binding.memory.clone()

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "45df006419b2bcc7f4561332c0931bddc0c98182",
+  "measured_at_sha": "ba0e607c3b84573ef8826208290f4cb72edbb75d",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -89,12 +89,11 @@
         "src/services/discord/settings/content.rs": 3,
         "src/services/discord/settings/write.rs": 3,
         "src/services/discord/status_panel_orphan_store.rs": 1,
-        "src/services/discord/tui_direct_pending_start/state.rs": 1,
         "src/services/discord/turn_view_reconciler/store.rs": 5,
         "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
         "src/services/memory/memento_writer_guard.rs": 1,
-        "src/services/onboarding/mod.rs": 2,
+        "src/services/onboarding/mod.rs": 1,
         "src/services/session_host/herdr/policy/durable.rs": 1,
         "src/services/tmux_common.rs": 4,
         "src/services/tmux_common/spawn_markers.rs": 3,
@@ -123,8 +122,7 @@
         "src/services/discord/http.rs": 2,
         "src/services/discord/monitoring_status.rs": 1,
         "src/services/discord/router/intake_dispatch/boot_custody.rs": 1,
-        "src/services/discord/session_idle_cleanup.rs": 1,
-        "src/services/discord/status_panel_orphan_store.rs": 1
+        "src/services/discord/session_idle_cleanup.rs": 1
       }
     },
     "discord_message_edit": {
@@ -133,7 +131,7 @@
         "src/domain/outbound/port.rs": 1,
         "src/services/discord/gateway/outbound_messages.rs": 2,
         "src/services/discord/http.rs": 2,
-        "src/services/discord/monitoring_status.rs": 2,
+        "src/services/discord/monitoring_status.rs": 1,
         "src/services/discord/outbound/delivery.rs": 1,
         "src/services/discord/outbound/transport.rs": 4,
         "src/services/discord/placeholder_controller.rs": 1,

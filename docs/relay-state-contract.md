@@ -385,10 +385,9 @@ state.
 - Definition: `sym:tui_o::cutover::owns_output` answers whether the writer owns
   the output of a channel.
 - Consumers: a Claude or Codex turn leaves its answer to the writer; agy's answers
-  go through its recorded relay. Before the relay deletes a Discord message it
-  asks `sym:tui_o::cutover::cleanup_reach`, which has a third answer, `Unknown`,
-  for a channel whose owner is not decided. `Unknown` reads the wider evidence;
-  it is never treated as "nobody".
+  go through its recorded relay.
+- `sym:tui_o::cutover::cleanup_reach` has a third answer, `Unknown`, for a
+  channel whose owner is not decided. No relay path deletes a message on it.
 - Violation surface: the same answer appears twice, from two publishers.
 - Enforcement: the cutover tests and the settlement tests of the writer.
 
@@ -419,11 +418,8 @@ state.
 - Producers: the mailbox and its queue, the dispatch reservation, the native
   owner's queue file, the completed-turn ledger, the PostgreSQL receipts and the
   records of pasted inputs.
-- Consumers: both catch-up phases. Before they decide, they publish leftover
-  delivery records of earlier releases
-  (`sym:outbound::completed_turn_ledger::o_pending::project`), so an answer that
-  was posted but not yet recorded is not asked for again. If the shared receipts
-  cannot be read, the scan stops for that channel and is tried again later.
+- Consumers: both catch-up phases. If the shared receipts cannot be read, the
+  scan stops for that channel and is tried again later.
 - Violation surface: a restart answers a message twice, or skips one that nobody
   answered.
 - Enforcement: the catch-up tests.

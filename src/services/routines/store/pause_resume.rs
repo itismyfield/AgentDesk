@@ -5,17 +5,6 @@ use super::super::execution_mode::map_definition_write_error;
 use super::{PAUSE_REASON_MANUAL, ResumeRoutineRequiresNextDueAt, RoutineStore};
 
 impl RoutineStore {
-    /// Pause an enabled routine; already-paused rows are treated as an
-    /// idempotent success so migrated launchd cutover scripts can safely call
-    /// pause after attaching rows that default to paused.
-    ///
-    /// `next_due_at` is preserved on purpose (#2395). Clearing it here makes
-    /// the resume PATCH-semantics meaningless for routines that only have an
-    /// explicit one-shot `next_due_at` (no `schedule`): after pause/resume
-    /// `{}`, the seeding path could not recover `next_due_at` because there
-    /// is no `schedule` to derive it from. While `paused`, the row is
-    /// excluded from `claim_due_runs` (status = 'enabled' guard), so the
-    /// retained timestamp does not cause spurious dispatches.
     pub async fn pause_routine(&self, routine_id: &str) -> Result<bool> {
         let result = sqlx::query(
             r#"
@@ -37,14 +26,6 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Resume a paused routine.
-    ///
-    /// `next_due_at` follows PATCH semantics (#2395):
-    /// - `None` → leave the existing `next_due_at` column untouched (callers
-    ///   that POST `{}` no longer accidentally null the next-fire timestamp
-    ///   and strand the routine).
-    /// - `Some(Some(ts))` → set `next_due_at = ts`.
-    /// - `Some(None)` → explicitly clear `next_due_at` (manual-only routines).
     pub async fn resume_routine(
         &self,
         routine_id: &str,

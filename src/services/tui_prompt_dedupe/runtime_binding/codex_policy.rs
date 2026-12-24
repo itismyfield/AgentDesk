@@ -111,27 +111,6 @@ pub fn codex_verified_requires_proof(tmux: &str) -> bool {
     )
 }
 
-pub fn codex_verified_source_allowed_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    path: &str,
-    session_id: Option<&str>,
-) -> bool {
-    let context = match disposition(authority) {
-        SourcePolicyState::Legacy => return true,
-        SourcePolicyState::VerifiedUnavailable => return false,
-        SourcePolicyState::VerifiedCurrent(pin) => pin.into_context(),
-    };
-    let Ok(fold) = binding_events::codex::read_ownership(&context) else {
-        return false;
-    };
-    let Some(proof) = fold.verified else {
-        return false;
-    };
-    let binding =
-        TuiRuntimeBinding::codex_claim(path, Some(session_id.unwrap_or(&proof.source.session_id)));
-    codex_verified::consumer_allowed(authority, &binding)
-}
-
 pub fn codex_verified_input_blocked(tmux: &str) -> bool {
     session_host::with_tmux_source_authority(tmux, |authority| match disposition(authority) {
         SourcePolicyState::Legacy => false,

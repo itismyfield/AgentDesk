@@ -206,10 +206,6 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         let request = |pane_id| HerdrRequest::PaneGet { pane_id };
         self.exchange(session, request, contract::window_title_result)
     }
-    #[cfg(unix)]
-    fn verify_stale_turn_execution(&self, target: &super::HerdrTarget) -> bool {
-        target.execution_alive()
-    }
 }
 
 #[cfg(unix)]

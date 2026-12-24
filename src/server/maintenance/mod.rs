@@ -82,25 +82,6 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             },
         ),
         job(
-            "storage.cancel_tombstone_prune",
-            30 * MINUTE,
-            20,
-            LeaderOnly,
-            |pool| async move {
-                let deleted = crate::db::cancel_tombstones::prune_expired_cancel_tombstones(&pool)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("cancel_tombstone_prune failed: {error}"))?;
-                if deleted > 0 {
-                    tracing::info!(
-                        job = "storage.cancel_tombstone_prune",
-                        deleted,
-                        "[maintenance] cancel_tombstone_prune removed expired rows"
-                    );
-                }
-                Ok(())
-            },
-        ),
-        job(
             "storage.prompt_manifest_retention",
             DAY,
             45,

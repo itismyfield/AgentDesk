@@ -215,10 +215,6 @@ pub(super) fn section_template(
         PromptSection::Memory => ("proactive-memory-guidance.md", None),
         PromptSection::Peers => ("peer-agent-directory.md", None),
         PromptSection::ReviewRules => ("review-rules.md", Some("prompt_builder.review_rules")),
-        PromptSection::ReviewTuning => (
-            "review-tuning.md",
-            Some("settings.load_review_tuning_guidance"),
-        ),
         PromptSection::LiteChannelRules => (
             "lite-channel-rules.md",
             Some("prompt_builder.lite_channel_rules"),

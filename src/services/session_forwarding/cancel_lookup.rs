@@ -1,5 +1,3 @@
-//! The session an HTTP turn cancel targets: the one active turn row the channel names.
-
 use sqlx::PgPool;
 use sqlx::postgres::PgRow;
 
@@ -14,8 +12,6 @@ pub async fn load_cancel_turn_session(
     Ok(selected.map(|(info, ())| info))
 }
 
-/// The selected row's identity columns (provider, identity kind, token hash, channel) and hosted
-/// execution record, as the same read returned them.
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct SelectedRow {
@@ -23,8 +19,6 @@ pub struct SelectedRow {
     pub hosted: Option<serde_json::Value>,
 }
 
-/// [`load_cancel_turn_session`]'s selection with the chosen row as it was read; `None` when its
-/// hosted columns do not read, so that row is no Herdr execution rather than a failed selection.
 #[cfg(unix)]
 pub async fn load_cancel_turn_hosted(
     pool: &PgPool,

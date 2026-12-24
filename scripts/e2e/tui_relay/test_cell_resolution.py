@@ -33,7 +33,7 @@ class CellHelpers(unittest.TestCase):
         parent, other, thread, original = "13000", "13001", "14000", "14001"
         notify, provider, command = "15001", "15002", "15003"
         instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
-        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "not-settled", "tmux-only", "changed-terminal-row"):
+        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "killed", "other-refusal", "unfinished", "changed-row", "ended-under-another-session"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
@@ -61,7 +61,7 @@ class CellHelpers(unittest.TestCase):
                     SimpleNamespace(manifest={"instance_id":instance, "root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
-                parent_turn_reads = []
+                parent_turn_reads, refusals = [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
 
                 def provider_turn(channel, mid, early, text):
@@ -114,12 +114,18 @@ class CellHelpers(unittest.TestCase):
                             if parent_turn_reads:
                                 del mailboxes[parent]
                             parent_turn_reads.append(path)
+                        if refusals and thread in mailboxes and fault != "unfinished":
+                            refusals.append(path)
+                            if len(refusals) > 2:
+                                del mailboxes[thread]
+                                private.append(post(14002, thread, provider, refusals[0]))
                         return {"mailboxes":list(mailboxes.values())}
                     if path == "/api/dispatched-sessions?includeMerged=1":
                         return {"sessions":session_rows}
                     if path == f"/api/agents/{parent}/session-evidence":
                         return dict(agent_id="claude", channel_id=parent, provider="claude", session_key="parent",
-                                    raw_provider_session_id="native-" + parent)
+                                    raw_provider_session_id=None if parent in mailboxes else
+                                    "native-" + (other if fault == "ended-under-another-session" else parent))
                     self.fail("unexpected observation route")
                 ctx.get = get
                 def fetch(channel, limit=50, after_id=None):
@@ -175,16 +181,13 @@ class CellHelpers(unittest.TestCase):
                                      message_id=public[-1]["id"], delivery="chunked")
                     else:
                         self.assertEqual([name, *tail], ["force-kill", "--session-key", key])
-                        if fault != "not-settled":
+                        refusals.append(re.search(r"ADK-CLI-[\w-]+_KILL_LATE", private[0]["content"]).group())
+                        if fault == "killed":
                             session_rows[0]["status"] = "disconnected"
-                            del mailboxes[thread]
-                        if fault == "changed-terminal-row":
+                        if fault == "changed-row":
                             session_rows[0]["id"] = "43"
-                        if fault == "tmux-only":
-                            reply = dict(ok=True, queue_preserved=True, tmux_killed=True)
-                        else:
-                            reply = dict(ok=True, queue_preserved=True, tmux_killed=False,
-                                         lifecycle_path="herdr-terminate", termination={"result": "retired"})
+                        error = "session missing" if fault == "other-refusal" else "no verified local process execution"
+                        return subprocess.CompletedProcess(cmd, 1, b"", f"Error: {error}\n".encode())
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(reply).encode(), b"")
 
                 admit = Mock(return_value=ctx)
@@ -197,16 +200,73 @@ class CellHelpers(unittest.TestCase):
                 self.assertEqual(rc, int(bool(fault)), report)
                 steps = report["steps"]
                 self.assertEqual(set(steps), {"start-turn", "force-kill", "expect-true", "expect-false", "long-send"})
-                self.assertEqual(steps["start-turn"]["status"], "pass", steps)
+                self.assertEqual(steps["start-turn"]["status"], "fail" if fault == "ended-under-another-session" else "pass", steps)
                 self.assertEqual(steps["long-send"]["status"], "fail" if fault == "reordered-long" else "pass", steps)
                 self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot","missing-post"} else "pass", steps)
                 self.assertEqual(steps["expect-false"]["status"], "fail" if fault == "wrong-bot" else "pass", steps)
                 kills = [args for name, args in mutations if name == "force-kill"]
                 self.assertEqual(kills, [] if fault in {"foreign-session", "replaced-turn"} else [["--session-key", key]], steps)
-                self.assertEqual(steps["force-kill"]["status"], "fail" if fault in {"foreign-session", "replaced-turn", "not-settled", "tmux-only", "changed-terminal-row"} else "pass", steps)
+                self.assertEqual(steps["force-kill"]["status"], "fail" if fault in {"foreign-session", "replaced-turn", "killed", "other-refusal", "unfinished", "changed-row"} else "pass", steps)
                 if not fault:
                     self.assertEqual(steps["force-kill"]["observed"]["input_message_id"], original)
+                    self.assertEqual(steps["force-kill"]["observed"]["response_ids"], ["14002"])
+                    self.assertEqual(steps["force-kill"]["cli"][0]["exit_code"], 1)
                     self.assertGreater(len(steps["long-send"]["observed"]["message_ids"]), 1)
+
+    def test_refused_kill_outlasts_a_running_turn_within_the_discord_read_limit(self):
+        import re
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        sys.path.insert(0, str(ROOT))
+        from scripts.dev_instance.discord_rest import RateLimited
+        from tui_relay import cli_cell_session as sessions
+
+        parent, thread, original, notify, provider = "13000", "14000", "14001", "15001", "15002"
+        key, clock, reads, sent = f"claude/testing/cell-t{thread}", [0.0], [], []
+        row = dict(id="42", session_key=key, thread_channel_id=thread, status="turn_active")
+        first = dict(thread_id=thread, session_key=key, row_id="42", input_message_id=original, hold=dict(provider_hold_observed=True))
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def since_input():
+            return clock[0] - sent[0][0] if sent else -1
+
+        def messages(target, after):
+            self.assertEqual(target, thread)
+            reads[:] = [at for at in reads if clock[0] - at < 5]
+            if len(reads) == 5:
+                raise RateLimited("Discord REST request refused")
+            reads.append(clock[0])
+            rows = [(original, notify, sent[0][1])] if sent else []
+            if since_input() >= 23:
+                rows.append(("14002", provider, re.search(r"[\w-]+_KILL_LATE", sent[0][1]).group()))
+            return [dict(id=mid, content=text, author=dict(id=author, bot=True)) for mid, author, text in rows]
+
+        def get(path):
+            if path != "/api/health/detail":
+                return dict(sessions=[row] if sent else [])
+            running = dict(channel_id=int(thread), provider="claude", active_user_message_id=int(original), has_cancel_token=True)
+            return dict(mailboxes=[running] if 0 <= since_input() < 20 else [])
+
+        def send_prompt(target, text):
+            sent.append((clock[0], text))
+            return original
+
+        ctx = SimpleNamespace(
+            instance_id="fixture", root=ROOT, cell="claude-herdr", channel_id=parent, to_agent="claude",
+            notify_bot_id=notify, provider_bot_id=provider, get=get, verify=Mock(),
+            owned_threads=SimpleNamespace(messages=messages, create_thread=lambda _: thread, send_prompt=send_prompt),
+        )
+        cli = Mock(side_effect=lambda argv, guard, refusal: guard())
+        with (
+            patch.multiple(sessions, sleep=advance, monotonic=lambda: clock[0], _thread_runtime=Mock(return_value=first)),
+            patch.object(driver, "wait_for_provider_hold_state", return_value=first["hold"]),
+        ):
+            observed = sessions.refused_kill(driver, ctx, "ADK-CLI-limit", cli, 90)
+        cli.assert_called_once()
+        self.assertEqual((observed["response_ids"], observed["settled"]), (["14002"], True))
 
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
