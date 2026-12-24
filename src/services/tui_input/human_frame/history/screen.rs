@@ -34,7 +34,7 @@ pub(super) fn prefix(frame: &str) -> String {
 
 pub(super) fn pending(session: &str, text: &str) -> bool {
     let Ok(path) = path() else { return false };
-    let Ok(meta) = std::fs::metadata(&path) else {
+    let Ok(meta) = crate::services::tui_o::shadow::capture::stat::path(&path) else {
         return false;
     };
     let key = Key {

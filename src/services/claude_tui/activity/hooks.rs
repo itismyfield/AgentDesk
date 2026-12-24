@@ -256,8 +256,9 @@ pub fn bind_source_for_tests(session: &str) {
         .unwrap()
         .channel_id;
     let path = std::path::PathBuf::from(binding.relay_output_path());
-    let (dev, ino) =
-        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+        &crate::services::tui_o::shadow::capture::stat::path(&path).unwrap(),
+    );
     let pin = binding_events::SourceId {
         session_id: binding.session_id.clone().unwrap(),
         path,

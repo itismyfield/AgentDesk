@@ -13,6 +13,8 @@ pub use session_host_label::with_session_host_label_path_for_test;
 pub mod shell;
 pub mod tmux;
 #[cfg(windows)]
+pub mod windows_file_stat;
+#[cfg(windows)]
 pub mod windows_job;
 
 pub use binary_resolver::active_provider_context;

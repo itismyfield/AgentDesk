@@ -18,7 +18,7 @@ struct Stamp {
 }
 
 fn path_stamp(path: &std::path::Path) -> Option<Option<Fingerprint>> {
-    match std::fs::metadata(path) {
+    match crate::services::tui_o::shadow::capture::stat::path(path) {
         Ok(meta) => Some(Some(Fingerprint::of(&meta).ok()?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
         Err(_) => None,

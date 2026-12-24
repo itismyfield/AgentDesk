@@ -4,6 +4,7 @@ use crate::services::discord::{
     gateway::{ClassifiedOutboundPostError, GatewayFuture},
 };
 use crate::services::tui_o::channel_policy::SinkOp;
+use crate::services::tui_o::shadow::capture;
 use std::{
     future::Future,
     io::Write,
@@ -59,10 +60,9 @@ pub fn prove_claude_input(root: &std::path::Path, row: &mut InflightTurnState) {
     .unwrap();
     row.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
     row.turn_start_offset = Some(0);
-    row.last_offset = file.metadata().unwrap().len();
-    row.tui_terminal_source_file_identity = Some(
-        crate::services::tui_o::shadow::capture::file_identity(&file.metadata().unwrap()),
-    );
+    let meta = capture::stat::file(&file).unwrap();
+    row.last_offset = meta.len();
+    row.tui_terminal_source_file_identity = Some(capture::file_identity(&meta));
     #[cfg(unix)]
     {
         crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&session)
