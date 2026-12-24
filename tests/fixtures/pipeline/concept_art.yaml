@@ -2,7 +2,7 @@ pipeline: concept-art
 budget_usd: 2
 roles:
   planner: [{agent: ch-ad, provider: claude}]
-  critic:  [{agent: ch-ad, provider: claude}]
+  critic:  [{agent: ch-ad, provider: codex}]
   triage:  [{agent: ch-ad, provider: claude}]
 stages:
   - id: sheet
@@ -34,13 +34,14 @@ stages:
     name: 에이전트 평가와 고르기
     judges: draw
     needs: [sheet, inspect]
-    run: {agent: critic, brief: "의뢰서와 기준 그림을 나란히 놓고 시안마다 기준별로 판정한 뒤, 모두 통과한 시안 가운데 하나를 고른다. 모두 떨어뜨리면 다음 회차가 고칠 수 있게 어디가 왜 틀렸는지 적는다."}
+    run: {agent: critic, brief: "의뢰서와 기준 그림을 나란히 놓고 시안마다 기준별로 판정한 뒤, 모두 통과한 시안 가운데 하나를 고른다. 모두 떨어뜨리면 다음 회차가 고칠 수 있게 어디가 왜 틀렸는지 적는다. 의뢰서나 생성 지시문을 고쳐야 하면 sheet로 답한다."}
     criteria:
       - {id: brief, text: "의뢰서의 필수 요소가 모두 보이고 피할 요소가 없다"}
       - {id: style, text: "선·채색·비율이 기준 그림과 같은 계열이다"}
       - {id: anatomy, text: "손·눈·관절·도구의 형태 오류가 없다"}
       - {id: readable, text: "게임 화면 크기로 줄여도 실루엣이 구분된다"}
       - {id: clean, text: "글자·워터마크·다른 작품의 캐릭터가 없다"}
+    on_fail: {default: draw, sheet: sheet}
     timeout_min: 30
   - id: register
     name: 에셋 등록

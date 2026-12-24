@@ -30,7 +30,7 @@ def assertion(name, complete, reasons):
 def report(result, config, run_id, cell=None):
     """Schema-2 runner report: identity of the admitted instance, per-step assertions and the evidence file."""
     sent = result.get("transmissions")
-    if result.get("status") in ("DEFERRED_BUSY", "DEFERRED_DEPLOY") and sent == 0:
+    if result.get("status") in ("DEFERRED_BUSY", "DEFERRED_DEPLOY", "SKIPPED_BUILD") and sent == 0:
         return {"schema_version": 2, "status": result["status"], "reason": result.get("reason"), "transmissions": 0}
     value = {"schema_version": 2, "scenario": "E-66", "transmissions": sent,
              "status": result["status"] if result.get("status") in ("PASS", "FAIL") else "UNEVALUABLE",

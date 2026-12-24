@@ -350,6 +350,10 @@ impl RuntimeHealth for HealthRegistry {
         Box::pin(HealthRegistry::utility_bot_user_id(self, role))
     }
 
+    fn original_reply_http(&self, user: u64) -> BoxFuture<'_, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::original_reply_http(self, user))
+    }
+
     fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot> {
         Box::pin(HealthRegistry::unbound_runtime_snapshot(self))
     }
