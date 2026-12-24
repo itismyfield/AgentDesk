@@ -280,7 +280,7 @@ pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::Re
 }
 
 /// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
-fn claimed_child_input(channel: u64) -> Result<(), String> {
+pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
