@@ -15,6 +15,7 @@
 //! Path resolution is split into `*_in_root` helpers so tests inject an explicit
 //! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
 
+use adk_runtime::services::discord_http::admitted;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -327,7 +328,10 @@ pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> Disc
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
         Some(ctx) => Some(ctx.cache.current_user().id),
-        None => http.get_current_user().await.ok().map(|bot| bot.id),
+        None => admitted(http.get_current_user())
+            .await
+            .ok()
+            .map(|bot| bot.id),
     }
 }
 
@@ -569,7 +573,7 @@ async fn drain_one(
     if !super::delete_ownership::delete_permitted(target, "status_panel_orphan_store_drain") {
         return false;
     }
-    let delete_result = channel.delete_message(http, message).await;
+    let delete_result = admitted(channel.delete_message(http, message)).await;
     let terminal = terminal_delete_outcome(&delete_result);
     emit_orphan_drain_delete(
         provider,

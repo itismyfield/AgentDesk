@@ -329,12 +329,14 @@ impl BoundedTransport for RepostHttp {
                             return WireOutcome::Unsent(format!("unbuildable request: {error}"));
                         }
                     };
-                    if let Err(reason) = guard.begin() {
-                        return WireOutcome::Unsent(reason);
-                    }
-                    let response = match client.execute(built).await {
+                    let sent = crate::services::discord_http::admitted(async {
+                        guard.begin().map_err(WireOutcome::Unsent)?;
+                        let sent = client.execute(built).await;
+                        sent.map_err(|error| WireOutcome::Uncertain(error.to_string()))
+                    });
+                    let response = match sent.await {
                         Ok(response) => response,
-                        Err(error) => return WireOutcome::Uncertain(error.to_string()),
+                        Err(outcome) => return outcome,
                     };
                     if response.status() != StatusCode::TOO_MANY_REQUESTS {
                         // Bookkeeping only: a malformed rate header never sends the request again.
@@ -430,9 +432,7 @@ impl RepostHttp {
             .map_err(|error| error.to_string())?
             .build()
             .map_err(|error| error.to_string())?;
-        let response = self
-            .client
-            .execute(built)
+        let response = crate::services::discord_http::admitted(self.client.execute(built))
             .await
             .map_err(|error| error.to_string())?;
         let status = response.status();

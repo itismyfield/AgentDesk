@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::services::discord::http::link_preview_flags;
-use adk_runtime::services::discord_http::{Edit, HttpOutbound};
+use adk_runtime::services::discord_http::{Edit, HttpOutbound, admitted};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
@@ -79,8 +79,7 @@ impl SerenityOutboundClient {
             );
         }
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        channel_id
-            .send_message(&self.http, message)
+        admitted(channel_id.send_message(&self.http, message))
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
@@ -149,8 +148,8 @@ impl DiscordOutboundClient for SerenityOutboundClient {
             DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
         })?;
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        channel_id
-            .edit_message(
+        admitted(
+            channel_id.edit_message(
                 &self.http,
                 message_id,
                 serenity::EditMessage::new()
@@ -159,10 +158,11 @@ impl DiscordOutboundClient for SerenityOutboundClient {
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
                     ),
-            )
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+            ),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }
 

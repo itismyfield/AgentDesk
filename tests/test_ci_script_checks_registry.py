@@ -51,6 +51,7 @@ SPLIT_INVENTORY = (
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts', 'Input thread mapping census'),
+    ('guards', 'Discord REST admission (#10742)'),
     ('guards', 'Dependency crate test-only cfg ratchet'),
     ('guards', 'Production-only Rust cfg ratchet (#9106)'),
     ('guards', 'TUI O activation and retired panel boot wiring'),

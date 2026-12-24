@@ -93,7 +93,7 @@ fn message_is_idle_recap_card(message: &serenity::Message) -> bool {
 pub(crate) async fn delete_previous_card(http: &serenity::Http, channel_id: u64, message_id: u64) {
     let channel = ChannelId::new(channel_id);
     let message = MessageId::new(message_id);
-    match http.get_message(channel, message).await {
+    match adk_runtime::services::discord_http::admitted(http.get_message(channel, message)).await {
         Ok(current) if message_is_idle_recap_card(&current) => {
             let result = super::http::delete_channel_message(http, channel, message).await;
             crate::services::observability::emit_relay_delete_result(
