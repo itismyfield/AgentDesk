@@ -1847,7 +1847,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         let root = root.path();
         let open = |call_id| {
             json!({"sessionUpdate":"tool_call","toolCallId":call_id,
-            "name":if call_id == "a" { "read_file" } else { " functions.Update_Steps " },"title":"read file","kind":"read","status":"in_progress",
+            "name":if call_id == "c" { " functions.Update_Steps " } else { "read_file" },"title":"read file","kind":"read","status":"in_progress",
             "rawInput":{"api_key":"fixture-credential-secret"}})
         };
         let completed = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed",
@@ -1866,6 +1866,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 "rawOutput":{"text":"private output"}}),
                     Some(at(3000)),
                 ),
+                (open("c"), Some(at(3500))),
                 (completed.clone(), Some(at(4000))),
                 (completed, Some(at(5000))),
                 (
@@ -1891,7 +1892,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(recorded.usage, Some(usage));
         assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
         assert_eq!(effects.delivered_usage.get(), Some(usage));
-        assert_eq!(recorded.tool_spans.len(), 2);
+        assert_eq!(recorded.tool_spans.len(), 3);
         let mut corrupted = serde_json::to_value(state).unwrap();
         assert_eq!(corrupted["version"], 7);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
@@ -1908,7 +1909,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         );
         let body = effects.transcript.borrow().clone().unwrap();
         let events = effects.delivered_events.borrow().clone();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 4);
         let turn_id = discord_turn_id(lease.key.destination.get(), lease.key.id.get());
         let entry = PersistSessionTranscript {
             turn_id: &turn_id,
@@ -1988,15 +1989,20 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             (detail.input_tokens, listed.output_tokens),
             (Some(15), Some(7))
         );
-        assert_eq!(events.len(), 3);
-        let [a, b, result] = events.as_slice() else {
+        assert_eq!(events.len(), 4);
+        let [a, b, c, result] = events.as_slice() else {
             unreachable!()
         };
-        assert_eq!((a.kind, b.kind, result.kind), (ToolUse, ToolUse, Result));
+        assert_eq!(
+            (a.kind, b.kind, c.kind, result.kind),
+            (ToolUse, ToolUse, ToolUse, Result)
+        );
         assert_eq!(a.span_id.as_deref(), Some("a"));
         assert_eq!(b.span_id.as_deref(), Some("b"));
+        assert_eq!(c.span_id.as_deref(), Some("c"));
         assert_eq!(a.tool_name.as_deref(), Some("Read"));
-        assert_eq!(b.tool_name.as_deref(), Some("Update_Steps"));
+        assert_eq!(b.tool_name.as_deref(), Some("Read"));
+        assert_eq!(c.tool_name.as_deref(), Some("Update_Steps"));
         assert_eq!(a.offset_ms, Some(1000));
         assert_eq!(b.offset_ms, None);
         assert_eq!((a.exec_ms, b.exec_ms), (None, None));
