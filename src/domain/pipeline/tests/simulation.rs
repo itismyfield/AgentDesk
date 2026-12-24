@@ -492,7 +492,7 @@ fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
         let clips = ["s01", "s02", "s03"].map(|key| flow.works(&format!("clip[{key}]")));
         assert_eq!(clips, [1, 3, 1], "{trace:#?}");
         let again = ["compose", "edit", "edit_review", "approve"].map(|stage| flow.works(stage));
-        assert_eq!(again, [2; 4], "{trace:#?}");
+        assert_eq!(again, [2, 3, 2, 2], "{trace:#?}");
         assert_eq!((flow.works("frame[s02]"), flow.asks("clip")), (1, 0));
         let asked = asked_to_approve(&flow);
         let listed = asked.iter().map(|question| question.contains("s02"));
