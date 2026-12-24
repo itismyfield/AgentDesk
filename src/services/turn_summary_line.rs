@@ -70,8 +70,8 @@ fn cause_and_action(outcome: Outcome) -> Option<(&'static str, &'static str)> {
             provider_error_presentation::ACCOUNT_LIMIT_ACTION,
         )),
         Outcome::ModelUnavailable => Some((
-            "선택한 모델을 사용할 수 없어요.",
-            "`/model`로 사용 가능한 모델을 선택한 뒤 다시 보내 주세요.",
+            "잠시 모델을 부르지 못했어요.",
+            "같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.",
         )),
         Outcome::AuthenticationFailed => Some((
             "계정 인증에 실패했어요.",
