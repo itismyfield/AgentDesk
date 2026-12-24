@@ -81,9 +81,11 @@ fn a_first_prompt_without_a_start_signal_names_the_folder_and_types_nothing() {
         PROMPT_READY_CANCELLED_ERROR
     );
     assert_eq!(rig.requests().len(), asked);
-    rig.show_titles(&[None]);
-    let error = await_start(&target, None, short, FOLDER).unwrap_err();
-    assert!(error.contains(FOLDER), "{error}");
+    for title in [None, Some("[ ! ] Action Required | work")] {
+        rig.show_titles(&[title]);
+        let error = await_start(&target, None, short, FOLDER).unwrap_err();
+        assert!(error.contains(FOLDER), "{error}");
+    }
     assert!(rig.sends().is_empty());
     assert!(rig.requests().iter().all(|request| {
         request["method"]

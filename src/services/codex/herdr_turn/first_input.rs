@@ -170,7 +170,7 @@ fn write<T: CodexSeat>(
     Ok(Some(Submitted {
         target,
         logged,
-        held,
+        held: held.map(input_hold::Own::submitted),
     }))
 }
 
@@ -189,7 +189,7 @@ fn wait_for_source(
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(format!(
-                "herdr turn: no session start of codex execution {nonce}; later prompts stay held"
+                "herdr turn: no session start of codex execution {nonce}"
             ));
         }
         let poll = left.min(Duration::from_millis(200));

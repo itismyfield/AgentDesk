@@ -605,7 +605,7 @@ pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap
             Err(_) => Adoption::Held,
             Ok(None) => match &era {
                 Ok(Some(era)) if era.initial_channels.contains(&channel) => Adoption::Held,
-                Ok(_) if !store.has_pane_artifacts(channel) => Adoption::Pending,
+                Ok(_) if !store.has_channel_dir(channel) => Adoption::Pending,
                 _ => Adoption::Held,
             },
         };

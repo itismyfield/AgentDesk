@@ -313,11 +313,6 @@ impl OStore {
         !not_found(&self.channel_dir(channel))
     }
 
-    /// Any channel state outside a readable, standalone AGY spool holds pane initialization.
-    pub(crate) fn has_pane_artifacts(&self, channel: u64) -> bool {
-        self.has_channel_dir(channel) && !agy_spool::is_spool_only(&self.channel_dir(channel))
-    }
-
     /// Channels whose directory holds an `init` entry, readable or not. Only canonical ids count,
     /// so `042` never stands for channel 42.
     pub fn channels_with_init(&self) -> io::Result<std::collections::BTreeSet<u64>> {

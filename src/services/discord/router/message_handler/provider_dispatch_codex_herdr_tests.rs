@@ -126,6 +126,7 @@ struct Ports<'a> {
     o: Option<&'a Mutex<Option<ODrive>>>,
     posted_before_attach: Mutex<Vec<Vec<String>>>,
     observer_lost_while: Option<HostedState>,
+    settles_holds: bool,
 }
 
 impl CodexHerdrPorts for Ports<'_> {
@@ -134,6 +135,11 @@ impl CodexHerdrPorts for Ports<'_> {
     }
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.launcher.clone())
+    }
+
+    fn hold_notice(&self) -> Option<Arc<crate::services::claude::herdr_turn::HoldNotice>> {
+        let boot = CodexHerdrPorts::hold_notice(&self.boot);
+        boot.filter(|_| self.settles_holds)
     }
 
     fn save_settings_resume(
@@ -385,6 +391,7 @@ impl Fixture {
             o: None,
             posted_before_attach: Mutex::default(),
             observer_lost_while: None,
+            settles_holds: false,
         }
     }
 
@@ -720,7 +727,9 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
     let nonce = launcher.nonces.lock().unwrap()[0].clone();
     assert!(hold_of(&nonce).exists());
     fx.rig.leave_sends_unanswered(false);
-    let (second, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {});
+    let mut ports = fx.ports(&launcher);
+    ports.settles_holds = true;
+    let (second, _) = fx.turn(&fx.record(), &ports, || {});
     assert!(second.unwrap_err().contains("input held"));
     assert_eq!(fx.rig.sends(), prompt_sends()[..1]);
     assert_eq!(fx.row(), Some(HostedState::Pending));
@@ -765,6 +774,59 @@ fn a_delivered_prompt_held_by_a_lost_observer_admits_the_next_input_only_with_it
         assert_eq!(fx.row(), Some(HostedState::Bound));
         assert!(!hold_of(&nonce).exists());
     }
+}
+
+#[test]
+fn an_input_codex_dropped_before_a_restart_is_settled_once_and_the_next_input_is_typed_pg() {
+    let fx = Fixture::admitted("dropped-restart");
+    let launcher = fx.launcher(None);
+    let mut ports = fx.ports(&launcher);
+    ports.settles_holds = true;
+    let mut rollout = None;
+    let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        rollout = fx.answer(&nonce);
+    });
+    assert_eq!(first, Ok(()));
+    let (_, path) = rollout.unwrap();
+    let hold = hold_of(&launcher.nonces.lock().unwrap()[0]);
+    let on_disk = || -> Option<Value> { serde_json::from_slice(&std::fs::read(&hold).ok()?).ok() };
+    let mut left = None;
+    let (dropped, _) = fx.turn(&fx.record(), &ports, || {
+        wait_for(&fx.finished, "the submitted hold", || {
+            left = on_disk().filter(|held| held["outcome_at"].is_string());
+            left.is_some()
+        });
+        reply(&fx, &path, 4, "other", "다른 턴");
+    });
+    assert_eq!(dropped, Ok(()));
+    assert!(!hold.exists());
+
+    let mut left = left.unwrap();
+    left["outcome_at"] = json!((chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339());
+    std::fs::write(&hold, left.to_string()).unwrap();
+    let screens = || {
+        let reads = fx.rig.requests();
+        reads.iter().filter(|r| r["method"] == "pane.read").count()
+    };
+    let read_before = screens();
+    let (next, messages) = fx.turn(&fx.record(), &ports, || {
+        reply(&fx, &path, 6, "next", "후속")
+    });
+    assert_eq!(next, Ok(()));
+    assert_eq!(texts(&messages), ["후속"]);
+    assert_eq!(fx.rig.sends()[4..], prompt_sends());
+    assert_eq!(screens(), read_before);
+    assert!(!hold.exists());
+    let notices: Vec<(String, String)> = fx
+        .rt
+        .block_on(
+            sqlx::query_as("SELECT bot, target FROM message_outbox WHERE reason_code = $1")
+                .bind("input.hold")
+                .fetch_all(&fx.pool),
+        )
+        .unwrap();
+    assert_eq!(notices, [("codex".into(), format!("channel:{CHANNEL}"))]);
 }
 
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]

@@ -135,11 +135,11 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 | Transition | Code |
 |---|---|
-| `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` `execute_request` |
-| `Boot` (path pick) | `src/bootstrap.rs:86` `agy_acp::install` → `src/services/agy_acp/mod.rs:43`; read at `stream_json_turn.rs:226` |
+| `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` `execute_request` |
+| `Boot` (path pick) | `src/bootstrap.rs:86` `agy_acp::install` → `src/services/agy_acp/mod.rs:43`; read in `execution_plan` of `stream_json_turn.rs` |
 | `Boot` (open turn settled) | `src/services/discord/recovery_engine/restore_inflight.rs:120` `restore_inflight_states` (existing boot restore) |
 | `Reload` | `src/config_live_reload.rs:146` `reload_from_path`; restart warning `:115`; row `src/config/reload_classes/table.rs` (`agy_acp`) |
-| `PrintTurn` | `stream_json_turn.rs:215-221` (`execute_recorded` / `execute_streaming`) |
+| `PrintTurn` | `stream_json_turn.rs` `execute_request` (`agy::execute_routine` / `execute_streaming`) |
 | `Spawn` | `src/services/agy_acp/mod.rs:110` `actor_for` → `actor.rs:229` `start` → `child.rs:53` `spawn`, record `child.rs:107` |
 | `SweepOrphan` | `actor.rs:251` → `child.rs:133` `sweep_recorded` |
 | `NewSession` | `actor.rs:353` (`session/new`), `:360` |
@@ -286,7 +286,7 @@ design and the recorded relay's separate entry points.
 
 | Model transition | Code coordinate |
 |---|---|
-| `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:188` |
+| `Arrive` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` `execute_request` |
 | `Spawn`, `SweepOrphan` | `src/services/agy_acp/actor.rs:206`, `src/services/agy_acp/child.rs`, `src/services/agy_acp/child.rs` |
 | `NewSession` | `src/services/agy_acp/actor.rs:344` |
 | `Reattach`, `ReattachRefused`, `LoadAnswered`, `ReplayOld` | Design resume and load alternatives. The resume codec is at `src/services/agy_acp/protocol.rs:50`. |
@@ -304,17 +304,17 @@ design and the recorded relay's separate entry points.
 | `Clear`, `CloseAfterTurn` | Modelled session retirement and per-turn child lifetime alternatives. |
 | `Settle` | `src/services/agy_acp/actor.rs:500` → `src/services/agy_acp/turn.rs:152` |
 | `Crash`, `Boot`, `Reload` | Process exit, then `src/bootstrap.rs:76` and `src/services/discord/recovery_engine/restore_inflight.rs:111`. Reload enters at `src/config_live_reload.rs:148`. |
-| `PrintTurn` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:224`, `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:231`, `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:233` |
+| `PrintTurn` | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` `execute_request` (`agy::execute_routine` / `execute_streaming`) |
 | `Rest` | Model stutter after all inputs settle. |
 
 | Entry point | Runtime path |
 |---|---|
-| Human Antigravity turn admitted to the direct ACP driver | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196` → `src/services/agy_acp/mod.rs:78` → `src/services/agy_acp/turn.rs:27` → `src/services/agy_acp/actor.rs:173`. Eligibility is checked at `stream_json_turn.rs:243`. |
+| Human Antigravity turn admitted to the direct ACP driver | `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` `execute_request` → `src/services/agy_acp/mod.rs:78` → `src/services/agy_acp/turn.rs:27` → `src/services/agy_acp/actor.rs:173`. Eligibility is checked in `acp_eligible` of `stream_json_turn.rs`. |
 | Child stdout and waiter | `src/services/agy_acp/child.rs` and `:100` → incarnation-gated line, EOF and exit handling at `src/services/agy_acp/actor.rs:164` and `:182`. |
 | Person stop, teardown or force stop | `src/services/discord/commands/text_commands/native_stop.rs:11` or `src/services/discord/health/recovery/runtime_stop.rs:67` → cancel-token check at `src/services/agy_acp/turn.rs:43` → turn-scoped control at `src/services/agy_acp/actor.rs:174`. |
 | Actor handle shutdown | `src/services/agy_acp/actor.rs:68` sends shutdown and `:142` exits the receive loop. |
 | Recorded Herdr endpoint and forwarded HTTP cancel | `src/services/herdr_launch.rs:503` and `src/services/session_host/create.rs:219` admit the recorded execution. `src/services/agy_acp/relay/launch.rs:176` reattaches by header. The HTTP path above checks the same execution before sending cancel. |
-| Automated review, routine and E2E | The foreground ACP gate at `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:243` limits that path to human inputs. The existing print and routine branches begin at `:220`. E-66 profile selection is at `scripts/e2e/agy_cell/scenario.py:205`. |
+| Automated review, routine and E2E | The foreground ACP gate `acp_eligible` in `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs` limits that path to human inputs. The existing print and routine branches are in `execute_request`. E-66 profile selection is at `scripts/e2e/agy_cell/scenario.py:205`. |
 
 Rust coverage lives in `src/services/agy_acp/lifecycle_tests.rs`.
 `a_silent_acp_child_can_answer_its_open_prompt` (①, ⑤) holds the fixture reply for 3 s,
@@ -329,7 +329,7 @@ covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 
 | Model transition | Code coordinates and entry points |
 |---|---|
-| `NativeInit`, `Arrive` | Human ACP admission enters `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196`. `src/services/agy_acp/mod.rs:85` submits the turn through `src/services/agy_acp/turn.rs:27` and `src/services/agy_acp/actor.rs:174`. The destination actor initializes at `src/services/agy_acp/actor.rs:75`. |
+| `NativeInit`, `Arrive` | Human ACP admission enters `execute_request` in `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs`. `src/services/agy_acp/mod.rs:85` submits the turn through `src/services/agy_acp/turn.rs:27` and `src/services/agy_acp/actor.rs:174`. The destination actor initializes at `src/services/agy_acp/actor.rs:75`. |
 | `NativeSpawn` | A turn without a resident session starts the child at `src/services/agy_acp/actor.rs:207`. `src/services/agy_acp/child.rs` captures the transcript profile after the final child environment is applied. Profile resolution is at `src/services/agy_acp/child.rs:28`. |
 | `CreateSession` | Initialize and `session/new` replies reach `src/services/agy_acp/actor.rs:328` and `src/services/agy_acp/actor.rs:352`. |
 | `NativeSend` | No model write takes `src/services/agy_acp/actor.rs:434`. An applied model reply takes `src/services/agy_acp/actor.rs:384`. Both capture a baseline at `src/services/agy_acp/actor.rs:462` via `src/services/agy_acp/turn_outcome.rs:429`, then register the pending request before writing at `src/services/agy_acp/actor.rs:256`. |

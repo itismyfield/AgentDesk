@@ -30,7 +30,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    Confirmed, HoldRelease, Seat, composer, gate, launched, load, not_held, release_hold,
+    Confirmed, HoldNotice, HoldRelease, Seat, composer, gate, launched, load, not_held,
+    release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
@@ -39,7 +40,7 @@ use crate::services::codex_tui::host_input::{InputRun, LEGACY_INPUT, PlanRun, ru
 use crate::services::codex_tui::input::{
     PROMPT_READY_CANCELLED_ERROR, TuiInputAction, plan_prompt_submit, with_composer_mutation_lock,
 };
-use crate::services::codex_tui::signal::CodexPane;
+use crate::services::codex_tui::signal::{self, CodexPane};
 use crate::services::codex_tui::warm_followup::evidence;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
@@ -108,6 +109,9 @@ pub trait CodexHerdrPorts {
     }
     /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
+    fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
+        None
+    }
     fn save_settings_resume(&self, _: &HostedExecution, _: String) -> Result<String, String> {
         Err("no Codex restart owner".into())
     }
@@ -650,15 +654,15 @@ fn await_start(
     working_dir: &str,
 ) -> Result<(), String> {
     use std::ops::ControlFlow;
-    composer::wait_for(cancel, wait, || match target.window_title() {
-        Ok(Some(title)) if !title.is_empty() => ControlFlow::Break(()),
-        _ => ControlFlow::Continue(()),
+    composer::wait_for(cancel, wait, || match signal::started(target) {
+        true => ControlFlow::Break(()),
+        false => ControlFlow::Continue(()),
     })
     .map_err(|stop| match stop {
         composer::WaitStop::Cancelled => PROMPT_READY_CANCELLED_ERROR.to_string(),
         composer::WaitStop::TimedOut => format!(
             "herdr turn: Codex sent no start signal in {working_dir}. Open Codex in that folder, \
-             finish its sign-in, folder trust or update window, then retry."
+             finish its sign-in, folder trust, update or approval window, then retry."
         ),
     })
 }
@@ -968,7 +972,7 @@ fn followup_write(
     let start = Some((path, before));
     let held = target.hold((at.0, at.2), prompt, start)?;
     let written = write_guarded(at, cancel, epoch, target, plan, start)?;
-    Ok(written.then_some((before, held)))
+    Ok(written.then(|| (before, held.map(input_hold::Own::submitted))))
 }
 
 fn write_guarded(
