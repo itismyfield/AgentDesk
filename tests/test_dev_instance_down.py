@@ -960,6 +960,39 @@ class CreatedThreadArchiveTests(unittest.TestCase):
         self.assertEqual(self.discord.archived(), [own])
         self.assertNotIn(('PATCH', foreign), self.discord.requests)
 
+    def test_mixed_instance_record_cannot_authorize_archive(self):
+        foreign, = self.create_threads(1, {**self.manifest, 'instance_id':'other-instance'})
+        path, = (self.root/'outputs').glob('created-thread-*.json')
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'instance_id':self.manifest['instance_id']}))
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertNotIn(('PATCH', foreign), self.discord.requests)
+
+    def test_down_during_thread_creation_does_not_lose_the_thread(self):
+        self.record_run()
+        respond, interrupted = self.discord.open, []
+
+        def interleave(request, timeout):
+            response = respond(request, timeout)
+            if request.get_method() == 'POST':
+                interrupted.append(self.down())
+            return response
+
+        with patch.object(self.discord, 'open', side_effect=interleave), \
+                patch.object(lifecycle, 'MAX_STOP_GRACE_SECONDS', 1):
+            thread, = self.create_threads(1)
+        self.assertEqual(len(interrupted), 1)
+        self.down()
+        self.assertEqual(self.discord.archived(), [thread], interrupted)
+        self.assertFalse(self.root.exists())
+
+    def test_nested_record_does_not_stop_the_shutdown(self):
+        own, = self.create_threads(1)
+        (self.root/'outputs/created-thread-nested.json').write_text('['*100000+']'*100000)
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertEqual(self.discord.archived(), [own])
+
     def test_unrecordable_thread_is_never_created(self):
         (self.root/'outputs').chmod(0o755)
         with contextlib.suppress(discord_rest.InstanceError):
