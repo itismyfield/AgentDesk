@@ -171,22 +171,22 @@ async fn i10742_many_thread_boot_stays_under_one_discord_request_cap() {
 #[tokio::test]
 async fn i10742_late_wakeup_keeps_discord_request_starts_spaced() {
     let (http, load) = slow_discord().await;
-    let starts = std::sync::Mutex::new(Vec::new());
     let reads = (1..=6).map(|channel| {
-        let (http, starts) = (&http, &starts);
+        let http = &http;
         admitted(async move {
-            starts.lock().unwrap().push(std::time::Instant::now());
+            let started = std::time::Instant::now();
             http.get_channel(ChannelId::new(channel)).await.unwrap();
+            started
         })
     });
     let batch = futures::future::join_all(reads);
     tokio::pin!(batch);
     assert!(futures::poll!(&mut batch).is_pending());
     tokio::time::sleep(Duration::from_millis(300)).await;
-    batch.await;
+    let mut starts = batch.await;
 
     assert_eq!(load.lock().unwrap().arrivals.len(), 6);
-    let starts = starts.into_inner().unwrap();
+    starts.sort_unstable();
     for pair in starts.windows(2) {
         let gap = pair[1] - pair[0];
         assert!(gap >= Duration::from_millis(25), "request gap={gap:?}");
