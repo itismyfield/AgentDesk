@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::gateway::{DiscordGateway, send_intake_placeholder};
+use crate::services::discord::gateway::send_intake_placeholder;
 
 pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
 mod queued_intake_cause;
@@ -126,9 +126,6 @@ async fn enqueue_race_loss_requeued_intervention(
     }
     outcome
 }
-/// Runs the start-turn race-loss enqueue path (#3837): mailbox enqueue,
-/// queued-placeholder render, and queue-pending reaction lifecycle for a
-/// message that lost the mailbox start-turn claim.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_race_loss_enqueue(
     http: &Arc<serenity::http::Http>,
@@ -152,17 +149,7 @@ pub(super) async fn handle_race_loss_enqueue(
     route: crate::services::turn_orchestrator::QueuedRoute,
 ) -> Result<(), Error> {
     let bot_owner_provider = crate::services::discord::resolve_discord_bot_provider(token);
-    let want_queued_card = !turn_kind.is_background_trigger() && channel_id == original_channel_id;
 
-    // Enqueue the intervention BEFORE any Discord HTTP await (#1332): once
-    // the mailbox reports no pending entry for this channel, turn_bridge
-    // clears the dispatch-role override, so a late enqueue would run the
-    // queued turn under the default provider/role instead of the routing
-    // the request expects. A fast dispatch may then observe the queued
-    // intervention before the placeholder mapping below lands; that's
-    // tolerated because the dispatch fallback POSTs a fresh card when no
-    // mapping exists, and the `active_user_message_id == user_msg_id` check
-    // before the mapping insert drops our orphan POST instead of duplicating.
     let enqueue_outcome = enqueue_race_loss_requeued_intervention(
         shared,
         &bot_owner_provider,
@@ -231,49 +218,10 @@ pub(super) async fn handle_race_loss_enqueue(
         return Ok(());
     }
 
-    let want_queued_card = want_queued_card
-        && super::super::super::queue_status_presentation::queue_status_card_enabled();
-
-    // If a queued placeholder mapping already exists for
-    // `(channel_id, user_msg_id)`, reuse the existing `📬` card instead of
-    // POSTing a fresh one — a new POST would orphan the prior mapping (it
-    // gets overwritten below, leaving the old card with no cleanup path).
-    // Background-trigger and thread-routed turns never write to
-    // `queued_placeholders`, so they always take the fresh-POST path.
-    let existing_queued_card = if want_queued_card {
-        shared
-            .queued
-            .queued_placeholders
-            .get(&(channel_id, user_msg_id))
-            .map(|entry| *entry.value())
-    } else {
-        None
-    };
-    let reused_existing_mapping = existing_queued_card.is_some();
-
-    let placeholder_msg_id = if let Some(existing) = existing_queued_card {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ♻ RACE: reusing existing queued placeholder (channel {}, msg {}) — re-queue without new POST",
-            channel_id,
-            existing
-        );
-        existing
-    } else {
-        let post_result = send_intake_placeholder(
-            http.clone(),
-            shared.clone(),
-            channel_id,
-            if reply_to_user_message {
-                Some((channel_id, user_msg_id))
-            } else {
-                None
-            },
-        )
-        .await;
-
-        match post_result {
-            Ok(msg_id) => msg_id,
+    let background_placeholder = if turn_kind.is_background_trigger() {
+        let reference = reply_to_user_message.then_some((channel_id, user_msg_id));
+        match send_intake_placeholder(http.clone(), shared.clone(), channel_id, reference).await {
+            Ok(message_id) => Some(message_id),
             Err(error) => {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(
@@ -281,8 +229,6 @@ pub(super) async fn handle_race_loss_enqueue(
                     channel_id,
                     error
                 );
-                // #1984: the message is already queued; dispatch POSTs a
-                // fresh card via the missing-mapping fallback.
                 crate::services::observability::emit_intake_placeholder_post_failed(
                     provider.as_str(),
                     channel_id.get(),
@@ -294,79 +240,6 @@ pub(super) async fn handle_race_loss_enqueue(
                 return Ok(());
             }
         }
-    };
-
-    // Insert the mapping AFTER the POST, holding the per-channel persist
-    // mutex across recheck+insert so a concurrent `dispatch_queued_turn`
-    // cannot take our entry between the recheck and the write. Between our
-    // enqueue and here the active turn may have finished and dispatched our
-    // intervention with its own fresh card (no mapping); inserting anyway
-    // would leave `placeholder_msg_id` orphaned and render `📬` over an
-    // already-running turn. Take the persist lock first, snapshot the
-    // mailbox under it, then insert — ownership check + insert +
-    // `ensure_queued` PATCH all run under one held guard, since
-    // `remove_queued_placeholder` (mod.rs:1151) serializes through the same
-    // mutex. The recheck bails unless `user_msg_id` is still queued (head
-    // `message_id` or any `source_message_ids` entry); background-trigger /
-    // thread-routed / reused-mapping turns skip it entirely.
-    let persist_guard_for_render = if want_queued_card && !reused_existing_mapping {
-        // `lock_owned()` so the guard owns the `Arc` and can outlive the
-        // local `persist_lock` binding when handed to the render branch
-        // below — one critical section spanning the recheck, the mapping
-        // insert, and the `ensure_queued` PATCH.
-        let persist_lock = shared.queued_placeholders_persist_lock(channel_id);
-        let persist_guard = persist_lock.lock_owned().await;
-        // Snapshot UNDER the lock: `dispatch_queued_turn` removes the
-        // queued mapping via `remove_queued_placeholder`, which acquires
-        // this same mutex, so while we hold the guard no dispatch path can
-        // advance us from "queued" to "active".
-        let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
-        // A `📬` mapping must not be inserted when `user_msg_id` is no
-        // longer in the queue: it may have been cancelled/superseded since
-        // our enqueue, or been the non-head `source_message_id` of an
-        // already-dequeued merged Intervention. In both cases
-        // `active_user_message_id` may be `None` or a different message, so
-        // checking only `active == user_msg_id` would miss it and leave a
-        // stale card forever — also verify `user_msg_id` is still queued
-        // (head `message_id` or any `source_message_ids` entry); if
-        // neither holds, treat it as a race-loss and bail.
-        let still_queued = snapshot.intervention_queue.iter().any(|intervention| {
-            intervention.message_id == user_msg_id
-                || intervention.source_message_ids.contains(&user_msg_id)
-        });
-        let dispatch_already_running_for_our_msg =
-            snapshot.active_user_message_id == Some(user_msg_id);
-        if dispatch_already_running_for_our_msg || !still_queued {
-            // Either dispatch already promoted us into an active turn, or
-            // our entry left the queue via cancellation/supersede/merged-
-            // drain. Either way the POSTed placeholder is an orphan no
-            // future cleanup will reference — drop the lock before the
-            // HTTP DELETE, delete the orphan, clear the matching pending
-            // attempt, and skip the mapping insert.
-            drop(persist_guard);
-            let _ = channel_id.delete_message(http, placeholder_msg_id).await;
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            if dispatch_already_running_for_our_msg {
-                tracing::info!(
-                    "  [{ts}] 🔁 RACE: dispatch already started turn for our message (channel {}, msg {}); deleting orphan placeholder POST after queue handoff",
-                    channel_id,
-                    user_msg_id
-                );
-            } else {
-                tracing::info!(
-                    "  [{ts}] 🔁 RACE: message no longer queued (cancelled/superseded/merged-drained) (channel {}, msg {}); deleting orphan placeholder POST",
-                    channel_id,
-                    user_msg_id
-                );
-            }
-            return Ok(());
-        }
-        shared
-            .insert_queued_placeholder_on_worker_locked(channel_id, user_msg_id, placeholder_msg_id)
-            .await;
-        // Hand the still-held guard to the `ensure_queued` PATCH branch so
-        // ownership check + insert + PATCH run under one held lock guard.
-        Some(persist_guard)
     } else {
         None
     };
@@ -411,115 +284,13 @@ pub(super) async fn handle_race_loss_enqueue(
             );
         }
     }
-    // #796: background-trigger placeholders must not be deleted on
-    // race-loss — the placeholder is the user-visible breadcrumb of the
-    // background notification. #1332: foreground turns instead EDIT the
-    // bare `...` into a `📬 메시지 대기 중` card; on edit failure we roll
-    // back the mapping and delete the Discord message so users never see a
-    // stale placeholder.
-    if turn_kind.is_background_trigger() {
+    if let Some(message_id) = background_placeholder {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 🔔 RACE: background-trigger placeholder preserved (channel {}, msg {})",
             channel_id,
-            placeholder_msg_id
+            message_id
         );
-    } else if want_queued_card && !reused_existing_mapping {
-        // Between `mailbox_enqueue_intervention` and the `ensure_queued`
-        // await below, the active turn can finish and dispatch can consume
-        // our `(channel_id, user_msg_id)` mapping — at which point our
-        // placeholder has been promoted to the live response card, and
-        // editing/deleting it here would corrupt it. The dispatch-state
-        // snapshot, mapping insert, ownership recheck, and `ensure_queued`
-        // PATCH therefore all share the ONE held `persist_guard_for_render`
-        // lock guard acquired above: every other path that mutates
-        // `queued_placeholders` takes the same per-channel mutex, so the
-        // mapping cannot change underneath this PATCH while we hold it.
-        let persist_guard = persist_guard_for_render
-            .expect("round-10: persist guard must be held by the matching insert branch");
-        if !shared.queued_placeholder_still_owned(channel_id, user_msg_id, placeholder_msg_id) {
-            drop(persist_guard);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 🔁 RACE: queued placeholder handoff already consumed by dispatch (channel {}, msg {}); skipping render",
-                channel_id,
-                placeholder_msg_id
-            );
-        } else {
-            let gateway = DiscordGateway::new(http.clone(), shared.clone());
-            let key = crate::services::discord::placeholder_controller::PlaceholderKey {
-                provider: bot_owner_provider.clone(),
-                channel_id,
-                message_id: placeholder_msg_id,
-            };
-            let outcome = shared
-                .ui
-                .placeholder_controller
-                .ensure_queued(&gateway, key, chrono::Utc::now().timestamp())
-                .await;
-            use crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::*;
-            match outcome {
-                Edited | Coalesced => {
-                    drop(persist_guard);
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] 📬 RACE: queued placeholder rendered (channel {}, msg {})",
-                        channel_id,
-                        placeholder_msg_id
-                    );
-                }
-                _ => {
-                    // Edit failed — roll back the mapping and delete the raw
-                    // `...`. The lock guarantees the mapping is unchanged
-                    // since the recheck; use `_locked` to avoid reacquiring.
-                    let still_owned_under_lock = shared.queued_placeholder_still_owned(
-                        channel_id,
-                        user_msg_id,
-                        placeholder_msg_id,
-                    );
-                    if still_owned_under_lock {
-                        shared
-                            .remove_queued_placeholder_on_worker_locked(channel_id, user_msg_id)
-                            .await;
-                    }
-                    drop(persist_guard);
-                    if still_owned_under_lock {
-                        let _ = channel_id.delete_message(http, placeholder_msg_id).await;
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ⚠ RACE: queued placeholder render failed, deleted instead (channel {}, msg {})",
-                            channel_id,
-                            placeholder_msg_id
-                        );
-                    } else {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 🔁 RACE: queued placeholder render failed AND handoff already consumed (channel {}, msg {}); leaving Discord state intact",
-                            channel_id,
-                            placeholder_msg_id
-                        );
-                    }
-                }
-            }
-        }
-    } else if want_queued_card && reused_existing_mapping {
-        // The existing card already shows `📬 메시지 대기 중`. Skip the
-        // redundant `ensure_queued` PATCH — the prior race-loss already
-        // wrote it, and re-emitting identical content would just hit a
-        // `Coalesced` no-op. This path is only reached when
-        // `enqueued == true` (dedup-rejected enqueues return early above),
-        // so the earlier owner's lifecycle still owns the card.
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ♻ RACE: re-queue reused existing 📬 card without re-render (channel {}, msg {})",
-            channel_id,
-            placeholder_msg_id
-        );
-    } else {
-        // Background-trigger turns hit the branch above; remaining cases
-        // (e.g. is_thread_routed) have no queued card to render — the bare
-        // `...` placeholder would otherwise leak.
-        let _ = channel_id.delete_message(http, placeholder_msg_id).await;
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     // #5170: only the mailbox start-turn claim can be lost to "another turn".
