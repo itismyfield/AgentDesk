@@ -90,15 +90,15 @@ async fn post_charts(
         .unwrap_or("https://discord.com")
         .trim_end_matches('/');
     let route = discord::http::Route::ChannelMessages { channel_id: id }.path();
-    reqwest::Client::builder()
+    let post = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| Code::BAD_GATEWAY)?
         .post(route.replacen("https://discord.com", base, 1))
         .header(reqwest::header::AUTHORIZATION, http.token())
         .header(reqwest::header::USER_AGENT, discord::USER_AGENT)
-        .multipart(form.text("payload_json", body.to_string()))
-        .send()
+        .multipart(form.text("payload_json", body.to_string()));
+    adk_runtime::services::discord_http::admitted(post.send())
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|_| Code::BAD_GATEWAY)?

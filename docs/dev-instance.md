@@ -37,14 +37,13 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
     },
     "tui_writer": true,
     "tui_turn": true,
-    "capacity_aware": true,
     "preferred_node": "local"
   }
 }
 ```
 
 비밀 아닌 기능 env도 위 일곱 키만 허용한다. 채널 플래그는 시험 채널의 부분집합만
-허용하며 wildcard를 거부한다. tui writer/turn과 capacity_aware는 실제 config
+허용하며 wildcard를 거부한다. tui writer/turn은 실제 config
 필드로 생성한다. preferred execution node는 DB 값이므로 config에 가짜 필드를
 추가하지 않고 `preferred_node_seed_required=true`로 기록한다. 후속 seed는 receipt의
 `execution_node_id`를 사용해야 한다. 플래그 누락 및 실제 witness 누락/불일치/필수

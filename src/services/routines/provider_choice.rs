@@ -219,7 +219,7 @@ pub async fn read_thread_parent(
 ) -> Result<Option<poise::serenity_prelude::ChannelId>, poise::serenity_prelude::Error> {
     use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
     use poise::serenity_prelude::{Channel, ChannelId};
-    match thread.to_channel(http).await? {
+    match adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await? {
         Channel::Guild(channel) if channel.id == thread => {
             crate::services::channel_roles::config_projection::remember_channel_identity(&channel);
             Ok(VerifiedSurface::checked_parent(&channel).map(ChannelId::new))

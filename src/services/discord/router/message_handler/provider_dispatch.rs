@@ -278,12 +278,6 @@ mod herdr {
         sender: Sender<StreamMessage>,
     ) -> Result<(), String> {
         let pool = turn.pool.ok_or("herdr turn: no database")?;
-        let _execution_guard = crate::services::cluster::execution_capacity::acquire(
-            turn.pool,
-            turn.provider.as_str(),
-            turn.channel_id,
-            Arc::clone(&turn.cancel),
-        )?;
         let ports = BootPorts {
             pool,
             channel_id: turn.channel_id,

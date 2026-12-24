@@ -20,7 +20,7 @@ impl Fixture {
             let providers = json!({"claude":{"cli_usable":true,"version":"1","failure":null,"credential_profiles":{"default":true},"authentication_verified":false,"quota_verified":false},
                 "codex":{"cli_usable":true,"version":"1","failure":null,"credential_profiles":{"default":true},"authentication_verified":false,"quota_verified":false}});
             let caps = json!({"intake_worker":{"enabled":true,"providers":["claude","codex"],"features":["execution_requirements_v1","preserve_on_cancel_v1"]},
-                "intake_poller":{"claude":now,"codex":now},"routing_owner":{"control":["claude","codex"],"rest":["claude","codex"]},"execution_capacity":{"accepting":false,"occupied":999,"capacity":0},
+                "intake_poller":{"claude":now,"codex":now},"routing_owner":{"control":["claude","codex"],"rest":["claude","codex"]},
                 "execution_readiness":{"schema":1,"boot_id":"fixture","observed_at_ms":now,"expires_at_ms":now+120000,"os":"macos","arch":"aarch64","runtime_profile":"worker","release":{},
                 "providers":providers,"tools":{"git":true,"tmux":true},"repositories":{"owner/repo":true},"backends":["tmux","process"],"disk_free_bytes":null}});
             sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES($1,'online',NOW(),$2)").bind(instance).bind(caps).execute(&pool).await.unwrap();

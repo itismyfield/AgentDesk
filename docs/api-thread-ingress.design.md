@@ -9,6 +9,8 @@
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs -->
 # 외부 입력의 스레드 직접 전달 설계 — #8125
+
+<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_admitted_restart.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end/owner.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->

@@ -1,4 +1,5 @@
 use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
+use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
 use poise::serenity_prelude as discord;
 use serde_json::{Value, json};
@@ -65,7 +66,7 @@ pub(super) async fn publish(
         .application_id()
         .ok_or("decision bot unavailable")?;
     let logical: discord::ChannelId = request.logical_channel_id.parse()?;
-    let discord::Channel::Guild(scope) = logical.to_channel(&ctx.http).await? else {
+    let discord::Channel::Guild(scope) = admitted(logical.to_channel(&ctx.http)).await? else {
         return Err("decision target category unavailable".into());
     };
     let category = scope
@@ -101,7 +102,8 @@ pub(super) async fn publish(
     let message = layout(request, &sections, (&handles, true), mentions)?;
     let body = json!({"name": title, "message": message});
     let posted = if request.images.is_empty() {
-        (ctx.http.create_forum_post(channel, &body, None).await)
+        admitted(ctx.http.create_forum_post(channel, &body, None))
+            .await
             .map_err(|e| (decision_forums::status(&e), e.to_string()))
     } else {
         post_images(&ctx.http, channel, body, request)
@@ -147,14 +149,14 @@ async fn post_images(
     let route = Route::ChannelForumPosts { channel_id }.path();
     let base = http.proxy.as_deref().unwrap_or("https://discord.com");
     let url = route.replacen("https://discord.com", base.trim_end_matches('/'), 1);
-    reqwest::Client::builder()
+    let post = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?
         .post(url)
         .header(reqwest::header::AUTHORIZATION, http.token())
         .header(reqwest::header::USER_AGENT, discord::USER_AGENT)
-        .multipart(form)
-        .send()
+        .multipart(form);
+    admitted(post.send())
         .await?
         .error_for_status()?
         .json()
@@ -174,17 +176,16 @@ pub(super) async fn reconcile(
     request: &RequestRow,
 ) -> Result<(), Error> {
     let forum: discord::ChannelId = parsed(&request.publication.forum_id)?;
-    let discord::Channel::Guild(channel) = forum.to_channel(http).await? else {
+    let discord::Channel::Guild(channel) = admitted(forum.to_channel(http)).await? else {
         return Err("decision forum unavailable".into());
     };
-    let mut threads = http
-        .get_guild_active_threads(channel.guild_id)
-        .await?
-        .threads;
+    let active = admitted(http.get_guild_active_threads(channel.guild_id)).await?;
+    let mut threads = active.threads;
     let archived = Route::ChannelArchivedPublicThreads { channel_id: forum };
     let archived =
         Request::new(archived, LightMethod::Get).params(Some(vec![("limit", "100".into())]));
-    threads.extend(http.fire::<discord::ThreadsData>(archived).await?.threads);
+    let archived = admitted(http.fire::<discord::ThreadsData>(archived)).await?;
+    threads.extend(archived.threads);
     for thread in threads {
         let author = thread.owner_id.map(|id| id.to_string());
         if thread.parent_id != Some(forum) || author != request.provider_bot_id {
@@ -222,7 +223,7 @@ pub(super) async fn read_thread(
     request: &RequestRow,
 ) -> Result<discord::GuildChannel, Error> {
     let thread: discord::ChannelId = parsed(&request.publication.forum_thread_id)?;
-    let discord::Channel::Guild(current) = thread.to_channel(http).await? else {
+    let discord::Channel::Guild(current) = admitted(thread.to_channel(http)).await? else {
         return Err("decision thread unavailable".into());
     };
     if current.parent_id.map(|id| id.to_string()) != request.publication.forum_id {
@@ -238,9 +239,8 @@ pub(super) async fn open_thread(
     let thread = current.id;
     if (current.thread_metadata).is_some_and(|thread| thread.archived || thread.locked) {
         let open = discord::EditThread::new().archived(false).locked(false);
-        thread
-            .edit_thread(&*registry.command().await?, open)
-            .await?;
+        let http = registry.command().await?;
+        admitted(thread.edit_thread(&*http, open)).await?;
     }
     Ok(thread)
 }

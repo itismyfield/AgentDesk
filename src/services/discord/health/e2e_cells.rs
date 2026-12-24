@@ -5,7 +5,7 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
 use super::HealthStatus;
-use crate::config::{self, AgentChannel};
+use crate::config;
 use crate::services::{discord::session_runtime::known_thread_parent, tui_o::alarm};
 
 #[derive(Debug, Default, Serialize)]
@@ -33,7 +33,7 @@ impl E2eCells {
                 else {
                     continue;
                 };
-                let marked = matches!(channel, AgentChannel::Detailed(binding) if binding.e2e_cell == Some(true));
+                let marked = channel.e2e_cell == Some(true);
                 // A shared channel stays operational if any binding leaves it unmarked.
                 bindings
                     .entry(id.get())
