@@ -408,7 +408,7 @@ struct RunningTarget {
     channel: u64,
     session: String,
     key: Option<String>,
-    token: Arc<CancelToken>,
+    token: Option<Arc<CancelToken>>,
 }
 
 async fn busy_target(
@@ -455,7 +455,7 @@ async fn busy_target(
         channel,
         session,
         key,
-        token,
+        token: Some(token),
     })
 }
 
@@ -508,7 +508,7 @@ async fn submit_busy_front(
     (channel, session, host): (u64, String, TurnHost),
     (front, origin): (Front, InputOrigin),
     live: Option<(String, Option<String>)>,
-    expected: Arc<CancelToken>,
+    expected: Option<Arc<CancelToken>>,
 ) -> Attempt {
     let observed = owned_busy::running(
         runtime.as_ref(),
@@ -540,13 +540,18 @@ async fn submit_busy_front(
         return Err(unobserved());
     }
     let active = mailbox.cancel_token().await.map_err(|_| unobserved())?;
-    if !active.as_ref().is_some_and(|token| {
-        Arc::ptr_eq(token, &expected)
-            && token.tmux_session_name().is_none_or(|name| name == session)
-    }) {
+    let channel_owned = channel_input(origin, None);
+    let current = match expected.as_ref() {
+        Some(expected) => active.as_ref().is_some_and(|token| {
+            Arc::ptr_eq(token, expected)
+                && token.tmux_session_name().is_none_or(|name| name == session)
+        }),
+        None => channel_owned,
+    };
+    if !current {
         return Err(unobserved());
     }
-    let holder = (!channel_input(origin, None)).then(|| expected.clone());
+    let holder = expected.filter(|_| !channel_owned);
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;

@@ -79,7 +79,6 @@ pub(super) async fn survived_restart(
         session,
         key,
         token: None,
-        row: None,
     })
 }
 
