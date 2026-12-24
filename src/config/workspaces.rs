@@ -72,6 +72,12 @@ impl WorkspaceConfig {
     }
 }
 
+pub fn ordered(workspaces: &BTreeMap<String, WorkspaceConfig>) -> Vec<(&String, &WorkspaceConfig)> {
+    let mut listed: Vec<_> = workspaces.iter().collect();
+    listed.sort_by_key(|(id, by)| (&by.name, *id));
+    listed
+}
+
 pub(super) fn validate(
     projects: &ProjectsConfig,
     workspaces: &BTreeMap<String, WorkspaceConfig>,

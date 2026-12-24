@@ -1,0 +1,905 @@
+use std::collections::BTreeSet;
+
+use futures::future::BoxFuture;
+use sqlx::postgres::PgListener;
+
+use super::*;
+use crate::config::TestEnvVarGuard;
+use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::db::pg_wire_proxy::PgWireProxy;
+use crate::github::GitHubAdapter;
+use crate::github::sync::sync_projects_with_adapter;
+use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+const CARD: [&str; 14] = [
+    "agent",
+    "board_stage",
+    "id",
+    "issue",
+    "labels",
+    "pinned_pipeline_revision",
+    "project_id",
+    "pull_request",
+    "revision",
+    "stage_entered_at",
+    "status",
+    "title",
+    "updated_at",
+    "waiting",
+];
+
+#[derive(Default)]
+struct Delay {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+struct Hub<F>(F, Option<Delay>);
+
+impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter for Hub<F> {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _: &[&str]) -> Result<String, String> {
+        Err("projects are read through GraphQL".to_owned())
+    }
+
+    fn run_async<'a>(
+        &'a self,
+        args: Vec<String>,
+        _: Duration,
+        _: String,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let field = |name: &str| {
+            let mut args = args.iter();
+            let found = args.find_map(|by| by.strip_prefix(&format!("{name}=")));
+            found.unwrap_or_default().to_owned()
+        };
+        let answer = match (self.0)(&field("query"), &field) {
+            Value::Null => Err("GitHub is away".to_owned()),
+            data => Ok(json!({"data": data}).to_string()),
+        };
+        let delay = self
+            .1
+            .as_ref()
+            .filter(|_| field("query").contains("resource("));
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                delay.started.notify_one();
+                delay.release.notified().await;
+            }
+            answer
+        })
+    }
+}
+
+fn child(number: i64) -> Value {
+    json!({
+        "number": number, "title": format!("일 {number}"), "body": "## DoD\n- [ ] 된다",
+        "state": "OPEN", "repository": {"nameWithOwner": "Owner/Repo"},
+        "labels": {"nodes": [{"name": "priority:P1"}, {"name": "agent:lab-agent"}]},
+        "assignees": {"nodes": [{"login": "someone"}]},
+        "closedByPullRequestsReferences": {"nodes": []}, "mentions": {"nodes": []},
+        "comments": {"nodes": []}, "timelineItems": {"nodes": []}})
+}
+
+fn page(children: &[Value], after: &str) -> Value {
+    let from: usize = after.parse().unwrap_or(0);
+    let to = children.len().min(from + 50);
+    let info = json!({"hasNextPage": to < children.len(), "endCursor": to.to_string()});
+    let listed = json!({"pageInfo": info, "nodes": children[from..to]});
+    let issue = json!({"title": "묶음", "state": "OPEN", "subIssues": listed});
+    json!({"repository": {"issue": issue}})
+}
+
+fn seqs(items: &Value) -> Vec<&str> {
+    let items = items.as_array().unwrap().iter();
+    items.map(|item| item["id"].as_str().unwrap()).collect()
+}
+
+impl Site {
+    async fn project(&self, id: &str, name: &str) {
+        let project = json!({"id": id, "workspace_id": "lab", "name": id, "status": "active"});
+        let body = json!({"project": project, "pipeline": pipeline(name)});
+        self.done("POST", "/projects", body).await;
+    }
+
+    async fn sql(&self, change: &'static str) -> u64 {
+        let changed = sqlx::query(change).execute(&self.pool).await.unwrap();
+        changed.rows_affected()
+    }
+
+    async fn umbrella(&self) {
+        self.project("code", "checked").await;
+        self.sql("UPDATE projects SET repo = 'owner/repo', umbrella_issue = 1")
+            .await;
+    }
+
+    async fn synced(&self, children: &[Value]) {
+        let read = |_: &str, field: &dyn Fn(&str) -> String| page(children, &field("after"));
+        self.hub(read).await;
+    }
+
+    async fn hub(&self, answer: impl Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync) {
+        let workspaces = &self.config.workspaces;
+        sync_projects_with_adapter(&self.pool, workspaces, None, &Hub(answer, None)).await;
+    }
+
+    async fn add(&self, id: &str) {
+        let item = json!({
+            "id": id, "title": id, "priority": "1", "acceptance": [{"id": "done", "text": "된다"}]});
+        self.done("POST", "/projects/code/items", item).await;
+    }
+
+    async fn item(&self, id: &str) -> Value {
+        let path = format!("/projects/code/items/{id}");
+        self.get(&path).await["item"].take()
+    }
+
+    async fn pages(&self, query: &str) -> Vec<Value> {
+        self.pages_after(query, String::new()).await
+    }
+
+    async fn pages_after(&self, query: &str, mut cursor: String) -> Vec<Value> {
+        let mut items = Vec::new();
+        loop {
+            let path = format!("/projects/code/items?{query}{cursor}");
+            let mut page = self.get(&path).await;
+            items.append(page["items"].as_array_mut().unwrap());
+            match page["next_cursor"].as_str() {
+                Some(next) => cursor = format!("&cursor={next}"),
+                None => return items,
+            }
+        }
+    }
+
+    async fn finish(&self, id: &str, stage: &str, report: Value) {
+        let path = format!("/projects/code/items/{id}/runs");
+        let run = self.done("POST", &path, json!({"stage": stage})).await;
+        let path = format!(
+            "/project-runs/{}/result",
+            run["run"]["id"].as_str().unwrap()
+        );
+        self.done("POST", &path, json!({"report": report})).await;
+    }
+
+    async fn coord(&self) {
+        for stage in ["make", "check", "ship"] {
+            let path = format!("/projects/code/stages/{stage}/owner");
+            self.done("PUT", &path, json!({"owner": "coord", "reason": "시험"}))
+                .await;
+        }
+    }
+
+    async fn listen(&self) -> PgListener {
+        let mut listener = PgListener::connect_with(&self.pool).await.unwrap();
+        listener.listen("adk_dashboard").await.unwrap();
+        listener
+    }
+
+    async fn heard(&self, listener: &mut PgListener) -> Vec<Value> {
+        self.sql("SELECT pg_notify('adk_dashboard', '\"end\"')")
+            .await;
+        let mut heard = Vec::new();
+        loop {
+            let next = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+            match serde_json::from_str(next.payload()).unwrap() {
+                Value::String(_) => return heard,
+                event => heard.push(event),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn sub_issue_pages_beyond_one_hundred_all_become_items_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let children: Vec<_> = (2..122).map(child).collect();
+    site.synced(&children).await;
+    let items = site.pages("limit=50").await;
+    let ids: BTreeSet<_> = items.iter().map(|item| item["id"].to_string()).collect();
+    assert_eq!((items.len(), ids.len()), (120, 120));
+    let keys: Vec<_> = items[0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, CARD);
+    let last = items.iter().find(|item| item["id"] == "issue-121").unwrap();
+    let issue = json!({
+        "repo": "owner/repo", "number": 121, "title": "일 121", "state": "open",
+        "url": "https://github.com/owner/repo/issues/121", "assignees": ["someone"]});
+    assert_eq!(last["issue"], issue);
+    assert_eq!(last["labels"], json!(["agent:lab-agent", "priority:P1"]));
+    assert_eq!(last["agent"], json!({"id": "lab-agent", "working": false}));
+    let shown = site.get("/projects/code").await["project"].take();
+    assert_eq!(shown["umbrella_issue"]["title"], "묶음");
+    assert_eq!(shown["counts"]["total"], 120);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
+    let lock = acquire_shared_test_env_lock();
+    let away = tempfile::tempdir().unwrap();
+    let gh = away.path().join("no-gh");
+    let gh = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_GH_PATH", &gh);
+    let site = Site::open().await;
+    let make = async |id: &str, repo: &str, umbrella: i64| {
+        let project = json!({
+            "id": id, "workspace_id": "lab", "name": id, "repo": repo, "umbrella_issue": umbrella});
+        let body = json!({"project": project, "pipeline": pipeline("batched")});
+        site.send("POST", "/projects", body).await
+    };
+    assert_eq!(make("code", "Owner/Repo", 1).await.status.as_u16(), 201);
+    let taken = make("again", "owner/repo", 1).await;
+    let taken = taken.refused(409, "issue_in_other_project");
+    assert_eq!(taken["context"]["project_id"], "code");
+    make("code", "Owner/Repo", 9)
+        .await
+        .refused(409, "project_exists");
+    make("odd", "Owner/Other", 2)
+        .await
+        .refused(422, "repo_not_registered");
+    assert_eq!(make("docs", "Owner/Repo", 3).await.status.as_u16(), 201);
+    let closing = |id: &str, issue: i64| json!({"id": id, "title": id, "repo": "Owner/Repo", "issue_number": issue, "closes_issue": true});
+    let add = async |project: &str, item: Value| {
+        let path = format!("/projects/{project}/items");
+        site.send("POST", &path, item).await
+    };
+    assert_eq!(add("code", closing("seven", 7)).await.status.as_u16(), 201);
+    for (project, issue, owner) in [
+        ("docs", 7, "code"),
+        ("docs", 1, "code"),
+        ("code", 3, "docs"),
+    ] {
+        let refused = add(project, closing("other", issue)).await;
+        let refused = refused.refused(409, "issue_in_other_project");
+        assert_eq!(refused["context"]["project_id"], owner);
+    }
+    make("late", "Owner/Repo", 7)
+        .await
+        .refused(409, "issue_in_other_project");
+    let direct = sqlx::query(
+        "INSERT INTO project_items (uid, project_id, id, title, status, repo, issue_number, closes_issue)
+         VALUES (gen_random_uuid(), 'docs', 'direct', 'x', 'draft', 'owner/repo', 7, true)",
+    );
+    let direct = direct.execute(&site.pool).await.unwrap_err();
+    assert!(direct.as_database_error().unwrap().is_unique_violation());
+
+    let sync = "/projects/code/sync";
+    let accepted = site.send("POST", sync, Value::Null).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let away = async || {
+        let github = site.get("/projects/code").await["project"]["sources"]["github"].take();
+        let seen = (&github["status"], &github["error"]["reason"]);
+        match seen == (&json!("unavailable"), &json!("github_unreachable")) {
+            true => Ok(()),
+            false => Err(github.to_string()),
+        }
+    };
+    poll_within(away, WAIT_CAP, "a failed sync").await.unwrap();
+    site.sql("UPDATE projects SET status = 'archived' WHERE id = 'code'")
+        .await;
+    site.send("POST", sync, Value::Null)
+        .await
+        .refused(409, "project_archived");
+    site.close().await;
+    drop((gh, lock));
+}
+
+#[tokio::test]
+async fn a_failed_middle_page_keeps_items_and_reports_stale_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let children: Vec<_> = (2..62).map(child).collect();
+    let source = async || {
+        let page = site.get("/projects/code/items").await;
+        let github = &page["sources"]["github"];
+        (github["status"].clone(), github["error"]["reason"].clone())
+    };
+    assert_eq!(
+        source().await,
+        (json!("unavailable"), json!("not_synced_yet"))
+    );
+    site.synced(&children).await;
+    site.sql("UPDATE projects SET control = 'stopping'").await;
+    site.synced(&children).await;
+    assert_eq!(source().await, (json!("ok"), Value::Null));
+    site.sql("UPDATE projects SET control = 'running'").await;
+    site.sql("UPDATE project_items SET pr_from_stage = true, pr_url = 'https://github.com/owner/repo/pull/20', pr_number = 20, pr_state = 'open' WHERE id = 'issue-2'").await;
+    let before = site.pages("limit=200").await;
+    assert_eq!(
+        (before.len(), source().await),
+        (60, (json!("ok"), Value::Null))
+    );
+    site.hub(|query, field| match &*field("after") {
+        _ if query.contains("resource(") => json!({"u0":{"url":field("u0"),"state":"MERGED"}}),
+        "" => page(
+            &[(2..52).map(|_| child(2)).collect(), children.clone()].concat(),
+            "",
+        ),
+        _ => Value::Null,
+    })
+    .await;
+    assert_eq!(site.pages("limit=200").await, before);
+    assert_eq!(
+        source().await,
+        (json!("stale"), json!("github_unreachable"))
+    );
+    site.hub(|query, field| {
+        if query.contains("resource(") {
+            json!({"u0":{"url":field("u0"),"state":"MERGED"}})
+        } else {
+            page(&children, &field("after"))
+        }
+    })
+    .await;
+    assert_eq!(
+        site.item("issue-2").await["pull_request"]["state"],
+        "merged"
+    );
+    assert_eq!(source().await, (json!("ok"), Value::Null));
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.synced(&[child(2), child(3)]).await;
+    let mine = json!({"id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4, "closes_issue": true});
+    site.done("POST", "/projects/code/items", mine).await;
+    site.synced(&[child(2), child(3), child(4)]).await;
+    let made = json!({"status": "ok", "outputs": {"doc": 1}});
+    site.finish("issue-2", "make", made).await;
+    let revision = site.item("issue-2").await["revision"].take();
+    let mut listener = site.listen().await;
+    site.synced(&[]).await;
+    let mut told = site.heard(&mut listener).await;
+    told.retain(|event| event["topic"] == "project_item");
+    assert_eq!(seqs(&json!(told)), ["issue-3"]);
+    let left = site.pages("limit=50").await;
+    assert_eq!(seqs(&json!(left)), ["issue-4", "issue-2"]);
+    assert_eq!(left[1]["board_stage"], "make");
+    assert_eq!(left[1]["revision"], revision);
+    drop(listener);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn unchanged_sync_twice_writes_and_notifies_nothing_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let mut listener = site.listen().await;
+    let mut children: Vec<_> = (2..5).map(child).collect();
+    site.synced(&children).await;
+    assert!(!site.heard(&mut listener).await.is_empty());
+    let before = site.pages("limit=50").await;
+    let labels = children[0]["labels"]["nodes"].as_array_mut().unwrap();
+    labels.reverse();
+    site.synced(&children).await;
+    site.synced(&children).await;
+    assert_eq!(site.heard(&mut listener).await, Vec::<Value>::new());
+    assert_eq!(site.pages("limit=50").await, before);
+    children[0]["title"] = json!("새 제목");
+    site.synced(&children).await;
+    let heard = site.heard(&mut listener).await;
+    assert!(!heard.is_empty() && heard.iter().all(|event| event["id"] == "issue-2"));
+    drop(listener);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn approval_wait_follows_the_open_decision_of_the_current_run_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.add("fix").await;
+    let ask = json!({"stage": "make", "question": "배포해도 될까요?",
+                     "options": [{"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+    site.done("POST", "/projects/code/items/fix/ask", ask).await;
+    assert_eq!(site.item("fix").await["waiting"], Value::Null);
+    let mut listener = site.listen().await;
+    let asked = "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
+             target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
+             title, context, stage_run_id)
+         SELECT '00000000-0000-0000-0000-000000000007', 'lab-agent', '1', '1', 'D1', 'k', 'p', 'c',
+                '배포해도 될까요?', '', id FROM stage_runs";
+    assert_eq!(site.sql(asked).await, 1);
+    let approval = json!({
+        "reason": "approval", "text": "배포해도 될까요?",
+        "decision_request_id": "00000000-0000-0000-0000-000000000007"});
+    assert_eq!(site.item("fix").await["waiting"], approval);
+    let told = |heard: Vec<Value>| heard.iter().any(|event| event["topic"] == "project_item");
+    assert!(told(site.heard(&mut listener).await));
+    for (change, back) in [
+        (
+            "UPDATE stage_runs SET state = 'settled', outcome = 'cancelled'",
+            "UPDATE stage_runs SET state = 'reserved', outcome = NULL",
+        ),
+        (
+            "UPDATE decision_requests SET closed_at = NOW(), conclusion = '진행'",
+            "UPDATE decision_requests SET closed_at = NULL, conclusion = NULL",
+        ),
+    ] {
+        site.sql(change).await;
+        assert_eq!(site.item("fix").await["waiting"], Value::Null, "{change}");
+        site.sql(back).await;
+        assert_eq!(site.item("fix").await["waiting"], approval);
+    }
+    site.heard(&mut listener).await;
+    let chosen = "INSERT INTO decision_input_events (event_id, kind, source_key, origin,
+             requester_agent_id, logical_channel_id, actor_user_id, text_sha256, request_id,
+             option_ordinals)
+         VALUES (gen_random_uuid(), 'selection', 's', 'o', 'lab-agent', '1', '1', 't',
+                 '00000000-0000-0000-0000-000000000007', '{1}')";
+    site.sql(chosen).await;
+    assert_eq!(site.item("fix").await["waiting"], Value::Null);
+    assert!(told(site.heard(&mut listener).await));
+    drop(listener);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.synced(&[child(7)]).await;
+    let path = "/projects/code/items/issue-7/waiting";
+    let revision = site.item("issue-7").await["revision"].take();
+    let hold = |reason: &str, text: &str, revision: &Value| {
+        let waiting = json!({"reason": reason, "text": text});
+        json!({"expected_item_revision": revision, "waiting": waiting})
+    };
+    let blocked = hold("blocked", " 열쇠가 없다 ", &revision);
+    let bare = Body::from(blocked.to_string());
+    let bare = site.raw(Method::PUT, path, false, bare).await;
+    bare.refused(403, "actor_required");
+    for (body, status, reason) in [
+        (
+            hold("approval", "x", &revision),
+            422,
+            "waiting_reason_invalid",
+        ),
+        (hold("failed", " ", &revision), 422, "waiting_text_length"),
+        (
+            hold("failed", &"가".repeat(301), &revision),
+            422,
+            "waiting_text_length",
+        ),
+        (
+            hold("failed", "x", &json!(99)),
+            409,
+            "item_revision_conflict",
+        ),
+        (
+            json!({"expected_item_revision": revision}),
+            400,
+            "invalid_body",
+        ),
+    ] {
+        site.send("PUT", path, body).await.refused(status, reason);
+    }
+    let held = json!({"reason": "blocked", "text": "열쇠가 없다", "decision_request_id": null});
+    for _ in 0..2 {
+        let shown = site.done("PUT", path, blocked.clone()).await;
+        assert_eq!(shown["item"]["waiting"], held);
+        assert_eq!(
+            shown["item"]["revision"],
+            json!(revision.as_i64().unwrap() + 1)
+        );
+    }
+    let counted = async || site.get("/projects/code").await["project"]["counts"]["waiting"].take();
+    let listed = async || site.pages("waiting=true").await.len();
+    assert_eq!((counted().await, listed().await), (json!(1), 1));
+    let made = json!({"status": "ok", "outputs": {"doc": 1}});
+    site.finish("issue-7", "make", made).await;
+    assert_eq!((counted().await, listed().await), (json!(0), 0));
+    let revision = site.item("issue-7").await["revision"].take();
+    site.done("PUT", path, hold("failed", "안 된다", &revision))
+        .await;
+    let mut closed = child(7);
+    closed["state"] = json!("CLOSED");
+    site.synced(&[closed]).await;
+    let item = site.item("issue-7").await;
+    assert_eq!(
+        (&item["waiting"], &item["issue"]["state"]),
+        (&Value::Null, &json!("closed"))
+    );
+    site.sql("UPDATE project_items SET status = 'done'").await;
+    let late = hold("failed", "x", &item["revision"]);
+    site.send("PUT", path, late)
+        .await
+        .refused(409, "item_finished");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn board_stage_follows_each_engine_transition_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.coord().await;
+    site.add("fix").await;
+    let at = async || {
+        let item = site.item("fix").await;
+        (
+            item["board_stage"].clone(),
+            item["stage_entered_at"].clone(),
+        )
+    };
+    let act = async |action: Value| {
+        let path = "/projects/code/items/fix/actions";
+        site.done("POST", path, action).await;
+    };
+    let made = json!({"status": "ok", "outputs": {"doc": 1}});
+    let judged = json!({"status": "ok", "measures": {"score": 9}});
+    let shipped = json!({"status": "ok", "outputs": {"done": {
+        "url": "https://github.com/Owner/Repo/pull/12"}}});
+    let revision = site.item("fix").await["revision"].as_i64().unwrap();
+    let todo = at().await;
+    assert_eq!(todo.0, "$todo");
+    site.finish("fix", "make", made).await;
+    let first = at().await;
+    assert_eq!(site.item("fix").await["revision"], revision + 1);
+    let stale =
+        json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸"}});
+    site.send("PUT", "/projects/code/items/fix/waiting", stale)
+        .await
+        .refused(409, "item_revision_conflict");
+    assert!(first.0 == "make" && first.1 != todo.1);
+    site.sql("UPDATE project_items SET title = '같은 칸'").await;
+    assert_eq!(at().await, first);
+    site.finish("fix", "check", judged.clone()).await;
+    assert_eq!(at().await.0, "ship");
+    let redo = json!({"action": "redo", "stage": "make", "reason": "다시"});
+    act(redo).await;
+    assert_eq!(at().await.0, "make");
+    site.sql("UPDATE project_items SET board_stage = 'ship'")
+        .await;
+    site.hub(|_, _| Value::Null).await;
+    assert_eq!(at().await.0, "make");
+    let remade = json!({"status": "ok", "outputs": {"doc": 2}});
+    site.finish("fix", "make", remade).await;
+    site.finish("fix", "check", judged).await;
+    site.finish("fix", "ship", shipped).await;
+    assert_eq!(at().await.0, "$done");
+    let again = json!({"action": "redo", "stage": "ship", "reason": "다시"});
+    act(again).await;
+    assert_eq!(at().await.0, "ship");
+    let cancel = json!({"action": "cancel", "reason": "그만"});
+    act(cancel).await;
+    assert_eq!(at().await.0, "$done");
+    act(json!({"action": "reopen", "reason": "다시"})).await;
+    assert_eq!(at().await.0, "ship");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn pages_count_every_item_once_while_items_move_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let project = json!({
+        "id": "secret", "workspace_id": "lab", "name": "비공개", "private": true,
+        "description": "설명"});
+    let body = json!({"project": project, "pipeline": pipeline("checked")});
+    site.done("POST", "/projects", body).await;
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage, hold_reason, hold_text)
+         SELECT gen_random_uuid(), 'code', 'n' || n, 'n', (ARRAY['ready','running','done'])[n % 3 + 1],
+                (ARRAY['make','old'])[n % 2 + 1], CASE WHEN n % 5 = 0 THEN 'blocked' END,
+                CASE WHEN n % 5 = 0 THEN '이유' END
+         FROM generate_series(1, 60) n",
+    )
+    .await;
+    let shown = site.get("/projects/code").await["project"].take();
+    let counts = json!({"total": 60, "todo": 20, "active": 20, "done": 20, "waiting": 8});
+    assert_eq!(shown["counts"], counts);
+    assert_eq!(site.pages("waiting=true&limit=3").await.len(), 8);
+    let board = shown["board"].as_array().unwrap().iter();
+    let board: Vec<_> = board
+        .map(|by| (by["id"].as_str().unwrap(), by["kind"].as_str().unwrap()))
+        .collect();
+    let kinds = [
+        ("$todo", "todo"),
+        ("make", "active"),
+        ("check", "active"),
+        ("ship", "active"),
+        ("old", "active"),
+        ("$done", "done"),
+    ];
+    assert_eq!(board, kinds);
+
+    let path = "/projects/code/items?limit=20";
+    let mut first = site.get(path).await;
+    site.sql("UPDATE project_items SET status = 'done', revision = revision + 1 WHERE id < 'n3'")
+        .await;
+    site.add("late").await;
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let mut seen = std::mem::take(first["items"].as_array_mut().unwrap());
+    let rest = site.pages_after("limit=20", format!("&cursor={cursor}"));
+    seen.extend(rest.await);
+    let ids: BTreeSet<_> = seen.iter().map(|item| item["id"].to_string()).collect();
+    assert_eq!((seen.len(), ids.len()), (60, 60));
+    for (query, reason) in [
+        (format!("waiting=true&cursor={cursor}"), "invalid_cursor"),
+        ("cursor=x".to_owned(), "invalid_cursor"),
+        ("limit=0".to_owned(), "invalid_query"),
+        ("stage=make".to_owned(), "invalid_query"),
+    ] {
+        let path = format!("/projects/code/items?{query}");
+        let refused = site.raw(Method::GET, &path, false, Body::empty()).await;
+        refused.refused(400, reason);
+    }
+
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status)
+        SELECT gen_random_uuid(), 'code', 'n' || n, 'n', 'ready' FROM generate_series(61, 999) n",
+    )
+    .await;
+    let all = site.pages("limit=200").await;
+    let ids: BTreeSet<_> = all
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!((all.len(), ids.len()), (1000, 1000));
+    let listed = site.get("/projects?limit=1").await;
+    assert_eq!(listed["projects"][0]["id"], "secret");
+    assert_eq!(listed["projects"][0]["private"], true);
+    assert!(listed["projects"][0].get("description").is_none());
+    assert_eq!(
+        site.get("/projects/secret").await["project"]["description"],
+        "설명"
+    );
+    let next = listed["next_cursor"].as_str().unwrap();
+    let next = site.get(&format!("/projects?limit=1&cursor={next}")).await;
+    assert_eq!(
+        (&next["projects"][0]["id"], &next["next_cursor"]),
+        (&json!("code"), &Value::Null)
+    );
+    site.sql("UPDATE projects SET status = 'archived', workspace_id = 'gone' WHERE id = 'code'")
+        .await;
+    assert_eq!(
+        site.get("/projects").await["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let archived = site
+        .get("/projects?status=archived&workspace_id=gone")
+        .await;
+    assert_eq!(archived["projects"][0]["id"], "code");
+    let gone = site.get("/workspaces").await["workspaces"][1].take();
+    assert_eq!(gone["id"], "gone");
+    assert_eq!(gone["project_count"], 0);
+    site.sql("UPDATE projects SET status = 'active' WHERE id = 'code'")
+        .await;
+    let workspaces = site.get("/workspaces").await["workspaces"].take();
+    let workspaces = workspaces.as_array().unwrap().iter();
+    let workspaces: Vec<_> = workspaces
+        .map(|by| {
+            (
+                by["id"].as_str().unwrap(),
+                by["order"].as_i64().unwrap(),
+                by["project_count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(workspaces, [("lab", 0, 1), ("gone", 1, 1)]);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn lists_stay_within_three_queries_on_one_connection_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.sql(
+        "INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+         SELECT 'p' || n, 'lab', 'p', 'active', 1 FROM generate_series(1, 199) n",
+    )
+    .await;
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status, labels)
+         SELECT gen_random_uuid(), p.id, 'n' || n, 'n', 'running', '{agent:lab-agent}'
+         FROM projects p, generate_series(1, 50) n",
+    )
+    .await;
+    let proxy = PgWireProxy::start(&site.db.database_url, Duration::ZERO).await;
+    let state = AppState {
+        pg_pool: Some(proxy.pool(1)),
+        ..site.state.clone()
+    };
+    let app = domains::admin::router(state.clone()).with_state(state);
+    for (path, rows) in [
+        ("/projects?limit=200", "projects"),
+        ("/projects/code/items", "items"),
+    ] {
+        proxy.reset_executions();
+        let request = Request::builder().uri(path);
+        let request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        let request = request.body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let tag = response.headers()[header::ETAG].clone();
+        let body = to_bytes(response.into_body(), 1 << 24).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body[rows].as_array().unwrap().len(),
+            if rows == "items" { 50 } else { 200 }
+        );
+        let mut asked = proxy.executions();
+        asked.retain(|sql| sql.starts_with("SELECT") || sql.starts_with("WITH"));
+        assert!((1..=3).contains(&asked.len()), "{asked:#?}");
+        let request = Request::builder()
+            .uri(path)
+            .header(header::IF_NONE_MATCH, tag);
+        let request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        let same = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(same.unwrap().status(), StatusCode::NOT_MODIFIED);
+    }
+    site.close().await;
+}
+
+#[tokio::test]
+async fn agent_turn_boundaries_notify_working_pg() {
+    let site = Site::open().await;
+    let mut listener = site.listen().await;
+    let heard = async |listener: &mut PgListener, change: &'static str| {
+        site.sql(change).await;
+        let heard = site.heard(listener).await.into_iter();
+        let heard = heard.map(|event| (event["id"].clone(), event["hint"]["working"].clone()));
+        heard.collect::<Vec<_>>()
+    };
+    let now = |working: bool| vec![(json!("lab-agent"), json!(working))];
+    for (change, told) in [
+        (
+            "INSERT INTO sessions (session_key, agent_id, status, last_heartbeat)
+             VALUES ('one', 'lab-agent', 'turn_active', NOW())",
+            now(true),
+        ),
+        ("UPDATE sessions SET last_heartbeat = NOW()", vec![]),
+        (
+            "INSERT INTO sessions (session_key, agent_id, status, last_heartbeat)
+             VALUES ('two', 'lab-agent', 'awaiting_bg', NOW())",
+            now(true),
+        ),
+        (
+            "UPDATE sessions SET status = 'idle' WHERE session_key = 'one'",
+            now(true),
+        ),
+        (
+            "UPDATE sessions SET status = 'idle' WHERE session_key = 'two'",
+            now(false),
+        ),
+    ] {
+        assert_eq!(heard(&mut listener, change).await, told, "{change}");
+    }
+    drop(listener);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn one_missing_pull_request_does_not_hide_the_others_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    let mut children = [child(2), child(3)];
+    let pull = |n: i64, state: &str| json!({"url": format!("https://github.com/Owner/Repo/pull/{n}"), "state": state});
+    let foreign = json!({"url": "https://github.com/Other/Repo/pull/99", "state": "OPEN"});
+    let mentions = [pull(20, "MERGED"), pull(21, "CLOSED"), foreign, json!({})];
+    let mentions = mentions.map(|by| json!({"source": by}));
+    children[0]["mentions"]["nodes"] = json!(mentions);
+    site.synced(&children).await;
+    let seen =
+        json!({"number": 20, "url": "https://github.com/owner/repo/pull/20", "state": "merged"});
+    assert_eq!(site.item("issue-2").await["pull_request"], seen);
+    site.sql(
+        "UPDATE project_items SET pr_from_stage = true, pr_state = 'open',
+             pr_url = 'https://github.com/owner/repo/pull/' || issue_number * 100,
+             pr_number = issue_number * 100",
+    )
+    .await;
+    let answer = |query: &str, field: &dyn Fn(&str) -> String| {
+        if query.contains("subIssues") {
+            return page(&children, "");
+        }
+        let urls = ["u0", "u1"].map(field);
+        let found = urls.map(|url| match url.ends_with("/300") {
+            true => pull(300, "MERGED"),
+            false => Value::Null,
+        });
+        json!({"u0": found[0], "u1": found[1]})
+    };
+    site.hub(&answer).await;
+    assert_eq!(
+        site.item("issue-3").await["pull_request"]["state"],
+        "merged"
+    );
+    assert_eq!(site.item("issue-2").await["pull_request"], Value::Null);
+    site.hub(&answer).await;
+    assert_eq!(
+        site.item("issue-3").await["pull_request"]["state"],
+        "merged"
+    );
+    let item = site.item("issue-3").await;
+    let patch = json!({"expected_revision":item["revision"],"issue_number":33});
+    site.done("PATCH", "/projects/code/items/issue-3", patch)
+        .await;
+    let changed = site.item("issue-3").await;
+    assert_eq!(changed["issue"]["number"], 33);
+    assert_eq!(changed["issue"]["title"], Value::Null);
+    assert_eq!(changed["issue"]["assignees"], json!([]));
+    assert_eq!(changed["labels"], json!([]));
+    assert_eq!(changed["pull_request"], Value::Null);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn rejected_observation_rolls_back_the_whole_project_sync_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.sql("ALTER TABLE project_items ADD CONSTRAINT reject_observe CHECK (issue_title IS NULL)")
+        .await;
+    site.synced(&[child(2)]).await;
+    assert!(site.pages("limit=50").await.is_empty());
+    assert_eq!(
+        site.get("/projects/code/items").await["sources"]["github"]["error"]["reason"],
+        "github_sync_failed"
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.sql("UPDATE github_repos SET sync_enabled = false")
+        .await;
+    site.synced(&[child(2)]).await;
+    assert!(site.pages("limit=50").await.is_empty());
+    let mine = json!({"id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4});
+    site.done("POST", "/projects/code/items", mine).await;
+    site.sql("UPDATE projects SET repo = NULL, umbrella_issue = NULL")
+        .await;
+    site.sql(
+        "UPDATE project_items SET pending_parent = '{\"issue\": 4, \"from\": 1}', pr_number = 20,
+             pr_url = 'https://github.com/owner/repo/pull/20', pr_state = 'open'",
+    )
+    .await;
+    site.hub(|_, _| panic!("a disabled repository was read"))
+        .await;
+    site.close().await;
+}
+
+#[tokio::test]
+async fn late_pull_request_response_cannot_reopen_a_merge_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.synced(&[child(3)]).await;
+    site.sql("UPDATE project_items SET pr_from_stage = true, pr_url = 'https://github.com/owner/repo/pull/30', pr_number = 30, pr_state = 'open'").await;
+    let answer = |state: &'static str| {
+        move |query: &str, field: &dyn Fn(&str) -> String| {
+            if query.contains("subIssues") {
+                page(&[child(3)], "")
+            } else {
+                json!({"u0":{"url":field("u0"),"state":state}})
+            }
+        }
+    };
+    let hub = Hub(answer("OPEN"), Some(Delay::default()));
+    let delay = hub.1.as_ref().unwrap();
+    let first = sync_projects_with_adapter(&site.pool, &site.config.workspaces, None, &hub);
+    let second = async {
+        delay.started.notified().await;
+        site.hub(answer("MERGED")).await;
+        delay.release.notify_one();
+    };
+    await_within(async { tokio::join!(first, second) }, WAIT_CAP).await;
+    assert_eq!(
+        site.item("issue-3").await["pull_request"]["state"],
+        "merged"
+    );
+    site.close().await;
+}
