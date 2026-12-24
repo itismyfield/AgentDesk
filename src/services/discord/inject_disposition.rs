@@ -434,8 +434,6 @@ impl InjectedView {
         if observed + unconfirmed == 0 {
             return;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        test_support::note_hits(channel, observed, unconfirmed);
         tracing::info!(
             phase,
             channel_id = channel.get(),

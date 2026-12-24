@@ -163,7 +163,7 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
 
 #[cfg(unix)]
 pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &serenity::Message) {
-    use inject_disposition::test_support::{age, hits};
+    use inject_disposition::test_support::age;
     let (channel, id) = (message.channel_id, message.id);
     let provider = ProviderKind::Antigravity;
     let root = crate::config::runtime_root().unwrap();
@@ -176,10 +176,6 @@ pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &s
         if restarted {
             age(&provider, id.get(), inject_disposition::MEMORY_TTL);
         }
-        assert_eq!(
-            inject_disposition::terminal(Some(&provider), id, Instant::now()),
-            (!restarted).then_some(InjectionOutcome::Observed)
-        );
         let mut shared = discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         authorize(&shared).await;
@@ -190,12 +186,27 @@ pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &s
             .allowed_bot_ids
             .push(message.author.id.get());
         write_checkpoint(&root, &provider, channel, id.get() - 1);
-        let before = hits(channel);
-        let api = TestCatchUpApi::new(vec![message.clone()]);
+        let mut history = vec![message.clone()];
+        let mut expected = Vec::new();
+        if restarted {
+            let mut fresh = message.clone();
+            fresh.id = MessageId::new(id.get() + 1);
+            fresh.content = "next bot update".into();
+            expected.push(fresh.id);
+            history.insert(0, fresh);
+        }
+        let api = TestCatchUpApi::new(history);
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
-        assert!(hits(channel).0 > before.0, "restarted={restarted}");
-        assert!(queued_sources(&shared, channel).await.is_empty());
-        assert_eq!(checkpoint(&shared, channel), Some(id.get()));
+        assert_eq!(
+            queued_sources(&shared, channel).await,
+            expected,
+            "restarted={restarted}"
+        );
+        assert_eq!(
+            checkpoint(&shared, channel),
+            Some(expected.first().copied().unwrap_or(id).get()),
+            "restarted={restarted}"
+        );
     }
 }
 
