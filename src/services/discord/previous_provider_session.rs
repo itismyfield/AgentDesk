@@ -1008,17 +1008,12 @@ impl StoredExpiry {
         provider: ProviderKind,
         channel: ChannelId,
     ) -> bool {
-        let Ok(target) = crate::services::claude::herdr_turn::gate(record) else {
-            return false;
-        };
         let (logical, nonce) = (
             record.owner.logical_key.clone(),
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce), &|| {
-                target.foreground_idle(true)
-            })
+            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce))
         })
         .await
         .unwrap_or(false)
@@ -1030,7 +1025,6 @@ fn recorded_idle(
     provider: &ProviderKind,
     expiry: &StoredExpiry,
     (logical, channel, nonce): (&str, u64, &str),
-    foreground: &dyn Fn() -> Option<bool>,
 ) -> bool {
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
@@ -1058,9 +1052,6 @@ fn recorded_idle(
         old.as_ref()
             .is_some_and(|old| probe.names_source(&pin, old))
     }) {
-        return false;
-    }
-    if foreground() != Some(true) {
         return false;
     }
     let idle = match provider {

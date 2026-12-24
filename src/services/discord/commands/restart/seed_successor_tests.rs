@@ -131,7 +131,7 @@ fn hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source() {
             tmux_session: owner.logical_key.clone(),
             channel_id: Some(channel),
             owner_runtime_root: owner.runtime_root.clone(),
-            host: Some("herdr".into()),
+            host: Some(owner.owner_node.clone()),
             expected_native_session_id: Some(id.clone()),
             launch_mode: "fresh".into(),
             provider_root: Some(home.join("projects")),
