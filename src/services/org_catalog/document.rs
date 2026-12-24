@@ -9,14 +9,12 @@ use std::{collections::HashMap, path::Path};
 pub struct OrgSchema {
     #[serde(default)]
     pub provider_auth_fallbacks: HashMap<String, fallback::FallbackPolicy>,
-    // Retain wire-only fields without adding dead-code suppressions at the new owner.
     #[serde(rename = "version")]
     pub _version: u32,
     #[serde(rename = "name")]
     pub _name: Option<String>,
     #[serde(rename = "shared_prompt")]
     pub _shared_prompt: Option<String>,
-    /// Root used to derive an agent's prompt path when prompt_file is absent.
     pub prompts_root: Option<String>,
     #[serde(rename = "skills_root")]
     pub _skills_root: Option<String>,
@@ -160,7 +158,6 @@ impl RegistrationDocument {
     }
 }
 
-/// Auth entries of a removed provider are left over, not errors: they are dropped before validation.
 fn drop_retired_provider_auth(schema: &mut OrgSchema) {
     let retired = |raw: &str| crate::domain::provider::retired_provider_id(raw).is_some();
     schema
@@ -292,7 +289,6 @@ mod tests {
                 assert_eq!(bindings(runtime), bindings(auth));
             }
         }
-        // A directory produces a read error rather than being treated as a missing file.
         assert!(crate::services::org_catalog::read_auth_catalog_at(dir.path()).is_err());
         assert!(load_runtime_document_at(Some(dir.path())).is_none());
     }
