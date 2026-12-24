@@ -735,7 +735,7 @@ invalid
         let root = root.path().canonicalize().unwrap();
         let (home, outside) = (root.join("home"), root.join("home2"));
         let git = |cwd: &Path, args: &[&str]| {
-            let mut command = std::process::Command::new("git");
+            let mut command = crate::services::git::git_command();
             command.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
             let output = command.args(args).current_dir(cwd).output().unwrap();
             assert!(output.status.success(), "{args:?}: {output:?}");
