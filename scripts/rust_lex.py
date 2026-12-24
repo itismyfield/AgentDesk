@@ -50,7 +50,7 @@ def tokens(text):
     result, state, offset, line = [], StripState(), 0, 1
     for raw in text.splitlines(keepends=True):
         continued = state.in_string or state.raw_hashes is not None
-        for kind, part in lex_segments(raw, state):
+        for kind, part in lex_segments(raw, state, split_space=False):
             if kind == "literal":
                 if continued:
                     continued = False
@@ -418,7 +418,7 @@ def _scan_raw_string(line: str, start: int, state: StripState) -> int:
     return end + len(closer)
 
 
-def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
+def lex_segments(line: str, state: StripState, *, split_space: bool = True) -> list[tuple[str, str]]:
     """Split one line into labelled ``(kind, text)`` runs, literal-aware.
 
     Kinds are ``code``, ``literal`` (delimiters included), ``comment``
@@ -427,6 +427,8 @@ def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
     Concatenating every ``text`` reproduces the line exactly.
     """
     if not (state.block_depth or state.in_string or state.raw_hashes is not None or _LEX_MARK.search(line)):
+        if not split_space:
+            return [(CODE, line)]
         return [(SPACE if p.lastindex else CODE, p.group(0)) for p in _PLAIN_RUN.finditer(line)]
     segments: list[tuple[str, str]] = []
     i, n = 0, len(line)
@@ -447,17 +449,14 @@ def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
             i = end
             continue
         m = _LEX_OPEN.search(line, i)
+        stop = m.start() if m else n
+        if stop > i:
+            if split_space:
+                segments.extend((SPACE if p.lastindex else CODE, p[0]) for p in _PLAIN_RUN.finditer(line, i, stop))
+            else:
+                segments.append((CODE, line[i:stop]))
         if m is None:
-            segments.extend(
-                (SPACE if p.lastindex else CODE, p.group(0))
-                for p in _PLAIN_RUN.finditer(line, i)
-            )
             break
-        if m.start() > i:
-            segments.extend(
-                (SPACE if p.lastindex else CODE, p.group(0))
-                for p in _PLAIN_RUN.finditer(line, i, m.start())
-            )
         tok = m.group(0)
         if tok == "//":
             segments.append((COMMENT, line[m.start():]))

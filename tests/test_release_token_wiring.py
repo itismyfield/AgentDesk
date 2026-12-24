@@ -1,5 +1,6 @@
 """Exercise Cargo observation at the release-script process boundary."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.check_release_token_wiring import DEPLOY_MODULES, REPO, copy_helpers, observe, prepare
+from scripts.check_release_token_wiring import (
+    DEPLOY_MODULES, NATIVE_MATRIX, REPO, copy_helpers, native_reports, observe, prepare,
+)
 from scripts import build_token as bt
 
 VARIANTS = {
@@ -24,10 +27,6 @@ VARIANTS = {
 }
 
 
-NATIVE_MATRIX = [(script, profile) for script in ("build-release.sh", "deploy-release.sh")
-                 for profile in ("release", "release-fast")]
-
-
 class ReleaseTokenWiringTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -36,7 +35,7 @@ class ReleaseTokenWiringTests(unittest.TestCase):
     def native_report(self, script, profile):
         key = (script, profile)
         if key not in self.native_reports:
-            self.native_reports[key] = observe(REPO, script, profile)
+            self.native_reports.update(native_reports(REPO, observe))
         return self.native_reports[key]
 
     def setUp(self):
@@ -49,11 +48,11 @@ class ReleaseTokenWiringTests(unittest.TestCase):
         for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py"):
             shutil.copy2(REPO / "scripts" / name, scripts / name)
 
-    def inject(self, script, command):
+    def inject(self, script, command, *, repo=None):
         source = (REPO / "scripts" / script).read_text()
         source = source.replace('. "$SCRIPT_DIR/_defaults.sh"',
                                 '. "$SCRIPT_DIR/_defaults.sh"\n' + command, 1)
-        (self.repo / "scripts" / script).write_text(source)
+        ((repo or self.repo) / "scripts" / script).write_text(source)
         return source
 
     def test_deploy_modules_load_without_starting_deployment(self):
@@ -245,11 +244,19 @@ printf loaded
                     self.assertIn("unexpected Bash call", (root / "blocked").read_text())
 
     def test_indirect_release_calls_fail_where_the_old_scanner_passed(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for name, command in VARIANTS.items():
+        def run(script, command):
+            with tempfile.TemporaryDirectory() as temp:
+                repo = Path(temp)
+                shutil.copytree(self.repo / "scripts", repo / "scripts")
+                self.inject(script, command, repo=repo)
+                return observe(repo, script, "release")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = {(script, name): pool.submit(run, script, command)
+                       for script in ("build-release.sh", "deploy-release.sh") for name, command in VARIANTS.items()}
+            for (script, name), future in pending.items():
                 with self.subTest(script=script, variant=name):
-                    self.inject(script, command)
-                    report = observe(self.repo, script, "release")
+                    report = future.result()
                     self.assertTrue(report["errors"], report)
                     self.assertTrue(all(e.startswith("release cargo outside build token:")
                                         for e in report["errors"]), report)
