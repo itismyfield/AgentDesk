@@ -3,7 +3,7 @@
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::SystemTime;
 use std::{cmp, fs};
-use tokio::runtime::Handle;
 
 // ── Public types ───────────────────────────────────────────────
 
@@ -804,7 +803,7 @@ fn parse_ratelimit_window_start_data(data: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-pub async fn ratelimit_window_start_pg(pool: &PgPool) -> Option<DateTime<Utc>> {
+pub async fn ratelimit_window_start_pg(pool: &sqlx::PgPool) -> Option<DateTime<Utc>> {
     let row = sqlx::query("SELECT data FROM rate_limit_cache WHERE provider = 'claude' AND profile_id = 'default' LIMIT 1")
         .fetch_optional(pool)
         .await
@@ -1166,56 +1165,7 @@ enum UsageFileKind {
     Codex,
 }
 
-async fn antigravity_usage_records_pg(
-    pool: &PgPool,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> Result<Vec<UsageRecord>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT finished_at, agent_id, COALESCE(session_id, session_key) AS session_id,
-                input_tokens, output_tokens, cache_read_tokens, cache_create_tokens
-           FROM turns
-          WHERE provider = 'antigravity' AND finished_at BETWEEN $1 AND $2
-            AND input_tokens + output_tokens + cache_read_tokens + cache_create_tokens > 0
-         UNION ALL
-         SELECT finished_at, agent_id, COALESCE(session_id, session_key),
-                input_tokens, output_tokens, cache_read_tokens, cache_create_tokens
-           FROM turns_archive
-          WHERE provider = 'antigravity' AND finished_at BETWEEN $1 AND $2
-            AND input_tokens + output_tokens + cache_read_tokens + cache_create_tokens > 0",
-    )
-    .bind(start)
-    .bind(end)
-    .fetch_all(pool)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            let tokens =
-                |column| Ok::<_, sqlx::Error>(row.try_get::<i64, _>(column)?.max(0) as u64);
-            Ok(UsageRecord {
-                timestamp: row.try_get("finished_at")?,
-                model: "Antigravity".into(),
-                input_tokens: tokens("input_tokens")?,
-                output_tokens: tokens("output_tokens")?,
-                cache_read_tokens: tokens("cache_read_tokens")?,
-                cache_creation_tokens: tokens("cache_create_tokens")?,
-                cache_creation_1h_tokens: 0,
-                provider: "Antigravity".into(),
-                agent: row
-                    .try_get::<Option<String>, _>("agent_id")?
-                    .unwrap_or_else(|| "antigravity".into()),
-                session_id: row.try_get("session_id")?,
-            })
-        })
-        .collect()
-}
-
-fn scan_usage_records(
-    home: &Path,
-    pool: Option<&PgPool>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> Vec<UsageRecord> {
+fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
     let claude_root = home.join(".claude").join("projects");
     let codex_root = home.join(".codex").join("sessions");
     let claude_all = find_jsonl(&claude_root);
@@ -1331,12 +1281,6 @@ fn scan_usage_records(
                 &mut cwd_cache,
                 &mut all,
             ),
-        }
-    }
-    if let Some(pool) = pool {
-        match Handle::current().block_on(antigravity_usage_records_pg(pool, start, end)) {
-            Ok(records) => all.extend(records),
-            Err(error) => tracing::warn!(%error, "antigravity usage query failed"),
         }
     }
     all.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
@@ -1612,15 +1556,9 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
     cells
 }
 
-pub fn collect(
-    pool: Option<&PgPool>,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    period_label: &str,
-) -> ReceiptData {
+pub fn collect(start: DateTime<Utc>, end: DateTime<Utc>, period_label: &str) -> ReceiptData {
     collect_from_home(
         &dirs::home_dir().unwrap_or_default(),
-        pool,
         start,
         end,
         period_label,
@@ -1629,17 +1567,15 @@ pub fn collect(
 
 pub fn collect_from_home(
     home: &Path,
-    pool: Option<&PgPool>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     period_label: &str,
 ) -> ReceiptData {
-    let records = scan_usage_records(home, pool, start, end);
+    let records = scan_usage_records(home, start, end);
     build_receipt_data(&records, start, end, period_label)
 }
 
 pub fn collect_token_analytics(
-    pool: Option<&PgPool>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     period_label: &str,
@@ -1647,7 +1583,6 @@ pub fn collect_token_analytics(
 ) -> TokenAnalyticsData {
     collect_token_analytics_from_home(
         &dirs::home_dir().unwrap_or_default(),
-        pool,
         start,
         end,
         period_label,
@@ -1656,16 +1591,10 @@ pub fn collect_token_analytics(
 }
 
 pub fn collect_token_analytics_batch(
-    pool: Option<&PgPool>,
     periods: &[TokenAnalyticsPeriodSpec<'_>],
     end: DateTime<Utc>,
 ) -> Vec<TokenAnalyticsData> {
-    collect_token_analytics_batch_from_home(
-        &dirs::home_dir().unwrap_or_default(),
-        pool,
-        periods,
-        end,
-    )
+    collect_token_analytics_batch_from_home(&dirs::home_dir().unwrap_or_default(), periods, end)
 }
 
 fn heatmap_window_start(end: DateTime<Utc>, fallback_start: DateTime<Utc>) -> DateTime<Utc> {
@@ -1734,7 +1663,6 @@ fn build_token_analytics_data(
 
 pub fn collect_token_analytics_batch_from_home(
     home: &Path,
-    pool: Option<&PgPool>,
     periods: &[TokenAnalyticsPeriodSpec<'_>],
     end: DateTime<Utc>,
 ) -> Vec<TokenAnalyticsData> {
@@ -1742,7 +1670,7 @@ pub fn collect_token_analytics_batch_from_home(
         return Vec::new();
     };
     let scan_start = heatmap_window_start(end, earliest_start).min(earliest_start);
-    let records = scan_usage_records(home, pool, scan_start, end);
+    let records = scan_usage_records(home, scan_start, end);
     periods
         .iter()
         .map(|spec| {
@@ -1753,14 +1681,13 @@ pub fn collect_token_analytics_batch_from_home(
 
 pub fn collect_token_analytics_from_home(
     home: &Path,
-    pool: Option<&PgPool>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     period_label: &str,
     period: &str,
 ) -> TokenAnalyticsData {
     let scan_start = heatmap_window_start(end, start).min(start);
-    let records = scan_usage_records(home, pool, scan_start, end);
+    let records = scan_usage_records(home, scan_start, end);
     build_token_analytics_data(&records, start, end, period_label, period)
 }
 
@@ -2126,7 +2053,7 @@ mod tests {
         let start = "2026-10-01T00:00:00Z".parse().unwrap();
         let end = "2026-10-30T00:00:00Z".parse().unwrap();
         let collect_usage = || {
-            let records = scan_usage_records(home.path(), None, start, end);
+            let records = scan_usage_records(home.path(), start, end);
             let receipt = build_receipt_data(&records, start, end, "October");
             let daily = build_daily_usage(&records, start, end);
             (
@@ -2244,7 +2171,7 @@ mod tests {
         }
 
         let time: DateTime<Utc> = stamp.parse().unwrap();
-        let receipt = collect_from_home(home.path(), None, time, time, "window");
+        let receipt = collect_from_home(home.path(), time, time, "window");
         let json = serde_json::to_value(&receipt).unwrap();
         let mut rows: Vec<_> = json["models"]
             .as_array()
@@ -2390,7 +2317,7 @@ mod tests {
         let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
 
         let t0 = std::time::Instant::now();
-        let records = scan_usage_records(home.path(), None, start, end);
+        let records = scan_usage_records(home.path(), start, end);
         let elapsed = t0.elapsed();
         eprintln!(
             "[receipt-bench] scanned {} records in {:.2} ms",
@@ -2596,8 +2523,7 @@ mod tests {
         let start: DateTime<Utc> = "2026-10-08T00:00:00Z".parse().unwrap();
         let end: DateTime<Utc> = "2026-10-14T23:59:59Z".parse().unwrap();
 
-        let analytics =
-            collect_token_analytics_from_home(home.path(), None, start, end, "7d", "7d");
+        let analytics = collect_token_analytics_from_home(home.path(), start, end, "7d", "7d");
         let receipt = &analytics.receipt;
 
         assert_eq!(receipt.stats.total_messages, 4);
@@ -2911,10 +2837,10 @@ mod tests {
 
         let reference = uncached_scan_reference(home.path(), start, time);
         assert_receipt_equivalent(
-            &collect_from_home(home.path(), None, start, time, "window"),
+            &collect_from_home(home.path(), start, time, "window"),
             &build_receipt_data(&reference, start, time, "window"),
         );
-        let records = scan_usage_records(home.path(), None, start, time);
+        let records = scan_usage_records(home.path(), start, time);
         assert_eq!(records.len(), 64);
         assert!(records[0].session_id.is_none());
         assert!(
@@ -2935,7 +2861,7 @@ mod tests {
         assert!(size_of::<CachedClaudeRecord>() + size_of::<&str>() <= size_of::<PreviousRow>());
         assert_eq!(file_parse_count_for(&path), 1);
         fs::write(&path, switched.to_string()).unwrap();
-        let after = scan_usage_records(home.path(), None, time, time);
+        let after = scan_usage_records(home.path(), time, time);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].session_id.as_deref(), Some("ignored-after-first"));
         assert_eq!(after[0].model, "claude-haiku-4-5");
@@ -2965,7 +2891,7 @@ mod tests {
         lines.push(r#"{"type":"session_meta","id":"last"}"#.to_owned());
         fs::write(&path, lines.join("\n")).unwrap();
 
-        let rows = scan_usage_records(home.path(), None, time, time);
+        let rows = scan_usage_records(home.path(), time, time);
         assert_eq!(
             rows.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
             ["codex", "gpt-5.4", "gpt-5.4", "codex", "gpt-5.4"]
@@ -3014,17 +2940,17 @@ mod tests {
         let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
         let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
 
-        let first = collect_token_analytics_from_home(home.path(), None, start, end, "30d", "30d");
+        let first = collect_token_analytics_from_home(home.path(), start, end, "30d", "30d");
         assert_eq!(file_parse_count_under(home.path()), 2);
         assert_eq!(file_parse_count_for(&claude_file), 1);
         assert_eq!(file_parse_count_for(&codex_file), 1);
         assert_eq!(first.summary.total_tokens, 75);
 
-        let second = collect_token_analytics_from_home(home.path(), None, start, end, "30d", "30d");
+        let second = collect_token_analytics_from_home(home.path(), start, end, "30d", "30d");
         assert_eq!(file_parse_count_under(home.path()), 2);
         assert_analytics_equivalent(&first, &second);
 
-        let receipt_after = collect_from_home(home.path(), None, start, end, "30d");
+        let receipt_after = collect_from_home(home.path(), start, end, "30d");
         assert_eq!(file_parse_count_under(home.path()), 2);
         assert_receipt_equivalent(&first.receipt, &receipt_after);
 
@@ -3036,7 +2962,7 @@ mod tests {
             + "\n";
         fs::write(&claude_file, updated_claude).unwrap();
 
-        let third = collect_token_analytics_from_home(home.path(), None, start, end, "30d", "30d");
+        let third = collect_token_analytics_from_home(home.path(), start, end, "30d", "30d");
         assert_eq!(file_parse_count_under(home.path()), 3);
         assert_eq!(file_parse_count_for(&claude_file), 2);
         assert_eq!(file_parse_count_for(&codex_file), 1);
@@ -3072,13 +2998,13 @@ mod tests {
         let start: DateTime<Utc> = "2026-10-01T00:00:00Z".parse().unwrap();
         let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
 
-        let initial = collect_from_home(home.path(), None, start, end, "Oct");
+        let initial = collect_from_home(home.path(), start, end, "Oct");
         assert_eq!(cached_file_count_under(home.path()), 2);
         assert_eq!(file_parse_count_under(home.path()), 2);
         assert!(initial.agents.iter().any(|a| a.agent == "agent-one"));
 
         fs::remove_file(&file_b).unwrap();
-        let after_delete = collect_from_home(home.path(), None, start, end, "Oct");
+        let after_delete = collect_from_home(home.path(), start, end, "Oct");
         assert_eq!(cached_file_count_under(home.path()), 1);
         assert_eq!(file_parse_count_under(home.path()), 2);
         assert_eq!(after_delete.stats.total_messages, 1);
@@ -3110,7 +3036,7 @@ mod tests {
         .to_string();
         fs::write(&file_wt, format!("{line_wt}\n")).unwrap();
 
-        let before_rebind = collect_from_home(home.path(), None, start, end, "Oct");
+        let before_rebind = collect_from_home(home.path(), start, end, "Oct");
         assert_eq!(file_parse_count_for(&file_wt), 1);
         assert!(
             before_rebind
@@ -3130,7 +3056,7 @@ mod tests {
         )
         .unwrap();
 
-        let after_rebind = collect_from_home(home.path(), None, start, end, "Oct");
+        let after_rebind = collect_from_home(home.path(), start, end, "Oct");
         assert_eq!(file_parse_count_for(&file_wt), 1);
         assert!(after_rebind.agents.iter().any(|a| a.agent == "agent-v2"));
     }
@@ -3277,7 +3203,7 @@ mod tests {
             },
         ];
 
-        let batch = collect_token_analytics_batch_from_home(home.path(), None, &specs, end);
+        let batch = collect_token_analytics_batch_from_home(home.path(), &specs, end);
         assert_eq!(batch.len(), 3);
         assert_eq!(file_parse_count_under(home.path()), 2);
 
@@ -3295,7 +3221,6 @@ mod tests {
 
             let warm = collect_token_analytics_from_home(
                 home.path(),
-                None,
                 spec.start,
                 end,
                 spec.period_label,
@@ -3309,8 +3234,7 @@ mod tests {
                 end,
                 spec.period_label,
             );
-            let receipt_warm =
-                collect_from_home(home.path(), None, spec.start, end, spec.period_label);
+            let receipt_warm = collect_from_home(home.path(), spec.start, end, spec.period_label);
             assert_receipt_equivalent(&receipt_ref, &receipt_warm);
         }
 
@@ -3404,7 +3328,7 @@ mod tests {
         let baseline_ms = t_baseline.elapsed().as_secs_f64() * 1000.0;
 
         let t_cold_batch = std::time::Instant::now();
-        let batch = collect_token_analytics_batch_from_home(home.path(), None, &specs, end);
+        let batch = collect_token_analytics_batch_from_home(home.path(), &specs, end);
         let cold_batch_ms = t_cold_batch.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(batch.len(), 3);
         assert_eq!(file_parse_count_under(home.path()), 8);
@@ -3412,7 +3336,6 @@ mod tests {
         let t_warm = std::time::Instant::now();
         let warm = collect_token_analytics_from_home(
             home.path(),
-            None,
             specs[1].start,
             end,
             specs[1].period_label,
@@ -3425,111 +3348,5 @@ mod tests {
         eprintln!(
             "[receipt-cache-bench] baseline_3x_uncached={baseline_ms:.2}ms cold_single_pass_batch={cold_batch_ms:.2}ms warm_refresh={warm_ms:.2}ms"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn antigravity_turns_join_the_usage_scan_without_changing_claude_and_codex_pg() {
-        use crate::db::turns::{TerminalOutcome, TurnReceipt, TurnTokenUsage};
-
-        let home = tempfile::tempdir().unwrap();
-        let claude = home.path().join(".claude/projects");
-        let codex = home.path().join(".codex/sessions");
-        fs::create_dir_all(&claude).unwrap();
-        fs::create_dir_all(&codex).unwrap();
-        fs::write(
-            claude.join("session.jsonl"),
-            usage_line("2026-10-03T00:00:00Z"),
-        )
-        .unwrap();
-        let rollout = [
-            r#"{"type":"session_meta","payload":{"id":"s2"}}"#,
-            r#"{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
-            r#"{"type":"event_msg","timestamp":"2026-10-02T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"cached_input_tokens":8,"output_tokens":5}}}}"#,
-        ];
-        fs::write(codex.join("rollout.jsonl"), rollout.join("\n")).unwrap();
-
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let usage = TurnTokenUsage {
-            input_tokens: 30,
-            cache_create_tokens: 2,
-            cache_read_tokens: 3,
-            output_tokens: 5,
-        };
-        for (turn_id, provider, confirmed_at, usage) in [
-            ("agy", "antigravity", "2026-10-04T00:00:00Z", Some(usage)),
-            ("old", "antigravity", "2026-10-02T00:00:00Z", Some(usage)),
-            ("none", "antigravity", "2026-10-05T00:00:00Z", None),
-            ("out", "antigravity", "2026-09-01T00:00:00Z", Some(usage)),
-            ("cc", "claude", "2026-10-03T00:00:00Z", Some(usage)),
-            ("cdx", "codex", "2026-10-02T00:00:00Z", Some(usage)),
-        ] {
-            let receipt = TurnReceipt {
-                turn_id,
-                channel_id: "1",
-                agent_id: None,
-                provider,
-                session_key: Some("agy-session"),
-                started_at: Some(confirmed_at),
-                consumed_origin_ids: &[],
-                outcome: TerminalOutcome::Completed,
-                confirmed_at: confirmed_at.parse().unwrap(),
-            };
-            let mut conn = pool.acquire().await.unwrap();
-            crate::db::turns::record_turn_receipt_checked(&mut conn, &receipt, true, usage)
-                .await
-                .unwrap();
-        }
-        sqlx::query(
-            "WITH moved AS (DELETE FROM turns WHERE turn_id = 'old' RETURNING *)
-             INSERT INTO turns_archive (turn_id, session_key, channel_id, provider, started_at,
-                 finished_at, input_tokens, cache_create_tokens, cache_read_tokens, output_tokens)
-             SELECT turn_id, session_key, channel_id, provider, started_at, finished_at,
-                 input_tokens, cache_create_tokens, cache_read_tokens, output_tokens FROM moved",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let start = "2026-10-01T00:00:00Z".parse().unwrap();
-        let end = "2026-10-30T00:00:00Z".parse().unwrap();
-        let scan_pool = pool.clone();
-        let (files_only, all) = tokio::task::spawn_blocking(move || {
-            let build = |pool| {
-                let records = scan_usage_records(home.path(), pool, start, end);
-                build_receipt_data(&records, start, end, "October")
-            };
-            (build(None), build(Some(&scan_pool)))
-        })
-        .await
-        .unwrap();
-        pool.close().await;
-        db.drop().await;
-
-        let rows = |data: &ReceiptData| serde_json::to_value(&data.models).unwrap();
-        let shares: Vec<_> = all
-            .providers
-            .iter()
-            .map(|share| (share.provider.as_str(), share.tokens, share.percentage))
-            .collect();
-        assert_eq!(
-            shares,
-            [
-                ("Antigravity", 80, 80.0 / 120.0 * 100.0),
-                ("Codex", 25, 25.0 / 120.0 * 100.0),
-                ("Claude", 15, 15.0 / 120.0 * 100.0),
-            ]
-        );
-        let agy = all.models.last().unwrap();
-        assert_eq!(
-            (agy.display_name.as_str(), agy.total_tokens, agy.cost),
-            ("Antigravity", 80, None)
-        );
-        assert_eq!(
-            rows(&files_only).as_array().unwrap()[..],
-            rows(&all).as_array().unwrap()[..2]
-        );
-        assert_eq!(all.total, files_only.total);
-        assert_eq!((all.stats.total_messages, all.stats.total_sessions), (4, 3));
     }
 }

@@ -6,7 +6,6 @@ use axum::{
 use chrono::{Datelike, Local, TimeZone};
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::{
     Arc, LazyLock, Mutex,
@@ -134,13 +133,12 @@ fn write_cached_token_analytics(period: &str, data: Arc<TokenAnalyticsData>, ref
 }
 
 fn scan_token_analytics(
-    pool: Option<&PgPool>,
     start: UtcTime,
     now: UtcTime,
     label: String,
     period: String,
 ) -> TokenAnalyticsData {
-    receipt::collect_token_analytics(pool, start, now, &label, &period)
+    receipt::collect_token_analytics(start, now, &label, &period)
 }
 
 async fn collect_token_analytics_with_lock_using(
@@ -265,10 +263,10 @@ async fn collect_token_analytics_under_lock(
 /// This is intentionally best-effort: the server starts accepting requests
 /// without waiting for filesystem scans, and the single-flight cache path below
 /// still protects first requests if they beat the prewarm.
-pub(crate) fn spawn_token_analytics_cache_prewarm(pool: Option<PgPool>) {
-    tokio::spawn(async move {
+pub(crate) fn spawn_token_analytics_cache_prewarm() {
+    tokio::spawn(async {
         tokio::time::sleep(StdDuration::from_secs(2)).await;
-        prewarm_token_analytics_cache(pool).await;
+        prewarm_token_analytics_cache().await;
     });
 }
 
@@ -283,11 +281,11 @@ pub(crate) fn spawn_token_analytics_cache_prewarm(pool: Option<PgPool>) {
 /// onto the same blocking pool slot at the same moment, and we tolerate
 /// individual failures so a transient parse error in one period doesn't
 /// kill the prewarm for the others.
-pub async fn prewarm_token_analytics_cache(pool: Option<PgPool>) {
+pub async fn prewarm_token_analytics_cache() {
     prewarm_token_analytics_cache_with(
         &TOKEN_ANALYTICS_PERIODS,
         chrono::Utc::now(),
-        move |specs, end| receipt::collect_token_analytics_batch(pool.as_ref(), specs, end),
+        receipt::collect_token_analytics_batch,
     )
     .await;
 }
@@ -506,13 +504,10 @@ pub async fn get_receipt(
     };
 
     let started = Instant::now();
-    let pool = state.pg_pool.clone();
     let (data, cache_state) =
-        cached_or_collect_receipt_using(period_id, start, now, label, move |start, end, label| {
-            receipt::collect(pool.as_ref(), start, end, label)
-        })
-        .await
-        .map_err(AppError::internal)?;
+        cached_or_collect_receipt_using(period_id, start, now, label, receipt::collect)
+            .await
+            .map_err(AppError::internal)?;
     tracing::info!(
         period = period_id,
         cache_state = cache_state.as_header_value(),
@@ -525,7 +520,7 @@ pub async fn get_receipt(
 
 /// GET /api/token-analytics?period=30d&fresh=1
 pub async fn get_token_analytics(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<TokenAnalyticsQuery>,
 ) -> Response {
     let started = Instant::now();
@@ -544,9 +539,7 @@ pub async fn get_token_analytics(
         label,
         now,
         bypass_cache,
-        move |start, end, label, period| {
-            scan_token_analytics(state.pg_pool.as_ref(), start, end, label, period)
-        },
+        scan_token_analytics,
     )
     .await
     {
@@ -1013,7 +1006,7 @@ mod tests {
         let home_path = home.path().to_path_buf();
         prewarm_token_analytics_cache_with(&periods, now, move |specs, end| {
             batch_scans_for_cb.fetch_add(1, Ordering::SeqCst);
-            receipt::collect_token_analytics_batch_from_home(&home_path, None, specs, end)
+            receipt::collect_token_analytics_batch_from_home(&home_path, specs, end)
         })
         .await;
 
@@ -1047,7 +1040,6 @@ mod tests {
             move |start, end, label, period| {
                 receipt::collect_token_analytics_from_home(
                     &home_for_fresh,
-                    None,
                     start,
                     end,
                     &label,
@@ -1084,7 +1076,6 @@ mod tests {
             move |start, end, label, period| {
                 receipt::collect_token_analytics_from_home(
                     &home_for_modified,
-                    None,
                     start,
                     end,
                     &label,
@@ -1109,7 +1100,7 @@ mod tests {
             now,
             "Last 30 Days",
             move |start, end, label| {
-                receipt::collect_from_home(&home_for_receipt, None, start, end, label)
+                receipt::collect_from_home(&home_for_receipt, start, end, label)
             },
         )
         .await
