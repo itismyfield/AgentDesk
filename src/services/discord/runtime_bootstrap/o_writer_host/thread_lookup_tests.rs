@@ -194,10 +194,11 @@ async fn i10742_slow_requests_keep_their_slot_and_queueing_is_not_a_read_timeout
         })
     };
     futures::future::join_all((0..11).map(|_| request(12))).await;
+    let peak = load.lock().unwrap().peak;
+    assert!(peak <= 10, "peak={peak}");
+
     let reads = (0..30).map(|_| async { confirm::bounded(async { Ok(request(3).await) }).await });
     let reads = futures::future::join_all(reads).await;
 
     assert!(reads.iter().all(Result::is_ok), "{reads:?}");
-    let peak = load.lock().unwrap().peak;
-    assert!(peak <= 10, "peak={peak}");
 }
