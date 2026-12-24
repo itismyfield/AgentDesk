@@ -43,7 +43,7 @@ use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
 use crate::services::session_host::thread_host::{begin_switch, note_live};
-use crate::services::session_host::with_tmux_source_authority;
+use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -926,15 +926,23 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
     for (kind, channel) in CORES.into_iter().zip(7_583_231..) {
         let mut rig = Rig::start(kind, ProviderKind::Codex, channel).await;
         rig.answers();
+        let launched = |rig: &Rig| {
+            let script = session_temp_path(&rig.owner.logical_key, "sh");
+            let script = std::fs::read_to_string(script).unwrap();
+            let exec = script.lines().find(|line| line.starts_with("exec "));
+            exec.unwrap().to_owned()
+        };
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         let conversation = rig.conversation();
+        let before = launched(&rig);
+        assert!(!before.contains("gpt-5.5"), "{kind:?}: {before}");
         rig.model = Some("gpt-5.5");
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
-        let world = rig.core(kind).world();
-        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{kind:?}");
-        let command = world.sessions[1].argv[2].as_str().unwrap();
-        assert!(command.contains("gpt-5.5"), "{kind:?}: {command}");
+        let sessions = taken(&rig.core(kind).world());
+        assert_eq!(sessions, [(false, 1), (true, 1)], "{kind:?}");
+        let after = launched(&rig);
+        assert!(after.contains("gpt-5.5"), "{kind:?}: {after}");
     }
 }
 
