@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::rollout_index::cached_indexed_rollouts;
-use super::rollout_tail::default_codex_sessions_dir;
+use super::rollout_tail::{default_codex_home, default_codex_sessions_dir};
 
 const CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT: &str = "codex-tui-launch-options.sha256";
 const CODEX_TUI_LAUNCH_OPTIONS_SNAPSHOT_TEMP_EXT: &str = "codex-tui-launch-options.json";
@@ -128,6 +128,17 @@ pub(crate) fn read_codex_tui_launch_options_snapshot_file(
         tmux_session_name,
         CODEX_TUI_LAUNCH_OPTIONS_SNAPSHOT_TEMP_EXT,
     )
+}
+
+pub(super) fn codex_model_is_installed(model: &str) -> bool {
+    default_codex_home()
+        .and_then(|home| std::fs::read(home.join("models_cache.json")).ok())
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|cache| {
+            let models = cache["models"].as_array()?;
+            Some(models.iter().any(|entry| entry["slug"] == model))
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

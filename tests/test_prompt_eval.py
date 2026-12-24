@@ -513,3 +513,22 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual(failures, [])
         rc, out, _ = self.cli("--run", "--negative-control", generator=lambda **k: "circle", judge=judge)
         self.assertEqual((rc, json.loads(out)["control_status"]), (1, "failed"))
+
+    def test_control_pass_line_allows_five_uncertain_only_for_positive_control(self):
+        def run(control, kinds, *extra):
+            write_cases(self.dataset, [dict(EXAMPLES[0], id=f"case-{i}", input=kind) for i, kind in enumerate(kinds)])
+            regressed = iter((True, False, False))
+            verdicts = Mock(allows_uncertain=True, calls=None, retries=0, cost_usd=None, side_effect=lambda *, answer, **_: (
+                next(regressed) if answer == "regress" else None if answer == "unsure" else True))
+            rc, out, err = self.cli("--run", control, *extra, generator=lambda **k: k["input_text"], judge=verdicts)
+            report = json.loads(out)
+            return rc, err, report["control_status"], report["regression_count"], report["uncertain_count"]
+        for uncertain, expected in [(2, (0, "", "passed", 0, 2)), (5, (0, "", "passed", 0, 5)), (6, (1, "", "failed", 0, 6))]:
+            with self.subTest(uncertain=uncertain):
+                self.assertEqual(run("--positive-control", ["steady"] + ["unsure"] * uncertain), expected)
+        self.assertEqual(run("--positive-control", ["steady", "regress"]), (1, "", "failed", 1, 0))
+        self.assertEqual(run("--negative-control", ["unsure"]), (1, "", "failed", 0, 1))
+        self.assertEqual(run("--negative-control", ["regress"]), (0, "", "passed", 1, 0))
+        self.assertEqual(run("--positive-control", ["unsure"], "--positive-control-max-uncertain", "0"), (1, "", "failed", 0, 1))
+        rc, _, err = self.cli("--run", "--positive-control", "--positive-control-max-uncertain", "-1", generator=generate, judge=judge)
+        self.assertEqual((rc, "must be nonnegative" in err), (2, True))
