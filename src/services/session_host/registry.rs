@@ -152,7 +152,7 @@ pub struct CoreExecution {
     expected: ExpectedExecution,
 }
 
-fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
+pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
     match CoreExecution::of(record) {
         Some(core) => Box::new(core),
         None => Box::new(HerdrExecution::of(record)),
@@ -365,6 +365,14 @@ impl Execution {
             Self::Herdr(target) => target.termination_fence(),
         }
     }
+
+    #[cfg(unix)]
+    pub fn check_child_close(&self) -> Result<(), String> {
+        match self {
+            Self::Core(_) => Ok(()),
+            Self::Herdr(target) => target.check_child_close(),
+        }
+    }
 }
 
 pub fn execution_host(record: &HostedExecution) -> Option<Execution> {
@@ -378,20 +386,8 @@ pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
     recorded(record).working_dir()
 }
 
-pub fn presence(record: &HostedExecution) -> Option<HostPresence> {
-    recorded(record).presence()
-}
-
 pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
     recorded(record).kept_dir()
-}
-
-#[cfg(unix)]
-pub fn check_child_close(record: &HostedExecution) -> Result<(), String> {
-    match execution_host(record).ok_or("missing child target")? {
-        Execution::Core(_) => Ok(()),
-        Execution::Herdr(target) => target.check_child_close(),
-    }
 }
 
 #[cfg(unix)]

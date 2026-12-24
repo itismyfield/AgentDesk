@@ -13,7 +13,7 @@ pub trait HostOscEventStream: Send {
 
 pub(super) type Captured = (&'static str, Result<String, HostError>);
 
-pub(super) trait RecordedExecution: Send {
+pub trait RecordedExecution: Send {
     #[cfg(unix)]
     fn retired_ended(&self) -> bool;
     fn working_dir(&self) -> Option<PathBuf>;

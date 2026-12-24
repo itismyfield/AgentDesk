@@ -30,7 +30,6 @@ pub enum HerdrLaunchKind {
 pub struct HerdrTurnPlan {
     pub host: HostKind,
     pub endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint,
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub row: Option<HostedObservation>,
     pub bootstrap: bool,
 }

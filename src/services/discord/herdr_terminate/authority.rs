@@ -98,8 +98,8 @@ pub async fn check_child_clear(
     if record.state == HostedState::Retired {
         return Ok(());
     }
-    let checked = record.clone();
-    tokio::task::spawn_blocking(move || registry::check_child_close(&checked))
+    let target = registry::execution_host(record).ok_or("missing child target")?;
+    tokio::task::spawn_blocking(move || target.check_child_close())
         .await
         .map_err(|error| error.to_string())??;
     current(pool, row).await

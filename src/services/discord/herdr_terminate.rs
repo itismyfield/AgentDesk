@@ -822,7 +822,7 @@ async fn terminate_with_scope(
                     let nonce = &record.execution_nonce;
                     require_resume_idle(&shared, channel, nonce).await?;
                 }
-                end_core(core, unsent).await?;
+                end_core(*core, unsent).await?;
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Recorded(target) => {
@@ -903,7 +903,7 @@ async fn terminate_with_scope(
 #[cfg(unix)]
 enum CloseTarget {
     Retired,
-    Core(CoreExecution),
+    Core(Box<CoreExecution>),
     Recorded(HerdrTarget),
     Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
 }
@@ -963,7 +963,7 @@ impl CloseTarget {
             let target = if retired {
                 CloseTarget::Retired
             } else {
-                CloseTarget::Core(core)
+                CloseTarget::Core(Box::new(core))
             };
             (target, Arc::new(fence))
         } else if placed_pending && !retired {
