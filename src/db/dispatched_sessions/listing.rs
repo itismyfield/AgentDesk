@@ -19,11 +19,6 @@ pub struct DispatchedSessionSnapshot {
     pub avatar_emoji: Option<String>,
     pub channel_id: Option<String>,
     pub thread_channel_id: Option<String>,
-    pub dispatch_thread_id: Option<String>,
-    pub dispatch_type: Option<String>,
-    pub dispatch_row_status: Option<String>,
-    pub dispatch_created_at: Option<DateTime<Utc>>,
-    pub dispatch_sent_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,20 +56,9 @@ pub async fn list_dispatched_session_snapshots_pg(
             a.sprite_number,
             a.avatar_emoji,
             s.channel_id,
-            s.thread_channel_id,
-            td.thread_id AS dispatch_thread_id,
-            td.dispatch_type AS dispatch_type,
-            td.status AS dispatch_row_status,
-            td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at
+            s.thread_channel_id
          FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
-         LEFT JOIN LATERAL (
-            SELECT MIN(created_at) AS sent_at
-            FROM dispatch_delivery_events
-            WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
-         ) sent_evt ON TRUE",
+         LEFT JOIN agents a ON s.agent_id = a.id",
     );
 
     let rows = query

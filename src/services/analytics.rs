@@ -25,10 +25,6 @@ pub struct AuditLogView {
     pub entity_id: String,
     pub summary: String,
     pub created_at: i64,
-    pub card_title: Option<String>,
-    pub card_issue_number: Option<i32>,
-    pub card_issue_url: Option<String>,
-    pub card_assigned_agent_id: Option<String>,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_trace: Option<routing_audit::RoutingDecisionTrace>,
@@ -63,20 +59,11 @@ pub async fn audit_logs_pg(
     if session_logs {
         query.push("WITH filtered AS (");
     }
-    query.push("SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor, ");
+    query.push("SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor");
     if route_logs {
-        query.push("a.detail AS route_detail, ");
+        query.push(", a.detail AS route_detail");
     }
-    query.push(
-        "c.title AS card_title,
-                c.github_issue_number AS card_issue_number,
-                c.github_issue_url AS card_issue_url,
-                c.assigned_agent_id AS card_assigned_agent_id
-         FROM audit_logs a
-         LEFT JOIN kanban_cards c
-           ON a.entity_type = 'kanban_card' AND a.entity_id = c.id
-         WHERE 1=1",
-    );
+    query.push(" FROM audit_logs a WHERE 1=1");
     if let Some(entity_type) = params.entity_type {
         query.push(" AND a.entity_type = ").push_bind(entity_type);
     } else {
@@ -92,10 +79,8 @@ pub async fn audit_logs_pg(
     if let Some(entity_id) = params.entity_id {
         query.push(" AND a.entity_id = ").push_bind(entity_id);
     }
-    if let Some(agent_id) = params.agent_id {
-        query
-            .push(" AND a.entity_type = 'kanban_card' AND c.assigned_agent_id = ")
-            .push_bind(agent_id);
+    if params.agent_id.is_some() {
+        query.push(" AND FALSE");
     }
     if let Some(since) = params.since {
         query.push(" AND a.timestamp >= ").push_bind(since);
@@ -145,18 +130,7 @@ pub async fn audit_logs_pg(
             let entity_id = text("entity_id").unwrap_or_default();
             let action = text("action").unwrap_or_else(|| "updated".to_string());
             let actor = text("actor").unwrap_or_default();
-            let card_title = text("card_title");
-            let card_issue_number = row
-                .try_get::<Option<i32>, _>("card_issue_number")
-                .ok()
-                .flatten();
-            let summary = build_audit_summary(
-                &entity_type,
-                &entity_id,
-                &action,
-                card_title.as_deref(),
-                card_issue_number,
-            );
+            let summary = build_audit_summary(&entity_type, &entity_id, &action);
             let created_at = row
                 .try_get::<chrono::DateTime<chrono::Utc>, _>("timestamp")
                 .map(|ts| ts.timestamp_millis())
@@ -175,10 +149,6 @@ pub async fn audit_logs_pg(
                 entity_id,
                 summary,
                 created_at,
-                card_title,
-                card_issue_number,
-                card_issue_url: text("card_issue_url"),
-                card_assigned_agent_id: text("card_assigned_agent_id"),
                 decision_trace,
             }
         })
@@ -187,24 +157,7 @@ pub async fn audit_logs_pg(
     Ok(response)
 }
 
-fn build_audit_summary(
-    entity_type: &str,
-    entity_id: &str,
-    action: &str,
-    card_title: Option<&str>,
-    card_issue_number: Option<i32>,
-) -> String {
-    if entity_type == "kanban_card" {
-        if let Some(title) = card_title {
-            return match card_issue_number {
-                Some(num) => format!("#{num} {title} · {action}"),
-                None => format!("{title} · {action}"),
-            };
-        }
-        if let Some(num) = card_issue_number {
-            return format!("#{num} · {action}");
-        }
-    }
+fn build_audit_summary(entity_type: &str, entity_id: &str, action: &str) -> String {
     if entity_id.is_empty() {
         format!("{entity_type} {action}")
     } else {

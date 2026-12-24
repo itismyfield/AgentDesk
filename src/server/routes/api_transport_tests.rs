@@ -312,8 +312,6 @@ async fn session_audit_logs_filters_and_counts_pg() {
     sqlx::raw_sql(
         r#"
         INSERT INTO agents (id, name) VALUES ('audit-agent', 'Audit agent');
-        INSERT INTO kanban_cards (id, title, assigned_agent_id) VALUES
-            ('session-a', 'Audit card', 'audit-agent');
         INSERT INTO audit_logs (entity_type, entity_id, action, actor, timestamp) VALUES
             ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:58+00'),
             ('session', 'session-a', 'inject', 'api:operator', '2026-12-04 14:59:59+00'),
@@ -368,13 +366,13 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let body =
-        read("/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent").await;
+    let path = "/api/audit-logs?entityType=kanban_card&entityId=session-a";
+    let body = read(path).await;
     assert_eq!(body["logs"].as_array().unwrap().len(), 1);
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
-    assert_eq!(body["logs"][0]["card_title"], "Audit card");
-    assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
     assert!(body["logs"][0].get("decision_trace").is_none());
+    let body = read(&format!("{path}&agentId=audit-agent")).await;
+    assert_eq!(body["logs"], json!([]));
     super::agents_input_result::tests::assert_intake_routing_audit(&pool, &app).await;
     pool.close().await;
     fixture.drop().await;
