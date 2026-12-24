@@ -39,7 +39,6 @@ pub enum Foreground {
 struct Entry {
     revision: u64,
     turn: Option<Turn>,
-    stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
     prompted: Option<Turn>,
@@ -97,17 +96,11 @@ fn fold(
     if let Some(previous) = &entry.frame {
         frame.children.merge(&previous.children);
     }
-    if frame.stamp.len < entry.high_water
-        || entry
-            .stamp
-            .as_ref()
-            .is_some_and(|old| old.len == frame.stamp.len && old.modified != frame.stamp.modified)
-    {
+    if frame.stamp.len < entry.high_water {
         entry.tainted = true;
     }
     entry.high_water = entry.high_water.max(frame.stamp.len);
     entry.turn = frame.turn.clone();
-    entry.stamp = Some(frame.stamp.clone());
     entry.tools.reconcile(&frame);
     if frame.caught_up()
         && let Some(turn) = &frame.turn
@@ -130,46 +123,36 @@ fn fold(
     }
     entry.frame = Some(frame);
 }
-fn previous_frame(source: &Source) -> Option<Frame> {
-    ledger()
-        .entries
-        .get(source)
-        .and_then(|entry| entry.frame.clone())
+fn read_source(source: &Source) -> Option<Frame> {
+    read_chunks(source, 1)
 }
 
-fn read_source(source: &Source) -> Option<Frame> {
-    let mut frame = transcript::read(source, previous_frame(source))?;
+#[cfg(unix)]
+fn read_caught_up(source: &Source) -> Option<Frame> {
+    read_chunks(source, 64)
+}
+
+fn read_chunks(source: &Source, chunks: usize) -> Option<Frame> {
+    let previous = ledger()
+        .entries
+        .get(source)
+        .and_then(|entry| entry.frame.clone());
+    let mut frame = transcript::read(source, previous)?;
+    let stamp = frame.stamp.clone();
+    for _ in 1..chunks {
+        if frame.through == stamp.len {
+            break;
+        }
+        let through = frame.through;
+        frame = transcript::read(source, Some(frame))?;
+        if frame.stamp != stamp || frame.through <= through {
+            return None;
+        }
+    }
     frame.children.refresh(source);
     Some(frame)
 }
 
-#[cfg(unix)]
-const MAX_CATCH_UP_CHUNKS: u64 = 64;
-
-#[cfg(unix)]
-fn read_caught_up(source: &Source, max_len: u64) -> Option<Frame> {
-    let stamp = source.stamp()?;
-    if stamp.len > max_len {
-        return None;
-    }
-    let mut previous = previous_frame(source);
-    for _ in 0..MAX_CATCH_UP_CHUNKS {
-        let through = previous.as_ref().map_or(0, |frame| frame.through);
-        let mut frame = transcript::read(source, previous)?;
-        if frame.stamp != stamp {
-            return None;
-        }
-        if frame.caught_up() {
-            frame.children.refresh(source);
-            return Some(frame);
-        }
-        if frame.through <= through {
-            return None;
-        }
-        previous = Some(frame);
-    }
-    None
-}
 fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
     source.stamp().as_ref() == Some(&frame.stamp)
         && entry
@@ -451,7 +434,7 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
 #[cfg(unix)]
 fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     let source = Source::recorded(binding)?;
-    let frame = read_caught_up(&source, u64::MAX)?;
+    let frame = read_caught_up(&source)?;
     let (mut entry, mut pending) = {
         let state = ledger();
         (
@@ -477,10 +460,7 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 #[cfg(unix)]
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
-    observe_with(session, clock(session), false, |source| {
-        read_caught_up(source, MAX_CATCH_UP_CHUNKS * transcript::READ_LIMIT)
-    })
-    .background
+    observe_with(session, clock(session), false, read_caught_up).background
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
