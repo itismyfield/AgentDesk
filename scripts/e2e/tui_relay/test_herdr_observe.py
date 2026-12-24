@@ -82,20 +82,23 @@ class HerdrObserve(HerdrCase):
             del payload[key]
             self.http.return_value = Response(payload)
             self.assert_no_send(self.run_scenario())
-        for key in health()["herdr"]:
+        for key in health()["herdr"].keys() - {"input_holds"}:
             payload = health()
             del payload["herdr"][key]
             self.http.return_value = Response(payload)
             self.assert_no_send(self.run_scenario())
 
-    def test_cached_input_holds_types_and_current_holds(self):
-        for value in (1, True, False, "unreadable", "not_counted_yet", "0", None):
+    def test_cached_holds_are_not_required_but_cli_ownership_must_be_known(self):
+        self.http.side_effect = None
+        for value in ("missing", 1, False, "not_counted_yet", None):
             with self.subTest(value=value):
                 payload = health()
-                payload["herdr"]["input_holds"] = value
-                self.http.side_effect = None
+                if value == "missing":
+                    del payload["herdr"]["input_holds"]
+                else:
+                    payload["herdr"]["input_holds"] = value
                 self.http.return_value = Response(payload)
-                self.assert_no_send(self.run_scenario())
+                self.assertTrue(herdr.observe(driver, self.args)["validated"])
         self.http.return_value = Response(health())
         for current in (status([{**row(), "input_hold": {"recorded_at": "now"}}]),
                         {**status(), "other_input_holds": [{"nonce": "orphan"}]}, {"executions": []}):
@@ -172,16 +175,28 @@ class HerdrObserve(HerdrCase):
                 self.assertEqual([r.get_method() for r in requests], ["POST", "DELETE", "POST", "DELETE", "POST"])
                 self.assertEqual([r.get_header("Origin") for r in requests], [expected] * 5)
 
-    def test_other_channel_hold_or_unreadable_row_refuses_target_observation(self):
-        # Current policy: any hold or unreadable row on the node blocks the target, not only its own row.
+    def test_current_input_hold_is_scoped_to_the_target_channel(self):
+        self.http.side_effect = None
+        payload = health()
+        foreign = {**row(), "channel": 99, "nonce": "other", "input_hold": {"recorded_at": "now"}}
+        for cached in (0, 1):
+            with self.subTest(cached=cached):
+                payload["herdr"]["input_holds"] = cached
+                self.http.return_value = Response(payload)
+                self.cli.return_value.stdout = json.dumps(status([foreign, row()]))
+                evidence = herdr.observe(driver, self.args)
+                self.assertEqual((evidence["row"]["nonce"], evidence["current_input_holds"]), ("same", 0))
+
+    def test_target_input_hold_blocks_before_sending_even_when_cache_is_zero(self):
         self.http.side_effect = None
         self.http.return_value = Response(health())
-        for other in ({**row(), "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}},
-                      {"channel": "99", "record": "unreadable"}):
-            with self.subTest(other=other):
-                self.cli.return_value.stdout = json.dumps(status([row(), other]))
-                with self.assertRaisesRegex(driver.assertions.AssertionError, "input hold|unreadable"):
-                    herdr.observe(driver, self.args)
+        held = {**row(), "input_hold": {"recorded_at": "now"}}
+        for rows in ([held], [row(), {**held, "state": "retired", "nonce": "old"}]):
+            with self.subTest(rows=rows):
+                self.cli.return_value.stdout = json.dumps(status(rows))
+                result = self.run_scenario()
+                self.assert_no_send(result)
+                self.assertIn("input hold", result["reason"])
 
 
 # Shape of the shared release node's reasons; none names the target channel 41.
@@ -284,7 +299,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
         self.cli.assert_not_called()
 
     def test_waiver_keeps_herdr_block_and_target_row_checks(self):
-        for herdr_change in ({"admission": "closed"}, {"restart_required": True}, {"input_holds": 1},
+        for herdr_change in ({"admission": "closed"}, {"restart_required": True},
                              {"configured_channels": ["99"]}):
             payload = degraded()
             payload["herdr"].update(herdr_change)
@@ -302,7 +317,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
             payload["herdr"]["reconnect"].update({"channels": 1, "published": 1, **(reconnect or {})})
             payload["herdr"].update(herdr_block or {})
             return payload
-        other_hold = {**row(), "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}}
+        held = {**row(), "input_hold": {"recorded_at": "now"}}
         # (label, argument change, detail, HTTP code, CLI status, reconnected, waiver at refusal, reason)
         cases = (("endpoint not selected", {"herdr_endpoint": "other"}, changed(), 200, status(), True, "applied", "explicitly selected and local"),
                  ("endpoint remote", {}, changed({"endpoints": {"test": {"local": False}}}), 200, status(), True, "applied", "explicitly selected and local"),
@@ -316,7 +331,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
                  ("unknown", {}, changed(reconnect={"unknown": 1}), 200, status(), True, "applied", "unpublished"),
                  ("pending", {}, changed(reconnect={"pending": 1}), 200, status(), True, "applied", "unpublished"),
                  ("unpublished channel", {}, changed(reconnect={"channels": 2}), 200, status(), True, "applied", "publish every row"),
-                 ("other row hold", {}, changed(), 200, status([row(), other_hold]), False, "applied", "input hold"),
+                 ("target row hold", {}, changed(), 200, status([held]), False, "applied", "input hold"),
                  ("orphan hold", {}, changed(), 200, {**status(), "other_input_holds": [{"nonce": "x"}]}, False, "applied", "other input holds"),
                  ("not fully recovered", {}, changed(fully_recovered=False), 200, status(), True, "unused", "readiness failed"),
                  ("HTTP 503", {}, changed(), 503, status(), True, "unused", "readiness failed"),
@@ -335,8 +350,7 @@ class HerdrDegradedWaiver(unittest.TestCase):
                 self.assertEqual(caught.exception.herdr_observation["readiness"]["degraded_reason_waiver"], waiver)
 
     def test_flag_with_healthy_detail_still_fails_on_herdr_block(self):
-        for change, reason in (({"admission": "closed"}, "admission closed"), ({"restart_required": None}, "restart required"),
-                               ({"input_holds": 1}, "input_holds")):
+        for change, reason in (({"admission": "closed"}, "admission closed"), ({"restart_required": None}, "restart required")):
             payload = health()
             payload["herdr"].update(change)
             with self.subTest(change=change):
@@ -1095,7 +1109,7 @@ class RestartObserveOnly(unittest.TestCase):
             return 200, payload
         # mark and verify are healthy; only the follow-up turn's own observations waive reasons.
         for later, expected_rc, ignored in (([detail(["tui_o:released:a"])] * 2, 0, ["tui_o:released:a"]),
-                                            ([detail(["tui_o:released:a"]), detail(["provider:claude:pending_queue_depth:1"], input_holds=1)],
+                                            ([detail(["tui_o:released:a"]), detail(["provider:claude:pending_queue_depth:1"], restart_required=True)],
                                              1, ["provider:claude:pending_queue_depth:1", "tui_o:released:a"])):
             with self.subTest(expected_rc=expected_rc):
                 self.http.side_effect = [detail(None), *later]

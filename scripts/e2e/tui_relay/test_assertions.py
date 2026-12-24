@@ -1206,7 +1206,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
     def test_real_matrix_cli_uses_last_filter_and_global_orchestrator_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            config = root / "agentdesk.yaml"
+            config = root / "channels.yaml"
             agents = (("adk-claude-tui-e2e", "claude", "222"),
                       ("adk-codex-tui-e2e", "codex", "555"))
             config.write_text("agents:\n" + "".join(
@@ -1792,17 +1792,16 @@ class HerdrHealthAssertions(unittest.TestCase):
     def fixture(self):
         return {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'herdr': {'admission': 'open', 'restart_required': False,
                 'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}},
-                'input_holds': 0, 'reconnect': {'channels': 1, 'published': 1,
+                'reconnect': {'channels': 1, 'published': 1,
                 'withheld': 0, 'unknown': 0, 'pending': 0}}}
 
     def row(self):
         return {'other_input_holds': [], 'executions': [{'channel': '41', 'provider': 'claude', 'state': 'bound',
                  'pane': 'provider_running', 'launch_evidence': 'recorded', 'nonce': 'one', 'input_hold': None}]}
 
-    def test_ready_and_clean_and_published(self):
+    def test_ready_and_published(self):
         from tui_relay import herdr
         block = herdr.ready(self.fixture(), endpoint='test', channel='41')
-        herdr.clean_turn(block)
         self.assertEqual(herdr.published_row(block, self.row(), channel='41', provider='claude')['nonce'], 'one')
 
     def test_preflight_fails_closed(self):
@@ -1819,11 +1818,12 @@ class HerdrHealthAssertions(unittest.TestCase):
         with self.assertRaises(assertions.AssertionError):
             herdr.ready({}, endpoint='test', channel='41')
 
-    def test_input_holds_unknown_is_not_zero(self):
+    def test_missing_cli_hold_is_not_proof_of_a_clean_target(self):
         from tui_relay import herdr
-        for value in (None, False, '0', 'unreadable', 'not_counted_yet', 1, -1):
-            with self.subTest(value=value), self.assertRaises(assertions.AssertionError):
-                herdr.clean_turn({'input_holds': value})
+        status = self.row()
+        del status['executions'][0]['input_hold']
+        with self.assertRaisesRegex(assertions.AssertionError, 'incomplete'):
+            herdr.current_row(status, channel='41', provider='claude', cold=True)
 
     def test_restart_counts_do_not_prove_target_row_alone(self):
         from tui_relay import herdr

@@ -193,7 +193,7 @@ class Driver(Fixture):
 
     def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
               scenario="E-50", stray=None, herdr=None, cli=True, detail_fields=None,
-              before_final_observe=None, profile="default", rate_limits=None):
+              before_final_observe=None, profile="default", rate_limits=None, cli_rows=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
 
         `answers[i]` makes turn i 'silent' or 'huge'; `stray` is an extra prompt after the first turn; `!clear`
@@ -210,8 +210,8 @@ class Driver(Fixture):
             detail["tui_o_writer_readiness"] = [{"provider": "codex", "channel_id": "20", "accepts": True}]
         self.detail.return_value = detail
         if cli:
-            write_json(self.root / "herdr-status.json",
-                       {"executions": [{**RUNNING, "provider": cell.split("-")[0]}], "other_input_holds": []})
+            rows = [{**RUNNING, "provider": cell.split("-")[0]}] if cli_rows is None else cli_rows
+            write_json(self.root / "herdr-status.json", {"executions": rows, "other_input_holds": []})
         else:
             (self.root / "herdr-status.json").unlink()
 
@@ -485,7 +485,7 @@ class Driver(Fixture):
                  ({"budget_left": {"turns": 2, "tokens": 300, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
                  ({"budget_left": {"turns": 3, "tokens": 299, "time_s": 10}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
                  ({"budget_left": {"turns": 3, "tokens": 300, "time_s": 9}}, "BUDGET_TOO_SMALL_FOR_SCENARIO"),
-                 ({"herdr": {"input_holds": 1}}, "CELL_NOT_IDLE"), ({"cli": False}, "CELL_NOT_IDLE"),
+                 ({"cli_rows": [{**RUNNING, "input_hold": {"recorded_at": "now"}}]}, "CELL_NOT_IDLE"), ({"cli": False}, "CELL_NOT_IDLE"),
                  ({"herdr": {"configured_channels": []}}, "HOST_MISMATCH: planned=herdr observed=unconfigured"),
                  ({"herdr": {"endpoints": {"a": {"local": True}, "b": {"local": True}}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
                  ({"herdr": {"channel_endpoints": {"20": "other"}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
@@ -495,6 +495,14 @@ class Driver(Fixture):
                 report, prompts, _ = self.drive(**options)
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+
+    def test_foreign_input_hold_does_not_fail_warm_smoke(self):
+        foreign = {**RUNNING, "channel": "99", "nonce": "other", "input_hold": {"recorded_at": "now"}}
+        for scenario, provider in (("E-50", "claude"), ("E-51", "codex")):
+            with self.subTest(scenario=scenario):
+                report, prompts, _ = self.drive(scenario=scenario, herdr={"input_holds": 1},
+                                               cli_rows=[foreign, {**RUNNING, "provider": provider}])
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3), report)
 
     def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
         future = int(time.time()) + 3600
