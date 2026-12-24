@@ -281,12 +281,7 @@ async fn cold_thread_starts_once(retired: bool) {
     use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
     let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]);
     let root = crate::config::runtime_root().unwrap();
-    let stored: &[u64] = if retired {
-        &[parent.get(), child.get()]
-    } else {
-        &[parent.get()]
-    };
-    let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, stored);
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &[parent.get()]);
     store
         .open_channel(&era, parent.get())
         .unwrap()
@@ -294,20 +289,31 @@ async fn cold_thread_starts_once(retired: bool) {
         .set_binding_checkpoint(1)
         .unwrap();
     let _retired = retired.then(|| {
-        let dir = root.join(format!("o_store/{child}"));
-        let read = std::fs::read(dir.join("init")).unwrap();
-        let mut init: serde_json::Value = serde_json::from_slice(&read).unwrap();
-        init["policy_parent"] = parent.get().into();
-        std::fs::write(dir.join("init"), init.to_string()).unwrap();
-        let mark = br#"{"schema":1,"generation":1,"retired":true}"#;
-        std::fs::write(dir.join("child_lifecycle"), mark).unwrap();
+        use crate::services::session_host::surface_policy::VerifiedSurface;
+        use crate::services::tui_o::store::InitOrigin;
+        let guild = serde_json::from_value(serde_json::json!({
+            "id": child.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "decision"
+        }))
+        .unwrap();
+        let surface = VerifiedSurface::from_discord_for_test(&guild, ClaudeTui).unwrap();
+        let mut init = store.read_init(parent.get()).unwrap().unwrap();
+        init.channel = child.get();
+        init.policy_parent = Some(parent.get());
         let config = serde_json::from_value(serde_json::json!({
             "server": {}, "tui_o": {"writer": {"channels": [parent.get()]}},
             "agents": [{"id": "decision-agent", "name": "Decision", "channels": {
                 "claude": {"id": parent.to_string(), "runtime": "tui"}}}],
         }));
-        let boot = BootChannels::reboot_from_store_for_test(&config.unwrap(), &root);
-        test_override::force_boot(boot.unwrap())
+        let config = config.unwrap();
+        let scope = BootChannels::validate(&config)
+            .unwrap()
+            .init_scope_view_for_test();
+        store
+            .begin_era_as_for_test(&init, InitOrigin::Fresh, &scope, Some(&surface))
+            .unwrap();
+        let boot = || BootChannels::reboot_from_store_for_test(&config, &root).unwrap();
+        test_override::retire_child(&boot(), child.get());
+        test_override::force_boot(boot())
     });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));

@@ -624,6 +624,12 @@ pub mod test_override {
         force_snapshot(unadopted(channels).foreign(home))
     }
 
+    pub fn retire_child(boot: &BootChannels, channel: u64) {
+        let ticket = boot.child_retirement_ticket(channel).unwrap();
+        assert!(boot.begin_child_retirement(&ticket));
+        assert!(boot.commit_child_retirement(&ticket).unwrap());
+    }
+
     /// Installs a booted snapshot, as `channel_policy::install` would leave it.
     pub fn force_boot(snapshot: BootChannels) -> ChannelsGuard {
         force_snapshot(snapshot)
