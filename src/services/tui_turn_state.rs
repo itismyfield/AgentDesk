@@ -75,27 +75,6 @@ impl TuiReadyState {
 // builds without gating anything platform-specific.
 pub const STALE_USER_SUBMITTED_RECLAIM_SECS: i64 = 600;
 
-pub trait TuiTurnStateProbe {
-    fn observe(&self) -> TuiTurnState;
-}
-
-pub struct JsonlTurnStateProbe<'a> {
-    provider: &'a ProviderKind,
-    path: &'a Path,
-}
-
-impl<'a> JsonlTurnStateProbe<'a> {
-    pub fn new(provider: &'a ProviderKind, path: &'a Path) -> Self {
-        Self { provider, path }
-    }
-}
-
-impl TuiTurnStateProbe for JsonlTurnStateProbe<'_> {
-    fn observe(&self) -> TuiTurnState {
-        observe_provider_jsonl_turn_state(self.provider, self.path)
-    }
-}
-
 pub fn observe_provider_jsonl_turn_state(provider: &ProviderKind, path: &Path) -> TuiTurnState {
     match provider {
         ProviderKind::Claude => observe_claude_jsonl_turn_state(path),
@@ -182,13 +161,6 @@ pub fn provider_runtime_has_structured_jsonl_turn_state(
         runtime_kind,
         Some(RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend)
     )
-}
-
-pub fn pane_ready_fallback_allowed(
-    provider: &ProviderKind,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) -> bool {
-    !provider_runtime_has_structured_jsonl_turn_state(provider, runtime_kind)
 }
 
 pub fn jsonl_ready_for_input(
@@ -1444,27 +1416,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn pane_ready_fallback_is_disabled_for_structured_tui_jsonl() {
-        assert!(!pane_ready_fallback_allowed(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui)
-        ));
-        assert!(!pane_ready_fallback_allowed(
-            &ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui)
-        ));
-        assert!(!pane_ready_fallback_allowed(&ProviderKind::Claude, None));
-        assert!(pane_ready_fallback_allowed(
-            &ProviderKind::Claude,
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper)
-        ));
-        assert!(pane_ready_fallback_allowed(
-            &ProviderKind::Antigravity,
-            None
-        ));
     }
 
     #[test]
