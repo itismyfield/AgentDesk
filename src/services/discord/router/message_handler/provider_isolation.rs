@@ -3,7 +3,6 @@ use crate::services::discord::session_runtime::{
     reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
     restore_cwd::persist_session_cwd_to_db,
 };
-pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
 
 pub(super) fn execution_context(
     provider: &ProviderKind,

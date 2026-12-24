@@ -186,14 +186,14 @@ impl Request<'_> {
         .await
     }
 
-    pub(super) async fn register(&self, pane: &mut Option<String>) -> (Option<String>, bool) {
+    pub(super) async fn register(&self, pane: &mut Option<String>) -> Option<String> {
         let key = headless_session_key(self.shared, self.channel, self.provider).await;
-        let canonical = crate::services::discord::session_locator::headless_registration(
+        crate::services::discord::session_locator::headless_registration(
             pane,
             key.as_deref(),
             true,
         );
-        (key, canonical)
+        key
     }
 
     pub(super) fn host_refusal(
@@ -267,7 +267,7 @@ impl Request<'_> {
         let Some(candidate) = candidate else {
             return Ok(None);
         };
-        super::super::provider_dispatch::AgyForeground::stamp_http(state);
+        super::super::agy_claim::stamp_http(state);
         candidate.stamp_target(state);
         let (recorded, host) = candidate
             .prepare(http, self.shared, state, input, start)
@@ -282,14 +282,9 @@ impl Request<'_> {
         &self,
         state: &mut InflightTurnState,
         cancel: &Arc<CancelToken>,
-        parent: Option<u64>,
         custody: StartCustody,
-    ) -> Result<
-        Headless<Option<super::super::provider_dispatch::AgyForeground>>,
-        HeadlessTurnStartError,
-    > {
-        use super::super::provider_dispatch::AgyForeground;
-        AgyForeground::stamp_http(state);
+    ) -> Result<Headless<()>, HeadlessTurnStartError> {
+        super::super::agy_claim::stamp_http(state);
         let created = create_inflight_for_start(state, cancel).await;
         let Headless::Proceed(saved) = super::super::foreign_row::admit_headless(
             self.shared,
@@ -312,12 +307,7 @@ impl Request<'_> {
             )
             .await;
         }
-        Ok(Headless::Proceed(AgyForeground::from_http_claim(
-            saved,
-            state,
-            cancel,
-            Some(parent.unwrap_or(self.channel.get())),
-        )))
+        Ok(Headless::Proceed(()))
     }
 
     pub(super) async fn bind_inflight(

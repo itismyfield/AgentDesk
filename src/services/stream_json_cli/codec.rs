@@ -16,7 +16,6 @@ pub trait StreamJsonCodec: Send {
 /// AGY `event=init|step_update|result` codec.
 pub struct AgyCodec {
     session_id: Option<String>,
-    final_body_only: bool,
     body: String,
     usage_steps: std::collections::BTreeSet<i64>,
     last_step_error: Option<String>,
@@ -28,19 +27,11 @@ impl AgyCodec {
     pub fn new() -> Self {
         Self {
             session_id: None,
-            final_body_only: false,
             body: String::new(),
             usage_steps: std::collections::BTreeSet::new(),
             last_step_error: None,
             terminal: None,
             finished: false,
-        }
-    }
-
-    pub(super) fn final_body_only() -> Self {
-        Self {
-            final_body_only: true,
-            ..Self::new()
         }
     }
 }
@@ -96,11 +87,9 @@ impl StreamJsonCodec for AgyCodec {
                     if let Some(delta) = json.get("text_delta").and_then(Value::as_str) {
                         if !delta.is_empty() {
                             self.body.push_str(delta);
-                            if !self.final_body_only {
-                                out.push(StreamMessage::Text {
-                                    content: delta.to_string(),
-                                });
-                            }
+                            out.push(StreamMessage::Text {
+                                content: delta.to_string(),
+                            });
                         }
                     }
                 }
@@ -147,16 +136,14 @@ impl StreamJsonCodec for AgyCodec {
                     return Ok(Vec::new());
                 }
                 let mut out = Vec::new();
-                if (self.final_body_only || self.body.is_empty())
+                if self.body.is_empty()
                     && let Some(response) = json.get("response").and_then(Value::as_str)
                     && !response.trim().is_empty()
                 {
                     self.body = response.to_string();
-                    if !self.final_body_only {
-                        out.push(StreamMessage::Text {
-                            content: response.to_string(),
-                        });
-                    }
+                    out.push(StreamMessage::Text {
+                        content: response.to_string(),
+                    });
                 }
                 // Finalization needs both the terminal record and process exit.
                 // In particular, SUCCESS may accompany a permission denial on

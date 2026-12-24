@@ -496,11 +496,14 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         for_planned_turn(None, &plan, &agy, channel, Some(SESSION_KEY)).await
     };
     let off = ExecutionPlan::select(false, true, Some(relay(endpoint.clone())));
-    assert!(matches!(judge(off, CHANNEL).await, TurnHost::NonTerminal));
+    assert!(matches!(
+        judge(off, CHANNEL).await,
+        TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+    ));
     for channel in [CHANNEL, 8] {
         assert!(matches!(
             for_turn(None, &agy, channel, None).await,
-            TurnHost::NonTerminal
+            TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
         ));
         assert!(matches!(
             for_observation(None, &agy, channel, None).await,
@@ -570,18 +573,23 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         for_turn(Some(&pool), &agy, CHANNEL, Some(SESSION_KEY)).await,
         TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
     ));
-    for (channel, channel_key) in [(CHANNEL, false), (CHANNEL + 3, true)] {
+    for (channel, independent) in [(CHANNEL, true), (CHANNEL + 3, false)] {
+        let host = for_key(
+            Some(&pool),
+            &agy,
+            channel,
+            Some(SESSION_KEY),
+            !independent,
+            ExecutionMode::NonTerminal,
+        )
+        .await;
         assert!(matches!(
-            for_key(
-                Some(&pool),
-                &agy,
-                channel,
-                Some(SESSION_KEY),
-                channel_key,
-                ExecutionMode::NonTerminal
-            )
-            .await,
-            TurnHost::NonTerminal
+            (independent, host),
+            (true, TurnHost::StreamJson)
+                | (
+                    false,
+                    TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
+                )
         ));
     }
     for legacy in [false, true] {
@@ -610,7 +618,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let key = "antigravity/discord_0123456789abcdef/mac-mini:AgentDesk-agy-hosted";
     assert!(matches!(
         for_turn(Some(&pool), &agy, child, Some(key)).await,
-        TurnHost::StreamJson
+        TurnHost::Refused(HerdrRefusal::RecordedPlanHeld { .. })
     ));
     assert!(matches!(
         for_turn(None, &agy, child, Some(key)).await,

@@ -131,7 +131,7 @@ Shortest paths, in the charts' words:
 
 ## Transitions and code
 
-Coordinates at this slice's head. "Not in slice 1" marks a design step that a later slice builds.
+Coordinates at this slice's head. "Not in slice 1" marks a design step that a later slice builds. The tables describing the direct actor below are historical. In the current channel path, `intake_turn/agy_recorded.rs` admits recorded ACP. Without that admission a channel cannot run the print CLI; `turn_host::for_key` reserves `TurnHost::StreamJson` for independent Unix dispatch. Onboarding uses `provider_exec::execute_simple_with_timeout` independently.
 
 | Transition | Code |
 |---|---|

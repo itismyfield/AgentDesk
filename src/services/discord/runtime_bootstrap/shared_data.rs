@@ -138,6 +138,7 @@ pub(super) fn run_bot_build_shared_data(
         restart: RestartLifecycle {
             timer_woken: Default::default(),
             channel_recovery: Default::default(),
+            boot_live_history: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
             native_channel_owners: std::sync::OnceLock::new(),

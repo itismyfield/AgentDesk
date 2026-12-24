@@ -211,9 +211,25 @@ pub async fn for_key(
     channel_key: bool,
     mode: ExecutionMode,
 ) -> TurnHost {
+    let unsupported = || {
+        TurnHost::Refused(HerdrRefusal::ProviderUnsupported {
+            provider: provider.as_str().into(),
+        })
+    };
+    if !cfg!(unix) && *provider == ProviderKind::Antigravity {
+        return unsupported();
+    }
     let execution = (true, channel_key, mode, None);
     let (host, verified_bound) = resolve(pool, provider, channel_id, session_key, execution).await;
-    if channel_key && *provider != ProviderKind::Antigravity {
+    if *provider == ProviderKind::Antigravity {
+        if matches!(host, TurnHost::NonTerminal) {
+            return if channel_key {
+                unsupported()
+            } else {
+                TurnHost::StreamJson
+            };
+        }
+    } else if channel_key {
         // Synchronous readers of a thread's current execution read this final judgement.
         thread_host::record_judged(
             channel_id,
@@ -402,28 +418,10 @@ async fn resolve(
         (ThreadLaunch::Hosted { endpoint, kind }, row) => {
             if *provider == ProviderKind::Antigravity
                 && (!channel_key
-                    || !cfg!(unix)
                     || !crate::services::agy_acp::ENABLED
                         .load(std::sync::atomic::Ordering::Relaxed))
             {
-                if let Some(read) = &row {
-                    if execution
-                        && channel_key
-                        && session_key.is_some()
-                        && kind == HerdrLaunchKind::ChildFresh
-                        && session_hosts::local_node().as_deref()
-                            == Some(endpoint.execution_node.as_str())
-                        && matches!(
-                            read,
-                            Ok(None)
-                                | Ok(Some(HostedObservation {
-                                    record: HostedRecord::Legacy,
-                                    ..
-                                }))
-                        )
-                    {
-                        return (TurnHost::StreamJson, false);
-                    }
+                if row.is_some() {
                     return (
                         TurnHost::Refused(HerdrRefusal::RecordedPlanHeld {
                             detail: "thread ACP",
