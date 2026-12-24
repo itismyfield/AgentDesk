@@ -5,6 +5,8 @@ DESIGN_READY
 
 기준 소스: `ce14302831181da6b75e4242f322537700e7d012`. 부분 A의 시작 대화창/argv 신뢰 변경과 별도다. **부분 B Rust 구현은 이 커밋에 없다. 독립 리뷰 승인 뒤 구현한다.** 이 문서와 `docs/statecharts/tui-o-writer/WriterAdoption.tla`는 기존 “native 출력 전만 채택” 계약을 변경하는 제안이다. 부분 A만으로 #8165를 닫지 않는다. 실제 짧은 응답/!clear 메시지 ID 검증은 B 구현 뒤 필요하다.
 
+현재 코드(#9307): 호출자가 없던 첫 턴 증명과 buffered output 채택, Legacy 전송 수 비교를 제품에서 지웠다. 제품은 출력이 없는 앞부분만 채택하고 `/clear` 동안에는 채택하지 않는다. 아래 추천안 A와 `lateBuffered` cfg는 지운 설계의 기록이며 현재 제품의 근거가 아니다.
+
 ## 추천안 A: 현재 intake fence 아래 첫 턴의 buffered output을 검증한다
 
 흐름: 첫 입력 admission에서 `(send-start, send-finish, bind-seq, turn-order)`를 고정 → 현재 incarnation이 입증한 fresh rollout 발견 시 **기존 source authority/retired/child 검사 그대로** 바인딩을 publish → 비동기 adoption actor가 첫 prompt와 이후의 완전한 기록을 분류 → 기존 intake fence 획득 → 같은 규칙으로 다시 읽고 source/binding/nonce/입력/전송 경계를 확인 → durable init을 offset 0으로 기록 → Committed 뒤 O가 기존 캡처/identity/ledger를 통해 재생한다. 첫 출력이 첫 판정 전이나 fence 대기 중 이미 쓰여도 이 첫 턴으로 입증되면 버리지 않는다. 출력이 증가한 경우 기존 `Taken::Again`처럼 최신 완전한 prefix로 다시 판정하며, 알려진 prefix 바이트가 바뀌면 거절한다.
