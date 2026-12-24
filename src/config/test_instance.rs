@@ -121,6 +121,15 @@ fn lower_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(digit)
 }
 
+#[cfg(unix)]
+fn private_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.is_file()
+        && metadata.mode() & 0o7777 == 0o600
+        && metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.nlink() == 1
+}
+
 fn checked_path(path: &Path) -> Result<(), String> {
     if !path.is_absolute()
         || path.components().any(|part| {

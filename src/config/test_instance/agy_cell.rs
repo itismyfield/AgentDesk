@@ -161,7 +161,7 @@ fn read_private_credential(path: &Path) -> Result<Option<String>, String> {
     let metadata = file
         .metadata()
         .map_err(|_| rejected("agy_credential.metadata"))?;
-    if !super::lifecycle::private_file(&metadata) {
+    if !super::private_file(&metadata) {
         return Err(rejected("agy_credential.file"));
     }
     let mut value = String::new();

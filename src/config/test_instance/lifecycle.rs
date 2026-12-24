@@ -305,20 +305,12 @@ impl RunSnapshot {
 #[cfg(unix)]
 impl AppIdentity {
     fn matches(&self, metadata: &std::fs::Metadata) -> bool {
-        private_file(metadata)
+        super::private_file(metadata)
             && (metadata.dev(), metadata.ino(), metadata.len())
                 == (self.device, self.inode, self.size)
             && nanoseconds(metadata.mtime(), metadata.mtime_nsec()) == Some(self.mtime_ns)
             && nanoseconds(metadata.ctime(), metadata.ctime_nsec()) == Some(self.ctime_ns)
     }
-}
-
-#[cfg(unix)]
-pub(super) fn private_file(metadata: &std::fs::Metadata) -> bool {
-    metadata.is_file()
-        && metadata.mode() & 0o7777 == 0o600
-        && metadata.uid() == unsafe { libc::geteuid() }
-        && metadata.nlink() == 1
 }
 
 #[cfg(unix)]
@@ -656,7 +648,7 @@ fn write_control_ack(
     let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
     let mut file = open_at(&directory, c"instance-control-ack.json", create)?;
     let original = file.metadata().map_err(|_| rejected())?;
-    if !private_file(&original) {
+    if !super::private_file(&original) {
         return Err(rejected());
     }
     file.write_all(&serde_json::to_vec(response).map_err(|_| rejected())?)
@@ -664,7 +656,8 @@ fn write_control_ack(
     let current =
         std::fs::symlink_metadata(instance.root.join("runtime/instance-control-ack.json"))
             .map_err(|_| rejected())?;
-    if !private_file(&current) || (current.dev(), current.ino()) != (original.dev(), original.ino())
+    if !super::private_file(&current)
+        || (current.dev(), current.ino()) != (original.dev(), original.ino())
     {
         return Err(rejected());
     }
@@ -673,7 +666,7 @@ fn write_control_ack(
 
 #[cfg(unix)]
 fn check_file(metadata: &std::fs::Metadata, witness: &Witness) -> Result<(), String> {
-    if !private_file(metadata)
+    if !super::private_file(metadata)
         || (metadata.dev(), metadata.ino()) != (witness.device, witness.inode)
     {
         return Err(rejected());
