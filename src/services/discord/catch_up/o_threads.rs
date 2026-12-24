@@ -9,7 +9,7 @@ use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
-async fn discovery_guilds(
+pub(super) async fn discovery_guilds(
     http: &Arc<serenity::Http>,
     cached_guilds: Vec<GuildId>,
 ) -> BTreeSet<GuildId> {

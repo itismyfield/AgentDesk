@@ -84,7 +84,6 @@ async fn slow_discord() -> (Arc<serenity::Http>, Arc<std::sync::Mutex<RestLoad>>
             .get("authorization")
             .is_some_and(|sent| sent == bot.as_str());
         async move {
-            println!("own={own} {uri} {:?}", headers.get("user-agent"));
             if !own {
                 return axum::http::StatusCode::NOT_FOUND.into_response();
             }
@@ -208,4 +207,20 @@ async fn i10742_slow_requests_keep_their_slot_and_queueing_is_not_a_read_timeout
     let reads = futures::future::join_all(reads).await;
 
     assert!(reads.iter().all(Result::is_ok), "{reads:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn i10742_a_read_holding_a_slot_times_out_while_its_sibling_queues() {
+    use crate::services::tui_o::writer::confirm;
+    use adk_runtime::services::discord_http::admitted;
+
+    let request = |seconds| admitted(tokio::time::sleep(Duration::from_secs(seconds)));
+    let busy = futures::future::join_all((0..9).map(|_| request(12)));
+    let read = confirm::bounded(async {
+        tokio::join!(request(12), request(0));
+        Ok(())
+    });
+    let (_, read) = tokio::join!(busy, read);
+
+    assert!(read.is_err(), "{read:?}");
 }
