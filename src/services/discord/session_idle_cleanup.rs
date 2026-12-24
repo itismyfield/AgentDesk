@@ -445,8 +445,7 @@ async fn retire_idle_agy(
         self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     };
     use crate::domain::intake_identity::OwnerIdentity;
-    use crate::services::agy_acp::{self, IdleRelay};
-    use crate::services::tui_o::writer::agy_delivery;
+    use crate::services::agy_acp::{RelayRetirement, session_files};
 
     let raw = channel.get().to_string();
     let identity = CanonicalSessionIdentity {
@@ -479,12 +478,6 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    let (Ok(nonce), Some(source)) = (
-        uuid::Uuid::parse_str(candidate_nonce),
-        record.source_ref.initial_source.as_deref(),
-    ) else {
-        return Ok(());
-    };
     let db = |error: sqlx::Error| error.to_string();
     let mut tx = pool.begin().await.map_err(db)?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -503,7 +496,7 @@ async fn retire_idle_agy(
     };
     if selector
         .as_deref()
-        .is_some_and(|id| !agy_acp::session_files::is_native_session_id(id))
+        .is_some_and(|id| !session_files::is_native_session_id(id))
         || !idle_agy_local(shared, channel).await
     {
         return Ok(());
@@ -521,25 +514,78 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    let has_custody = {
-        let root = root.to_owned();
-        let id = channel.get();
-        let record = record.clone();
-        tokio::task::spawn_blocking(move || {
-            agy_delivery::can_reattach(&root, id, nonce, selector.is_none(), &record)
-        })
-        .await
-        .unwrap_or(false)
-    };
-    if !has_custody {
+    let ended = end_agy_relay(
+        channel,
+        record,
+        RelayRetirement::IdleLimit,
+        selector.is_none(),
+    )
+    .await?;
+    if !ended || !idle_agy_local(shared, channel).await {
         return Ok(());
     }
-    let poll_relay = || agy_acp::poll_idle_relay(root, source, channel.get(), node, nonce);
+    if hosted_execution::retire_pg(&mut *tx, &row, &record.owner, candidate_nonce)
+        .await
+        .map_err(|error| format!("{error:?}"))?
+        == HostedCasOutcome::Written
+    {
+        tx.commit().await.map_err(db)?;
+        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            &record.owner.logical_key,
+            Some(candidate_nonce),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(super) async fn agy_custody_settled(
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    setup_only: bool,
+) -> bool {
+    use crate::services::tui_o::writer::agy_delivery;
+    let record = record.clone();
+    tokio::task::spawn_blocking(move || {
+        let owner = &record.owner;
+        let (Ok(channel), Ok(nonce)) = (
+            owner.channel_id.parse(),
+            uuid::Uuid::parse_str(&record.execution_nonce),
+        ) else {
+            return false;
+        };
+        let root = std::path::Path::new(&owner.runtime_root);
+        agy_delivery::can_reattach(root, channel, nonce, setup_only, &record)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(unix)]
+pub(super) async fn end_agy_relay(
+    channel: ChannelId,
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    retirement: crate::services::agy_acp::RelayRetirement,
+    setup_only: bool,
+) -> Result<bool, String> {
+    use crate::services::agy_acp::{IdleRelay, poll_idle_relay};
+    let (Ok(nonce), Some(source)) = (
+        uuid::Uuid::parse_str(&record.execution_nonce),
+        record.source_ref.initial_source.as_deref(),
+    ) else {
+        return Ok(false);
+    };
+    let (channel, owner) = (channel.get(), &record.owner);
+    let root = std::path::Path::new(&owner.runtime_root);
+    if !agy_custody_settled(record, setup_only).await {
+        return Ok(false);
+    }
+    let poll_relay =
+        || poll_idle_relay(root, source, channel, &owner.owner_node, nonce, retirement);
     let initial = poll_relay().await.map_err(|error| error.to_string())?;
     if initial == IdleRelay::Pending {
-        return Ok(());
+        return Ok(false);
     }
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+    tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let mut sealed = initial == IdleRelay::Sealed;
         loop {
             if sealed {
@@ -561,22 +607,7 @@ async fn retire_idle_agy(
     })
     .await
     .unwrap_or(Ok(false))
-    .map_err(|error| error.to_string())?;
-    if !ended || !idle_agy_local(shared, channel).await {
-        return Ok(());
-    }
-    if hosted_execution::retire_pg(&mut *tx, &row, &record.owner, candidate_nonce)
-        .await
-        .map_err(|error| format!("{error:?}"))?
-        == HostedCasOutcome::Written
-    {
-        tx.commit().await.map_err(db)?;
-        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
-            &record.owner.logical_key,
-            Some(candidate_nonce),
-        );
-    }
-    Ok(())
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]

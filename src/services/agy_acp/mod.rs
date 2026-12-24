@@ -12,7 +12,7 @@ pub mod dialect;
 mod idle;
 pub mod retention;
 #[cfg(unix)]
-pub use idle::{IdleRelay, poll_idle_relay};
+pub use idle::{IdleRelay, RelayRetirement, poll_idle_relay};
 #[cfg(unix)]
 mod model;
 pub mod plan;
@@ -87,6 +87,14 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub unset_env: Vec<String>,
+}
+
+pub fn installed_profile() -> Option<PathBuf> {
+    let login = crate::config::test_instance::environment::provider_home("antigravity").ok()?;
+    session_files::profile_dir(|key| match &login {
+        Some(home) => (key == session_files::HOME_KEY).then(|| home.into()),
+        None => std::env::var_os(key),
+    })
 }
 
 fn state_dir(destination: u64) -> Option<PathBuf> {

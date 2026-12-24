@@ -519,6 +519,115 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
 }
 
 #[cfg(unix)]
+fn agy_transcript(home: &std::path::Path, id: &str) -> std::path::PathBuf {
+    home.join(".gemini/antigravity-acp/brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow::Result<()> {
+    use super::{EXPIRED, ExpiryTarget, Selection, expire_before_resume, for_channel};
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::writer::agy_delivery::recorded_resume_selector;
+    use poise::serenity_prelude::ChannelId;
+    use std::time::{Duration, SystemTime};
+
+    let host = crate::config::pin_runtime_host_for_test();
+    let home = host.root.path().canonicalize()?;
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+    let _node = crate::config::session_hosts::force_for_test(Some("agy-fixture"), &[]);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(1_090_700_006);
+    let key = adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &provider,
+        "fixture-agy-expiry",
+    );
+    let owner =
+        crate::services::turn_host::expected_owner(&provider, channel.get(), Some(&key)).unwrap();
+    let mut record = test_support::pending(&owner, &uuid::Uuid::new_v4().to_string());
+    record.state = HostedState::Retired;
+    record.source_ref.initial_source = Some("fixture-relay".into());
+    let [current, superseded] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+             channel_id, cwd, raw_provider_session_id, claude_session_id, hosted_execution)
+         VALUES ($1, 'antigravity', 'idle', 'discord_channel', $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(&key)
+    .bind(&shared.token_hash)
+    .bind(channel.to_string())
+    .bind(home.to_str())
+    .bind(&current)
+    .bind(&superseded)
+    .bind(test_support::wire(&record))
+    .execute(&pool)
+    .await?;
+    let path = agy_transcript(&home, &current);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&path, "{}\n")?;
+    let selection = Selection {
+        key: Some(&key),
+        ..Default::default()
+    };
+    let previous = for_channel(&shared, &provider, channel, selection)
+        .await
+        .map_err(anyhow::Error::msg)?
+        .unwrap();
+    assert_eq!(
+        (previous.session_id, previous.path),
+        (current.clone(), Some(path.clone()))
+    );
+    let root = std::path::PathBuf::from(&owner.runtime_root);
+    let resumes = || {
+        let (scope, row) = (
+            (root.as_path(), shared.token_hash.as_str()),
+            (channel.get(), Some(key.as_str())),
+        );
+        recorded_resume_selector(&pool, scope, row)
+    };
+    let transition = shared
+        .session_transition_locks
+        .acquire(channel)
+        .await
+        .unwrap();
+    for (days, expires) in [(6, false), (8, true)] {
+        std::fs::File::open(&path)?
+            .set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))?;
+        let (mut session, mut memento, mut reason) = (Some(superseded.clone()), true, "resume");
+        let expired = expire_before_resume(
+            &shared,
+            &provider,
+            channel,
+            ExpiryTarget {
+                mode: crate::services::turn_host::ExecutionMode::NonTerminal,
+                cwd: home.to_str().unwrap(),
+                key: Some(&key),
+                logical: None,
+                transition: &transition,
+                current: None,
+                queued: None,
+            },
+            (&mut session, &mut memento, &mut reason),
+        )
+        .await;
+        assert_eq!(expired, Ok(expires), "{days} days");
+        assert_eq!(reason == EXPIRED && session.is_none(), expires);
+        assert_eq!(resumes().await, (!expires).then(|| current.clone()));
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow::Result<()> {
     use super::{ExpiryTarget, expire_before_resume};
@@ -537,7 +646,11 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
     let pool = db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let mut number = 9_845_200;
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+    for provider in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
         for present in [true, false] {
             number += 1;
             let channel = ChannelId::new(number);
@@ -555,6 +668,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     .next()
                     .unwrap()
                 }
+                ProviderKind::Antigravity => agy_transcript(&cwd, &id),
                 _ => codex_home
                     .join("sessions")
                     .join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")),
@@ -597,7 +711,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     mode: crate::services::turn_host::ExecutionMode::NonTerminal,
                     cwd: cwd.to_str().unwrap(),
                     key: Some(&key),
-                    logical: Some(&logical),
+                    logical: (provider != ProviderKind::Antigravity).then_some(logical.as_str()),
                     transition: &transition,
                     current: None,
                     queued: None,
