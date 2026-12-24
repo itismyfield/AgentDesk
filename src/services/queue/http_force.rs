@@ -1,6 +1,3 @@
-//! A forced cancel of a Herdr execution, picked by the cancel's own selection read: the P11
-//! terminate service retires only that execution and its effects run under the service's exclusion.
-
 use std::sync::Arc;
 
 use futures::FutureExt;
@@ -20,15 +17,12 @@ use crate::services::turn_orchestrator::{Expected, HttpTerminate};
 
 const REASON: &str = "queue-api cancel_turn (force)";
 
-/// The cancel's chosen session and, from the same read, its row's identity and hosted record.
 pub(super) struct Selected {
     info: CancelTurnSessionInfo,
     identity: [Option<String>; 4],
     hosted: Option<Value>,
 }
 
-/// The cancel's one selection read. Only a forced cancel with terminate on, decided before any IO,
-/// also keeps the chosen row's hosted columns; every other cancel reads as it always did.
 pub(super) async fn select(
     pool: &PgPool,
     channel_id: &str,
@@ -83,8 +77,6 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
     Some(answer(channel_id, &info, outcome, effects))
 }
 
-/// Only a retire whose effects all applied is success; a run or effect that cannot say what it
-/// left is a server error, and every other refusal changed nothing.
 fn answer(
     channel_id: &str,
     info: &CancelTurnSessionInfo,
@@ -113,7 +105,6 @@ fn answer(
     if let Some(step) = effects.failed {
         let message = format!("herdr terminate retired the execution; {step}");
         let error = refused(ServiceError::internal(message));
-        // Past the disconnect, the reply still names what applied and what the purge removed.
         return Err(match effects.disconnected {
             false => error,
             true => error

@@ -1187,18 +1187,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
-            let reply = client
-                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
-                .header(reqwest::header::ORIGIN, endpoint)
-                .json(&json!({
-                    "channel_id":t.channel.to_string(),"prompt":"idle-http9884","source":"wake-watch","origin_id":"idle-first-http9884"
-                }))
-                .send()
-                .await
-                .unwrap();
-            let status = reply.status();
-            let accepted: Value = reply.json().await.unwrap();
-            assert!(status.is_success(), "{status} {accepted}");
+            t.wake_watch("idle-http9884", "idle-first-http9884").await;
             t.visible("idle-done9884").await;
             t.until("HTTP turn completed", || t.summaries() == 2).await;
             let queued = client
@@ -1234,6 +1223,25 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 assert_ne!(inputs[1]["session_id"], session);
             }
             pool.close().await;
+        }
+
+        pub(crate) async fn wake_watch(&self, prompt: &str, origin_id: &str) {
+            let endpoint = self.health_url.strip_suffix("/api/health").unwrap();
+            let reply = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .json(&json!({
+                    "channel_id":self.channel.to_string(),"prompt":prompt,"source":"wake-watch","origin_id":origin_id
+                }))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status();
+            let body = reply.text().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
         }
 
         async fn http_start_and_post(&self, answer: &str, new_session: bool) -> String {
