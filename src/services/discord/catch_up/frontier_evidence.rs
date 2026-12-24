@@ -39,6 +39,7 @@ impl FrontierEvidence {
             Phase2EnqueueCommit::DuplicateQueued
             | Phase2EnqueueCommit::NotYetEvidenced
             | Phase2EnqueueCommit::LastItemDedup
+            | Phase2EnqueueCommit::Capacity
             | Phase2EnqueueCommit::Deferred => Self::Open,
         }
     }
