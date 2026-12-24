@@ -114,7 +114,7 @@ class ClaudeCliGenerator:
         ]
         env = {
             name: value for name, value in os.environ.items()
-            if name in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR")
+            if name in ("HOME", "PATH", "USER", "LOGNAME", "LANG", "TMPDIR", "CLAUDE_CONFIG_DIR")
             or name.startswith("LC_")
         }
         try:
