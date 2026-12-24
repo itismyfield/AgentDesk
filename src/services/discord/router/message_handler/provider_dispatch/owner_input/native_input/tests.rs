@@ -7,7 +7,7 @@ use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
 use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
 use crate::test_support::synthetic_channel_id;
-use crate::test_support::wait::{WAIT_CAP, await_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 fn activate(shared: &Shared, root: &std::path::Path) {
     let root = root.canonicalize().unwrap();
@@ -449,7 +449,7 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                         shared.restart.legacy_sigterm();
                     });
-                    wait.recv().unwrap();
+                    recv_within(&wait, WAIT_CAP);
                 }
                 let mut refused = scope::ready_payload().is_err();
                 approved.fetch_add(usize::from(!refused), Ordering::SeqCst);
@@ -585,7 +585,7 @@ async fn shutdown_before_routine_approval_allows_definite_withdrawal() {
         )))
     });
     let _ = round.submit(leaf).await;
-    assert_eq!(settled.recv().unwrap(), "Withdrawn");
+    assert_eq!(recv_within(&settled, WAIT_CAP), "Withdrawn");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -618,7 +618,7 @@ async fn boot_does_not_requeue_a_closed_routine_before_ack() {
     });
     let crashed = round.submit(leaf).await;
     assert!(crashed.is_err(), "{crashed:?}");
-    assert_eq!(settled.recv().unwrap(), "Unconfirmed");
+    assert_eq!(recv_within(&settled, WAIT_CAP), "Unconfirmed");
 
     let successor = no_key_runtime(&root, &singleton, 2);
     successor.restart.legacy_sigterm();
