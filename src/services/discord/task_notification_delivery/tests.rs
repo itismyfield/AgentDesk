@@ -666,6 +666,18 @@ async fn resumed_card_nonce_keeps_the_payload_that_crossed_the_post_boundary_pg(
 }
 
 #[tokio::test]
+async fn missing_pool_refuses_task_card_without_post() {
+    let transport = FakeTransport::new();
+    let result = ensure_card(None, &clients(), &transport, &event("missing-pool")).await;
+    assert_eq!(transport.post_calls.load(Ordering::Acquire), 0);
+    assert_eq!(transport.edit_calls.load(Ordering::Acquire), 0);
+    assert!(
+        matches!(result, Err(CardEnsureError::Store(_))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
     for (case, posted) in [("posted", true), ("never-posted", false)] {
         let transport = FakeTransport::new();
