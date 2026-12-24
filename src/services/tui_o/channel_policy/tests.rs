@@ -501,3 +501,97 @@ fn agy_acp_standby_leaves_channel_and_thread_unread() {
         }
     }
 }
+
+#[test]
+fn foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery() {
+    use super::super::shadow::{ShadowProvider, UnitKey, UnitKind};
+    use super::super::store::ledger::LedgerEntry;
+    use super::super::store::{Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig};
+    if boot_role(
+        "foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery",
+        &["child"],
+    )
+    .is_none()
+    {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let ids = [8_734_001, 8_734_002, 8_734_003, 8_734_004];
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+        .unwrap()
+        .unwrap();
+    let now = chrono::Utc::now();
+    let era = store
+        .begin_fixture_era(&ids, now, |channel| {
+            Ok(Initialized {
+                channel,
+                sources: vec![],
+                initial_anchor: 100,
+                build_digest: "fixture".into(),
+                at: now,
+                policy_parent: None,
+                initial_binding_seq: None,
+            })
+        })
+        .unwrap();
+    for &channel in &ids[..2] {
+        let mut opened = store.open_channel(&era, channel).unwrap().unwrap();
+        opened
+            .append_ledger(LedgerEntry::Prepared {
+                serial: 0,
+                unit_key: UnitKey {
+                    channel_id: channel,
+                    provider: ShadowProvider::Claude,
+                    native_key: "body".into(),
+                    kind: UnitKind::Body,
+                },
+                piece_index: 0,
+                payload: "answer".into(),
+                anchor_id: 100,
+                epoch: 1,
+                tool_card_members: vec![],
+                reply_to: None,
+                nonce: None,
+                local_retry: None,
+                notice_origin: None,
+            })
+            .unwrap();
+        if channel == ids[0] {
+            opened
+                .append_ledger(LedgerEntry::Posted {
+                    serial: 0,
+                    msg_id: 101,
+                    tool_card_members: vec![],
+                    confirmation: None,
+                    settled_coord: None,
+                })
+                .unwrap();
+        }
+    }
+    let ledger = |channel: u64| {
+        root.path()
+            .join(STORE_DIR_NAME)
+            .join(channel.to_string())
+            .join(LEDGER_FILE)
+    };
+    std::fs::write(ledger(ids[2]), b"{").unwrap();
+    let held = std::fs::File::open(ledger(ids[3])).unwrap();
+    held.try_lock().unwrap();
+    let config = boot_config(
+        &ids,
+        &ids,
+        serde_json::json!({"enabled":true,"instance_id":"old","gateway_preferred_instance_id":"new"}),
+    );
+    let boot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
+    for channel in ids {
+        assert!(boot.candidate(channel).is_none());
+        boot.install_execution(channel, None);
+        let alarms = super::super::alarm::health_reasons();
+        assert_eq!(
+            alarms.contains(&format!("tui_o:halted:{channel}")),
+            channel != ids[0]
+        );
+        assert!(boot.execution(channel).is_none());
+    }
+    assert_eq!(std::fs::read(ledger(ids[2])).unwrap(), b"{");
+}
