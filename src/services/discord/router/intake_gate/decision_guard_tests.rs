@@ -115,7 +115,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use crate::services::discord::herdr_terminate::route_tests;
     use crate::services::discord::mailbox_snapshot;
     use crate::services::discord::{
-        health::HealthRegistry,
+        health::{HealthRegistry, runtime_registry::publish_runtime_registry},
         outbound::{send_gate, send_to_agent},
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -202,7 +202,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let guild = message.guild_id.unwrap().get();
         let (command, allowed, notify, unknown) = (201, 202, 203, 204);
         let registry = Arc::new(HealthRegistry::new());
-        registry.init_bot_tokens(&config).await;
+        registry.init_bot_tokens().await;
+        crate::config_live_reload::install(config.clone());
+        publish_runtime_registry(&registry);
         registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
         registry.set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -366,13 +368,17 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut rebound = config.clone();
         rebound.remote_agents.bindings[0].reply_bot = Some("answer_b".into());
         let delivery = Arc::new(HealthRegistry::new());
-        delivery.init_bot_tokens(&rebound).await;
+        delivery.init_bot_tokens().await;
+        crate::config_live_reload::install(rebound.clone());
+        publish_runtime_registry(&delivery);
         for owner in ["initial","successor"] {
             crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,owner).await;
         }
         rebound.discord.bots.remove("answer_a");
-        let unavailable = HealthRegistry::new();
-        unavailable.init_bot_tokens(&rebound).await;
+        let unavailable = Arc::new(HealthRegistry::new());
+        unavailable.init_bot_tokens().await;
+        crate::config_live_reload::install(rebound);
+        publish_runtime_registry(&unavailable);
         unavailable.register("claude".into(), data.shared.clone()).await;
         assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, bot)).await.is_ok());
         assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, reply_a)).await.is_err());
