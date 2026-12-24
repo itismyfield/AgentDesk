@@ -8,6 +8,14 @@ use poise::serenity_prelude::{ChannelId, CreateAutocompleteResponse};
 use super::super::super::Context;
 use super::super::autocomplete::{authorized, complete, query_deadline};
 use super::resume_key::resume_key;
+#[cfg(unix)]
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+};
 use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
@@ -75,13 +83,31 @@ pub(in crate::services::discord) async fn session_choices(
 
 #[cfg(unix)]
 async fn agy_choice(shared: &Arc<SharedData>, channel: ChannelId) -> Option<(String, String)> {
-    use super::super::restart::herdr::{Selected, select};
     use crate::services::tui_o::writer::agy_delivery::recorded_conversation;
-    let Selected::Target(target) = select(shared, &ProviderKind::Antigravity, channel).await else {
+    let provider = ProviderKind::Antigravity;
+    let pool = shared.pg_pool.as_ref()?;
+    let channel_id = channel.get().to_string();
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &shared.token_hash,
+            channel_id: &channel_id,
+        },
+    };
+    let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
+    let owner =
+        crate::services::turn_host::expected_owner(&provider, channel.get(), row.session_key())?;
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    if record.owner != owner {
+        return None;
+    }
     let (native, cwd) = tokio::task::spawn_blocking(move || {
-        recorded_conversation(&target.record).filter(|(_, cwd)| Path::new(cwd).is_dir())
+        recorded_conversation(&record).filter(|(_, cwd)| Path::new(cwd).is_dir())
     })
     .await
     .ok()??;
