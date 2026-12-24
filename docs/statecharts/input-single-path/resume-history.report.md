@@ -92,4 +92,5 @@ Transcript bytes, the 256 KiB tail window, clocks, and the hook's arrival order 
 tests cover them. A SessionStart the ledger refuses on a fresh launch ends the same way as the restart but
 is only in the unit test. The budget itself is not modeled: `Expire` stands for a whole wait that saw the same
 idle bytes from start to end. The notice post and its dedupe stay with the existing retained-input owner.
-The composer capture, the draft and modal guards, and the reservation recheck are unchanged.
+The reservation recheck is unchanged. The composer capture and the draft and modal guards named above were removed
+later by #8081: the wait reads the ledger and the transcript only.
