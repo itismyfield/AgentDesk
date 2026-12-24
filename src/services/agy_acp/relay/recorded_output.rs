@@ -694,7 +694,7 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        let ok = if steered_by_reply {
+                        let ok = if self.session.turn.dialect.streams() {
                             steered(&outcome) == Steered::Joined
                         } else {
                             outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed())
