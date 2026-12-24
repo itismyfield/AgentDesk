@@ -47,7 +47,7 @@ pub fn canon(config: &Config, agent_id: &str, provider: &ProviderKind) -> Vec<Ca
         .iter()
         .find(|agent| agent.id == agent_id)
         .and_then(|agent| agent.channels.get(provider.as_str()))
-        .and_then(crate::config::AgentChannel::prompt_file)
+        .and_then(crate::config::AgentChannelConfig::prompt_file)
         .or_else(|| {
             validate_agent_id(agent_id).ok()?;
             default_prompt_path(agent_id)

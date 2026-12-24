@@ -1,6 +1,5 @@
 pub mod agent_execution_node;
 pub mod attachment_transfer;
-pub mod execution_capacity;
 pub mod execution_requirements;
 #[cfg(test)]
 pub(crate) mod input_fallback;

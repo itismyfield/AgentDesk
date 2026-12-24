@@ -21,11 +21,9 @@ const nodeSchema = z.object({
   labels: z.array(z.string()).nullish(), api_base_url: z.string().nullish(),
   last_heartbeat_at: z.string().nullish(), started_at: z.string().nullish(),
   active_session_count: z.number().nullish(), active_dispatch_count: z.number().nullish(),
-  execution_active: z.number().nullish(), execution_occupied: z.number().nullish(),
   capabilities: z.object({
     running_build: z.object({ boot_id: z.string().nullish() }).passthrough().nullish().catch(null),
     machine_resources: machineResourcesSchema.nullish().catch(null),
-    execution_capacity: z.object({ version: z.literal(1), slots: z.number().int().positive() }).nullish(),
     execution_readiness: z.object({
       boot_id: z.string().nullish(), os: z.string(), arch: z.string(), runtime_profile: z.string(),
       observed_at_ms: z.number(), expires_at_ms: z.number(), backends: z.array(z.string()),

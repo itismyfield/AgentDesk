@@ -116,8 +116,6 @@ export function machineProviderRows({ node, observation, stale, now, leaseTtlSec
   const ahead = lead > 0;
   const checks: Record<string, ProviderCheck | undefined> = observation?.providers ?? {};
   const reports = node.execution_readiness?.providers ?? {};
-  const slots = node.capabilities.execution_capacity?.slots;
-  const occupied = node.execution_occupied;
 
   return [...new Set([...Object.keys(probe?.providers ?? {}), ...Object.keys(checks), ...Object.keys(reports)])].flatMap((id) => {
     const evidence = probe?.providers?.[id];
@@ -142,8 +140,6 @@ export function machineProviderRows({ node, observation, stale, now, leaseTtlSec
       : evidence && !evidence.cli_usable ? ["warn", tr("CLI 확인 필요", "CLI needs attention"), report?.reasons ?? []]
       : !report ? ["neutral", tr("실행 미설정", "Execution not configured"), missingCredentials]
       : !report.eligible ? ["warn", tr("실행 보류", "Not ready"), report.reasons]
-      : slots == null || occupied == null ? ["neutral", tr("용량 미확인", "Capacity unknown"), report.reasons]
-      : occupied >= slots ? ["warn", tr("용량 대기", "Waiting for capacity"), report.reasons]
       : ["ok", tr("신규 실행 가능", "Ready for new work"), report.reasons];
     return [{ id, tone, cli, readiness, reasons: codes.map((code) => machineReadinessReason(code, tr)) }];
   });

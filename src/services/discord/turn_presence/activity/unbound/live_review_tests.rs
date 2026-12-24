@@ -88,10 +88,7 @@ async fn changed_publication(kind: Changed, id: u64) {
         Changed::Fallback => {
             let mut config = rig.config.clone();
             let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
-            match &mut channel {
-                crate::config::AgentChannel::Detailed(c) => c.name = Some("D".into()),
-                _ => panic!("detailed fixture"),
-            };
+            channel.name = Some("D".into());
             config.agents[0].channels.insert("claude", channel);
             std::fs::write(
                 crate::runtime_layout::config_file_path(rig.root.path()),

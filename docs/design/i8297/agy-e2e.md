@@ -141,7 +141,7 @@ cat > ~/.adk/dev/agy-cell/profile.json <<'JSON'
                       "ADK_QUEUED_HEAD_INJECT": "0",
                       "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
                       "ADK_IMSG_OBLIGATIONS": "0"},
-              "tui_writer": false, "tui_turn": false, "capacity_aware": true, "preferred_node": "local"}}
+              "tui_writer": false, "tui_turn": false, "preferred_node": "local"}}
 JSON
 cat > ~/.adk/dev/agy-cell/admission.json <<'JSON'
 {"kind":"admission","schema":1,"identities":{"antigravity_bot_token":"1687925866667000000","announce_bot_token":"<ANNOUNCE_APP_ID>","notify_bot_token":"<NOTIFY_APP_ID>"}}
