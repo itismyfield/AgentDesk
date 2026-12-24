@@ -211,12 +211,14 @@ pub fn prepare_codex_herdr_launch(
         shell_escape(launchable.policy),
         shell_escape(&home.to_string_lossy())
     ));
+    env_lines.push_str("printf '\\033]0;\\007'\n");
     let mut args = codex_tui_option_args(launch_options);
     args.insert(0, "--no-daemon".to_string());
-    let overrides = prepare_codex_tui_hook_overrides(logical, None, codex_bin, exec_path);
+    let mut overrides = prepare_codex_tui_hook_overrides(logical, None, codex_bin, exec_path);
     if overrides.is_empty() {
         return Err("codex herdr launch: no hook overrides".into());
     }
+    overrides.push(r#"tui.terminal_title=["activity","project-name"]"#.into());
     append_codex_config_overrides(&mut args, overrides);
     insert_codex_resume_option_before_other_options(&mut args, "--dangerously-bypass-hook-trust");
     validate_herdr_launch_args(prepared, launch_options, &args)?;

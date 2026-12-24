@@ -2,10 +2,11 @@
 //! so one paste and one Enter reach the open model turn, or no key is sent.
 use crate::services::claude_tui::owner_input;
 use crate::services::codex_tui::busy_inject::{
-    Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, admit, inject_locked_with, inject_with,
+    Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, inject_locked_with, inject_with,
 };
 use crate::services::codex_tui::host_input::InputRun;
 use crate::services::codex_tui::input::TuiInputAction;
+use crate::services::codex_tui::signal;
 use crate::services::session_host::HerdrTarget;
 
 /// One paste and one Enter of `request`'s frame through `target`'s gate, under the composer lock
@@ -16,10 +17,7 @@ pub fn inject(target: &HerdrTarget, request: &Request<'_>, ledger: &dyn Ledger) 
             request,
             text,
             ledger,
-            || {
-                let capture = target.capture_ansi(-80).ok_or(Veto::PaneUnavailable)?;
-                admit(&capture, owner_input::active())
-            },
+            || signal::admit(target, request.rollout),
             || true,
             || {},
             || {

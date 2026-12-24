@@ -1,10 +1,12 @@
 # Codex 준비·작업 중·/stop 판정을 rollout·훅·프로세스 신호로 옮기기 — #8082 설계 d3
 <!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/rebind_runtime/codex_spawn.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/idle_tmux.rs -->
+<!-- doc-path-refs: removed src/services/codex_tui/input/composer_status.rs src/services/codex_tui/input/composer_status_tier_tests.rs src/services/codex_tui/input/composer_content.rs src/services/codex_tui/input/modal.rs src/services/codex_tui/busy_inject/screen.rs -->
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
 이 문서의 호출자 표와 이관 계획은 d3 당시 기준이다. #9791에서 사람 초안 판정과 보류를 제거했다. #8081 조각 1 이후 Herdr의 `/stop`은 현재 소유 실행의 열린 rollout과 같은 턴의 Stop 훅·후속 활동 증거로 판정한다. `codex_tui/input/herdr_cancel.rs`의 `herdr_stop_modal`은 관측된 모달만 보호한다. 활성 화면 표시나 화면 판독 성공은 필요하지 않다. 최신 코드 대응과 모델 결과는 [Codex stop 보고서](statecharts/input-single-path/codex-readiness.report.md#8081-piece-1-owned-codex-stop-not-screen-activity)를 따른다.
+#8081 입력 조각 이후 Codex 입력은 화면을 읽지 않는다. 새 세션의 첫 글은 창 제목이 나올 때까지 기다리고, 떠 있는 세션에는 바로 넣으며, 승인 창 동안만 창 제목과 `PermissionRequest` 훅으로 보류한다(`src/services/codex_tui/signal.rs`). 아래 표에서 화면을 판독하던 함수는 모두 삭제됐다. 현재 규칙과 모델은 [Codex 입력 신호 보고서](statecharts/input-single-path/codex-input-signal.report.md)를 따른다.
 
 d3까지는 설계·모델만 다뤘다. 구현은 5절의 조각 순서로 들어가고, 조각 A가 확인한 사실은 **A1** 표시로 적었다.
 `src/services/` 접두어는 생략한다. 표기: [C] 이 base의 코드에서 확인, [F] 저장소 fixture에서 확인, [U] 확인하지 못한 운영 전제.
@@ -123,7 +125,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | `provider_dispatch/owner_input.rs:786` `native_read`, `:823` `codex_read` | owner 시작: `pane_liveness` + `NativeEnd`. `Ended`만 Ready |
 | `codex_stop_delivery.rs:22` `CodexStopTurnIdentity`, `:717` | /stop이 자기 턴인지 rollout로 확인 |
 | `herdr_row_end.rs:662` `codex_last_turn_closed` | 행 종료가 rollout로 턴 닫힘 확인 |
-| `rollout_tail/parser.rs:455`~`:466` → `input.rs:312` `record_rollout_composer_ready` | tail이 `composer_ready`(명시·합성)를 세션 이름 래치로 기록 |
+| `rollout_tail/parser.rs:455`~`:466` → [당시 `record_rollout_composer_ready`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L312) | tail이 `composer_ready`(명시·합성)를 세션 이름 래치로 기록 |
 
 ### 1.3 같은 상태를 소비하는 인접 경로
 
@@ -137,13 +139,13 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | Discord 사전 확인 | `intake_turn.rs`~(느슨한 판독이 busy면 대기 없이 큐), 시간 초과 뒤 busy 알림 ~, `busy_retry::defer_owned_front`  | 사전 확인을 2절 판정으로 바꾼다. 사유 있는 보류는 이 알림·재시도 경로를 쓴다 |
 | 부팅 재수화 | `discord/recovery_engine/rebind_runtime/codex_spawn.rs:92` `tail_recovery_rollout_for_tmux` → `following_source.rs:57`(pane busy probe), `codex.rs:552` `register_codex_tui_idle_relay_binding` | probe 교체 대상. 재시작 뒤에는 메모리 증거가 비어 있다 |
 | idle 정리·회복 | [T3 이전 tmux turn liveness](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tmux_turn_liveness.rs#L159)~`:166`, `discord/relay_recovery/idle_tmux.rs:221`~`:231` → `provider.rs:643` | Codex 분기의 화면 준비 판독을 뺀다 |
-| 준비 래치 | `input.rs:298`~T3 이전 362행. 지우는 곳은 `take`(T3 이전 342행)와 시험 전용 `:326`뿐이다 | 래치는 깨우는 용도로만 남긴다 |
+| 준비 래치 | [당시 `input.rs`의 준비 래치](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L298). 지우는 곳은 `take`(T3 이전 342행)와 [시험 전용 함수](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L326)뿐이다 | 래치는 깨우는 용도로만 남긴다 |
 
 ### 1.4 재시작·부팅·incarnation
 
 | 사건 | 좌표 | 사라지는 것 / 남는 것 |
 |---|---|---|
-| dcserver 재시작 | 래치 `input.rs:303`(메모리), 훅 버퍼 `claude_tui/hook_registry.rs:52`(TTL 30초, 메모리) | 래치·훅 증거 소실. rollout·binding log·spawn nonce marker는 남는다 |
+| dcserver 재시작 | [당시 래치](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L303)(메모리), 훅 버퍼 `claude_tui/hook_registry.rs:52`(TTL 30초, 메모리) | 래치·훅 증거 소실. rollout·binding log·spawn nonce marker는 남는다 |
 | 새 Codex 실행(tmux) | [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs#L225)~`:340`, `launch_policy.rs:147` | 새 execution nonce, 새 rollout 또는 resume. SessionStart 훅과 rollout 헤더는 첫 프롬프트 때 온다 [F] |
 | 새 Codex 실행(herdr) | `codex/herdr_turn.rs:217` `fresh_launch`, `:242` `pending_launch`, `:300` `hook_logged`, `:311` `logged_source` | 실행 nonce 자신의 Startup binding event가 source |
 | 프로세스 종료 | tmux `platform/tmux.rs`의 `pane_liveness`, herdr `session_host/herdr_gate.rs:758` `read_execution` → `PaneProvider::Exited` `:78` | 턴은 끊기고 rollout에는 종료 기록이 없다 |
@@ -242,7 +244,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 ### 준비
 
 1. 호출자는 `Idle(proof)`를 받을 때까지 기다린다. 깨우는 신호는 지금과 같다: rollout `composer_ready` 래치 알림(`input.rs` (T3 이전 360행)), Stop 훅 알림(`hook_server.rs:42`), 그리고 100ms~1s 재판독(`input.rs`~의 기한·취소 계약 유지).
-2. 래치는 **깨우기 전용**이다. 래치만으로 준비를 인정하지 않는다. 래치는 `task_started`에서 지워지지 않고 세션 이름으로만 구분되므로(`parser.rs:467`~`:480`, `input.rs:312`) 다음 턴·다음 실행에 남는다(`CodexReadyLatchAuthority` RED).
+2. 래치는 **깨우기 전용**이다. 래치만으로 준비를 인정하지 않는다. 래치는 `task_started`에서 지워지지 않고 세션 이름으로만 구분되므로(`parser.rs:467`~`:480`, [당시 `input.rs`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L312)) 다음 턴·다음 실행에 남는다(`CodexReadyLatchAuthority` RED).
 3. 첫 키 직전, composer lock 안에서 `proof.current()`를 다시 확인한다. 실행 nonce·파일 `(dev, ino)`·최신 턴 id·종료 상태가 그대로일 때만 쓴다(`CodexReadyNoRevalidate` RED). 위치는 tmux `admit_codex_prompt_under_lock`(`input.rs`), herdr `followup_write` 직전(`herdr_turn.rs:614`)이다.
 4. **floor**: `NativeEnd`는 이 실행이 뜬 뒤의 기록만 읽는다. 근거는 운영 코드가 실제로 남기는 것만 쓴다.
    - 1순위: 이 실행의 launch context가 만들어진 시각. `BindingContext.created_at`(`tui_prompt_dedupe/binding_context.rs:24`)은 spawn 전에 정해져 디스크에 남고(`:345`, 읽기 `:207` `execution_context`), 재시작 뒤에도 읽힌다. rollout 레코드의 최상위 `timestamp`가 이 시각보다 이른 `task_started`는 앞 실행의 턴이므로 열린 턴으로 세지 않는다. 같은 호스트의 같은 시계다(`BindingContext.host`).
@@ -308,7 +310,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | 남는 판독 | 좌표 | 판독 실패 시 |
 |---|---|---|
 | 새 실행의 첫 입력(herdr) | `herdr_turn/first_input.rs:135`·`:137` → `owned_composer`·`empty_composer` | 화면이 비어 있지 않고 모달이 안 읽히면 쓴다. capture를 못 얻으면 사유 있는 보류 뒤 다시 읽는다. 프로세스가 사라지면 `Gone`으로 재기동한다 |
-| 사람 초안(5번 보류) | `composer_draft_with_start_in_pane` `composer_status.rs:247`, `active_composer_content_in_pane` `codex_tui/input.rs`, `busy_inject/screen.rs:51`·`:101`·`:243` | 초안이 **읽혔을 때만** 보류한다. 못 읽으면(`ComposerContent::Unread`, capture 없음) source가 `Idle`인 한 전달하고 기존 "초안 보존 미확인" 알림을 낸다(`submission.rs:34` `notify_owned_draft`). owner 경로는 이미 이렇게 한다(`herdr_turn.rs:354`~`:366`) |
+| 사람 초안(5번 보류) | `composer_draft_with_start_in_pane` `composer_status.rs:247`, `active_composer_content_in_pane` `codex_tui/input.rs`, `busy_inject/screen.rs:51`·`:101`·`:243` | 초안이 **읽혔을 때만** 보류한다. 못 읽으면(`ComposerContent::Unread`, capture 없음) source가 `Idle`인 한 전달하고 기존 "초안 보존 미확인" 알림을 낸다([당시 `notify_owned_draft`](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs#L34)). owner 경로는 이미 이렇게 한다(`herdr_turn.rs:354`~`:366`) |
 | 모달·배너(29) | `input.rs`, [당시 Codex 제출 L207](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input/submission.rs#L207), [T3 이전 inline banner](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/input/inline_banner.rs#L8)~`:60` | 모달 문구가 읽혔을 때만 veto. 못 읽으면 veto 없음. 권한 모달은 launch 인자상 드물다(4절) |
 | Enter 직전 자기 글 확인 | [당시 제출 게이트](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/actor/gate.rs) `own_draft`, [당시 Enter 직전 검사](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/tui_input/submission.rs#L110-L116) | 지금처럼 `Indeterminate`로 끝낸다. Enter를 다시 보내지 않는다 |
 | Enter 뒤 확인·재전송·취소 정리(1.6) | `input.rs`· → , [T3 이전 submit](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/warm_followup/submit.rs#L48)~`:104`, `input.rs` | 자기 글이 **읽혔을 때만** 재전송·정리한다. 못 읽으면 `Unconfirmed`로 끝내고 Enter를 다시 보내지 않는다. 재전송을 위한 교체는 판정이 `Busy`면 하지 않는다(1.7) |

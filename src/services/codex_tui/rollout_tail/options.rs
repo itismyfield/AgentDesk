@@ -22,11 +22,6 @@ const DEFAULT_ASSISTANT_RESPONSE_DEADLINE_SECS: u64 = 30 * 60;
 /// lifecycle event is well past any realistic tool runtime — at that point
 /// we surface a terminal Done so the bridge can advance.
 const DEFAULT_PENDING_TOOL_CALL_DEADLINE_SECS: u64 = 5 * 60;
-/// A fresh pane marker may extend pending-tool recovery, but never indefinitely.
-/// Two additional minutes start only after the five-minute inactivity deadline,
-/// covering normal foreground commands that typically finish within seconds or
-/// tens of seconds while still forcing a wedged TUI turn to fail open.
-pub(super) const DEFAULT_PANE_BUSY_VETO_CAP_SECS: u64 = 2 * 60;
 
 impl Default for RolloutTailOptions {
     fn default() -> Self {
@@ -43,8 +38,7 @@ impl Default for RolloutTailOptions {
             apply_pending_tool_deadline_without_assistant_text: true,
             tmux_session_name: None,
             discord_origin_prompt: None,
-            pane_busy_probe: None,
-            pane_busy_veto_cap: Duration::from_secs(DEFAULT_PANE_BUSY_VETO_CAP_SECS),
+            on_user_message: None,
             terminal_range_eligible: false,
             own_turn: None,
         }
