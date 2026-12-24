@@ -172,7 +172,6 @@ fn write_and_rename(
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
     file_step(path, &tmp, Step::FileSync, || file.sync_all())
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
-    super::log_discord_inflight_atomic_replace(path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::before(path, &tmp);
     let renamed = replace(&tmp, path);
@@ -308,28 +307,6 @@ pub fn sync_removed(path: &Path) {
             error = %error,
             removed = true,
             "recovery-critical file removed; directory sync failed (removal durability unconfirmed)"
-        );
-    }
-}
-
-/// After a rename of `from` to `to`, flushes the destination chain up to `root`, then the source,
-/// so a crash never keeps the removal without the copy; failures are only logged.
-pub fn sync_moved(root: &Path, from: &Path, to: &Path) {
-    let failed = match flush_published(root, to) {
-        FlushStatus::Flushed => flush_parent(from)
-            .err()
-            .map(|(stage, error)| (stage, error.to_string())),
-        FlushStatus::UnflushedPlatform => None,
-        FlushStatus::SyncFailed { stage, error } => Some((stage, error)),
-    };
-    if let Some((stage, error)) = failed {
-        tracing::warn!(
-            from = %from.display(),
-            to = %to.display(),
-            stage = ?stage,
-            error = %error,
-            moved = true,
-            "recovery-critical file moved; directory sync failed (move durability unconfirmed)"
         );
     }
 }

@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed db/replay_disposition/write/settle.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
+<!-- doc-path-refs: removed src/db/replay_disposition/write/hold_notice.rs -->
 # #7353 S4-07 설계 r2 — scope 전용 발급 권한을 보존하는 consent 분리
 
 - 레그: 구현 전 PLAN, production 변경 0. 기준 production SHA `08e2336e47986d70d0cbe95e56215858377aed5c`; d1 문서 head `4bf484ed8363bdbdc7734e21013bd157ffc43bd6`.
@@ -50,7 +51,7 @@ P1 예상 trace: sibling Claim(1) → accepted CAS → spawned CAS → retain re
 
 `ObserveAndMove(TRUE) → ChangeConsent(FALSE) → PrepareCAS → Commit`는 Current/r2에 모두 허용된다. 현재 순서가 `load/검증 → begin → owner advisory lock → row FOR UPDATE → CAS → commit`이므로 service 이동이 새 간극을 만들지 않으며, 파일 최신성을 commit까지 보장하지도 않는다. 강한 최신성 요구는 별도 cross-store lock/발급·소비 시점 설계가 필요하다.
 
-C-owner 차단은 main `1fe3a57d266e1e7fe384796d22a925076f1d99fc`에서 이미 충족한다. `owner_record/custody.rs:190–192`의 open-row retire 후 :201–203 owner transfer가 같은 transaction에서 실행되고, :323–324 및 :383–392(또는 `db/replay_disposition/write.rs:217–228`)가 old spawned row를 unknown으로 바꿔 hold :308의 status CAS를 막는다. replay_only=true는 schema `0136:15–25`와 writer `write/start.rs:151–158`에 의해 unknown이므로 정상 spawned row의 제외 구멍이 아니다. 새 active-owner hold query나 cleanup 권한을 추가하지 않는다.
+C-owner 차단은 main `1fe3a57d266e1e7fe384796d22a925076f1d99fc`에서 이미 충족한다. `owner_record/custody.rs:190–192`의 open-row retire 후 :201–203 owner transfer가 같은 transaction에서 실행되고, :323–324 및 :383–392(또는 `db/replay_disposition/write.rs`)가 old spawned row를 unknown으로 바꿔 hold :308의 status CAS를 막는다. replay_only=true는 schema `0136:15–25`와 writer `write/start.rs`에 의해 unknown이므로 정상 spawned row의 제외 구멍이 아니다. 새 active-owner hold query나 cleanup 권한을 추가하지 않는다.
 
 ## 1. P1 재설계와 권한 범위
 
@@ -180,14 +181,12 @@ cfg(unix)는 기존 proof와 동일하게 유지한다. non-unix의 mark_spawned
 | `db/intake_outbox_delivery_proof.rs:311` | Drift(status), terminal settlement | A 기존 delivery/unknown/operator CAS, 변경 제외 |
 | `db/intake_outbox_force_fail.rs:93` | Drift(forceFail); child row OOS | A 기존 operator transaction, 변경 제외 |
 | `db/intake_outbox_force_fail.rs:121` | Drift(forceFail); child row OOS | A 기존 operator transaction, 변경 제외 |
-| `db/replay_disposition/write.rs:208` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write.rs:221` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| `db/replay_disposition/write.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/hold_notice.rs:97` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | [hold_notice (S13 L254)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/db/replay_disposition/write/hold_notice.rs#L254) | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/settle.rs:12` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `db/replay_disposition/write/start.rs:151` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/start.rs:235` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
-| `db/replay_disposition/write/start.rs:299` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
+| `db/replay_disposition/write/start.rs` | Drift(status/payload); replay metadata OOS | A 기존 replay receipt CAS, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:456` | 새 route row OOS | S→A owner transfer transaction, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:708` | Claim | A 호환 owner-fenced claim SQL, 변경 제외 |
 | `services/cluster/intake_router_hook/owner_record.rs:847` | Drift(status) | A stale pending retirement, spawned authority 아님 |

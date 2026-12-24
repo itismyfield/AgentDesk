@@ -44,23 +44,23 @@ pub(super) enum ReleaseCommit {
     ),
 }
 
-impl ChannelMailboxHandle {
-    /// One policy close on this actor incarnation only; a lost send and a lost reply stay
-    /// apart, and neither is retried on another actor.
-    pub async fn commit_policy_close(
-        &self,
-        request: policy_close::PolicyCloseRequest,
-    ) -> Result<policy_close::PolicyMailboxOutcome, policy_close::PolicyStage> {
-        let (reply, answer) = oneshot::channel();
-        let request = Box::new(request);
-        (self.sender)
-            .send(ChannelMailboxMsg::PolicyClose { request, reply })
-            .map_err(|_| policy_close::PolicyStage::MailboxSend)?;
-        answer
-            .await
-            .map_err(|_| policy_close::PolicyStage::MailboxReply)
+impl ChannelMailboxState {
+    pub(super) fn permit_ordinary_release(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        if self
+            .active_user_message_id
+            .zip(self.active_turn_nonce.as_deref())
+            .is_some_and(|(message, nonce)| {
+                self.queued_head.holds_native_primary(message, nonce, None)
+            })
+        {
+            return Err("native lease requires its committed release effect".into());
+        }
+        Ok(())
     }
+}
 
+impl ChannelMailboxHandle {
     /// Recovery re-mint: the actor refuses an episode that did not start after
     /// its last exact release in the same step as the claim, so no release can
     /// land between check and mint.
@@ -286,7 +286,7 @@ pub(super) fn finish_turn_if_matches(
                 Err("native lease release claim changed".into())
             }
         }
-        None => super::policy_close::permit_ordinary_release(state),
+        None => state.permit_ordinary_release(),
     };
     if let Err(error) = allowed {
         let _ = reply.send(FinishTurnResult {
@@ -420,7 +420,7 @@ pub(super) fn finish_turn_if_token(
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
-    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
+    if let Err(error) = state.permit_ordinary_release() {
         tracing::warn!(%channel_id, %error, "native control retained its turn");
         let _ = reply.send(TokenFinish::Unavailable);
         return;
@@ -686,7 +686,7 @@ pub(super) fn finish_turn(
         let _ = reply.send(state.finish_status());
         return;
     }
-    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
+    if let Err(error) = state.permit_ordinary_release() {
         let _ = reply.send(FinishTurnResult {
             mailbox_online: true,
             persistence_error: Some(error),

@@ -1,13 +1,4 @@
-//! #3405: stream-line state machine cluster, split verbatim out of
-//! `session_backend.rs`. Owns the per-line JSONL parse state
-//! (`StreamLineState`/`TaskStartInfo`), the single-line processor
-//! (`process_stream_line`), and the synchronous envelope parsers that turn one
-//! normalized wrapper frame into a `StreamMessage`. The terminal-usage adoption
-//! gate it calls (`adopt_terminal_result_usage`) lives in the sibling
-//! `terminal_usage` child and resolves through the parent glob below.
-
 use super::*;
-use crate::domain::provider_error::{FailureEvidence, claude_failure};
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, OpenPrompts,
 };
@@ -31,8 +22,7 @@ pub struct StreamLineState {
     /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
-    pub stdout_error: Option<(String, Option<bool>)>,
-    claude_failure: Option<FailureEvidence>,
+    pub stdout_error: Option<String>,
     pub tool_use_names: HashMap<String, String>,
     pub task_starts: HashMap<String, TaskStartInfo>,
     /// #3281 observability-only harvest counters (never gate delivery); see
@@ -53,18 +43,13 @@ impl StreamLineState {
         Self::default()
     }
 
-    pub fn observe_assistant_usage(
-        &mut self,
-        frame: &Value,
-        sender: Option<&Sender<StreamMessage>>,
-    ) -> bool {
+    pub fn observe_assistant_usage(&mut self, frame: &Value) {
         let message = &frame["message"];
-        let model = message["model"].as_str();
-        if let Some(model) = model {
+        if let Some(model) = message["model"].as_str() {
             self.last_model = Some(model.to_owned());
         }
         let Some(usage) = message.get("usage") else {
-            return true;
+            return;
         };
         self.saw_per_message_usage = true;
         let input = usage["input_tokens"].as_u64();
@@ -83,19 +68,6 @@ impl StreamLineState {
             let total = self.accum_output_tokens.saturating_sub(old);
             self.accum_output_tokens = total.saturating_add(output);
         }
-        let (Some(sender), Some(input_tokens), Some(cache_create_tokens), Some(cache_read_tokens)) =
-            (sender, input, cache_create, cache_read)
-        else {
-            return true;
-        };
-        sender
-            .send(StreamMessage::ActiveUsageSnapshot {
-                model: model.map(str::to_owned),
-                input_tokens,
-                cache_create_tokens,
-                cache_read_tokens,
-            })
-            .is_ok()
     }
 
     pub(crate) fn result_status(&self, json: &Value) -> Option<StreamMessage> {
@@ -125,33 +97,11 @@ pub struct TaskStartInfo {
     pub task_type: Option<String>,
 }
 
-/// Process a single normalized wrapper JSONL line.
-///
-/// Unknown or malformed Claude envelope types are non-terminal: they are
-/// ignored and return `true` so future TUI history metadata cannot end the
-/// turn reader early. `false` is reserved for a disconnected sender channel.
-pub fn process_stream_line(
-    line: &str,
-    sender: &Sender<StreamMessage>,
-    state: &mut StreamLineState,
-) -> bool {
-    process_stream_line_with_body_policy(line, sender, state, false)
-}
-
 /// Native TUI transcripts expose their visible blocks as ordered body frames.
 pub fn process_claude_transcript_line(
     line: &str,
     sender: &Sender<StreamMessage>,
     state: &mut StreamLineState,
-) -> bool {
-    process_stream_line_with_body_policy(line, sender, state, true)
-}
-
-fn process_stream_line_with_body_policy(
-    line: &str,
-    sender: &Sender<StreamMessage>,
-    state: &mut StreamLineState,
-    tui_transcript: bool,
 ) -> bool {
     if line.trim().is_empty() {
         return true;
@@ -166,20 +116,19 @@ fn process_stream_line_with_body_policy(
     }
 
     let row = ClaudeRecord::new(&json);
-    let classifier_stopped = tui_transcript
-        && state
-            .claude_prompts
-            .refusal_ends(row, state.submitted_prompt.as_deref());
+    let classifier_stopped = state
+        .claude_prompts
+        .refusal_ends(row, state.submitted_prompt.as_deref());
     if classifier_stopped || row.turn_end() {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || row.kind == Kind::User;
     }
-    if tui_transcript && row.api_refusal() {
+    if row.api_refusal() {
         return true;
     }
 
-    if row.kind == Kind::Assistant && !state.observe_assistant_usage(&json, Some(sender)) {
-        return false;
+    if row.kind == Kind::Assistant {
+        state.observe_assistant_usage(&json);
     }
 
     if row.kind == Kind::Result {
@@ -194,11 +143,8 @@ fn process_stream_line_with_body_policy(
     }
 
     observe_stream_context(&json, state);
-    if !emit_status_events_from_stream_json(&json, sender) {
-        return false;
-    }
 
-    if tui_transcript && row.kind == Kind::Assistant {
+    if row.kind == Kind::Assistant {
         for block in row.blocks() {
             let message =
                 crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
@@ -239,12 +185,8 @@ fn process_stream_line_with_body_policy(
                 state.last_session_id = session_id.clone();
             }
         }
-        StreamMessage::Error {
-            message,
-            recorded_limit,
-            ..
-        } => {
-            state.stdout_error = Some((message.clone(), *recorded_limit));
+        StreamMessage::Error { message, .. } => {
+            state.stdout_error = Some(message.clone());
             return true;
         }
         _ => {}
@@ -252,35 +194,16 @@ fn process_stream_line_with_body_policy(
 
     // #3281: harvest accounting, observation-only (counted on successful send).
     // `StatusUpdate` (turn_duration housekeeping) is metadata, not content.
-    let (harvested, text_bytes) = match &message {
-        StreamMessage::Text { content } => (1, content.len() as u64),
-        StreamMessage::Done { .. }
-        | StreamMessage::StatusUpdate { .. }
-        | StreamMessage::ActiveUsageSnapshot { .. } => (0, 0),
-        _ => (1, 0),
+    let harvested = match &message {
+        StreamMessage::Done { .. } | StreamMessage::StatusUpdate { .. } => 0,
+        _ => 1,
     };
     if sender.send(message).is_err() {
         return false;
     }
     state.forwarded_message_count += harvested;
-    state.forwarded_assistant_text_bytes += text_bytes;
-
-    for extra in parse_assistant_extra_tool_uses(&json) {
-        if sender.send(extra).is_err() {
-            return false;
-        }
-        state.forwarded_message_count += 1;
-    }
 
     true
-}
-
-pub fn emit_status_events_from_stream_json(json: &Value, sender: &Sender<StreamMessage>) -> bool {
-    let events = status_events_from_workflow_json(json);
-    if events.is_empty() {
-        return true;
-    }
-    sender.send(StreamMessage::StatusEvents { events }).is_ok()
 }
 
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {
@@ -304,10 +227,7 @@ fn parse_claude_tool_use(item: &Value) -> Option<StreamMessage> {
     })
 }
 
-pub fn parse_stream_message_with_state(
-    json: &Value,
-    state: &StreamLineState,
-) -> Option<StreamMessage> {
+fn parse_stream_message_with_state(json: &Value, state: &StreamLineState) -> Option<StreamMessage> {
     let msg_type = json.get("type")?.as_str()?;
 
     match msg_type {
@@ -362,44 +282,6 @@ pub fn parse_stream_message_with_state(
                 _ => None,
             }
         }
-        "assistant" => {
-            let content = json.get("message")?.get("content")?.as_array()?;
-            let mut has_thinking = false;
-
-            for item in content {
-                let item_type = match item.get("type").and_then(|value| value.as_str()) {
-                    Some(item_type) => item_type,
-                    None => continue,
-                };
-                match item_type {
-                    "text" => {
-                        let text = item
-                            .get("text")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("");
-                        if !text.is_empty() {
-                            return Some(StreamMessage::Text {
-                                content: text.to_string(),
-                            });
-                        }
-                    }
-                    "tool_use" => {
-                        if let Some(message) = parse_claude_tool_use(item) {
-                            return Some(message);
-                        }
-                    }
-                    "thinking" => {
-                        has_thinking = true;
-                    }
-                    _ => {}
-                }
-            }
-
-            if has_thinking {
-                return Some(StreamMessage::redacted_thinking());
-            }
-            None
-        }
         "user" => {
             let content = json.get("message")?.get("content")?.as_array()?;
             for item in content {
@@ -438,13 +320,9 @@ pub fn parse_stream_message_with_state(
             None
         }
         "result" => {
-            if let Some((message, failure)) =
-                crate::domain::provider_error::claude_result_error(json)
-            {
+            if let Some((message, _)) = crate::domain::provider_error::claude_result_error(json) {
                 return Some(StreamMessage::Error {
                     message,
-                    recorded_limit: FailureEvidence::terminal(state.claude_failure, Some(failure))
-                        .and_then(FailureEvidence::limit),
                     stderr: String::new(),
                     exit_code: None,
                 });
@@ -474,16 +352,8 @@ pub fn observe_stream_context(json: &Value, state: &mut StreamLineState) {
         return;
     };
 
-    if json["isSidechain"] != true
-        && (msg_type == "user" || (msg_type == "system" && json["subtype"] == "init"))
-    {
-        state.claude_failure = None;
-    }
     match msg_type {
         "assistant" => {
-            if json["isSidechain"] != true {
-                state.claude_failure = claude_failure(json);
-            }
             let Some(content) = json
                 .get("message")
                 .and_then(|message| message.get("content"))
@@ -572,67 +442,6 @@ pub fn classify_task_notification_kind(
     TaskNotificationKind::Background
 }
 
-/// Extract tool_use blocks that appear after an initial text block in a single
-/// assistant event so downstream relay logic sees both narration and tools.
-pub fn parse_assistant_extra_tool_uses(json: &Value) -> Vec<StreamMessage> {
-    if json.get("type").and_then(|value| value.as_str()) != Some("assistant") {
-        return Vec::new();
-    }
-
-    let content = match json
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(|content| content.as_array())
-    {
-        Some(content) => content,
-        None => return Vec::new(),
-    };
-
-    let mut saw_text_first = false;
-    let mut extras = Vec::new();
-    for item in content {
-        let item_type = match item.get("type").and_then(|value| value.as_str()) {
-            Some(item_type) => item_type,
-            None => continue,
-        };
-        match item_type {
-            "text" if extras.is_empty() => {
-                let text = item
-                    .get("text")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                if !text.is_empty() {
-                    saw_text_first = true;
-                }
-            }
-            "tool_use" if saw_text_first => {
-                let name = item
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                if !name.is_empty() {
-                    let input = item
-                        .get("input")
-                        .map(|value| serde_json::to_string_pretty(value).unwrap_or_default())
-                        .unwrap_or_default();
-                    let tool_use_id = item
-                        .get("id")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string);
-                    extras.push(StreamMessage::ToolUse {
-                        name: name.to_string(),
-                        input,
-                        tool_use_id,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    extras
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,12 +454,12 @@ mod tests {
     fn assistant_text_plus_done_counts_text_only() {
         let (sender, receiver) = mpsc::channel();
         let mut state = StreamLineState::new();
-        assert!(process_stream_line(
+        assert!(process_claude_transcript_line(
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}"#,
             &sender,
             &mut state,
         ));
-        assert!(process_stream_line(
+        assert!(process_claude_transcript_line(
             r#"{"type":"system","subtype":"stop_hook_summary","session_id":"sess-text"}"#,
             &sender,
             &mut state,
@@ -665,68 +474,6 @@ mod tests {
         assert!(messages.iter().any(
             |message| matches!(message, StreamMessage::Done { session_id, .. } if session_id.as_deref() == Some("sess-text"))
         ));
-    }
-
-    #[test]
-    fn assistant_usage_emits_complete_active_snapshot_before_done() {
-        let (sender, receiver) = mpsc::channel();
-        let mut state = StreamLineState::new();
-
-        assert!(process_stream_line(
-            r#"{"type":"assistant","message":{"model":"routed-sonnet[1m]","usage":{"input_tokens":560000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"content":[]}}"#,
-            &sender,
-            &mut state,
-        ));
-
-        let messages: Vec<_> = receiver.try_iter().collect();
-        assert!(matches!(
-            messages.as_slice(),
-            [StreamMessage::ActiveUsageSnapshot {
-                model,
-                input_tokens: 560_000,
-                cache_create_tokens: 0,
-                cache_read_tokens: 0,
-            }] if model.as_deref() == Some("routed-sonnet[1m]")
-        ));
-        assert!(
-            !messages
-                .iter()
-                .any(|message| matches!(message, StreamMessage::Done { .. }))
-        );
-    }
-
-    #[test]
-    fn active_snapshot_does_not_inherit_a_previous_record_model() {
-        let (sender, receiver) = mpsc::channel();
-        let mut state = StreamLineState::new();
-        assert!(process_stream_line(
-            r#"{"type":"assistant","message":{"model":"old-route[1m]","content":[]}}"#,
-            &sender,
-            &mut state,
-        ));
-        assert!(process_stream_line(
-            r#"{"type":"assistant","message":{"usage":{"input_tokens":560000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"content":[]}}"#,
-            &sender,
-            &mut state,
-        ));
-
-        let messages: Vec<_> = receiver.try_iter().collect();
-        assert!(matches!(
-            messages.as_slice(),
-            [StreamMessage::ActiveUsageSnapshot { model: None, .. }]
-        ));
-    }
-
-    #[test]
-    fn assistant_usage_without_complete_triple_does_not_emit_active_snapshot() {
-        let (sender, receiver) = mpsc::channel();
-        let mut state = StreamLineState::new();
-        assert!(process_stream_line(
-            r#"{"type":"assistant","message":{"model":"routed-sonnet[1m]","usage":{"input_tokens":560000,"cache_read_input_tokens":0},"content":[]}}"#,
-            &sender,
-            &mut state,
-        ));
-        assert!(receiver.try_iter().next().is_none());
     }
 
     /// #3281 zero side: a transcript window containing ONLY housekeeping lines
@@ -748,7 +495,7 @@ mod tests {
             r#"{"type":"permission-mode","mode":"default"}"#,
             r#"{"type":"system","subtype":"turn_duration","durationMs":10298}"#,
         ] {
-            assert!(process_stream_line(line, &sender, &mut state));
+            assert!(process_claude_transcript_line(line, &sender, &mut state));
         }
         assert_eq!(
             state.forwarded_message_count, 0,
@@ -778,7 +525,7 @@ mod tests {
         let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
         for _ in 0..4 {
-            assert!(process_stream_line(typed, &sender, &mut state));
+            assert!(process_claude_transcript_line(typed, &sender, &mut state));
         }
 
         assert!(receiver.try_iter().next().is_none());
@@ -791,7 +538,9 @@ mod tests {
         let mut state = StreamLineState::new();
         let rejected = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null,"summary":"must not downgrade"}"#;
 
-        assert!(process_stream_line(rejected, &sender, &mut state));
+        assert!(process_claude_transcript_line(
+            rejected, &sender, &mut state
+        ));
         assert!(receiver.try_iter().next().is_none());
         assert_eq!(state, StreamLineState::new());
     }
@@ -803,8 +552,8 @@ mod tests {
         let legacy = r#"{"type":"system","subtype":"task_notification","task_id":"codex-background-event","status":"completed","summary":"CI green","task_notification_kind":"background"}"#;
         let typed = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
 
-        assert!(process_stream_line(legacy, &sender, &mut state));
-        assert!(process_stream_line(typed, &sender, &mut state));
+        assert!(process_claude_transcript_line(legacy, &sender, &mut state));
+        assert!(process_claude_transcript_line(typed, &sender, &mut state));
 
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(matches!(
@@ -813,43 +562,5 @@ mod tests {
         ));
         assert_eq!(state.forwarded_message_count, 1);
         assert!(state.final_result.is_none());
-    }
-
-    #[test]
-    fn process_stream_line_emits_workflow_status_events() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let mut state = StreamLineState::new();
-
-        assert!(process_stream_line(
-            r#"{"type":"system","subtype":"task_progress","task_id":"wf-1","workflow_progress":[{"type":"workflow_phase","index":1,"title":"P1"},{"type":"workflow_agent","index":1,"label":"pinger","phaseIndex":1,"phaseTitle":"P1","state":"progress"}]}"#,
-            &sender,
-            &mut state,
-        ));
-
-        let message = receiver
-            .try_iter()
-            .find(|message| matches!(message, StreamMessage::StatusEvents { .. }))
-            .expect("workflow status events");
-        let StreamMessage::StatusEvents { events } = message else {
-            panic!("expected StatusEvents");
-        };
-        assert_eq!(
-            events,
-            vec![
-                crate::services::agent_protocol::StatusEvent::WorkflowPhase {
-                    task_id: Some("wf-1".to_string()),
-                    index: 1,
-                    title: "P1".to_string()
-                },
-                crate::services::agent_protocol::StatusEvent::WorkflowAgent {
-                    task_id: Some("wf-1".to_string()),
-                    index: 1,
-                    label: "pinger".to_string(),
-                    phase_index: Some(1),
-                    phase_title: Some("P1".to_string()),
-                    state: "progress".to_string()
-                }
-            ]
-        );
     }
 }

@@ -337,18 +337,6 @@ pub fn read_receipt_index_at(path: &Path) -> ReceiptIndexRead {
 
 /// Project `delivered_frontier` onto the prefix `[0, range.1)`.
 ///
-/// The END is the operand, not the stored `range` pair: the field is documented
-/// as the durable mirror of `confirmed_end_offset`, and its production consumers
-/// read `range.1` alone — `delivery_record::range_already_committed` treats every
-/// range ending at or below that value as already delivered, and
-/// `delivered_frontier_end_current_generation` fuses it by `max` with the
-/// in-memory committed offset. So the coordinate system is transcript byte
-/// offsets, the same one `ExactJsonlSourceIdentity::range` uses (the #4188 guard
-/// bound-checks `range.1` against the transcript byte length). Counting only
-/// `[range.0, range.1)` would understate the field and report bytes below
-/// `range.0` as uncovered even though the production dedup gate already treats
-/// them as delivered.
-///
 /// A zero generation or a zero end is fail-closed to no coverage: zero is the
 /// serde default for both, and the record module's own generation predicate
 /// (`durable_frontier_generation_current`) also refuses a zero generation.
@@ -493,9 +481,6 @@ mod tests {
 
     #[test]
     fn the_frontier_completes_what_the_surviving_receipts_leave_uncovered() {
-        // The receipt-eviction case: `append_confirmed_receipt` drains the
-        // oldest receipts at its cap, so the bytes below the watermark keep the
-        // frontier as their only witness while a fresh receipt carries the tail.
         let index = ReceiptIndex::from_record(&record(
             vec![receipt((300, 400), GENERATION, "surviving-turn")],
             Some(frontier((100, 300), GENERATION)),

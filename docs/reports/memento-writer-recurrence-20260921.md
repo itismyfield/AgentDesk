@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed policies/kanban-rules.js src/services/retrospectives.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/memory_lifecycle.rs -->
 # Memento writer recurrence prevention
 <!-- doc-path-refs: removed memento_throttle.rs src/services/memory/memento_throttle.rs -->
 

@@ -733,11 +733,11 @@ class Partition(unittest.TestCase):
 
     def test_group_keys(self):
         self.assertEqual(vistool.group_of(("services", "discord")), "discord::(mod.rs)")
-        self.assertEqual(vistool.group_of(("services", "discord", "inflight", "x")), "discord::inflight")
+        self.assertEqual(vistool.group_of(("services", "discord", "gateway", "x")), "discord::gateway")
         self.assertEqual(vistool.group_of(("services", "tui_o", "a")), "services::tui_o")
         self.assertEqual(vistool.group_of(("config", "x")), "config")
         self.assertEqual(vistool.group_of(()), "(root)")
-        for g in ("discord::(mod.rs)", "discord::inflight", "services::tui_o", "config", "services"):
+        for g in ("discord::(mod.rs)", "discord::gateway", "services::tui_o", "config", "services"):
             self.assertEqual(vistool.group_of(vistool.group_path(g)), g)
 
     def test_repo_partition(self):

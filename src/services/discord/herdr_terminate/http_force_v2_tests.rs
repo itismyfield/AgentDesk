@@ -45,8 +45,8 @@ fn a_forced_herdr_cancel_purges_the_owner_queue_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start(51, "turn-a").await;
         let handle = owner_queue(&node, None, &[(62, "queued behind the cancelled turn")]).await;
 
         let (status, reply) = node.cancel().await;
@@ -71,8 +71,8 @@ fn a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, Some(DISPATCH)).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        node.start(51, "turn-a").await;
         // The owner holds another token's queue file, so the cancel names a file that is not its own.
         let owned = QueuePersistenceContext::new(&ProviderKind::Claude, "owner-token", None);
         let handle = owner_queue(&node, Some(owned), &[(62, "queued 62"), (63, "queued 63")]).await;

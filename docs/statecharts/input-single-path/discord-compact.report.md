@@ -1,4 +1,5 @@
 # Discord Claude `/compact` 전달
+<!-- doc-path-refs: removed src/services/claude_tui/readiness/compact.rs src/services/claude_tui/readiness/compact/completion.rs -->
 
 Refs #8128
 
@@ -33,7 +34,7 @@ stateDiagram-v2
 | `CompactSubmit` — 같은 실행에 Enter 한 번 | tmux는 [T3 이전 stash](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/busy_inject/stash.rs)의 `submit_control` → `submit_with_keys`와 [T3 이전 input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host/input.rs)의 `pinned`를 거친다. Herdr는 `src/services/claude_tui/input/compact.rs`의 `send_herdr`가 `src/services/claude_tui/host_input.rs`의 `run_plan`에 Enter를 포함한 명령을 넘긴다. |
 | `CompactResultUnknown` — 전송 결과 불명 후 자동 재전송 0회 | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L245), `src/services/claude_tui/host_input.rs:442`, `src/services/discord/commands/tui_passthrough/compact.rs:87` |
 | `CompactReadinessTimeout` — 기존 재시도 안내 | `src/services/claude_tui/input.rs`, `src/services/claude_tui/input/compact.rs:60`, `src/services/discord/commands/tui_passthrough.rs:226` |
-| `CompactCompletionEvidence` — 현재 소스에서 관측한 로컬 명령 출력, 합성 턴이나 ⏳ 생성 0회 | `src/services/tui_prompt_dedupe/hosted_source/observation.rs:44`, `src/services/discord/tui_prompt_relay.rs:279`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:318`, `src/services/discord/session_notice/observed_prompt_decision.rs:20` |
+| `CompactCompletionEvidence` — 현재 소스에서 관측한 로컬 명령 출력, 합성 턴이나 ⏳ 생성 0회 | `src/services/tui_prompt_dedupe/hosted_source/observation.rs`, `src/services/discord/tui_prompt_relay.rs:279`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs`, `src/services/discord/session_notice/observed_prompt_decision.rs:20` |
 | `AutoCompactSubmit`, `FinishSelfCompactFence` — 기존 자동 compact의 진행 및 완료 처리 | `src/services/claude_tui/readiness/compact.rs:51`, `src/services/claude_tui/readiness/compact/completion.rs:14`, `src/services/claude_tui/readiness/compact/completion.rs:115` |
 
 | 진입점 전수표 | 현재 실행 판정과 제출 경계 |

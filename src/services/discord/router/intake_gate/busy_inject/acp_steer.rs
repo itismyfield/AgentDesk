@@ -15,6 +15,7 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
         shared,
         live.channel_id.get(),
         live.message.id.get(),
+        live.text,
         async {
             let uploads = super::super::super::input_payload::prepare_busy_uploads(
                 live.channel_id,
@@ -46,11 +47,15 @@ pub(in crate::services::discord::router) async fn offer_body(
     shared: &super::SharedData,
     channel: u64,
     message: u64,
+    text: &str,
     content: impl Future<Output = Option<String>>,
 ) -> Option<recorded_steering::SteeringOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     if !steerable(shared, channel) {
         return None;
+    }
+    if crate::services::agy_acp::plan::independent_task(&shared.provider, text) {
+        return Some(Queue);
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Some(Held);

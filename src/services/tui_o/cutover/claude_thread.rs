@@ -58,50 +58,10 @@ pub(crate) fn reserve_herdr_child(
     }
     session_host::with_tmux_source_authority(session, |_| {
         let (started, finished) = child.candidate.sends();
-        if started != finished
-            || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(channel)?
-        {
+        if started != finished {
             return Err("previous child delivery still held".into());
         }
         reserve()
-    })
-}
-
-pub async fn accept_held_body(channel: u64) -> bool {
-    use crate::services::tui_o::channel_policy::Adoption;
-    let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
-        return false;
-    };
-    if child.kind != RuntimeHandoffKind::ClaudeTui || !child.candidate.late_adopt_origin() {
-        return false;
-    }
-    let mut decision = child.candidate.first_changes();
-    while child.candidate.peek() == Adoption::Deferred {
-        if decision.changed().await.is_err() {
-            return false;
-        }
-    }
-    child.candidate.peek() == Adoption::Committed
-}
-
-pub fn restored_kind(
-    channel: u64,
-    tmux: Option<&str>,
-    native_session: Option<&str>,
-) -> Option<RuntimeHandoffKind> {
-    let native_session = native_session?;
-    if !super::thread_child(channel) {
-        return None;
-    }
-    let tmux = tmux?;
-    let context = protected_context(channel, tmux)?;
-    if context.expected_native_session_id.as_deref() != Some(native_session) {
-        return None;
-    }
-    crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux).or_else(|| {
-        context
-            .claude_thread_writer_parent()
-            .map(|_| RuntimeHandoffKind::ClaudeTui)
     })
 }
 
@@ -246,12 +206,6 @@ pub(crate) fn protected_launch(event: &BindingEvent) -> Option<BindingContext> {
         &event.execution_nonce,
     )?;
     context.claude_thread_writer_parent().map(|_| context)
-}
-
-pub(super) fn holds_tmux_body(channel: u64, session: &str) -> bool {
-    super::test_override::with_channels(|snapshot| {
-        snapshot.is_some_and(|snapshot| holds_body(snapshot, channel, Some(session)))
-    })
 }
 
 fn protected_for(snapshot: &BootChannels, context: Option<BindingContext>) -> bool {

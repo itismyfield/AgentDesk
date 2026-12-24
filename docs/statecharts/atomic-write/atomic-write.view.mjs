@@ -1,10 +1,9 @@
-export const title = "Atomic write: prepare, observe, publish";
+export const title = "Atomic write: prepare, publish";
 const phases = {
   CreateDir: "Create the parent directory",
   CreateTemp: "Create a private temp file",
   Write: "Write the complete bytes to temp",
   FileSync: "Sync the temp file",
-  Observe: "Observe an existing inflight row if applicable",
   Rename: "Publish by rename",
 };
 export const state = (v) => v.pc === "Done"

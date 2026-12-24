@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.test_ci_script_checks_registry import ROOT, clean_env, runner_root, run_runner
 
@@ -23,6 +24,21 @@ fn collection(result: Result<(), Vec<u16>>) -> bool {
     match result { Err(codes) => codes.contains(&425), _ => false }
 }
 '''
+
+
+class UseTreeExpansionTest(unittest.TestCase):
+    def test_nested_braces_expand_to_one_leaf_each(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            from check_error_string_ratchet import expand_use_tree
+        self.assertEqual(
+            expand_use_tree(" crate::a::{b::{c, d as e}, f::*, self} "),
+            [
+                (("crate", "a", "b", "c"), "c"),
+                (("crate", "a", "b", "d"), "e"),
+                (("crate", "a", "f", "*"), None),
+                (("crate", "a"), "a"),
+            ],
+        )
 
 
 class ErrorStringRatchet(unittest.TestCase):

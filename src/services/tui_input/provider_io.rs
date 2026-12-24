@@ -4,7 +4,6 @@ use std::{
     path::Path,
 };
 pub(crate) enum ReadMode {
-    Transcript,
     Receipt,
     Observation,
 }
@@ -16,7 +15,6 @@ impl ReadMode {
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(match self {
-                Self::Transcript => libc::O_NOFOLLOW | libc::O_NONBLOCK,
                 Self::Receipt => libc::O_NOFOLLOW,
                 Self::Observation => libc::O_NONBLOCK,
             });

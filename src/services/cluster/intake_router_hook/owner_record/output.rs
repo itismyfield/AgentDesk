@@ -183,19 +183,6 @@ pub async fn acquire(
     }
 }
 
-pub async fn source_artifact(
-    pool: Option<&PgPool>,
-    provider: &str,
-    channel: &str,
-    message: &str,
-    delivery: Option<i64>,
-    payload: &str,
-) -> Result<Option<Artifact>, String> {
-    Ok(source_origin(pool, provider, channel, message, delivery)
-        .await?
-        .map(|origin| origin.seal(payload)))
-}
-
 pub async fn source_origin(
     pool: Option<&PgPool>,
     provider: &str,

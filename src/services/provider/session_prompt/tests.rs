@@ -100,10 +100,7 @@ fn system_prompt_records_real_codex_config_and_claude_argv() {
     drop(scope);
     let token = fresh_token();
     let scope = Scope::enter(&token);
-    claude_args(&[
-        "--append-system-prompt".into(),
-        "verbatim\n```\nbody".into(),
-    ]);
+    record(Some("verbatim\n```\nbody"), false);
     scope.success();
     observe(&token, "claude");
     assert_eq!(

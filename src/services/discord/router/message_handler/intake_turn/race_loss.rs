@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::gateway::{DiscordGateway, send_intake_placeholder};
 
 pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
 mod queued_intake_cause;
@@ -268,10 +269,6 @@ pub(super) async fn handle_race_loss_enqueue(
             } else {
                 None
             },
-            // #3082 P2-3: this message lost the start-turn race and is now
-            // QUEUED — its "📬" card is a trailing notice that must wait
-            // behind any in-flight multi-chunk answer flush.
-            true,
         )
         .await;
 
@@ -449,32 +446,16 @@ pub(super) async fn handle_race_loss_enqueue(
                 placeholder_msg_id
             );
         } else {
-            let gateway = DiscordGateway::new(
-                http.clone(),
-                shared.clone(),
-                bot_owner_provider.clone(),
-                None,
-            );
+            let gateway = DiscordGateway::new(http.clone(), shared.clone());
             let key = crate::services::discord::placeholder_controller::PlaceholderKey {
                 provider: bot_owner_provider.clone(),
                 channel_id,
                 message_id: placeholder_msg_id,
             };
-            let queued_input =
-                crate::services::discord::placeholder_controller::PlaceholderActiveInput {
-                    reason: crate::services::discord::formatting::MonitorHandoffReason::Queued,
-                    started_at_unix: chrono::Utc::now().timestamp(),
-                    tool_summary: None,
-                    command_summary: None,
-                    reason_detail: None,
-                    context_line: None,
-                    request_line: Some(user_text.to_string()),
-                    progress_line: None,
-                };
             let outcome = shared
                 .ui
                 .placeholder_controller
-                .ensure_queued(&gateway, key, queued_input)
+                .ensure_queued(&gateway, key, chrono::Utc::now().timestamp())
                 .await;
             use crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::*;
             match outcome {

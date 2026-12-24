@@ -390,12 +390,8 @@ impl<I: HostIo> Takeover<'_, I> {
                         detail
                     })
             };
-            // Custody reads are not atomic; the fence, the sends and the relay are judged too.
             let local = || {
                 let custody = io.local_custody(channel, self.provider)?;
-                if custody.blocks_takeover() || io.relaying(channel) {
-                    return Ok(true);
-                }
                 if let Some(sources) = checked.protected.as_deref()
                     && matches!(&custody, Custody::PendingStart(_))
                 {

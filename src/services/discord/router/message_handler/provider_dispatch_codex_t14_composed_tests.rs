@@ -1,6 +1,6 @@
 use super::*;
+use crate::services::discord;
 use crate::services::discord::tui_prompt_relay::{self, relay_e2e::discord_mock};
-use crate::services::discord::{self, inflight};
 use crate::services::tui_prompt_dedupe::{self as dedupe, hosted_source};
 use poise::serenity_prelude::ChannelId;
 

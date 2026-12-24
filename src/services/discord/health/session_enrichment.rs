@@ -21,7 +21,6 @@ pub(in crate::services::discord) enum ExecutorWitness {
 }
 
 /// #5071 relay-tail S1 (I-4): one channel's relay coordinate, read once.
-
 pub(super) fn observe_coord_frontier(
     shared: &SharedData,
     channel: ChannelId,
@@ -40,7 +39,6 @@ pub(super) struct SessionEnrichment {
     pub watcher_owner_channel_id: Option<u64>,
     pub watcher_output_path: Option<String>,
     pub tmux_session: Option<String>,
-    pub bridge_active: bool,
     pub last_relay_offset: u64,
     pub last_relay_ts_ms: i64,
     pub reconnect_count: u64,
@@ -60,7 +58,7 @@ impl SessionEnrichment {
             Some(provider) => admitted_session(shared, provider, channel).await,
             None => None,
         };
-        Self::observe(shared, provider, channel, tmux_session).await
+        Self::observe(shared, channel, tmux_session).await
     }
 
     pub async fn load_all(
@@ -75,14 +73,13 @@ impl SessionEnrichment {
         let mut loaded = Vec::with_capacity(channels.len());
         for channel in channels {
             let tmux_session = sessions.get(channel).cloned();
-            loaded.push(Self::observe(shared, provider, *channel, tmux_session).await);
+            loaded.push(Self::observe(shared, *channel, tmux_session).await);
         }
         loaded
     }
 
     async fn observe(
         shared: &SharedData,
-        provider: Option<&ProviderKind>,
         channel: ChannelId,
         tmux_session: Option<String>,
     ) -> Self {
@@ -94,10 +91,6 @@ impl SessionEnrichment {
             .flatten()
             .map(|binding| binding.output_path)
         });
-        let bridge_active = !crate::services::tui_o::cutover::owns_output(channel.get())
-            && provider.is_some_and(|provider| {
-                super::super::live_bridge::is_live(provider, channel.get())
-            });
         let coord = shared.tmux_relay_coords.get(&channel).map(|entry| {
             (
                 entry.confirmed_end_offset.load(Acquire),
@@ -128,7 +121,6 @@ impl SessionEnrichment {
             watcher_attached_stale: false,
             watcher_output_path,
             tmux_session,
-            bridge_active,
             last_relay_offset,
             last_relay_ts_ms,
             reconnect_count,
@@ -187,8 +179,7 @@ mod tests {
             "the poll must not create the entry it failed to find"
         );
 
-        let coord = std::sync::Arc::new(discord::TmuxRelayCoord::new(channel));
-        shared.tmux_relay_coords.insert(channel, coord);
+        shared.delivery_lease(channel);
         let present = SessionEnrichment::load(&shared, None, channel).await;
         assert_eq!(
             present.coord_observation,

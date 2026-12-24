@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::discord::inflight::InflightTurnState;
 #[cfg(unix)]
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion;
 
@@ -28,7 +27,7 @@ impl WriterTurn {
         self,
         shared: Arc<SharedData>,
         cancel_token: Arc<CancelToken>,
-        inflight_state: InflightTurnState,
+        turn: ExecutionContext,
         rx: mpsc::Receiver<StreamMessage>,
         producer: tokio::task::JoinHandle<bool>,
         wait_for_completion: bool,
@@ -38,7 +37,7 @@ impl WriterTurn {
             selector_generation,
             launched,
         } = self;
-        let channel_id = ChannelId::new(inflight_state.channel_id);
+        let channel_id = ChannelId::new(turn.channel_id);
         let started = shared.turn_start_times.get(&channel_id).map(|entry| *entry);
         tokio::spawn(async move {
             let submitted = producer.await.unwrap_or(false);
@@ -83,25 +82,21 @@ impl WriterTurn {
             }
             drop(rx);
             let unwind = !submitted
-                && (!primary || !cancel_token.native_stop.receipt_sink().may_have_written());
+                && (!primary || !cancel_token.native_stop.first_key().may_have_written());
             if submitted && !primary {
                 use crate::services::discord::mailbox_finish::{
                     MailboxLookup, mailbox_finish_judged_turn,
                 };
                 use crate::services::turn_orchestrator::TokenFinish;
                 #[cfg(unix)]
-                if !inflight_state.routine_presentation.isolated_run()
-                    && inflight_state.replay_receipt_id.is_none()
-                    && !inflight_state.replay_rerun_blocked()
-                    && cancel_token.replay_attempt().is_none()
-                    && let Some(mailbox) = shared.mailbox_peek(channel_id)
+                if let Some(mailbox) = shared.mailbox_peek(channel_id)
                     && let Ok(Some(current)) = mailbox.cancel_token().await
                     && Arc::ptr_eq(&current, &cancel_token)
                     && !crate::services::provider::cancel_requested(Some(&cancel_token))
                 {
                     native_completion::finish_unowned(
                         &shared,
-                        &inflight_state,
+                        &turn,
                         selector.as_deref(),
                         selector_generation,
                         launched,
@@ -145,7 +140,7 @@ impl WriterTurn {
                     .turn_start_times
                     .remove_if(&channel_id, |_, current| Some(*current) == started);
                 #[cfg(unix)]
-                native_completion::post_terminal_idle(&shared, &inflight_state, usage).await;
+                native_completion::post_terminal_idle(&shared, &turn, usage).await;
             }
             if !submitted {
                 return Err("provider submission failed".to_string());

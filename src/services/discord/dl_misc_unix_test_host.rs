@@ -57,8 +57,5 @@ mod restore_cwd_locator_tests {
     }
 }
 
-#[path = "live_bridge/guard_tests.rs"]
-mod live_bridge_guard_tests;
-
 #[path = "../claude_tui/hook_server/codex_ingress_tests.rs"]
 mod claude_tui_hook_server_codex_ingress_tests;

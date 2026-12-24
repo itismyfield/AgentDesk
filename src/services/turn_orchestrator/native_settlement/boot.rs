@@ -8,7 +8,6 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 
 use super::{ChannelStore, StoreError, store};
 
-use crate::services::tui_input::human_frame::history::v2::native;
 use store::BootStamp;
 pub use store::confirm_legacy_file;
 
@@ -234,24 +233,7 @@ impl ActivationRoot {
         binding: &super::SourceBinding,
         serial: u64,
     ) -> Result<(), StoreError> {
-        self.pin_address(source, device, binding, serial, None)
-    }
-
-    fn pin_address(
-        &self,
-        source: &super::SourceId,
-        device: u64,
-        binding: &super::SourceBinding,
-        serial: u64,
-        stage: Option<&Path>,
-    ) -> Result<(), StoreError> {
-        let (mut path, mut addresses) = self.source_addresses(source)?;
-        if let Some(stage) = stage {
-            path = stage.join(format!("{}.address", source.ino));
-            if let Some(raw) = store::read_owned(&path)? {
-                addresses = decode_manifest(&raw)?;
-            }
-        }
+        let (path, mut addresses) = self.source_addresses(source)?;
         if binding.namespace != self.namespace()
             || binding.channel == 0
             || binding.file != [device, source.ino]
@@ -475,24 +457,6 @@ fn channel_stamp_path(dir: &Path, channel: u64) -> PathBuf {
     dir.join(format!("{channel}.active"))
 }
 
-pub fn claims_projection(
-    runtime: &Path,
-    token_hash: &str,
-    channel: u64,
-    episode: (u64, u64, &str),
-    execution: Option<crate::domain::human_input::native_source::Execution<'_>>,
-) -> Result<bool, StoreError> {
-    claims_input(runtime, "claude", token_hash, channel, |attr| {
-        attr.owning_episode.as_ref().is_some_and(|stored| {
-            (
-                stored.user_message_id,
-                stored.generation,
-                stored.turn_nonce.as_str(),
-            ) == episode
-        }) && execution.is_none_or(|exec| attr.key.attempt.target.execution() == Some(exec))
-    })
-}
-
 pub fn claims_input(
     runtime: &Path,
     provider: &str,
@@ -628,12 +592,6 @@ impl ActivationRoot {
                 Some("queue") => self
                     .legacy_queue_dir()?
                     .join(format!("{}.json", channel_number(&path)?)),
-                Some("address") => {
-                    let (_, dir) =
-                        store::namespace_dir(&self.root, &self.runtime, "source-addresses")?;
-                    std::fs::create_dir_all(&dir).map_err(unconfirmed)?;
-                    dir.join(channel_number(&path)?.to_string())
-                }
                 _ => continue,
             };
             if !file.file_type().map_err(unconfirmed)?.is_file() {
@@ -646,11 +604,7 @@ impl ActivationRoot {
         Ok(())
     }
 
-    pub fn adopt_legacy_queues(
-        &self,
-        writer_live: impl Fn(u64) -> bool,
-        mut candidate: impl FnMut(u64) -> Option<(native::Shared, u64)>,
-    ) -> Result<(), StoreError> {
+    pub fn adopt_legacy_queues(&self, writer_live: impl Fn(u64) -> bool) -> Result<(), StoreError> {
         use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
         let runtime = self.legacy_root()?;
         let namespace = self.namespace();
@@ -690,47 +644,14 @@ impl ActivationRoot {
                 return Err(StoreError::Corrupt("legacy queue channel mismatch".into()));
             }
             confirm_legacy_file(runtime, &path)?;
-            let transfer = candidate(channel).and_then(|(reg, ordinal)| {
-                let key = serde_json::from_value(reg.ticket.key.to_value()).ok()?;
-                let followers = queue.legacy_followers(&key)?;
-                let inherited =
-                    super::ChannelSettlement::inherit_keyed(&reg, &key, &followers, ordinal)?;
-                Some((key, inherited))
-            });
-            if transfer.is_none()
-                && queue.head_injection.is_none()
-                && queue.source_bindings.is_empty()
-            {
+            if queue.head_injection.is_none() && queue.source_bindings.is_empty() {
                 continue;
             }
             let staged = stage.join(format!("{channel}.queue"));
             store::confirmed(store::write(runtime, &staged, &raw))?;
             let mut owner =
                 Owner::restore(staged, namespace.into()).map_err(StoreError::Reservation)?;
-            let adopted = if let Some((key, (mut state, source, binding))) = transfer {
-                match self.pin_address(&source, binding.file[0], &binding, 1, Some(&stage)) {
-                    Ok(()) => {
-                        let lineage = Some(self.active.lineage);
-                        let bytes = store::opening_snapshot(namespace, lineage, &mut state)?;
-                        let digest = store::scoped_digest(&state.committed, lineage)
-                            .map_err(StoreError::Corrupt)?;
-                        store::confirmed(store::write(
-                            runtime,
-                            &self.directory.join(format!("{channel}.json")),
-                            &bytes,
-                        ))?;
-                        self.stamp(&state, digest)?;
-                        Some(key)
-                    }
-                    Err(StoreError::Reservation(_)) => None,
-                    Err(error) => return Err(error),
-                }
-            } else {
-                None
-            };
-            owner
-                .adopt_legacy(adopted.as_ref())
-                .map_err(StoreError::Reservation)?;
+            owner.adopt_legacy().map_err(StoreError::Reservation)?;
         }
         Ok(())
     }

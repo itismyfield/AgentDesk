@@ -5,6 +5,7 @@
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/restore_inflight/replay_hold.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs src/services/discord/recovery_engine/restore_persist_outcome.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/routing_orphan.rs src/services/discord/startup_reclaim.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/guarded_finish_residue.rs -->
 
 ## 판정 계약
 

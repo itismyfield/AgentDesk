@@ -58,13 +58,6 @@ pub(super) enum Evidence<'a> {
     Live,
     /// A rollout user record read in file order.
     Record(&'a RecordEvidence),
-    #[cfg(unix)]
-    Restored {
-        record: &'a RecordEvidence,
-        path: &'a Path,
-        start: u64,
-        entry: Option<&'a str>,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,9 +77,6 @@ pub struct HandoffReservation {
     pub(super) reserved_wall: DateTime<Utc>,
     pub(super) bound: Option<String>,
     pub(super) parked: Vec<ParkedObservation>,
-    #[cfg(unix)]
-    #[serde(skip)]
-    pub(super) replay_from: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,8 +134,6 @@ pub fn reserve_discord_handoff(provider: &str, tmux: &str, origin: &str) -> Hand
         reserved_wall: Utc::now(),
         bound: None,
         parked: Vec::new(),
-        #[cfg(unix)]
-        replay_from: None,
     };
     let replaced = {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -196,17 +184,9 @@ pub(super) fn bind_matching_origin(
             at: observed_at,
         },
         Evidence::Record(record) => Proof::Record(record),
-        #[cfg(unix)]
-        Evidence::Restored { record, .. } => Proof::Record(record),
     };
-    bind_origin_guarded(
-        provider,
-        tmux,
-        prompts,
-        proof,
-        Some((evidence, native_turn)),
-    )
-    .filter(|outcome| !matches!(outcome, BindOutcome::NotOrigin))
+    bind_origin(provider, tmux, prompts, proof)
+        .filter(|outcome| !matches!(outcome, BindOutcome::NotOrigin))
 }
 
 fn bind_origin(
@@ -215,45 +195,11 @@ fn bind_origin(
     prompts: &[String],
     proof: Proof<'_>,
 ) -> Option<BindOutcome> {
-    bind_origin_guarded(provider, tmux, prompts, proof, None)
-}
-
-fn bind_origin_guarded(
-    provider: &str,
-    tmux: &str,
-    prompts: &[String],
-    proof: Proof<'_>,
-    guard: Option<(Evidence<'_>, Option<&str>)>,
-) -> Option<BindOutcome> {
     let provider = normalize_provider(provider);
     let tmux = tmux.trim();
     let (outcome, drained) = {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.purge_expired();
-        #[cfg(unix)]
-        if let Some((
-            Evidence::Restored {
-                record,
-                path,
-                start,
-                entry,
-            },
-            turn,
-        )) = guard
-            && !restored_record_allowed(
-                &state,
-                tmux,
-                path,
-                start,
-                &prompts[0],
-                (entry, turn),
-                record,
-            )
-        {
-            return Some(BindOutcome::Conflict);
-        }
-        #[cfg(not(unix))]
-        let _ = guard;
         let key = PromptKey::new(&provider, tmux);
         let origin = state.handoff_by_tmux.get(&key)?.value.origin.clone();
         if !prompts.iter().any(|prompt| prompts_match(&origin, prompt)) {
@@ -660,10 +606,6 @@ pub(crate) fn codex_rehydrated_scan_offset(tmux: &str, rollout_path: &Path) -> u
                 generation: HANDOFF_GENERATION.fetch_add(1, Ordering::Relaxed),
                 // Rebuild the Answer slot from the origin record, rather than the saved turn name.
                 bound: None,
-                #[cfg(unix)]
-                replay_from: Some(
-                    first_user_record_created_since(rollout_path, reserved_wall).unwrap_or(eof),
-                ),
                 ..reservation
             };
             let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -682,227 +624,6 @@ pub(crate) fn codex_rehydrated_scan_offset(tmux: &str, rollout_path: &Path) -> u
 #[cfg(unix)]
 pub(crate) type CodexRestore =
     crate::services::codex_tui::session::checkpoint::RestorePlan<HandoffReservation>;
-
-/// Historical records can settle custody without acquiring an unrelated record's lease.
-#[cfg(unix)]
-pub(crate) fn codex_record_admission(
-    tmux: &str,
-    path: &Path,
-    start: u64,
-    prompt: &str,
-    ids: (Option<&str>, Option<&str>),
-    record: &RecordEvidence,
-) -> bool {
-    let (allowed, released) = {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        let Some(scope) = state.codex_restore_by_tmux.get(tmux) else {
-            return true;
-        };
-        if !scope.source.matches_path(path) || scope.source.check(tmux).is_err() {
-            return false;
-        }
-        if start >= scope.source.complete_end {
-            return true;
-        }
-        let key = PromptKey::new("codex", tmux);
-        let allowed = restored_record_allowed(&state, tmux, path, start, prompt, ids, record);
-        let released = if allowed {
-            Vec::new()
-        } else {
-            state.settle_handoff_for_record(&key, prompt, record)
-        };
-        (allowed, released)
-    };
-    if !allowed {
-        drain_parked("codex", tmux, released);
-        sync_durable("codex", tmux);
-    }
-    allowed
-}
-
-#[cfg(unix)]
-pub(super) fn restored_record_allowed(
-    state: &TuiPromptDedupeState,
-    tmux: &str,
-    path: &Path,
-    start: u64,
-    prompt: &str,
-    ids: (Option<&str>, Option<&str>),
-    record: &RecordEvidence,
-) -> bool {
-    let Some(scope) = state.codex_restore_by_tmux.get(tmux) else {
-        return true;
-    };
-    if !scope.source.matches_path(path) || scope.source.check(tmux).is_err() {
-        return false;
-    }
-    if start >= scope.source.complete_end {
-        return true;
-    }
-    scope.held.as_ref().is_some_and(|held| {
-        state
-            .handoff_by_tmux
-            .get(&PromptKey::new("codex", tmux))
-            .is_none_or(|entry| entry.value.generation == held.generation)
-            && record.created_since(held.reserved_wall)
-            && (prompts_match(&held.origin, prompt)
-                || held.parked.iter().any(|input| {
-                    prompts_match(&input.prompt, prompt)
-                        && input
-                            .native_turn
-                            .as_deref()
-                            .zip(ids.1)
-                            .is_none_or(|(a, b)| a == b)
-                        && (input.entry_ids.is_empty()
-                            || ids
-                                .0
-                                .is_none_or(|id| input.entry_ids.iter().any(|own| own == id)))
-                }))
-    })
-}
-
-/// Rejudges only the restored reservation's origin and held inputs on their own cursor.
-/// A response writer advancing the shared cursor cannot consume these unprocessed records.
-#[cfg(unix)]
-pub fn codex_replay_restored_handoff_inputs(tmux: &str, rollout_path: &Path) {
-    use std::io::{BufRead, Seek, SeekFrom};
-    let key = PromptKey::new("codex", tmux.trim());
-    let restored = STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .codex_restore_by_tmux
-        .get(tmux)
-        .cloned();
-    let held = restored
-        .as_ref()
-        .and_then(|scope| {
-            scope
-                .held
-                .as_ref()
-                .zip(scope.replay_from)
-                .map(|(held, start)| (held.clone(), start))
-        })
-        .or_else(|| {
-            STATE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .handoff_by_tmux
-                .get(&key)
-                .and_then(|entry| {
-                    entry
-                        .value
-                        .replay_from
-                        .map(|start| (entry.value.clone(), start))
-                })
-        });
-    let Some((held, start)) = held else {
-        return;
-    };
-    let opened = match restored.as_ref() {
-        Some(scope) if scope.source.matches_path(rollout_path) => scope.source.reader(tmux),
-        Some(_) => return,
-        None => std::fs::File::open(rollout_path),
-    };
-    let Ok(mut file) = opened else {
-        return;
-    };
-    let Ok(len) = file.metadata().map(|metadata| metadata.len()) else {
-        return;
-    };
-    if start > len {
-        return;
-    }
-    let mut offset = start;
-    if file.seek(SeekFrom::Start(offset)).is_err() {
-        return;
-    }
-    let mut reader = std::io::BufReader::new(file);
-    let (mut line, mut current) = (String::new(), None);
-    loop {
-        line.clear();
-        let Ok(read) = reader.read_line(&mut line) else {
-            break;
-        };
-        if read == 0 || !line.ends_with('\n') {
-            break;
-        }
-        let record_start = offset;
-        offset += read as u64;
-        let Ok(json) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        if json.pointer("/payload/type").and_then(Value::as_str) == Some("task_started")
-            || json.get("type").and_then(Value::as_str) == Some("turn_context")
-        {
-            current = json
-                .pointer("/payload/turn_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
-        let Some((prompt, entry_id, record)) =
-            extract_codex_rollout_user_prompt_with_evidence(&json)
-        else {
-            continue;
-        };
-        current = record.turn_id.clone().or(current);
-        if codex_record_admission(
-            tmux,
-            rollout_path,
-            record_start,
-            &prompt,
-            (entry_id.as_deref(), current.as_deref()),
-            &record,
-        ) && (prompts_match(&held.origin, &prompt)
-            || held
-                .parked
-                .iter()
-                .any(|input| prompts_match(&input.prompt, &prompt)))
-        {
-            let decision = observation::observe_restored_codex_record_prompt_at(
-                tmux,
-                (rollout_path, record_start, &record),
-                (&prompt, entry_id.as_deref(), current.as_deref()),
-                Utc::now(),
-            );
-            super::runtime_binding::remember_codex_restored_origin(
-                tmux,
-                rollout_path,
-                &prompt,
-                current.as_deref(),
-                &record,
-            );
-            if matches!(decision, PromptObservation::JoinedNativeTurn) {
-                super::runtime_binding::settle_codex_restored_join(
-                    tmux,
-                    rollout_path,
-                    &prompt,
-                    entry_id.as_deref(),
-                    current.as_deref(),
-                    &record,
-                    offset,
-                );
-            }
-        }
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(scope) = state.codex_restore_by_tmux.get_mut(tmux)
-        && scope
-            .held
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.generation == held.generation)
-        && scope.source.check(tmux).is_ok()
-    {
-        scope.replay_from = Some(offset);
-        scope.input_start = scope.input_start.max(offset.min(scope.source.complete_end));
-    }
-    if let Some(entry) = state
-        .handoff_by_tmux
-        .get_mut(&key)
-        .filter(|entry| entry.value.generation == held.generation)
-    {
-        entry.value.replay_from = (!entry.value.parked.is_empty()).then_some(offset);
-    }
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn held_handoff_inputs_for_tests(provider: &str, tmux: &str) -> Option<usize> {

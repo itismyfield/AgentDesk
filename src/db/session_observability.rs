@@ -1,7 +1,10 @@
 use sqlx::{PgPool, Row};
 
-use crate::db::session_status::{ABORTED, AWAITING_BG, DISCONNECTED, IDLE, TURN_ACTIVE};
+#[cfg(any(test, feature = "test-support"))]
+use crate::db::session_status::TURN_ACTIVE;
+use crate::db::session_status::{ABORTED, AWAITING_BG, IDLE};
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundChildSpawn {
     pub parent_session_key: String,
@@ -13,34 +16,7 @@ pub struct BackgroundChildSpawn {
     pub tool_use_id: Option<String>,
 }
 
-pub async fn mark_session_tool_use_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<bool, sqlx::Error> {
-    let session_key = session_key.trim();
-    if session_key.is_empty() {
-        return Ok(false);
-    }
-
-    // A tool record notes progress; it never reopens a retired row that already left active.
-    let result = sqlx::query(concat!(
-        "UPDATE sessions
-            SET last_tool_at = NOW(),
-                status = $2
-          WHERE session_key = $1
-            AND status NOT IN ($3, $4)
-            AND NOT ",
-        crate::db::dispatched_session_canonical_identity::retired_inactive_row!()
-    ))
-    .bind(session_key)
-    .bind(TURN_ACTIVE)
-    .bind(DISCONNECTED)
-    .bind(ABORTED)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() > 0)
-}
-
+#[cfg(any(test, feature = "test-support"))]
 pub async fn insert_background_child_pg(
     pool: &PgPool,
     spawn: &BackgroundChildSpawn,
@@ -200,6 +176,7 @@ pub async fn close_background_child_pg(
     Ok(true)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn background_child_session_key(parent_session_key: &str, child_id: &str) -> String {
     format!("{parent_session_key}:child:{child_id}")
 }
@@ -256,6 +233,7 @@ pub async fn close_background_child_for_tool_use_pg(
         .then_some(child_session_id))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn background_child_purpose(tool_name: &str, tool_input: &str) -> String {
     let tool_name = tool_name.trim();
     let tool_label = if tool_name.is_empty() {

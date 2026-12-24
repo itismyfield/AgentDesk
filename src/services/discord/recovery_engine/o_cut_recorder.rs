@@ -6,8 +6,6 @@ use std::sync::{Arc, Mutex};
 
 use poise::serenity_prelude as serenity;
 
-use crate::services::tui_o::channel_policy::BodyCheck;
-
 use axum::{
     Json, Router,
     body::Bytes,
@@ -67,27 +65,14 @@ pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, None).await
-}
-
-async fn serve(
-    channel_id: u64,
-    gone_messages: bool,
-    edit_rejection: Option<Rejection>,
-    watched: Option<BodyCheck>,
-) -> DiscordRecorder {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
     let next_id = Arc::new(std::sync::atomic::AtomicU64::new(900_001));
     let recorded = calls.clone();
     let app = Router::new().fallback(any(move |method: Method, uri: Uri, body: Bytes| {
         let (recorded, next_id) = (recorded.clone(), next_id.clone());
-        let check = watched.clone();
         async move {
             let payload: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
             let content = payload["content"].as_str().map(str::to_owned);
-            if let (Some(check), Some(content)) = (&check, &content) {
-                check.sink_request(method.as_str(), uri.path(), content);
-            }
             let reply_to = payload["message_reference"]["message_id"].as_str();
             recorded.lock().unwrap().push(Call {
                 content: content.clone(),
@@ -100,9 +85,6 @@ async fn serve(
             }
             if gone_messages && method == Method::GET {
                 return (UNKNOWN_MESSAGE.0, UNKNOWN_MESSAGE.1).into_response();
-            }
-            if let (Some((status, body)), &Method::PATCH) = (edit_rejection, &method) {
-                return (status, body).into_response();
             }
             let path_id = uri.path().rsplit('/').next().and_then(|id| id.parse().ok());
             let id = match method {

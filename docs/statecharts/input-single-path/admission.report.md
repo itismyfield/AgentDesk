@@ -1,4 +1,5 @@
 # F5/F6 admission model integration
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs -->
 
 The integration uses F5 `107fe59871725337cac306a807cee0ee11bf7249`, F6
 `0ce3611b2bd5f95901622b01bc00593a49800471`, and the main merge at `57ac1b884e`.

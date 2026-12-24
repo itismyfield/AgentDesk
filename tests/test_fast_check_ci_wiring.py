@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import yaml
 
@@ -47,19 +47,12 @@ FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
 CROSS_OS_CONSUMER_SCRIPT = REPO_ROOT / "scripts/cross_os_consumer_paths.py"
 CFG_SHIM_CONSUMERS = (
     "src/services/discord/catch_up.rs",
-    "src/services/discord/turn_bridge/mod.rs",
     "src/services/discord/outbound/delivery_record.rs",
     "src/services/discord/router/message_handler.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
-    "src/services/discord/tui_prompt_relay/relay_ownership.rs",
-)
-UNREACHABLE_RUST_FILES = (
-    ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",
-     "src/services/discord/turn_finalizer/transcript_lines/tests.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 FAKE_WORKFLOW = MAIN_WORKFLOW.with_name("fake-e2e.yml")
@@ -752,9 +745,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for selector in (
             "services::session_forwarding",
             "task_notification",
-            "inflight::terminal_delivery_evidence_loss::tests",
-            "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests",
-            "identity_guarded_save_rejects_stale_write_against_newer_turn",
         ):
             self.assertIn(selector, selectors)
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1010,27 +1000,19 @@ class FastCheckCiWiringTests(unittest.TestCase):
             with self.subTest(filter=selector):
                 self.assertEqual([path for path in consumers if not selects(filters[selector], path)], [])
 
-    def test_turn_bridge_and_historical_diff_select_windows(self) -> None:
+    def test_historical_diff_selects_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
         fixture = json.loads(
             (REPO_ROOT / "tests/fixtures/ci_cross_os_5813.json").read_text(encoding="utf-8")
         )
         self.assertEqual(fixture["commit"], "d91d59d1d5fb4bcdd1602e29b7e2c980f0cece25")
-        turn_bridge = REPO_ROOT / "src/services/discord/turn_bridge"
-        paths = [path.relative_to(REPO_ROOT).as_posix() for path in turn_bridge.rglob("*.rs")]
-        self.assertTrue(paths)
-        cases = [(path, [path]) for path in paths]
-        cases.append(("new turn_bridge module", ["src/services/discord/turn_bridge/new/module.rs"]))
-        cases.append(("historical diff", fixture["paths"]))
         self.assertTrue(fixture["paths"])
-        for name, changed_paths in cases:
-            with self.subTest(diff=name):
-                selected = {
-                    key: any(selects(filters[key], path) for path in changed_paths)
-                    for key in ("rust_compile", "cross_os_rust")
-                }
-                self.assertEqual(selected, {"rust_compile": True, "cross_os_rust": True})
+        selected = {
+            key: any(selects(filters[key], path) for path in fixture["paths"])
+            for key in ("rust_compile", "cross_os_rust")
+        }
+        self.assertEqual(selected, {"rust_compile": True, "cross_os_rust": True})
 
     def test_cfg_gated_relay_consumers_select_windows(self) -> None:
         """cross_os_rust must select every derived cfg-shim consumer (#5832).
@@ -1063,30 +1045,19 @@ class FastCheckCiWiringTests(unittest.TestCase):
         is its own oracle. Pinning the unreached set turns the next resolver gap
         into a failure here rather than a green lane that proves nothing.
         """
-        unreached = cross_os_walk()["src_unreachable"]
-        expected = [path for path, _ in UNREACHABLE_RUST_FILES]
-        self.assertEqual(unreached, tuple(sorted(expected)))
-        for path, includer in UNREACHABLE_RUST_FILES:
-            with self.subTest(unreachable=path):
-                self.assertTrue((REPO_ROOT / path).is_file())
-                self.assertNotIn(includer, unreached)
-                spliced = PurePosixPath(path).relative_to(PurePosixPath(includer).parent)
-                self.assertIn(
-                    f'include!("{spliced}")',
-                    (REPO_ROOT / includer).read_text(encoding="utf-8"),
-                )
+        self.assertEqual(cross_os_walk()["src_unreachable"], ())
 
-    def test_inflight_lock_primitive_triggers_required_native_windows_lane(self) -> None:
+    def test_record_lock_primitive_triggers_required_native_windows_lane(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
         cross_os = jobs["check_fast_cross_os"]
         owner_paths = (
-            "src/services/discord/inflight/store.rs",
-            "src/services/discord/inflight/save_store.rs",
+            "src/services/discord/runtime_store/record_lock.rs",
+            "src/services/discord/runtime_store/checkpoint_lock.rs",
         )
 
         cross_os_paths = paths_filter_definitions(workflow)["cross_os_rust"]
-        owner_selector = "src/services/discord/inflight/**"
+        owner_selector = "src/services/discord/runtime_store/**"
         self.assertEqual(cross_os_paths.count(owner_selector), 1)
         for owner_path in owner_paths:
             self.assertTrue(selects(cross_os_paths, owner_path))

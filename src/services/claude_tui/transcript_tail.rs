@@ -400,11 +400,6 @@ pub fn find_last_complete_line<T>(
     Ok(None)
 }
 
-/// True only when the transcript's recorded entrypoint is an SDK one.
-pub fn claude_transcript_is_headless_sdk(path: &Path) -> bool {
-    claude_transcript_entrypoint(path) == ClaudeTranscriptEntrypoint::HeadlessSdk
-}
-
 /// A TUI candidate records an interactive entrypoint or none yet; SDK and undetermined files are not.
 fn claude_transcript_may_be_tui(path: &Path) -> bool {
     matches!(
@@ -454,9 +449,7 @@ mod tests {
     use std::sync::mpsc;
 
     use crate::services::agent_protocol::StreamMessage;
-    use crate::services::session_backend::{
-        StreamLineState, process_claude_transcript_line as process_stream_line,
-    };
+    use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 
     #[cfg(unix)]
     #[test]
@@ -514,7 +507,7 @@ mod tests {
             }
             bytes_read += read as u64;
             lines_read += 1;
-            if !process_stream_line(&line, sender, &mut state) {
+            if !process_claude_transcript_line(&line, sender, &mut state) {
                 break;
             }
         }
@@ -635,26 +628,17 @@ mod tests {
 
         assert_eq!(outcome.lines_read, 6);
         assert_eq!(outcome.bytes_read, file.as_file().metadata().unwrap().len());
-        assert_eq!(messages.len(), 4);
-        assert!(matches!(
-            &messages[0],
-            StreamMessage::ActiveUsageSnapshot {
-                model,
-                input_tokens: 6,
-                cache_create_tokens: 21795,
-                cache_read_tokens: 17347,
-            } if model.as_deref() == Some("claude-opus-4-7")
-        ));
+        assert_eq!(messages.len(), 3);
         assert!(
-            matches!(&messages[1], StreamMessage::Text { content } if content == "ADK_TUI_SMOKE_OK")
+            matches!(&messages[0], StreamMessage::Text { content } if content == "ADK_TUI_SMOKE_OK")
         );
         assert!(matches!(
-            &messages[2],
+            &messages[1],
             StreamMessage::Done { session_id, .. }
                 if session_id.as_deref() == Some("sess-tui")
         ));
         assert!(matches!(
-            &messages[3],
+            &messages[2],
             StreamMessage::StatusUpdate {
                 model,
                 duration_ms: Some(3606),

@@ -245,7 +245,7 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
       "GET /api/settings/config": () => ({
         body: {
           entries: [
-            { key: "context_compact_percent", value: "80", baseline: "70", baseline_source: "hardcoded", override_active: true, category: "context", label_ko: "압축 기준", label_en: "Compact threshold", restart_behavior: "persist-live-override" },
+            { key: "context_compact_percent_codex", value: "80", baseline: "70", baseline_source: "hardcoded", override_active: true, category: "context", label_ko: "압축 기준", label_en: "Compact threshold", restart_behavior: "persist-live-override" },
             { key: "server_port", value: "8791", baseline: "8791", baseline_source: "yaml", category: "system", label_ko: "서버 포트", label_en: "Server port", editable: false, restart_behavior: "config-only" },
           ],
         },
@@ -322,7 +322,7 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
     const row = (key: string) => view.querySelector<HTMLElement>(`[data-testid="setting-row-${key}"]`);
     const toggle = (key: string) => row(key)!.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     expect(row("rateLimitStaleSec")).not.toBeNull();
-    expect(row("context_compact_percent")!.textContent).toContain("기본값과 다름 (70)");
+    expect(row("context_compact_percent_codex")!.textContent).toContain("기본값과 다름 (70)");
     expect(row("server_port")!.textContent).toContain("설정 파일에서만 바꿔요");
     expect(row("server_port")!.querySelector("input")).toBeNull();
 

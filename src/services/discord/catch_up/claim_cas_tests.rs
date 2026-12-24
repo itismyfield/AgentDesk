@@ -19,7 +19,8 @@ pub(super) async fn absorb_and_end(
 ) {
     absorb_and_claim(shared, provider, channel_id, &[absorbed], primary).await;
     if delivered {
-        completed_turn_ledger::append_completed_turn(provider, channel_id.get(), primary.get());
+        completed_turn_ledger::append_completed_turn(provider, channel_id.get(), primary.get())
+            .unwrap();
     }
     discord::mailbox_finish_turn(shared, provider, channel_id).await;
 }
