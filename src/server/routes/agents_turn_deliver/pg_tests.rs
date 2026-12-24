@@ -331,13 +331,12 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
             .v2_request(|owner| owner.as_ref().unwrap().json())
             .await
             .unwrap();
-        let queued = owner["items"].as_array().unwrap().iter();
-        let retained = owner["retained_inputs"].as_array().unwrap().iter();
-        let kept = queued
-            .chain(retained.map(|entry| &entry["input"]["original"]))
-            .filter(|input| input["text"].as_str().unwrap().contains(prompt))
-            .count();
-        assert_eq!(kept, 1, "{owner}");
+        let items = owner["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{owner}");
+        assert!(
+            items[0]["text"].as_str().unwrap().contains(prompt),
+            "{owner}"
+        );
         let turn = response["turn_id"].as_str().unwrap().to_owned();
         let origin = response["origin_id"].as_str().unwrap().to_owned();
         complete(&turn, AGENT, &worker.to_string(), &[origin]).await;
