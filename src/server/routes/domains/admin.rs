@@ -98,6 +98,11 @@ fn project_router() -> Router<Site> {
             "/projects/{id}/evals",
             get(projects::runs::evaluated).post(projects::runs::evaluate),
         )
+        .route(
+            "/projects/{id}/items/{item}/waiting",
+            put(projects::items::hold),
+        )
+        .route("/projects/{id}/sync", post(projects::sync))
         .route("/projects/{id}/stop", post(projects::stop))
         .route("/projects/{id}/resume", post(projects::resume))
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))

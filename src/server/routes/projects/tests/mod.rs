@@ -15,6 +15,7 @@ use crate::db::projects::{conflict, invalid, missing};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::project_engine::retention::sweep;
 
+mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
@@ -72,6 +73,10 @@ impl Site {
         .execute(&pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO github_repos (id) VALUES ('Owner/Repo')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mut config = Config::default();
         config.server.auth_token = Some(TOKEN.into());
         if let Some(port) = source["server"]["port"].as_u64() {
@@ -193,7 +198,7 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(made["project"]["pipeline_revision"], 1);
     site.send("POST", "/projects", body)
         .await
-        .refused(409, "already_exists");
+        .refused(409, "project_exists");
     let copy = json!({"id": "copy", "workspace_id": "lab", "name": "복사"});
     let copy = json!({"project": copy, "pipeline_from": "doc"});
     site.done("POST", "/projects", copy).await;
@@ -208,7 +213,7 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(renamed["project"]["name"], "새 이름");
     site.send("PATCH", "/projects/doc", name)
         .await
-        .refused(409, "revision_conflict");
+        .refused(409, "project_revision_conflict");
     let mut save = json!({
         "definition": pipeline("batched"), "expected_revision": 1, "reason": "교체", "dry_run": true});
     let path = "/projects/doc/pipeline";
@@ -309,7 +314,7 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
     let ready = site.done("PATCH", "/projects/code/items/fix", ready).await;
     assert_eq!(
         (&ready["item"]["status"], &ready["item"]["board_stage"]),
-        (&json!("ready"), &json!("land"))
+        (&json!("ready"), &json!("$todo"))
     );
     let other = json!({"id": "docs", "workspace_id": "lab", "name": "문서"});
     let other = json!({"project": other, "pipeline": pipeline("batched")});
@@ -369,7 +374,7 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
     assert_eq!(resumed["project"]["control"], "running");
     site.send("GET", "/projects/none", Value::Null)
         .await
-        .refused(404, "project_missing");
+        .refused(404, "project_not_found");
     site.close().await;
 }
 
@@ -410,7 +415,7 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
     let missing = site
         .raw(Method::GET, "/project-artifacts/x", false, Body::empty())
         .await;
-    missing.refused(404, "artifact_missing");
+    missing.refused(404, "artifact_not_found");
     site.close().await;
 }
 

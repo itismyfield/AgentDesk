@@ -5,8 +5,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
+use crate::db::projects::{self, Project, ProjectStatus, Workspaces, runs};
 
 mod campaign_nodes;
+mod pull_requests;
 mod sub_issues;
 
 const ISSUE_JSON_FIELDS: &str =
@@ -216,14 +218,83 @@ where
         .await;
     refresh_open_issues(pool, repo, adapter).await;
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
-    if let Some(config) = crate::config::snapshot() {
-        let followed = sub_issues::sync_sub_issues(pool, repo, adapter, &config.workspaces).await;
-        if let Err(error) = followed {
-            tracing::warn!(repo, %error, "sub-issues not read");
-        }
-    }
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)
+}
+
+const UNREACHABLE: &str = "github_unreachable";
+
+pub async fn sync_projects(pool: &PgPool, repo: Option<&str>) {
+    if let Some(config) = crate::config::snapshot() {
+        sync_projects_with_adapter(pool, &config.workspaces, repo, super::adapter()).await;
+    }
+}
+
+pub async fn sync_projects_with_adapter(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    repo: Option<&str>,
+    adapter: &dyn super::GitHubAdapter,
+) {
+    let listed = projects::list(pool).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "projects not listed for sync");
+        Vec::new()
+    });
+    let wanted = |by: &Project| {
+        repo.is_none_or(|repo| {
+            by.repo
+                .as_deref()
+                .is_some_and(|by| by.eq_ignore_ascii_case(repo))
+        })
+    };
+    for project in listed.iter().filter(|by| wanted(by)) {
+        if let Err(error) = follow_project(pool, workspaces, project, adapter).await {
+            tracing::warn!(project = %project.id, %error, "project not synced");
+        }
+    }
+}
+
+pub async fn sync_project(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: &str,
+) -> Result<(), anyhow::Error> {
+    let project = projects::find(&mut *pool.acquire().await?, id).await?;
+    follow_project(pool, workspaces, &project, super::adapter()).await
+}
+
+async fn follow_project(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    project: &Project,
+    adapter: &dyn super::GitHubAdapter,
+) -> Result<(), anyhow::Error> {
+    sub_issues::move_parents(pool, adapter, &project.id).await?;
+    if project.status == ProjectStatus::Archived {
+        return Ok(());
+    }
+    let read_at = Utc::now();
+    let followed = sub_issues::sync_sub_issues(pool, adapter, workspaces, project, read_at).await;
+    let mut failed = followed.unwrap_or_else(|error| {
+        tracing::warn!(project = %project.id, %error, "umbrella issue not read");
+        Some(UNREACHABLE)
+    });
+    runs::refresh_board_stages(pool, workspaces, &project.id, "github-sync").await?;
+    if let Err(error) = pull_requests::refresh(pool, adapter, &project.id).await {
+        tracing::warn!(project = %project.id, %error, "pull requests not read");
+        failed.get_or_insert(UNREACHABLE);
+    }
+    sqlx::query(
+        "UPDATE projects SET github_error = $2
+         WHERE id = $1 AND COALESCE(github_synced_at <= $3, true)
+           AND github_error IS DISTINCT FROM $2",
+    )
+    .bind(&project.id)
+    .bind(failed)
+    .bind(read_at)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn issue_completion_event(
@@ -264,6 +335,8 @@ struct OpenIssue {
     number: i64,
     title: String,
     url: String,
+    #[serde(default)]
+    labels: Vec<GhLabel>,
 }
 
 async fn refresh_open_issues(pool: &PgPool, repo: &str, adapter: &dyn super::GitHubAdapter) {
@@ -288,7 +361,7 @@ async fn replace_open_issues(
         "--limit",
         &OPEN_ISSUE_LIMIT.to_string(),
         "--json",
-        "number,title,url",
+        "number,title,url,labels",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -308,6 +381,11 @@ async fn replace_open_issues(
     let numbers: Vec<_> = issues.iter().map(|issue| issue.number).collect();
     let titles: Vec<_> = issues.iter().map(|issue| issue.title.as_str()).collect();
     let urls: Vec<_> = issues.iter().map(|issue| issue.url.as_str()).collect();
+    let labels = issues.iter().map(|issue| {
+        let names = issue.labels.iter().map(|label| &label.name);
+        serde_json::json!(names.collect::<std::collections::BTreeSet<_>>())
+    });
+    let labels: Vec<_> = labels.collect();
     let db = |error: sqlx::Error| format!("replace open issue snapshot: {error}");
     let mut tx = pool.begin().await.map_err(db)?;
     let claimed = sqlx::query(
@@ -330,17 +408,19 @@ async fn replace_open_issues(
         .await
         .map_err(db)?;
     sqlx::query(
-        "INSERT INTO github_open_issues (repo_id, issue_number, title, url, observed_at)
-         SELECT $1, i.number, i.title, i.url, $5
-         FROM UNNEST($2::BIGINT[], $3::TEXT[], $4::TEXT[]) AS i(number, title, url)
+        "INSERT INTO github_open_issues (repo_id, issue_number, title, url, observed_at, labels)
+         SELECT $1, i.number, i.title, i.url, $5, ARRAY(SELECT jsonb_array_elements_text(i.labels))
+         FROM UNNEST($2::BIGINT[], $3::TEXT[], $4::TEXT[], $6::JSONB[]) AS i(number, title, url, labels)
          ON CONFLICT (repo_id, issue_number) DO UPDATE
-         SET title = EXCLUDED.title, url = EXCLUDED.url, observed_at = EXCLUDED.observed_at",
+         SET title = EXCLUDED.title, url = EXCLUDED.url, observed_at = EXCLUDED.observed_at,
+             labels = EXCLUDED.labels",
     )
     .bind(&repo_id)
     .bind(&numbers)
     .bind(&titles)
     .bind(&urls)
     .bind(read_at)
+    .bind(&labels)
     .execute(&mut *tx)
     .await
     .map_err(db)?;

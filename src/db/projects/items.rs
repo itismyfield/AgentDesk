@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
 use super::events::{Place, record};
-use super::{Project, conflict, find, invalid, lock, missing, named, pipelines};
+use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named, pipelines};
 use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
 use crate::utils::dag::{self, DagError};
 
@@ -48,6 +48,7 @@ pub struct Item {
     pub pending_parent: Option<Value>,
     pub eval: Option<Value>,
     pub released_at: Option<DateTime<Utc>>,
+    pub board_stage: String,
     pub revision: i64,
 }
 
@@ -79,10 +80,22 @@ impl Item {
     }
 }
 
+macro_rules! columns {
+    () => {
+        "uid, project_id, id, title, body, acceptance, input, skip, repo, issue_number,
+         closes_issue, priority, roi, level, status, status_reason, pipeline_revision_id,
+         pinned_spec, cap_usd, pending_parent, eval, released_at, board_stage, revision"
+    };
+}
+
 async fn insert(conn: &mut PgConnection, item: &Item) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO project_items SELECT * FROM jsonb_populate_record(NULL::project_items, $1)",
-    )
+    sqlx::query(concat!(
+        "INSERT INTO project_items (",
+        columns!(),
+        ") SELECT ",
+        columns!(),
+        " FROM jsonb_populate_record(NULL::project_items, $1)"
+    ))
     .bind(Json(item))
     .execute(conn)
     .await?;
@@ -90,24 +103,55 @@ async fn insert(conn: &mut PgConnection, item: &Item) -> Result<()> {
 }
 
 pub(super) async fn write(conn: &mut PgConnection, item: &Item) -> Result<()> {
-    sqlx::query(
-        "UPDATE project_items i
-         SET (project_id, title, body, acceptance, input, skip, repo, issue_number, closes_issue,
-              priority, roi, level, status, status_reason, pipeline_revision_id, pinned_spec,
-              cap_usd, pending_parent, eval, released_at, revision) =
-             (n.project_id, n.title, n.body, n.acceptance, n.input, n.skip, n.repo, n.issue_number,
-              n.closes_issue, n.priority, n.roi, n.level, n.status, n.status_reason,
-              n.pipeline_revision_id, n.pinned_spec, n.cap_usd, n.pending_parent, n.eval,
-              n.released_at, n.revision)
-         FROM jsonb_populate_record(NULL::project_items, $1) n WHERE i.uid = n.uid",
-    )
+    sqlx::query(concat!(
+        "UPDATE project_items SET (",
+        columns!(),
+        ") = (SELECT ",
+        columns!(),
+        " FROM jsonb_populate_record(NULL::project_items, $1)) WHERE uid = ($1->>'uid')::UUID"
+    ))
     .bind(Json(item))
     .execute(conn)
     .await?;
     Ok(())
 }
 
-pub(super) async fn uid(conn: &mut PgConnection, project: &str, id: &str) -> Result<Uuid> {
+pub(super) async fn land(
+    conn: &mut PgConnection,
+    uid: Uuid,
+    (url, number): (&str, i64),
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE project_items
+         SET pr_url = $2, pr_number = $3, pr_from_stage = true,
+             pr_state = CASE WHEN pr_url = $2 THEN pr_state END
+         WHERE uid = $1",
+    )
+    .bind(uid)
+    .bind(url)
+    .bind(number)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn claim(
+    conn: &mut PgConnection,
+    item: &mut Item,
+    before: Option<&Item>,
+) -> Result<()> {
+    item.repo = item.repo.take().map(|repo| repo.to_lowercase());
+    let place = |by: &Item| (by.repo.clone(), by.issue_number, by.closes_issue);
+    let (Some(repo), Some(number), true) = place(item) else {
+        return Ok(());
+    };
+    if before.map(place) == Some(place(item)) {
+        return Ok(());
+    }
+    claim_issue(conn, (&repo, number), None, Some(item.uid)).await
+}
+
+pub async fn uid(conn: &mut PgConnection, project: &str, id: &str) -> Result<Uuid> {
     let uid = sqlx::query_scalar("SELECT uid FROM project_items WHERE project_id = $1 AND id = $2");
     let uid = uid.bind(project).bind(id).fetch_optional(conn).await?;
     uid.ok_or_else(|| missing("item", id))
@@ -328,7 +372,7 @@ pub(super) async fn add(
 ) -> Result<Item> {
     valid(conn, project, &input).await?;
     let written = json!(input);
-    let item = Item {
+    let mut item = Item {
         uid: Uuid::new_v4(),
         project_id: project.id.clone(),
         id: input.id,
@@ -348,6 +392,7 @@ pub(super) async fn add(
         revision: 1,
         ..Item::default()
     };
+    claim(conn, &mut item, None).await?;
     insert(conn, &item).await?;
     depend(conn, &item, false, &input.depends_on).await?;
     record(conn, item.at(), "item_created", actor, written).await?;

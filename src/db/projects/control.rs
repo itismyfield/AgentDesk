@@ -116,7 +116,7 @@ pub async fn patch(
     project.editable()?;
     let uid = items::uid(&mut tx, &project.id, id).await?;
     let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
-    fresh(expected, item.revision)?;
+    fresh("item", expected, item.revision)?;
     let changes = json!({"changes": patch, "pinned": item.pinned_spec.is_some()});
     let rewired = patch.contains_key("depends_on");
     let (input, mut next): (ItemInput, Item) = overlaid(&item, patch)?;
@@ -124,6 +124,7 @@ pub async fn patch(
     if input.id != item.id {
         return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
     }
+    items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }

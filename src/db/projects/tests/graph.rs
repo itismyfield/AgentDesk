@@ -116,7 +116,7 @@ async fn a_running_item_moves_whole_or_not_at_all_pg() {
     let pass = json!({"status": "ok", "measures": {"score": 9}});
     assert!(lab.report(&running, pass).await.0);
     let moved = lab.view("to", "first").await;
-    assert_eq!(moved.board_stage.as_deref(), Some("ship"));
+    assert_eq!(moved.item.board_stage, "ship");
     assert_eq!(
         lab.view("to", "second").await.item.status,
         ItemStatus::Ready

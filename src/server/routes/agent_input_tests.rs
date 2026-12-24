@@ -1492,6 +1492,10 @@ mod dashboard_response_types {
         bindings.response::<campaigns::CampaignDeleteResponse>();
         bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
         bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
+        bindings.response::<super::super::projects::WorkspacesResponse>();
+        bindings.response::<super::super::projects::ProjectPageResponse>();
+        bindings.response::<super::super::projects::ProjectResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemPageResponse>();
         bindings.response::<super::super::projects::PipelineResponse>();
         bindings.response::<super::super::projects::PipelineRevisionsResponse>();
         bindings.response::<crate::db::projects::pipelines::Saved>();

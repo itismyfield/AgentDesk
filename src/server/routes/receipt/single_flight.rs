@@ -42,7 +42,7 @@ impl KeyedLocks {
 
     /// Starts `work` in the background under the key's lock, or does nothing
     /// when a collect for the key already holds it.
-    pub(super) fn spawn_if_idle<Work>(&self, key: &str, work: Work)
+    pub(in crate::server::routes) fn spawn_if_idle<Work>(&self, key: &str, work: Work)
     where
         Work: Future<Output = ()> + Send + 'static,
     {

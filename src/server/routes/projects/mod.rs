@@ -5,28 +5,37 @@ pub(super) mod runs;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::{Extension, Json};
+use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::pool::PoolConnection;
-use sqlx::{PgPool, Postgres};
+use sqlx::{PgPool, Postgres, Transaction};
 
 use adk_discord::services::discord::session_runtime::timed_channel_read;
 
+use super::etag::revalidated;
+use super::receipt::KeyedLocks;
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
-use super::respond::{Reply, ok, strict_body};
+use super::respond::{
+    Reply, cursor_position, database_unavailable, default_limit, next_cursor, ok, page_limit,
+    strict_body, strict_query,
+};
 use crate::app_state::AppState;
-use crate::config::{Config, WorkspaceConfig};
+use crate::config::{Config, WorkspaceConfig, workspaces::ordered};
+use crate::db::decisions::inbox::SNAPSHOT;
+use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
-    self, Cause, Project, ProjectError, ProjectInput, StopMode, conflict, control, evals, events,
-    invalid, missing, pipelines,
+    self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
+    evals, events, invalid, missing, pipelines,
 };
 use crate::domain::pipeline::{Catalog, Owner, Tool};
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -36,6 +45,7 @@ use crate::services::routines::provider_choice::{
 };
 
 pub type Body<T> = Result<Json<T>, JsonRejection>;
+type Asked<T> = Result<Query<T>, QueryRejection>;
 type Bots = Option<Arc<dyn RoutineBotHttpPort>>;
 
 #[derive(Clone)]
@@ -123,6 +133,35 @@ impl Scope {
         found.map_err(error)
     }
 
+    async fn snapshot(&self) -> AppResult<Transaction<'static, Postgres>> {
+        self.pool
+            .begin_with(SNAPSHOT)
+            .await
+            .map_err(database_unavailable)
+    }
+
+    fn sync_minutes(&self) -> u64 {
+        self.config.github.sync_interval_minutes
+    }
+
+    async fn card(&self, id: &str) -> AppResult<ProjectCard> {
+        let mut tx = self.snapshot().await?;
+        let card = board::project(&mut tx, id, self.sync_minutes()).await;
+        let card = card.map_err(database_unavailable)?;
+        card.ok_or_else(|| error(missing("project", id)))
+    }
+
+    fn sync(&self, project: &Project) {
+        static SYNCING: LazyLock<KeyedLocks> = LazyLock::new(KeyedLocks::default);
+        let (pool, config, id) = (self.pool.clone(), self.config.clone(), project.id.clone());
+        SYNCING.spawn_if_idle(&project.id, async move {
+            let synced = crate::github::sync::sync_project(&pool, &config.workspaces, &id).await;
+            if let Err(error) = synced {
+                tracing::warn!(project = %id, %error, "project not synced");
+            }
+        });
+    }
+
     fn workspace(&self, id: &str) -> AppResult<&WorkspaceConfig> {
         let found = self.config.workspaces.get(id);
         found.ok_or_else(|| error(missing("workspace", id)))
@@ -196,14 +235,51 @@ impl Scope {
     }
 }
 
-pub async fn workspaces(scope: Scope) -> Reply {
-    let listed = scope.config.workspaces.iter().map(|(id, by)| {
-        json!({
-            "id": id, "name": by.name, "decision_agent": by.decision_agent, "nodes": by.nodes,
-            "tools": by.tools.keys().collect::<Vec<_>>(),
-        })
-    });
-    ok(json!({"workspaces": listed.collect::<Vec<_>>()}))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspaceCard {
+    id: String,
+    name: String,
+    order: usize,
+    project_count: i64,
+    decision_agent: Option<String>,
+    nodes: Vec<String>,
+    tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspacesResponse {
+    workspaces: Vec<WorkspaceCard>,
+}
+
+pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response> {
+    let counts = board::workspace_counts(&scope.pool).await;
+    let mut counts = counts.map_err(database_unavailable)?;
+    let mut listed = Vec::new();
+    for (id, by) in ordered(&scope.config.workspaces) {
+        listed.push(WorkspaceCard {
+            id: id.clone(),
+            name: by.name.clone(),
+            order: listed.len(),
+            project_count: counts.remove(id).unwrap_or_default(),
+            decision_agent: Some(by.decision_agent.clone()),
+            nodes: by.nodes.clone(),
+            tools: by.tools.keys().cloned().collect(),
+        });
+    }
+    for (id, project_count) in counts {
+        listed.push(WorkspaceCard {
+            name: id.clone(),
+            id,
+            order: listed.len(),
+            project_count,
+            decision_agent: None,
+            nodes: Vec::new(),
+            tools: Vec::new(),
+        });
+    }
+    revalidated(&headers, WorkspacesResponse { workspaces: listed })
 }
 
 #[derive(Serialize)]
@@ -222,13 +298,66 @@ pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::resp
     .into_response())
 }
 
-pub async fn list(scope: Scope) -> AppResult<Reply> {
-    let listed = projects::list(&scope.pool).await.map_err(error)?;
-    Ok(ok(json!({"projects": listed})))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    workspace_id: Option<String>,
+    status: Option<ProjectStatus>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+    cursor: Option<String>,
 }
 
-pub async fn get(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    Ok(ok(json!({"project": scope.project(&id).await?})))
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectPageResponse {
+    projects: Vec<ProjectCard>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectResponse {
+    project: ProjectCard,
+}
+
+pub async fn list(scope: Scope, headers: HeaderMap, query: Asked<Wanted>) -> AppResult<Response> {
+    let query = strict_query(query)?;
+    let limit = page_limit(query.limit)?;
+    let within = json!([query.workspace_id, query.status]);
+    let before: Option<(DateTime<Utc>, String)> =
+        cursor_position(&within, query.cursor.as_deref())?;
+    let by = ProjectFilter {
+        id: None,
+        workspace: query.workspace_id.as_deref(),
+        status: query.status,
+    };
+    let mut tx = scope.snapshot().await?;
+    let minutes = scope.sync_minutes();
+    let page = board::projects(&mut tx, by, before, query.limit + 1, minutes).await;
+    let mut projects = page.map_err(database_unavailable)?;
+    let at = |last: &ProjectCard| json!([last.created_at, last.id]);
+    let next_cursor = next_cursor(&mut projects, limit, &within, at);
+    let page = ProjectPageResponse {
+        projects,
+        next_cursor,
+    };
+    revalidated(&headers, page)
+}
+
+pub async fn get(scope: Scope, headers: HeaderMap, Path(id): Path<String>) -> AppResult<Response> {
+    let project = scope.card(&id).await?;
+    revalidated(&headers, ProjectResponse { project })
+}
+
+pub async fn sync(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
+    let project = scope.project(&id).await?;
+    if project.status == ProjectStatus::Archived {
+        let rule = "보관한 프로젝트는 동기화하지 않습니다.";
+        return Err(error(conflict("project_archived", rule)));
+    }
+    scope.sync(&project);
+    Ok((StatusCode::ACCEPTED, Json(json!({"accepted": true}))))
 }
 
 #[derive(Deserialize)]
@@ -250,12 +379,20 @@ pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> 
         }
     };
     let workspace = &body.project.workspace_id;
+    if !scope.config.workspaces.contains_key(workspace) {
+        let refused = invalid("workspace_not_found", "등록한 워크스페이스가 아닙니다.");
+        return Err(error(refused.with_context("workspace_id", workspace)));
+    }
     scope.check(workspace, &definition).await?;
     let agent = body.project.decision_agent.as_deref();
     scope.asks(workspace, agent).await?;
     let project = projects::create(&scope.pool, &body.project, &definition, &actor).await;
     let project = project.map_err(error)?;
-    Ok((StatusCode::CREATED, Json(json!({"project": project}))))
+    if project.umbrella_issue.is_some() {
+        scope.sync(&project);
+    }
+    let card = scope.card(&project.id).await?;
+    Ok((StatusCode::CREATED, Json(json!({"project": card}))))
 }
 
 #[derive(Deserialize)]
@@ -272,13 +409,18 @@ pub async fn patch(
     body: Body<Patch>,
 ) -> AppResult<Reply> {
     let body = strict_body(body)?;
+    let moved = ["repo", "umbrella_issue"].map(|field| body.fields.contains_key(field));
     if let Some(agent) = body.fields.get("decision_agent") {
         let project = scope.project(&id).await?;
         scope.asks(&project.workspace_id, agent.as_str()).await?;
     }
     let expected = body.expected_revision;
     let project = projects::patch(&scope.pool, &id, expected, body.fields, &actor).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    let project = project.map_err(error)?;
+    if moved.contains(&true) && project.umbrella_issue.is_some() {
+        scope.sync(&project);
+    }
+    Ok(ok(json!({"project": scope.card(&id).await?})))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
@@ -372,8 +514,10 @@ pub async fn stop(
     let reason = explained(&body.reason)?;
     let workspaces = &scope.config.workspaces;
     let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
-    let (project, cancel) = stopped.map_err(error)?;
-    Ok(ok(json!({"project": project, "cancel": cancel})))
+    let (_, cancel) = stopped.map_err(error)?;
+    Ok(ok(
+        json!({"project": scope.card(&id).await?, "cancel": cancel}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -390,8 +534,9 @@ pub async fn resume(
 ) -> AppResult<Reply> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
-    let project = control::resume(&scope.pool, &id, &actor, reason).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    let resumed = control::resume(&scope.pool, &id, &actor, reason).await;
+    resumed.map_err(error)?;
+    Ok(ok(json!({"project": scope.card(&id).await?})))
 }
 
 #[derive(Deserialize)]
@@ -415,8 +560,9 @@ pub async fn own(
         proven.await.map_err(error)?;
     }
     let workspaces = &scope.config.workspaces;
-    let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    let owned = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
+    owned.map_err(error)?;
+    Ok(ok(json!({"project": scope.card(&id).await?})))
 }
 
 #[derive(Deserialize)]
