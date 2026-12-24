@@ -1,5 +1,3 @@
-use std::path::{Path, PathBuf};
-
 use super::uploads::Upload;
 
 #[derive(Debug)]
@@ -74,21 +72,6 @@ impl MaterializedUploads {
             _directory: Some(directory),
         }
     }
-}
-
-pub(crate) fn is_user_upload(channel: u64, path: &Path) -> bool {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let within = |root: PathBuf| {
-        path.starts_with(&root) || root.canonicalize().is_ok_and(|root| path.starts_with(root))
-    };
-    let channel = channel.to_string();
-    crate::services::discord::runtime_store::discord_uploads_root()
-        .is_some_and(|root| within(root.join(&channel)))
-        || super::temporary::root().is_ok_and(within)
-            && path
-                .file_name()
-                .and_then(|name| name.to_str()?.split_once('-'))
-                .is_some_and(|(owner, _)| owner == channel)
 }
 
 pub(crate) fn uploaded_hash(channel: &str, path: &std::path::Path) -> Option<String> {
