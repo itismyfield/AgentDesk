@@ -228,7 +228,11 @@ impl Owner {
                     .is_some_and(|(key, originals)| {
                         key.matches(&entry.input) && entry.input.same_members(originals)
                     });
-            let kind = if owed { "unconfirmed" } else { "" };
+            let kind = match entry.notice.kind.as_str() {
+                _ if !owed => "",
+                "" => "unconfirmed",
+                issued => issued,
+            };
             if kind != entry.notice.kind {
                 next.get_or_insert_with(|| self.snapshot.clone())
                     .retained_inputs[index]
