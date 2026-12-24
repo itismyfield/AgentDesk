@@ -426,11 +426,11 @@ pub(super) async fn read_resolved_row<'e>(
 ) -> Result<Option<(i64, String)>, HookSessionUpsertError> {
     let rows = sqlx::query_as::<_, SessionEvidence>(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
-         FROM sessions WHERE session_key = $1
+         FROM sessions WHERE $1::TEXT IS NOT NULL AND session_key = $1
          UNION ALL
          SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions
-         WHERE id = (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
+         WHERE $1::TEXT IS NOT NULL AND id = (SELECT session_id FROM session_key_aliases WHERE session_key = $1)
          UNION ALL
          SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id
          FROM sessions
