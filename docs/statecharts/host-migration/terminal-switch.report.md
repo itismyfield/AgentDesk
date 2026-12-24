@@ -1,6 +1,6 @@
 # `/terminal` — moving a channel to another session core (#7583)
 
-Code SHA: `7b4214f0c37b47f886c72e2cc1a677eeaabb4583`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
+Code SHA: `f3537abffe5ccd79c95348e0907ab2523fbe2afd`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
 session host (`Old`) to another session core (`New`), two user inputs, one daemon restart at any
 point, and two calls to a host that go wrong (a lost create reply, a refused create or a first
 input that began no turn). In half of the behaviours `New` refuses every create.

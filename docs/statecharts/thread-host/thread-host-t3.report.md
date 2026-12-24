@@ -41,7 +41,7 @@ OS process races, database transaction isolation or runtime E2E.
 
 ## Session cores (#7583)
 
-Code SHA: `7b4214f0c37b47f886c72e2cc1a677eeaabb4583`. Every config now starts on Herdr or on a session core (`core.host`: hc or rex),
+Code SHA: `f3537abffe5ccd79c95348e0907ab2523fbe2afd`. Every config now starts on Herdr or on a session core (`core.host`: hc or rex),
 and a Herdr parent may move to a core once with `/terminal`. `S2Cores` checks the core rules with
 4,842 distinct states (7,840 generated).
 
