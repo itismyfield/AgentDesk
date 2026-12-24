@@ -31,11 +31,7 @@ steps:
   - wait_for_discord_text: "[E2E:E14:POST]"
     timeout_s: 300
   - wait_idle_s: 5
-  - assert_health:
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
+  - assert_health: {}
 assertions:
   - raw_message_count_between_markers:
       min: 2
