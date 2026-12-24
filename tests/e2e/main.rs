@@ -474,6 +474,14 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         pub(crate) async fn drain(&mut self) {
+            self.drain_with_release(false).await;
+        }
+
+        pub(crate) async fn drain_releasing_held_input(&mut self) {
+            self.drain_with_release(true).await;
+        }
+
+        async fn drain_with_release(&mut self, release: bool) {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -483,6 +491,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .unwrap()
                     .success()
             );
+            if release {
+                self.until("published shutdown with queued input", || {
+                    self.runtime_log().contains("SIGTERM initial drain")
+                })
+                .await;
+                self.release();
+            }
             self.until("previous dcserver drain", || {
                 server.0.try_wait().unwrap().is_some_and(|status| {
                     assert!(status.success(), "previous dcserver exited {status}");

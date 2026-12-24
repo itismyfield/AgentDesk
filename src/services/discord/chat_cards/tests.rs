@@ -532,12 +532,24 @@ fn a2ui_modal_submit_routes_through_intake_gate() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(modal_roundtrip());
+            .block_on(modal_roundtrip(false));
     });
 }
 
 #[cfg(unix)]
-async fn modal_roundtrip() {
+#[test]
+fn a2ui_modal_select_is_picked_on_card_and_submitted_with_form() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(modal_roundtrip(true));
+    });
+}
+
+#[cfg(unix)]
+async fn modal_roundtrip(select: bool) {
     use crate::services::discord::{
         make_shared_data_for_tests_with_storage, router, tui_prompt_relay::relay_e2e::discord_mock,
     };
@@ -545,15 +557,38 @@ async fn modal_roundtrip() {
     let mut config = crate::config::Config::default();
     config.agents=serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41', a2ui_enabled: true}}}]").unwrap();
     crate::config_live_reload::install(config);
-    let card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
+    let mut card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
             "fields":[{"id":"comment","label":"내용","value":"초안"},{"id":"amount","label":"수량","type":"number","value":7}]}]}});
+    if select {
+        card["createSurface"]["components"][0]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"reason","label":"사유","type":"select",
+                "options":[{"label":"늦음","value":"late"},{"label":"파손","value":"broken"}]}));
+    }
     let f = fixture_for(card).await;
-    let body = f.mock.lock().unwrap().sent[0].clone();
-    assert_eq!(
-        body["components"][0]["components"][0]["components"][0]["custom_id"],
-        format!("a2m:{}:0:0", f.token)
-    );
+    let (revision, index) = if select { (1, 1) } else { (0, 0) };
+    let button_id = format!("a2m:{}:{revision}:{index}", f.token);
+    let mut body = f.mock.lock().unwrap().sent[0].clone();
+    if select {
+        let rows = &body["components"][0]["components"];
+        assert_eq!(rows[0]["components"][0]["type"], 3);
+        assert_eq!(rows[1]["components"][0]["disabled"], true);
+        let mut pick = f.click(0, 0);
+        pick.data.kind = Kind::StringSelect {
+            values: vec!["late".into()],
+        };
+        let accepted = accept(&f.pool, &pick, "claude", |_, _| true).await.unwrap();
+        assert!(accepted.is_some());
+        f.recover().await.unwrap();
+        let mock = f.mock.lock().unwrap();
+        assert!(mock.inputs.is_empty());
+        body = mock.edits[0].clone();
+    }
+    let opener = &body["components"][0]["components"][index]["components"][0];
+    assert_eq!(opener["custom_id"], button_id);
+    assert!(opener.get("disabled").is_none());
     let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     shared.settings.write().await.owner_user_id = Some(9);
     let data = Data {
@@ -566,7 +601,7 @@ async fn modal_roundtrip() {
     ctx.http.set_application_id(99.into());
     let mut button = f.click(0, 0);
     button.guild_id = Some(12.into());
-    button.data.custom_id = format!("a2m:{}:0:0", f.token);
+    button.data.custom_id = button_id;
     let event = FullEvent::InteractionCreate {
         interaction: Interaction::Component(button),
     };
@@ -636,12 +671,13 @@ async fn modal_roundtrip() {
         assert_eq!(m.inputs.len(), 1);
         assert_eq!(
             m.inputs[0]["origin_id"],
-            format!("a2ui-modal:{}:r1:0", f.token)
+            format!("a2ui-modal:{}:r{}:{index}", f.token, revision + 1)
         );
-        assert_eq!(
-            m.inputs[0]["text"],
-            json!({"comment":"확인","amount":-1245.25}).to_string()
-        );
+        let mut expected = json!({"comment":"확인","amount":-1245.25});
+        if select {
+            expected["reason"] = json!("late");
+        }
+        assert_eq!(m.inputs[0]["text"], expected.to_string());
     }
     gateway.abort();
     drop(data);
