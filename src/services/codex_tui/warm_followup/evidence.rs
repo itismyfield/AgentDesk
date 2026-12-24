@@ -1,5 +1,5 @@
+use crate::config::test_instance::environment::default_provider_home;
 use crate::services::codex::CodexLaunchOptions;
-use crate::services::codex_tui::rollout_tail::default_codex_home;
 use crate::services::codex_tui::session::{self, LaunchEvidenceFile};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -115,7 +115,7 @@ pub(crate) fn write_snapshot(
 }
 
 fn codex_model_is_installed(model: &str) -> bool {
-    default_codex_home()
+    default_provider_home("codex", std::env::var_os("CODEX_HOME"))
         .and_then(|home| std::fs::read(home.join("models_cache.json")).ok())
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
         .and_then(|cache| {
