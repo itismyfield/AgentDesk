@@ -180,7 +180,9 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+        if let Err(error) =
+            admitted(serenity::Command::delete_global_command(ctx, command.id)).await
+        {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),
