@@ -1,6 +1,6 @@
+use super::{AttemptId, SharedData, Ticket};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedObservation};
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
-use super::{AttemptId, SharedData, Ticket};
 use crate::services::discord::herdr_terminate::{read_end, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::retained_notice;
@@ -30,20 +30,33 @@ pub(super) async fn end_exited(
         return Ok(false);
     };
     let mailbox = shared.mailbox(channel);
-    let current = mailbox.try_snapshot().await.map_err(|_| "native mailbox unavailable")?;
+    let current = mailbox
+        .try_snapshot()
+        .await
+        .map_err(|_| "native mailbox unavailable")?;
     let Some((id, ticket)) = active.into_iter().find(|(_, ticket)| {
-        ticket.key.execution_nonce() == Some(nonce) && ticket.owning_episode.as_ref().is_some_and(|episode|
-            current.active_turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-            && current.active_user_message_id.map(|id| id.get()) == Some(episode.user_message_id))
-    }) else { return Ok(false); };
+        ticket.key.execution_nonce() == Some(nonce)
+            && ticket.owning_episode.as_ref().is_some_and(|episode| {
+                current.active_turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                    && current.active_user_message_id.map(|id| id.get())
+                        == Some(episode.user_message_id)
+            })
+    }) else {
+        return Ok(false);
+    };
     if process_readiness().undelivered(channel.get()).is_some() {
         no_debt(channel.get(), ticket.source.as_ref()).await?;
     }
     let state = owner.lock().await;
     let settlement = state.settlement();
-    if settlement.clear_fence().is_some_and(|clear| !clear.confirmed())
-        || !settlement.attempt(&id).is_some_and(|attempt| attempt.phase.unresolved())
-        || state.native_ticket(&id).as_ref() != Some(&ticket) {
+    if settlement
+        .clear_fence()
+        .is_some_and(|clear| !clear.confirmed())
+        || !settlement
+            .attempt(&id)
+            .is_some_and(|attempt| attempt.phase.unresolved())
+        || state.native_ticket(&id).as_ref() != Some(&ticket)
+    {
         return Ok(false);
     }
     retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;

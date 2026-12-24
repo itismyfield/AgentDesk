@@ -168,7 +168,8 @@ async fn recover_channel(
     {
         return Ok(None);
     }
-    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str(), observe_exit);
+    let mut candidates =
+        settlement.held_recovery_candidates(shared.provider.as_str(), observe_exit);
     if candidates.is_empty() {
         return Ok(Some(deferred));
     }
@@ -179,7 +180,11 @@ async fn recover_channel(
             Err(_) => return Ok(None),
         },
     };
-    let active = candidates.iter().filter(|(_, group, keyed)| observe_exit && *keyed && group.0.attempt.target.host == "herdr")
+    let active = candidates
+        .iter()
+        .filter(|(_, group, keyed)| {
+            observe_exit && *keyed && group.0.attempt.target.host == "herdr"
+        })
         .filter_map(|(id, _, _)| Some((id.clone(), state.native_ticket(id)?)))
         .filter(|(_, ticket)| ticket.owning_episode.is_some())
         .collect::<Vec<_>>();
@@ -209,10 +214,15 @@ async fn recover_channel(
     };
     match record {
         Some((row, host)) if host.state != HostedState::Retired => {
-            let exited = host.state == HostedState::Bound && host.external().is_none() && !active.is_empty()
-                && provider_exit::end_exited(shared, pool, channel, owner, row, host, active).await?;
+            let exited = host.state == HostedState::Bound
+                && host.external().is_none()
+                && !active.is_empty()
+                && provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
+                    .await?;
             if !exited {
-                candidates.retain(|(_, group, _)| group.0.attempt.target.execution_nonce != host.execution_nonce);
+                candidates.retain(|(_, group, _)| {
+                    group.0.attempt.target.execution_nonce != host.execution_nonce
+                });
             }
         }
         _ if clear.is_none() => {

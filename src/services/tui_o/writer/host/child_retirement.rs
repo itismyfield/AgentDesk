@@ -127,13 +127,23 @@ async fn retire_child(
     }
 }
 
-pub async fn no_debt(channel: u64, exited: Option<&crate::domain::human_input::native_source::Source>) -> Result<(), String> {
+pub async fn no_debt(
+    channel: u64,
+    exited: Option<&crate::domain::human_input::native_source::Source>,
+) -> Result<(), String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
         .ok_or("no fresh read of what the child writer owes")?;
-    let incomplete = owed.torn_tail.as_ref().zip(exited).is_some_and(|(tail, source)|
-        tail.path == source.transcript && [tail.dev, tail.ino] == source.file && tail.session_id == source.session_id);
+    let incomplete = owed
+        .torn_tail
+        .as_ref()
+        .zip(exited)
+        .is_some_and(|(tail, source)| {
+            tail.path == source.transcript
+                && [tail.dev, tail.ino] == source.file
+                && tail.session_id == source.session_id
+        });
     let debt = [
         owed.owed,
         owed.notice_owed,

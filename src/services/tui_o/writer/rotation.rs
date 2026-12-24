@@ -292,12 +292,16 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub(super) fn torn_tail(&self, source: &SourceId, through: u64, len: u64) -> bool {
-        self.readers.iter().find(|reader| reader.source == *source && reader.pending.is_none())
+        self.readers
+            .iter()
+            .find(|reader| reader.source == *source && reader.pending.is_none())
             .and_then(|reader| reader.capture.as_ref())
-            .is_some_and(|capture| capture.captured_through() == through
-                && capture.read_through() == len
-                && serde_json::from_slice::<serde::de::IgnoredAny>(capture.tail())
-                    .is_err_and(|error| error.is_eof()))
+            .is_some_and(|capture| {
+                capture.captured_through() == through
+                    && capture.read_through() == len
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(capture.tail())
+                        .is_err_and(|error| error.is_eof())
+            })
     }
 
     pub fn is_parked(&self, source: &SourceId) -> bool {

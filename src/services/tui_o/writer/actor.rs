@@ -779,7 +779,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let len = std::fs::metadata(&cursor.source.path).ok()?.len();
             if cursor.captured_through < len {
                 uncaptured += 1;
-                if self.sources.torn_tail(&cursor.source, cursor.captured_through, len) {
+                if self
+                    .sources
+                    .torn_tail(&cursor.source, cursor.captured_through, len)
+                {
                     torn_tail = Some(cursor.source.clone());
                 }
             }
