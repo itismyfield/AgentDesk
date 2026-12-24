@@ -114,34 +114,45 @@ pub async fn resolve_original_bot_http(
     }
     let channel = ChannelId::new(channel);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
-            let Some(http) = shared.serenity_http_or_token_fallback() else {
-                continue;
-            };
-            let cached = shared.http.cached_serenity_ctx.get();
-            let matches = if let Some(ctx) = cached {
-                ctx.cache.current_user().id.get() == bot
-            } else {
-                http.get_current_user()
-                    .await
-                    .is_ok_and(|user| user.id.get() == bot)
-            };
-            if !matches {
-                continue;
-            }
-            match channel.to_channel(&http).await {
-                Ok(serenity::Channel::Guild(verified))
-                    if verified.id == channel
-                        && verified.guild_id.get() == guild
-                        && verified.kind == serenity::ChannelType::Text =>
-                {
+        use futures::{FutureExt, future::select_ok};
+
+        let provider = async {
+            for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
+                let Some(http) = shared.serenity_http_or_token_fallback() else {
+                    continue;
+                };
+                let cached = shared.http.cached_serenity_ctx.get();
+                let matches = if let Some(ctx) = cached {
+                    ctx.cache.current_user().id.get() == bot
+                } else {
+                    http.get_current_user()
+                        .await
+                        .is_ok_and(|user| user.id.get() == bot)
+                };
+                if matches {
                     return Ok(http);
                 }
-                Ok(_) => return Err("422 Unprocessable Entity"),
-                Err(_) => return Err("503 Service Unavailable"),
             }
+            Err("503 Service Unavailable")
+        };
+        let named = async {
+            registry
+                .original_reply_http(bot)
+                .await
+                .ok_or("503 Service Unavailable")
+        };
+        let (http, _) = select_ok([named.boxed(), provider.boxed()]).await?;
+        match channel.to_channel(&http).await {
+            Ok(serenity::Channel::Guild(verified))
+                if verified.id == channel
+                    && verified.guild_id.get() == guild
+                    && verified.kind == serenity::ChannelType::Text =>
+            {
+                Ok(http)
+            }
+            Ok(_) => Err("422 Unprocessable Entity"),
+            Err(_) => Err("503 Service Unavailable"),
         }
-        Err("503 Service Unavailable")
     })
     .await
     .map_err(|_| "503 Service Unavailable")?

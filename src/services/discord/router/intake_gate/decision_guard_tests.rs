@@ -115,7 +115,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
     use crate::services::discord::herdr_terminate::route_tests;
     use crate::services::discord::mailbox_snapshot;
     use crate::services::discord::{
-        health::HealthRegistry,
+        health::{HealthRegistry, runtime_registry::publish_runtime_registry},
         outbound::{send_gate, send_to_agent},
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -137,15 +137,30 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         let posts = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
         let recorded = posts.clone();
+        let api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_DISCORD_API_BASE_URL", std::ffi::OsStr::new(&proxy),
+        );
+        let (reply_a, reply_b) = (206, 207);
         let app = axum::Router::new()
+            .route("/api/v10/users/@me", axum::routing::get(move |headers: axum::http::HeaderMap| async move {
+                let id = match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                    Some("Bot fixture-a") => reply_a,
+                    Some("Bot fixture-b") => reply_b,
+                    _ => return StatusCode::UNAUTHORIZED.into_response(),
+                };
+                axum::Json(discord_mock::discord_user_json(id, "fixture", true)).into_response()
+            }))
             .route("/api/v10/channels/940632609000000/messages",
-            axum::routing::post(move |axum::Json(payload): axum::Json<serde_json::Value>| {
+            axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<serde_json::Value>| {
                 let recorded=recorded.clone();
                 async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bot fixture-a") {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
                     let mut reply=discord_mock::user_message(940_632_609_000_002,payload["content"].as_str().unwrap());
                     reply.channel_id=serenity::ChannelId::new(940_632_609_000_000);
                     recorded.lock().unwrap().push(payload);
-                    axum::Json(reply)
+                    axum::Json(reply).into_response()
                 }
             })).fallback(discord_http);
         let http = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
@@ -156,12 +171,25 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let registration = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
+        crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
+        for (name, credential) in [("answer_a", "fixture-a"), ("answer_b", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
+            std::fs::write(crate::runtime_layout::credential_token_path(root.path(), name), credential).unwrap();
+        }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
+            "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
+            "discord":{"bots":{"answer_a":{}, "answer_b":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
                 "bindings": [
-                    {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot"},
-                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot"}
+                    {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot","reply_bot":"answer_a"},
+                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot","reply_bot":"answer_b"},
+                    {"channel_id":channel.get()+3,"ingress_bot_user_id":bot,"service":"pilot"},
+                    {"channel_id":channel.get()+4,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"absent"},
+                    {"channel_id":channel.get()+5,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"no_file"},
+                    {"channel_id":channel.get()+6,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"provider_bot"},
+                    {"channel_id":channel.get()+7,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":null},
+                    {"channel_id":channel.get()+8,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"  "},
+                    {"channel_id":channel.get()+9,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"legacy_slot"}
                 ],
                 "mailbox":{"home_node":"single-node","register":registration.local_addr().unwrap(),"replies":reply_address}
             }
@@ -174,6 +202,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let guild = message.guild_id.unwrap().get();
         let (command, allowed, notify, unknown) = (201, 202, 203, 204);
         let registry = Arc::new(HealthRegistry::new());
+        registry.init_bot_tokens().await;
+        crate::config_live_reload::install(config.clone());
+        publish_runtime_registry(&registry);
         registry.set_utility_bot_user_id_for_tests(UtilityBotRole::Command, command).await;
         registry.set_utility_bot_http_for_tests(UtilityBotRole::Notify, ctx.http.clone()).await;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -181,9 +212,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(message.author.id.get());
-            settings.allowed_channel_ids = vec![channel.get(), second.get()];
+            settings.allowed_channel_ids = config.remote_agents.bindings.iter().map(|b| b.channel_id).collect();
             settings.allow_all_users = true;
-            settings.allowed_bot_ids = vec![allowed, notify, bot];
+            settings.allowed_bot_ids = vec![allowed, notify, bot, reply_a, reply_b];
             settings.allowed_user_ids = vec![unknown];
             assert!(!settings.allows_human_input(command) && !settings.allows_human_input(allowed));
         }
@@ -192,6 +223,15 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
+        for (i, disabled) in config.remote_agents.bindings.iter().skip(2).enumerate() {
+            let mut sample = message.clone();
+            sample.channel_id = serenity::ChannelId::new(disabled.channel_id);
+            sample.id = serenity::MessageId::new(id + 20 + i as u64);
+            let message_id = sample.id.get();
+            router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
+            assert!(!mailbox::historical_message(Some(&pool), message_id).await.unwrap());
+            assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{message_id}")));
+        }
         for (offset, author, flagged) in [(8, command, true), (9, allowed, false)] {
             let mut sample = message.clone();
             sample.id = serenity::MessageId::new(id + offset);
@@ -211,6 +251,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
 
         for (offset, author, webhook, text) in [
             (2, bot, false, "self"),
+            (13, reply_a, false, "allowlisted reply bot"),
             (3, notify, false, "notify"),
             (4, unknown, false, "unlisted bot"),
             (5, command, true, "webhook"),
@@ -236,10 +277,10 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             .execute(&pool).await.unwrap();
         router::handle_event(&ctx, &event, &data).await.unwrap();
         router::handle_event(&ctx, &event, &data).await.unwrap();
-        let stored: (i64, Option<String>) = sqlx::query_as(
-            "SELECT count(*), min(request_text) FROM remote_agent_requests WHERE discord_message_id=$1",
+        let stored: (i64, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT count(*), min(request_text), min(reply_bot_identity) FROM remote_agent_requests WHERE discord_message_id=$1",
         ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
-        assert_eq!(stored, (1, Some("  original  ".into())));
+        assert_eq!(stored, (1, Some("  original  ".into()), Some(reply_a.to_string())));
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
@@ -273,6 +314,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(posts.lock().unwrap().is_empty());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild, bot + 1)).await.is_err());
         assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild + 1, bot)).await.is_err());
+        assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild + 1, reply_a)).await.is_err());
         for (offset,author,text) in [(10,command,"uncertain"),(11,allowed,"reject")] {
             let mut message=discord_mock::user_message(id+offset,text);
             message.channel_id=channel;
@@ -323,9 +365,23 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             }
         },WAIT_CAP).await;
         drop(events);
+        let mut rebound = config.clone();
+        rebound.remote_agents.bindings[0].reply_bot = Some("answer_b".into());
+        let delivery = Arc::new(HealthRegistry::new());
+        delivery.init_bot_tokens().await;
+        crate::config_live_reload::install(rebound.clone());
+        publish_runtime_registry(&delivery);
         for owner in ["initial","successor"] {
-            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&registry,owner).await;
+            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&delivery,owner).await;
         }
+        rebound.discord.bots.remove("answer_a");
+        let unavailable = Arc::new(HealthRegistry::new());
+        unavailable.init_bot_tokens().await;
+        crate::config_live_reload::install(rebound);
+        publish_runtime_registry(&unavailable);
+        unavailable.register("claude".into(), data.shared.clone()).await;
+        assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, bot)).await.is_ok());
+        assert!(send_gate::resolve_original_bot_http(&unavailable, (channel.get(), guild, reply_a)).await.is_err());
         let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
             JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
         assert_eq!(delivered,["delivery_unknown","final","final","final","registration_failed"]);
@@ -348,12 +404,15 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         worker.abort();
         let mut next = discord_mock::user_message(id + 12, "second channel");
         next.channel_id = second;
+        next.author.id = serenity::UserId::new(reply_a);
+        next.author.bot = true;
         next.guild_id = Some(serenity::GuildId::new(guild));
         router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: next }, &data).await.unwrap();
-        let services: Vec<String> = sqlx::query_scalar(
-            "SELECT service FROM remote_agent_requests WHERE discord_message_id IN ($1, $2) ORDER BY origin_channel_id",
+        let services: Vec<(String, String)> = sqlx::query_as(
+            "SELECT service,reply_bot_identity FROM remote_agent_requests WHERE discord_message_id IN ($1, $2) ORDER BY origin_channel_id",
         ).bind(id.to_string()).bind((id + 12).to_string()).fetch_all(&pool).await.unwrap();
-        assert_eq!(services, ["dot", "grokbot"]);
+        assert_eq!(services, [("dot".to_owned(), reply_a.to_string()), ("grokbot".to_owned(), reply_b.to_string())]);
+        drop(api);
         driver.abort();
         http.abort();
         gateway.abort();
