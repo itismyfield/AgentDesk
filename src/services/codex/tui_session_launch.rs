@@ -64,14 +64,11 @@ impl CodexHerdrLaunchable {
     }
 }
 
-/// Both hooks and daemon isolation are required, read from the binary's `--version` and
-/// `resume --help` before anything is written.
+/// Both hooks and daemon isolation are required, read from the binary's `resume --help`
+/// before anything is written.
 #[cfg(unix)]
 pub(super) fn codex_herdr_launch_admissible()
 -> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
-    use crate::services::claude_tui::hook_bundle::{
-        codex_hook_capability, probe_codex_cli_version_with_path,
-    };
     // Herdr launches are outside the tmux canary.
     let policy = crate::services::codex_tui::canary::launch_policy("", None)
         .map_err(CodexHerdrLaunchRefused::SourceModeInvalid)?;
@@ -82,9 +79,7 @@ pub(super) fn codex_herdr_launch_admissible()
         return Err(CodexHerdrLaunchRefused::HooksUnavailable);
     }
     let help = codex_resume_help(&codex_bin, &resolution).unwrap_or_default();
-    let version = probe_codex_cli_version_with_path(&codex_bin, resolution.exec_path.as_deref());
-    let bypass = codex_resume_help_mentions_hook_trust_bypass(&help);
-    if !codex_hook_capability(version.as_deref(), bypass).hooks_available() {
+    if !codex_resume_help_mentions_hook_trust_bypass(&help) {
         return Err(CodexHerdrLaunchRefused::HooksUnavailable);
     }
     if !help.contains("--no-daemon") {

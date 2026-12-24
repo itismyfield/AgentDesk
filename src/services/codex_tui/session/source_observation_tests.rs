@@ -1,5 +1,4 @@
-//! Captured Codex 0.157.1 hooks replayed against the rollout source verifier and the
-//! hook capability decision.
+//! Captured Codex 0.157.1 hooks replayed against the rollout source verifier.
 #![cfg(unix)]
 
 use crate::services::session_host;
@@ -10,7 +9,6 @@ use serde_json::{Value, json};
 use super::{
     CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,
 };
-use crate::services::claude_tui::hook_bundle::{CodexHookActivation, codex_hook_capability};
 use crate::services::codex_tui::rollout_index::lock_cache_for_tests;
 
 fn before_final_identity(hook: impl FnOnce() + 'static) {
@@ -281,26 +279,6 @@ fn rollout_index_with_two_candidates_rejects_instead_of_picking_one() {
         result,
         Err(CodexHookSourceRejection::AmbiguousCandidates(2))
     );
-}
-
-#[test]
-fn cli_without_the_bypass_has_no_hooks_whatever_its_trust_hashes() {
-    let fixture = fixture();
-    let captured = fixture["cli_version"].as_str().expect("cli_version");
-    for version in [
-        Some(captured),
-        Some("codex-cli 0.130.0"),
-        Some("codex-cli 9.9.9"),
-        None,
-    ] {
-        let capability = codex_hook_capability(version, false);
-        assert_eq!(
-            capability.activation,
-            CodexHookActivation::Unavailable,
-            "{version:?}"
-        );
-        assert!(!capability.hooks_available(), "{version:?}");
-    }
 }
 
 use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};

@@ -1,5 +1,5 @@
 //! Hook payload and transcript facts captured from the installed Claude and Codex
-//! CLIs, checked against AgentDesk's own path, trust-hash, rollout and line parsers.
+//! CLIs, checked against AgentDesk's own path, rollout and line parsers.
 
 use std::path::{Path, PathBuf};
 
