@@ -350,6 +350,21 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("1 eligible", out)
 
+    def test_watch_evaluates_only_prs_whose_prompt_text_differs(self):
+        side = {"repo": {"full_name": "fixture/source"}}
+        pr = dict(number=1, state="open", changed_files=1, base=dict(side, sha="a" * 40), head=dict(side, sha="b" * 40))
+        args = Mock(repo="fixture/source", run=True)
+        path = "skills/example/SKILL.md"
+        for after, runs in (("SAME", 0), ("NEW", 1)):
+            with patch.object(pr_watch, "api", side_effect=lambda endpoint, **_: {"id": 3} if endpoint == "user" else [pr]), \
+                    patch.object(pr_watch, "verify", return_value=pr), \
+                    patch.object(pr_watch, "selection", return_value=(("a" * 40, "b" * 40), {path: (None, None)})), \
+                    patch.object(pr_watch, "read_side", side_effect=[{path: "SAME"}, {path: after}]), \
+                    patch.object(pr_watch, "evaluate", return_value="body") as evaluate, \
+                    patch.object(pr_watch, "publish") as publish:
+                pr_watch.watch(args, [], self.root / "state", None)
+            self.assertEqual((evaluate.call_count, publish.call_count), (runs, runs))
+
     def test_watch_reports_incomplete_pr_and_continues(self):
         rc, out, err = self.dry_watch([f"src/{i}" for i in range(301)], ["prompts/agentdesk-runtime-guide.md"])
         self.assertEqual(rc, 2)
