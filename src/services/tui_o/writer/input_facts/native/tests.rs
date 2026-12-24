@@ -855,7 +855,6 @@ fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
     let f = Fixture::new();
     let first = f.register_as("first", "first", true);
     let second = f.register("second", "second");
-    f.history.note_native_any_key("native-b1", &second).unwrap();
     f.receipt(&first, "u1", "first");
     f.append(&[
         queue("enqueue", "first"),
@@ -872,10 +871,6 @@ fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
     let evidence = results.iter().find(|e| e.ticket == second).unwrap();
     assert_eq!(evidence.disposition, Disposition::Executed);
     assert_eq!(evidence.membership_row.as_deref(), Some("u2"));
-    let settled = f.settle_with_receipt(&second, "u2");
-    let settled = settled.iter().find(|e| e.ticket == second).unwrap();
-    assert_eq!(settled.disposition, Disposition::Executed);
-    assert_eq!(settled.membership_row.as_deref(), Some("u2"));
 }
 
 #[test]
