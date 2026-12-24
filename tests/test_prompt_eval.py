@@ -344,6 +344,16 @@ class PromptEvalTests(unittest.TestCase):
             with self.assertRaises(EvalError):
                 adapters.DecisionApiJudge(api)
 
+    def test_low_confidence_answer_stays_uncertain_instead_of_being_replaced(self):
+        write_cases(self.dataset, EXAMPLES[:1])
+        for side, answers in [("candidate", ("clear", "unclear", "clear")), ("baseline", ("unclear", "clear", "clear"))]:
+            with self.subTest(side=side):
+                drafts = iter(answers)
+                api = Mock()
+                api.post.side_effect = lambda _, data: dict(answer=True, confidence=.98 if data["state"]["answer"] == "clear" else .51)
+                rc, out, _ = self.cli("--run", generator=lambda **_: next(drafts), judge=adapters.DecisionApiJudge(api))
+                self.assertEqual((rc, json.loads(out)["uncertain_count"]), (2, 1))
+
     def test_watch_counts_only_prs_that_touch_a_prompt_or_skill_text(self):
         manifest = "skills/manifest.json"
         rc, out, err = self.dry_watch([manifest], ["skills/example/references/spec.md"], [manifest, "skills/example/SKILL.md"])

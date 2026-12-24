@@ -1181,6 +1181,63 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_forum_starter_shows_pending_and_failed_selection_delivery_pg() {
+        let waiting = "세션 전달 대기 중";
+        let failed = "세션에 전달하지 못함";
+        for (settle_failure, expected, excluded) in
+            [(false, waiting, failed), (true, failed, waiting)]
+        {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            let open = rig.read(id).await;
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &rig.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            let selected_at = rig.read(id).await.selected_at.unwrap();
+            let pending = store::pending(&rig.pool, id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert!(pending[0].1.contains("선택: 축소"));
+
+            if settle_failure {
+                rig.settle_as(id, "selection", "failed").await;
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+
+            let (text, disabled) = rig.starter();
+            let choice = format!(
+                "선택: 2. 축소 · <t:{}:f> · {expected}",
+                selected_at.timestamp()
+            );
+            assert!(text.contains(&choice), "{text}");
+            assert!(!text.contains(excluded), "{text}");
+            assert!(!text.contains("세션에 전달됨"), "{text}");
+            assert_eq!(disabled, [true, true]);
+            assert_eq!(rig.mock.lock().unwrap().last_edit_target, Some((800, 800)));
+
+            let events: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT event_id FROM decision_input_events
+                 WHERE request_id = $1 AND kind = 'selection'",
+            )
+            .bind(id)
+            .fetch_all(&rig.pool)
+            .await
+            .unwrap();
+            assert_eq!(events, [pending[0].0]);
+            let remaining = store::pending(&rig.pool, id).await.unwrap();
+            if !settle_failure {
+                assert_eq!(remaining, pending);
+            } else {
+                assert!(remaining.is_empty());
+            }
+            rig.close().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deleted_decision_post_closes_once_without_rereading_or_losing_inputs_pg() {
         for missing in [10003, 10008] {
             let rig = Rig::new().await;
