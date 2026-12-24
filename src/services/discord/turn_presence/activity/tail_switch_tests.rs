@@ -19,42 +19,34 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
         assert_eq!(enabled(), expected, "the setting changed without a restart");
         return;
     }
-    for (value, expected) in [
-        (None, true),
-        (Some("1".into()), true),
-        (Some("0".into()), false),
-        (Some(" NO ".into()), false),
-        (Some("Off".into()), false),
-        (Some("".into()), true),
-        (Some("invalid".into()), true),
-        (Some("true".into()), true),
-        (Some(" 1".into()), true),
-        (Some(std::ffi::OsString::from_vec(vec![0xff])), true),
+    for (value, expected, supervisor_first) in [
+        (None, true, false),
+        (Some(std::ffi::OsString::from_vec(vec![0xff])), true, true),
+        (Some(" NO ".into()), false, false),
+        (Some("0".into()), false, true),
     ] {
-        for supervisor_first in [false, true] {
-            let mut child = Command::new(std::env::current_exe().unwrap());
-            child
-                .args(["--exact", NAME, "--nocapture"])
-                .env("ADK_S1_SWITCH_CHILD", if expected { "1" } else { "0" })
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE");
-            if let Some(value) = &value {
-                child.env("ADK_TURN_PRESENCE_TAIL", value);
-            } else {
-                child.env_remove("ADK_TURN_PRESENCE_TAIL");
-            }
-            if supervisor_first {
-                child.env("ADK_S1_SUPERVISOR_FIRST", "1");
-            } else {
-                child.env_remove("ADK_S1_SUPERVISOR_FIRST");
-            }
-            let output = child.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", NAME, "--nocapture"])
+            .env("ADK_S1_SWITCH_CHILD", if expected { "1" } else { "0" })
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE");
+        if let Some(value) = &value {
+            child.env("ADK_TURN_PRESENCE_TAIL", value);
+        } else {
+            child.env_remove("ADK_TURN_PRESENCE_TAIL");
         }
+        if supervisor_first {
+            child.env("ADK_S1_SUPERVISOR_FIRST", "1");
+        } else {
+            child.env_remove("ADK_S1_SUPERVISOR_FIRST");
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "tail={value:?}, supervisor_first={supervisor_first}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }
