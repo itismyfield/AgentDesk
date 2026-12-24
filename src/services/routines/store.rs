@@ -1,10 +1,27 @@
+macro_rules! routine_columns {
+    () => {
+        "id, agent_id, script_ref, name, status, execution_strategy, schedule, next_due_at,
+         last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
+         max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
+         expires_at, created_at, updated_at"
+    };
+}
+macro_rules! claim_columns {
+    () => {
+        "'' AS run_id, id AS routine_id, agent_id, fallback_agent_id, max_retries,
+         COALESCE(script_ref, '') AS script_ref, name, execution_strategy, checkpoint,
+         discord_thread_id, timeout_secs, NOW() AS lease_expires_at,
+         NULL::bigint AS screen_generation"
+    };
+}
+
 mod decision_wait;
 mod definition_reads;
 mod scheduled_claim;
 mod screen_wait;
 pub use screen_wait::ScreenWaitRef;
 mod terminal_outcomes;
-use anyhow::{Error, Result, anyhow};
+use anyhow::{Result, anyhow};
 mod automation_inventory;
 
 mod definition_writes;
@@ -34,7 +51,7 @@ pub use records::{
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -45,8 +62,6 @@ use super::execution_mode::{ExecutionDefinition, ProviderChoice};
 
 pub const ROUTINE_RUN_LEASE_SECS: u64 = 30 * 60;
 const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
-const RESUME_NEXT_DUE_REQUIRED_MESSAGE: &str =
-    "next_due_at required to resume schedule-less routine";
 pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
     "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
 
@@ -58,35 +73,15 @@ pub const PAUSE_REASON_MANUAL: &str = "manual";
 pub const PAUSE_REASON_DECISION: &str = "decision";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
-    terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
+    pause_on_terminal_failure
 }
 
-fn terminal_failure_pause_reason(pause_on_terminal_failure: bool) -> Option<&'static str> {
-    pause_on_terminal_failure.then_some(PAUSE_REASON_FAILURE)
-}
-
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("next_due_at required to resume schedule-less routine")]
 pub struct ResumeRoutineRequiresNextDueAt;
 
-impl std::fmt::Display for ResumeRoutineRequiresNextDueAt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(RESUME_NEXT_DUE_REQUIRED_MESSAGE)
-    }
-}
-
-impl std::error::Error for ResumeRoutineRequiresNextDueAt {}
-
 pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<ResumeRoutineRequiresNextDueAt>()
-        .is_some()
-}
-
-fn resume_without_next_due_is_invalid(
-    schedule: Option<&str>,
-    next_due_at: Option<DateTime<Utc>>,
-) -> bool {
-    schedule.is_none() && next_due_at.is_none()
+    error.is::<ResumeRoutineRequiresNextDueAt>()
 }
 
 /// Durable PG-backed store for routines and routine_runs.
@@ -128,19 +123,6 @@ pub struct RecoveredRoutineRun {
     pub discord_thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunDiscordLogState {
-    pub message_id: Option<String>,
-    pub sections: Value,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-pub struct RunDiscordLogFailure {
-    pub status: Option<String>,
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct NewRoutine {
     pub agent_id: Option<String>,
@@ -178,20 +160,6 @@ pub struct RoutinePatch {
     pub provider_choice: Option<ProviderChoice>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct RoutineClaimCandidate {
-    id: String,
-    agent_id: Option<String>,
-    fallback_agent_id: Option<String>,
-    max_retries: i32,
-    script_ref: String,
-    name: String,
-    execution_strategy: String,
-    checkpoint: Option<Value>,
-    discord_thread_id: Option<String>,
-    timeout_secs: Option<i32>,
-}
-
 impl RoutineStore {
     pub fn new_with_timezone_and_checkpoint_limit(
         pool: Arc<PgPool>,
@@ -213,120 +181,44 @@ impl RoutineStore {
         &self,
         threshold: DateTime<Utc>,
     ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
-                   created_at, updated_at
-            FROM routines
-            WHERE status = 'paused'
-              AND COALESCE(pause_reason, '') NOT IN ('completed', 'expired', 'decision', 'screen')
-              AND updated_at < $1
-            ORDER BY updated_at ASC
-            LIMIT 500
-            "#,
-        )
-        .bind(threshold)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list stale paused routines: {e}"))
+        self.list_paused_before(threshold, false).await
     }
 
     pub async fn list_failure_paused_routines(
         &self,
         threshold: DateTime<Utc>,
     ) -> Result<Vec<RoutineRecord>> {
-        sqlx::query_as(
-            r#"
-            SELECT id, agent_id, script_ref, name, status, execution_strategy,
-                   schedule, next_due_at, last_run_at, last_result, checkpoint,
-                   discord_thread_id, timeout_secs, fallback_agent_id, max_retries,
-                   in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot, expires_at,
-                   created_at, updated_at
-            FROM routines
-            WHERE status = 'paused'
-              AND pause_reason = $1
-              AND updated_at < $2
-              AND (expires_at IS NULL OR expires_at > clock_timestamp())
-              -- Skip schedule-less rows with no next_due_at: they can never be
-              -- resumed (ResumeRequiresNextDueAt guard) and would otherwise be
-              -- re-attempted (and warn-logged) every tick — a tight loop (#3573).
-              AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
-            ORDER BY updated_at ASC
-            LIMIT 500
-            "#,
-        )
-        .bind(PAUSE_REASON_FAILURE)
-        .bind(threshold)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("list failure-paused routines: {e}"))
+        self.list_paused_before(threshold, true).await
     }
 
-    pub async fn auto_resume_failure_paused_routine(
+    async fn list_paused_before(
         &self,
-        routine_id: &str,
         threshold: DateTime<Utc>,
-    ) -> Result<bool, anyhow::Error> {
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
+        auto_resumable: bool,
+    ) -> Result<Vec<RoutineRecord>> {
+        sqlx::query_as(concat!(
+            "SELECT ",
+            routine_columns!(),
             r#"
-            SELECT schedule, next_due_at
             FROM routines
-            WHERE id = $1
-              AND status = 'paused'
-              AND pause_reason = $2
-              AND updated_at < $3
-              AND (expires_at IS NULL OR expires_at > clock_timestamp())
-            FOR UPDATE
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_FAILURE)
+            WHERE status = 'paused'
+              AND updated_at < $1
+              AND CASE WHEN $2 THEN
+                      pause_reason = 'failure'
+                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                      AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
+                  ELSE COALESCE(pause_reason, '')
+                      NOT IN ('completed', 'expired', 'decision', 'screen')
+                  END
+            ORDER BY updated_at ASC
+            LIMIT 500
+            "#
+        ))
         .bind(threshold)
-        .fetch_optional(&mut *tx)
+        .bind(auto_resumable)
+        .fetch_all(&*self.pool)
         .await
-        .map_err(|e| anyhow!("auto-resume failure-paused routine {routine_id}: {e}"))?;
-
-        let Some(row) = row else {
-            tx.commit().await?;
-            return Ok(false);
-        };
-
-        let schedule: Option<String> = row
-            .try_get("schedule")
-            .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-        let existing_next_due_at: Option<DateTime<Utc>> = row
-            .try_get("next_due_at")
-            .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-        if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
-            return Err(ResumeRoutineRequiresNextDueAt.into());
-        }
-
-        let result = sqlx::query(
-            r#"
-            UPDATE routines
-            SET status = 'enabled',
-                pause_reason = NULL,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'paused'
-              AND pause_reason = $2
-              AND updated_at < $3
-              AND (expires_at IS NULL OR expires_at > clock_timestamp())
-            "#,
-        )
-        .bind(routine_id)
-        .bind(PAUSE_REASON_FAILURE)
-        .bind(threshold)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| anyhow!("auto-resume routine {routine_id}: {e}"))?;
-
-        tx.commit().await?;
-        Ok(result.rows_affected() == 1)
+        .map_err(|e| anyhow!("list paused routines (auto_resumable={auto_resumable}): {e}"))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -345,11 +237,10 @@ impl RoutineStore {
         caller: Option<crate::services::session_forwarding::AuditCaller>,
     ) -> Result<Option<ClaimedRoutineRun>> {
         let mut tx = self.pool.begin().await?;
-        let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
+        let candidate: Option<ClaimedRoutineRun> = sqlx::query_as(concat!(
+            "SELECT ",
+            claim_columns!(),
             r#"
-            SELECT id, agent_id, fallback_agent_id, max_retries,
-                   COALESCE(script_ref, '') AS script_ref, name,
-                   execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
             WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
               AND status = 'enabled'
@@ -357,8 +248,8 @@ impl RoutineStore {
               AND NOT wake_on_check
               AND (expires_at IS NULL OR expires_at > clock_timestamp())
             FOR UPDATE SKIP LOCKED
-            "#,
-        )
+            "#
+        ))
         .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode)
         .fetch_optional(&mut *tx)
         .await
@@ -399,97 +290,25 @@ impl RoutineStore {
         Ok(claimed)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn update_discord_thread_id(
-        &self,
-        routine_id: &str,
-        discord_thread_id: &str,
-    ) -> Result<bool> {
-        let normalized = normalize_optional_text(Some(discord_thread_id.to_string()))
-            .ok_or_else(|| anyhow!("discord_thread_id must not be empty"))?;
-        let result: Option<i32> = sqlx::query_scalar(
-            r#"
-            WITH routine AS (
-                UPDATE routines
-                SET discord_thread_id = $2,
-                    updated_at = NOW()
-                WHERE id = $1
-                  AND status <> 'detached'
-                RETURNING in_flight_run_id
-            ),
-            pinned AS (
-                UPDATE routine_runs rr
-                SET run_spec = jsonb_set(rr.run_spec, '{discord_thread_id}', to_jsonb($2::text))
-                FROM routine
-                WHERE rr.id = routine.in_flight_run_id
-                  AND rr.status = 'running'
-                  AND rr.run_spec IS NOT NULL
-            )
-            SELECT 1 FROM routine
-            "#,
-        )
-        .bind(routine_id)
-        .bind(normalized)
-        .fetch_optional(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("update routine {routine_id} discord_thread_id: {e}"))?;
-
-        Ok(result.is_some())
-    }
-
-    async fn next_due_from_schedule(&self, schedule: &str) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("load database time for routine schedule: {e}"))?;
-        next_due_after(schedule, &self.default_timezone, now)
-    }
-
-    async fn next_due_from_schedule_tx(
-        tx: &mut Transaction<'_, Postgres>,
-        schedule: &str,
-        default_timezone: &str,
-    ) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| anyhow!("load database time for routine schedule in tx: {e}"))?;
-        next_due_after(schedule, default_timezone, now)
-    }
-
-    async fn next_due_from_schedule_anchor_tx(
-        tx: &mut Transaction<'_, Postgres>,
-        schedule: &str,
-        default_timezone: &str,
-        anchor: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>> {
-        let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|e| anyhow!("load database time for anchored routine schedule: {e}"))?;
-        next_due_after_anchor(schedule, default_timezone, anchor, now)
-    }
-
     async fn insert_running_run(
         tx: &mut Transaction<'_, Postgres>,
-        candidate: RoutineClaimCandidate,
+        mut run: ClaimedRoutineRun,
         from_hook: bool,
     ) -> Result<ClaimedRoutineRun> {
-        let run_id = Uuid::new_v4().to_string();
-
-        let lease_expires_at: DateTime<Utc> = sqlx::query_scalar(
+        run.run_id = Uuid::new_v4().to_string();
+        run.lease_expires_at = sqlx::query_scalar(
             r#"
             INSERT INTO routine_runs (id, routine_id, status, lease_expires_at)
             VALUES ($1, $2, 'running', NOW() + ($3::bigint * INTERVAL '1 second'))
             RETURNING lease_expires_at
             "#,
         )
-        .bind(&run_id)
-        .bind(&candidate.id)
+        .bind(&run.run_id)
+        .bind(&run.routine_id)
         .bind(RUN_LEASE_SECS)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| anyhow!("claim routine {}: insert running run: {e}", candidate.id))?;
+        .map_err(|e| anyhow!("claim routine {}: insert running run: {e}", run.routine_id))?;
 
         let updated = sqlx::query(
             r#"
@@ -501,35 +320,20 @@ impl RoutineStore {
               AND in_flight_run_id IS NULL
             "#,
         )
-        .bind(&run_id)
-        .bind(&candidate.id)
+        .bind(&run.run_id)
+        .bind(&run.routine_id)
         .execute(&mut **tx)
         .await
-        .map_err(|e| anyhow!("claim routine {}: mark in-flight: {e}", candidate.id))?;
+        .map_err(|e| anyhow!("claim routine {}: mark in-flight: {e}", run.routine_id))?;
 
         if updated.rows_affected() != 1 {
             return Err(anyhow!(
                 "claim routine {}: in-flight guard rejected locked candidate",
-                candidate.id
+                run.routine_id
             ));
         }
-        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
-
-        Ok(ClaimedRoutineRun {
-            run_id,
-            routine_id: candidate.id,
-            agent_id: candidate.agent_id,
-            fallback_agent_id: candidate.fallback_agent_id,
-            max_retries: candidate.max_retries,
-            script_ref: candidate.script_ref,
-            name: candidate.name,
-            execution_strategy: candidate.execution_strategy,
-            checkpoint: candidate.checkpoint,
-            discord_thread_id: candidate.discord_thread_id,
-            timeout_secs: candidate.timeout_secs,
-            lease_expires_at,
-            screen_generation: None,
-        })
+        Self::pin_run_spec(tx, &run.run_id, &run.routine_id, from_hook).await?;
+        Ok(run)
     }
 
     async fn close_run(&self, run_id: &str, close: CloseRun<'_>) -> Result<bool> {
@@ -563,28 +367,28 @@ fn checkpoint_size_error(
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub enum NextDueAtUpdate {
-    #[default]
-    Preserve,
-    Set(DateTime<Utc>),
-    Clear,
+async fn next_due_on(
+    db: impl PgExecutor<'_>,
+    schedule: &str,
+    timezone: &str,
+    anchor: Option<DateTime<Utc>>,
+) -> Result<DateTime<Utc>> {
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT NOW()")
+        .fetch_one(db)
+        .await
+        .map_err(|e| anyhow!("load database time for routine schedule: {e}"))?;
+    next_due(schedule, timezone, anchor, now)
 }
 
-impl NextDueAtUpdate {
-    fn from_optional_preserve(next_due_at: Option<DateTime<Utc>>) -> Self {
-        next_due_at.map(Self::Set).unwrap_or(Self::Preserve)
-    }
-
-    fn should_update(&self) -> bool {
-        !matches!(self, Self::Preserve)
-    }
-
-    fn value(&self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::Preserve | Self::Clear => None,
-            Self::Set(value) => Some(*value),
-        }
+fn next_due(
+    schedule: &str,
+    timezone: &str,
+    anchor: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>> {
+    match anchor {
+        Some(anchor) => next_due_after_anchor(schedule, timezone, anchor, now),
+        None => next_due_after(schedule, timezone, now),
     }
 }
 
@@ -596,7 +400,7 @@ struct CloseRun<'a> {
     error: Option<&'a str>,
     checkpoint: Option<Value>,
     last_result: Option<&'a str>,
-    next_due_at: NextDueAtUpdate,
+    next_due_at: Option<Option<DateTime<Utc>>>,
     pause_routine: bool,
     pause_reason: Option<&'a str>,
     decision: Option<&'a NewRequest<'a>>,
@@ -608,72 +412,45 @@ impl RoutineStore {
         agent_id: Option<&str>,
         since: Option<DateTime<Utc>>,
     ) -> Result<RoutineMetrics> {
-        let routine_row = sqlx::query(
+        sqlx::query_as(
             r#"
-            SELECT
-                COUNT(*)::BIGINT AS routines_total,
-                COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
-                COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
-                COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
-            FROM routines
-            WHERE ($1::text IS NULL OR agent_id = $1)
-            "#,
-        )
-        .bind(agent_id)
-        .fetch_one(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("load routine metrics: routines: {e}"))?;
-
-        let run_row = sqlx::query(
-            r#"
-            SELECT
-                COUNT(rr.id)::BIGINT AS runs_total,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
-                COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
-                COUNT(rr.id) FILTER (
-                    WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
-                )::BIGINT AS runs_error,
-                AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
-                    FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE ($1::text IS NULL OR r.agent_id = $1)
-              AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
+            SELECT *
+            FROM (
+                SELECT
+                    COUNT(*)::BIGINT AS routines_total,
+                    COUNT(*) FILTER (WHERE status = 'enabled')::BIGINT AS routines_enabled,
+                    COUNT(*) FILTER (WHERE status = 'paused')::BIGINT AS routines_paused,
+                    COUNT(*) FILTER (WHERE status = 'detached')::BIGINT AS routines_detached
+                FROM routines
+                WHERE ($1::text IS NULL OR agent_id = $1)
+            ) definitions
+            CROSS JOIN (
+                SELECT
+                    COUNT(rr.id)::BIGINT AS runs_total,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'running')::BIGINT AS runs_running,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'succeeded')::BIGINT AS runs_succeeded,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'failed')::BIGINT AS runs_failed,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'skipped')::BIGINT AS runs_skipped,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'paused')::BIGINT AS runs_paused,
+                    COUNT(rr.id) FILTER (WHERE rr.status = 'interrupted')::BIGINT AS runs_interrupted,
+                    COUNT(rr.id) FILTER (
+                        WHERE rr.status IN ('failed', 'interrupted') OR rr.error IS NOT NULL
+                    )::BIGINT AS runs_error,
+                    AVG(EXTRACT(EPOCH FROM (rr.finished_at - rr.started_at)) * 1000.0)
+                        FILTER (WHERE rr.finished_at IS NOT NULL)::DOUBLE PRECISION AS avg_latency_ms
+                FROM routine_runs rr
+                JOIN routines r ON r.id = rr.routine_id
+                WHERE ($1::text IS NULL OR r.agent_id = $1)
+                  AND ($2::timestamptz IS NULL OR rr.created_at >= $2)
+            ) runs
             "#,
         )
         .bind(agent_id)
         .bind(since)
         .fetch_one(&*self.pool)
         .await
-        .map_err(|e| anyhow!("load routine metrics: runs: {e}"))?;
-
-        Ok(RoutineMetrics {
-            routines_total: get_i64(&routine_row, "routines_total")?,
-            routines_enabled: get_i64(&routine_row, "routines_enabled")?,
-            routines_paused: get_i64(&routine_row, "routines_paused")?,
-            routines_detached: get_i64(&routine_row, "routines_detached")?,
-            runs_total: get_i64(&run_row, "runs_total")?,
-            runs_running: get_i64(&run_row, "runs_running")?,
-            runs_succeeded: get_i64(&run_row, "runs_succeeded")?,
-            runs_failed: get_i64(&run_row, "runs_failed")?,
-            runs_skipped: get_i64(&run_row, "runs_skipped")?,
-            runs_paused: get_i64(&run_row, "runs_paused")?,
-            runs_interrupted: get_i64(&run_row, "runs_interrupted")?,
-            runs_error: get_i64(&run_row, "runs_error")?,
-            avg_latency_ms: run_row
-                .try_get("avg_latency_ms")
-                .map_err(|e| anyhow!("decode routine metric avg_latency_ms: {e}"))?,
-        })
+        .map_err(|e| anyhow!("load routine metrics: {e}"))
     }
-}
-
-fn get_i64(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64> {
-    row.try_get(column)
-        .map_err(|e| anyhow!("decode routine metric {column}: {e}"))
 }
 
 impl RoutineStore {
@@ -726,9 +503,7 @@ impl RoutineStore {
         .bind(claim_input)
         .execute(&*self.pool)
         .await
-        .map_err(|e| {
-            Error::msg(["heartbeat routine run ", run_id, ": ", &e.to_string()].concat())
-        })?;
+        .map_err(|e| anyhow!("heartbeat routine run {run_id}: {e}"))?;
 
         Ok(result.rows_affected() == 1)
     }
@@ -736,9 +511,7 @@ impl RoutineStore {
 
 impl RoutineStore {
     pub async fn recover_stale_running_runs(&self) -> Result<Vec<RecoveredRoutineRun>> {
-        let mut tx = self.pool.begin().await?;
-
-        let recovered: Vec<RecoveredRoutineRun> = sqlx::query_as(
+        sqlx::query_as(
             r#"
             WITH expired AS (
                 SELECT id
@@ -761,6 +534,14 @@ impl RoutineStore {
                   AND rr.lease_expires_at IS NOT NULL
                   AND rr.lease_expires_at < NOW()
                 RETURNING rr.id, rr.routine_id, rr.run_spec
+            ),
+            cleared AS (
+                UPDATE routines AS r
+                SET in_flight_run_id = NULL,
+                    updated_at = NOW()
+                FROM closed
+                WHERE r.id = closed.routine_id
+                  AND r.in_flight_run_id = closed.id
             )
             SELECT closed.id AS run_id,
                    r.id AS routine_id,
@@ -774,45 +555,9 @@ impl RoutineStore {
             JOIN routines r ON r.id = closed.routine_id
             "#,
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&*self.pool)
         .await
-        .map_err(|error| {
-            let prefix = "recover: close expired routine leases: ";
-            Error::msg(prefix.to_owned() + &error.to_string())
-        })?;
-
-        if recovered.is_empty() {
-            tx.commit().await?;
-            return Ok(Vec::new());
-        }
-
-        let recovered_routine_ids: Vec<&str> = recovered
-            .iter()
-            .map(|run| run.routine_id.as_str())
-            .collect();
-        let recovered_run_ids: Vec<&str> =
-            recovered.iter().map(|run| run.run_id.as_str()).collect();
-
-        sqlx::query(
-            r#"
-            UPDATE routines AS r
-            SET in_flight_run_id = NULL,
-                updated_at = NOW()
-            FROM UNNEST($1::text[], $2::text[]) AS recovered(routine_id, run_id)
-            WHERE r.id = recovered.routine_id
-              AND r.in_flight_run_id = recovered.run_id
-            "#,
-        )
-        .bind(&recovered_routine_ids)
-        .bind(&recovered_run_ids)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            Error::msg("recover: clear in_flight_run_id: ".to_owned() + &error.to_string())
-        })?;
-
-        tx.commit().await?;
-        Ok(recovered)
+        .map_err(|e| anyhow!("recover: close expired routine leases: {e}"))
     }
 }
 
@@ -858,22 +603,9 @@ impl RoutineStore {
 #[cfg(test)]
 mod tests {
     use super::observations::API_FRICTION_OBSERVATION_QUERY;
-    use super::{
-        checkpoint_size_error, precomputed_observation_from_kv, resume_without_next_due_is_invalid,
-        truncate_chars,
-    };
+    use super::{checkpoint_size_error, precomputed_observation_from_kv, truncate_chars};
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
-
-    #[test]
-    fn resume_omitted_next_due_rejects_legacy_schedule_less_rows() {
-        assert!(resume_without_next_due_is_invalid(None, None));
-        assert!(!resume_without_next_due_is_invalid(Some("@every 1h"), None));
-        assert!(!resume_without_next_due_is_invalid(
-            None,
-            Some(Utc.with_ymd_and_hms(2026, 5, 17, 12, 0, 0).unwrap())
-        ));
-    }
 
     #[test]
     fn checkpoint_size_error_reports_oversized_payload() {
@@ -1186,47 +918,9 @@ mod tests {
     }
 
     #[test]
-    fn terminal_failure_pause_gate_controls_failure_pause_reason() {
-        assert!(!super::terminal_failure_should_pause(false));
-        assert_eq!(super::terminal_failure_pause_reason(false), None);
-
-        assert!(super::terminal_failure_should_pause(true));
-        assert_eq!(
-            super::terminal_failure_pause_reason(true),
-            Some(super::PAUSE_REASON_FAILURE)
-        );
-    }
-
-    #[test]
     fn close_run_pause_reason_is_set_only_when_pausing() {
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-    }
-
-    #[test]
-    fn auto_resume_guard_rejects_schedule_less_no_next_due() {
-        assert!(
-            resume_without_next_due_is_invalid(None, None),
-            "schedule-less + no next_due_at must be invalid (ResumeRequiresNextDueAt)"
-        );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_scheduled_routine() {
-        assert!(
-            !resume_without_next_due_is_invalid(Some("@every 1h"), None),
-            "scheduled routine must be valid even without explicit next_due_at"
-        );
-    }
-
-    #[test]
-    fn auto_resume_guard_allows_explicit_next_due_at() {
-        use chrono::{TimeZone, Utc};
-        let ts = Utc.with_ymd_and_hms(2026, 7, 1, 9, 0, 0).unwrap();
-        assert!(
-            !resume_without_next_due_is_invalid(None, Some(ts)),
-            "schedule-less routine with explicit next_due_at must be valid"
-        );
     }
 
     #[test]
