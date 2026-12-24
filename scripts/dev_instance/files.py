@@ -414,14 +414,17 @@ def write_private_text(root: str | Path, relative: str | Path, text: str) -> Non
     _write_private(safe_absolute(root), relative, text.encode())
 
 
-def save_attempt_text(root, relative, content):
+def open_attempt_text(root, relative):
     parent, name = _open_parent(root, relative, private=True)
     try:
-        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-        with os.fdopen(descriptor, 'w') as output:
-            output.write(content)
+        return os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent), 'w')
     finally:
         os.close(parent)
+
+
+def save_attempt_text(root, relative, content):
+    with open_attempt_text(root, relative) as output:
+        output.write(content)
 
 
 def publish_runtime(root, relative, data, expected_identity=None, live_sockets=None):

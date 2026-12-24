@@ -1,5 +1,4 @@
 """Direct Discord REST for admitted instance targets."""
-from contextlib import suppress
 import http.client
 import json
 import os
@@ -9,9 +8,10 @@ import time
 from types import SimpleNamespace
 import urllib.error
 import urllib.request
+import uuid
 
 from .discord_http import USER_AGENT
-from .files import InstanceError, save_attempt_text
+from .files import InstanceError, open_attempt_text, read_regular_text
 from .identity import _credential, _transport, recheck_credentials
 from .profile import snowflake
 
@@ -58,16 +58,18 @@ class Client:
     def create_thread(self, parent, name):
         if parent not in self.admission.manifest['profile']['channels']:
             raise InstanceError('thread parent is outside the test allowlist')
-        result = self._request('notify','POST',f'/channels/{snowflake(parent)}/threads',
-                               {'name':name,'type':11,'auto_archive_duration':60})
-        if (type(result) is not dict or result.get('type') != 11 or result.get('parent_id') != parent
-                or result.get('owner_id') != self.admission.manifest['profile']['bots']['driver']):
-            raise InstanceError('created thread identity mismatch')
-        thread = snowflake(result.get('id'))
-        if thread in self.admission.manifest['profile']['channels']:
-            raise InstanceError('created thread identity mismatch')
-        with suppress(FileExistsError):
-            save_attempt_text(Path(self.admission.manifest['root']), f'outputs/{CREATED_THREAD}{thread}', thread+'\n')
+        manifest = self.admission.manifest
+        with open_attempt_text(Path(manifest['root']), f'outputs/{CREATED_THREAD}{uuid.uuid4().hex}.json') as record:
+            result = self._request('notify','POST',f'/channels/{snowflake(parent)}/threads',
+                                   {'name':name,'type':11,'auto_archive_duration':60})
+            if (type(result) is not dict or result.get('type') != 11 or result.get('parent_id') != parent
+                    or result.get('owner_id') != manifest['profile']['bots']['driver']):
+                raise InstanceError('created thread identity mismatch')
+            thread = snowflake(result.get('id'))
+            if thread in manifest['profile']['channels']:
+                raise InstanceError('created thread identity mismatch')
+            json.dump({'instance_id':manifest['instance_id'], 'parent_id':parent, 'id':thread,
+                       'name':result.get('name')}, record)
         self.prompt_targets.add(thread)
         return thread
 
@@ -129,24 +131,34 @@ class Client:
         return result
 
 
-def _archive_refusal(client, thread):
-    profile = client.admission.manifest['profile']
+def _created_thread(manifest, name):
+    record = json.loads(read_regular_text(Path(manifest['root'])/'outputs'/name))
+    if record['instance_id'] != manifest['instance_id']:
+        raise InstanceError('created thread record belongs to another instance')
+    return {'id':snowflake(record['id']), 'parent_id':record['parent_id'], 'name':record['name']}
+
+
+def _archive_refusal(client, record):
+    profile, thread = client.admission.manifest['profile'], record['id']
     current = client._request('command', 'GET', f'/channels/{thread}')
-    if (current.get('id') != thread or current.get('type') != 11 or current.get('parent_id') not in profile['channels']
-            or current.get('owner_id') != profile['bots']['driver']):
+    if (any(current.get(key) != value for key, value in record.items()) or current.get('type') != 11
+            or current.get('parent_id') not in profile['channels'] or current.get('owner_id') != profile['bots']['driver']):
         return 'not_owned'
     if current['thread_metadata']['archived'] is True:
         return None
-    before = ''
+    before, seen = '', 0
     while True:
         rows = client._request('command', 'GET', f'/channels/{thread}/messages?limit=100{before}')
         if any(row['channel_id'] != thread for row in rows):
             raise InstanceError('observed message channel mismatch')
         if any(row['author'].get('bot') is not True for row in rows):
             return 'human_message'
+        seen += len(rows)
         if len(rows) < 100:
             break
         before = '&before='+snowflake(rows[-1]['id'])
+    if seen < current['message_count'] or (seen == 0 and current['last_message_id'] is not None):
+        return 'unconfirmed'
     result = client._request('notify', 'PATCH', f'/channels/{thread}', {'archived':True})
     if result.get('id') != thread or result['thread_metadata']['archived'] is not True:
         raise InstanceError('archived thread identity mismatch')
@@ -156,19 +168,26 @@ def _archive_refusal(client, thread):
 def archive_created_threads(manifest, observed):
     report = {'archived':[], 'kept':{}}
     try:
-        threads = sorted(snowflake(name.removeprefix(CREATED_THREAD))
-                         for name in os.listdir(Path(manifest['root'])/'outputs') if name.startswith(CREATED_THREAD))
+        names = [name for name in os.listdir(Path(manifest['root'])/'outputs') if name.startswith(CREATED_THREAD)]
     except FileNotFoundError:
         return report
-    except (OSError, InstanceError):
+    except OSError:
         report['kept']['records'] = 'unreadable'
-        threads = []
-    client = Client(SimpleNamespace(manifest=manifest, observed=observed), time.monotonic()+ARCHIVE_SECONDS)
-    for index, thread in enumerate(threads):
+        names = []
+    threads = {}
+    for name in names:
         try:
-            refusal = _archive_refusal(client, thread)
+            record = _created_thread(manifest, name)
+            threads[record['id']] = record
+        except (InstanceError, OSError, ValueError, KeyError, TypeError):
+            report['kept'][name] = 'unconfirmed'
+    pending = sorted(threads)
+    client = Client(SimpleNamespace(manifest=manifest, observed=observed), time.monotonic()+ARCHIVE_SECONDS)
+    for index, thread in enumerate(pending):
+        try:
+            refusal = _archive_refusal(client, threads[thread])
         except RateLimited:
-            report['kept'].update(dict.fromkeys(threads[index:], 'rate_limited'))
+            report['kept'].update(dict.fromkeys(pending[index:], 'rate_limited'))
             break
         except (InstanceError, KeyError, TypeError, AttributeError):
             refusal = 'unconfirmed'

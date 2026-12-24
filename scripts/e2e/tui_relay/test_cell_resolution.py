@@ -58,7 +58,7 @@ class CellHelpers(unittest.TestCase):
                     command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
-                    SimpleNamespace(manifest={"root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
+                    SimpleNamespace(manifest={"instance_id":instance, "root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
