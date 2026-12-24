@@ -1,4 +1,3 @@
-/// Normalized provider and raw channel identity shared by storage and routing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerIdentity {
     provider: String,
@@ -21,13 +20,11 @@ impl OwnerIdentity {
         &self.raw_channel_id
     }
 
-    /// Stable cross-process key from the normalized UTF-8 components.
     pub fn advisory_key(&self) -> i64 {
         advisory_lock_key(&self.provider, &self.raw_channel_id)
     }
 }
 
-// FNV-1a uses the fixed domain tag and NUL-delimited normalized bytes.
 fn advisory_lock_key(norm_provider: &str, norm_raw_channel_id: &str) -> i64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;

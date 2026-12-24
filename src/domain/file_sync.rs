@@ -3,8 +3,6 @@ use std::path::Path;
 #[cfg(all(not(test), not(windows)))]
 use std::fs;
 
-/// Opens the parent read-only and syncs its directory entry, returning I/O errors.
-/// This is separate from file sync and rename; a bare filename uses `.`.
 #[cfg(not(windows))]
 pub fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
@@ -15,7 +13,6 @@ pub fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     fs::File::open(parent.unwrap_or_else(|| Path::new(".")))?.sync_all()
 }
 
-/// Records successful directory syncs while a test arms the thread-local probe.
 #[cfg(all(test, not(windows)))]
 pub mod parent_sync_probe {
     use std::path::{Path, PathBuf};
@@ -35,11 +32,9 @@ pub mod parent_sync_probe {
     }
 }
 
-/// Windows reports success without flushing the directory entry.
 #[cfg(windows)]
 pub fn fsync_parent_dir(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Distinguishes a directory flush from the unflushed success on Windows.
 pub const PARENT_DIR_FSYNC_FLUSHES: bool = cfg!(not(windows));
