@@ -29,10 +29,6 @@ pub struct DatabaseConfig {
 }
 
 impl Default for DatabaseConfig {
-    /// Manual impl so that `DatabaseConfig::default()` (the `Config::default()`
-    /// path used when no config file is present) and the container-level
-    /// `#[serde(default)]` share one set of values. A derived `Default` would
-    /// give `foreground_reserve` `0`, silently disabling #3651 backpressure.
     fn default() -> Self {
         Self {
             enabled: false,
