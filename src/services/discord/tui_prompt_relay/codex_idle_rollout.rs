@@ -1,5 +1,106 @@
+use super::super::task_notification_delivery::{CardEnsureError, TaskCardEvent};
 use super::super::task_supervisor;
+use super::super::turn_finalizer::transcript_lines::BackgroundCommandTail;
 use super::*;
+use std::collections::{HashMap, VecDeque};
+use tokio::time::Instant;
+
+const RESTART_LOOKBACK: Duration = Duration::from_secs(10 * 60);
+const CARD_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct SessionCards {
+    rollout: PathBuf,
+    tail: BackgroundCommandTail,
+    pending: VecDeque<TaskCardEvent>,
+    retry_at: Option<Instant>,
+}
+
+pub(super) struct BackgroundCards {
+    completed_since_ms: i64,
+    sessions: HashMap<String, SessionCards>,
+}
+
+impl BackgroundCards {
+    pub(super) fn new() -> Self {
+        Self {
+            completed_since_ms: (chrono::Utc::now() - RESTART_LOOKBACK).timestamp_millis(),
+            sessions: HashMap::new(),
+        }
+    }
+
+    pub(super) async fn relay(&mut self, shared: &Arc<SharedData>) {
+        let bindings = crate::services::tui_prompt_dedupe::runtime_bindings_for_kind(
+            RuntimeHandoffKind::CodexTui,
+        );
+        self.sessions
+            .retain(|name, _| bindings.iter().any(|(bound, _)| bound == name));
+        for (name, binding) in bindings {
+            let Some(channel) = owner_channel_for_tmux_session(&ProviderKind::Codex, &name) else {
+                continue;
+            };
+            let session = self.sessions.entry(name.clone()).or_default();
+            let rollout = PathBuf::from(binding.output_path);
+            if session.rollout != rollout {
+                session.rollout = rollout;
+                session.tail = BackgroundCommandTail::default();
+            }
+            session.read(&name, channel, self.completed_since_ms).await;
+            session.post(shared, channel).await;
+        }
+    }
+}
+
+impl SessionCards {
+    async fn read(&mut self, name: &str, channel: ChannelId, completed_since_ms: i64) {
+        let (mut tail, rollout) = (std::mem::take(&mut self.tail), self.rollout.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let found = tail.read_new(&rollout, completed_since_ms);
+            (tail, found)
+        });
+        let Ok((tail, found)) = read.await else {
+            return;
+        };
+        self.tail = tail;
+        match found {
+            Ok(found) => self.pending.extend(found.iter().map(|done| {
+                TaskCardEvent::from_task_prompt_with_source_event_id(
+                    channel.get(),
+                    ProviderKind::Codex.as_str(),
+                    name,
+                    &done.notification,
+                    Some(&done.item_id),
+                )
+            })),
+            Err(error) => {
+                tracing::debug!(%channel, %error, "Codex background completion read deferred");
+            }
+        }
+    }
+
+    async fn post(&mut self, shared: &Arc<SharedData>, channel: ChannelId) {
+        if self.retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.retry_at = None;
+        let provider = ProviderKind::Codex;
+        while let Some(event) = self.pending.front() {
+            let sent =
+                task_notification_prompt::deliver_card(shared, provider.as_str(), channel, event);
+            if let Err(error) = sent.await {
+                tracing::warn!(%channel, %error, "Codex background completion card not confirmed");
+                if !matches!(
+                    error,
+                    CardEnsureError::Permanent(_) | CardEnsureError::Ambiguous(_)
+                ) {
+                    self.retry_at = Some(Instant::now() + CARD_RETRY_INTERVAL);
+                    return;
+                }
+            }
+            self.pending.pop_front();
+        }
+    }
+}
 
 /// The runtime the one Codex relay serves: the latest to start it, held weakly so a replaced
 /// runtime is not kept alive by the relay.
@@ -46,4 +147,13 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
             runtime_kind = RuntimeHandoffKind::CodexTui.as_str(),
         )),
     );
+    task_supervisor::spawn_observed("codex_background_cards", async {
+        let mut cards = BackgroundCards::new();
+        loop {
+            if let Some(shared) = codex_relay_target() {
+                cards.relay(&shared).await;
+            }
+            tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
+        }
+    });
 }
