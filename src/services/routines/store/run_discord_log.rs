@@ -1,5 +1,3 @@
-//! Persist and read the Discord log state of a routine run.
-
 use anyhow::{Result, anyhow, ensure};
 
 use super::RoutineStore;

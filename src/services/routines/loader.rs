@@ -144,14 +144,6 @@ pub struct RoutineTickAgent {
     pub current_thread_channel_id: Option<String>,
 }
 
-/// Isolated QuickJS loader for `agentdesk.routines.register({ name, tick })`.
-///
-/// This intentionally does not use the PolicyEngine store or
-/// `agentdesk.registerPolicy()` namespace. Failed loads return an error before
-/// mutating the store, so callers keep the last-known-good registry. Read and
-/// evaluation failures use bounded exponential backoff; unchanged candidates
-/// are always retried within one hour instead of remaining disabled for the
-/// process lifetime.
 pub struct RoutineScriptLoader {
     state: Arc<SharedRoutineLoaderState>,
 }
@@ -473,10 +465,6 @@ impl RoutineScriptLoader {
     }
 }
 
-/// Script refs (root-relative `*.js` paths, `/`-separated) present on disk
-/// under `roots`, using the same walk and register-call rule as
-/// `RoutineScriptLoader::load_dirs` but without evaluating anything. Missing
-/// or unreadable roots contribute nothing. Sorted and de-duplicated.
 pub fn discover_routine_script_refs(roots: &[PathBuf]) -> Vec<String> {
     let mut refs = std::collections::BTreeSet::new();
     for root in roots {
@@ -494,9 +482,6 @@ pub fn discover_routine_script_refs(roots: &[PathBuf]) -> Vec<String> {
     refs.into_iter().collect()
 }
 
-/// Discovered script refs that have no `routines` row (any status) — files
-/// an operator dropped into `routines.dir` but never attached via
-/// `POST /api/routines`. Preserves the (sorted) discovery order.
 pub fn unregistered_routine_script_refs(
     discovered: &[String],
     registered: &HashSet<String>,

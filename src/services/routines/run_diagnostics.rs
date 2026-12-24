@@ -1,4 +1,3 @@
-//! Run history is recorded independently of Discord delivery and agent availability.
 pub(super) mod formatting;
 use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore};

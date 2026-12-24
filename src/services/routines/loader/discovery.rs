@@ -97,8 +97,6 @@ pub(super) fn collect_routine_script_paths(
     Ok(())
 }
 
-// Unreadable files and already-loaded scripts stay candidates so the loader's
-// failure path keeps their last-known-good registration.
 fn is_routine_entry(
     root: &Path,
     path: &Path,
@@ -131,8 +129,6 @@ fn is_routine_entry(
     entry
 }
 
-/// Whether code (not comments, strings, template text or regex literals) calls
-/// `agentdesk.routines.register(`, optionally through `globalThis.`.
 fn declares_quickjs_routine(source: &str) -> bool {
     if !source.contains("register") {
         return false;
@@ -159,7 +155,6 @@ fn declares_quickjs_routine(source: &str) -> bool {
 enum Token {
     Ident(String),
     Punct(char),
-    /// A `)` closing an `if`/`while`/`for`/`with` head, so a statement follows.
     HeadClose,
     Literal,
 }
@@ -228,15 +223,11 @@ const REGEX_PRECEDING_KEYWORDS: [&str; 14] = [
 
 const CONTROL_HEAD_KEYWORDS: [&str; 4] = ["if", "while", "for", "with"];
 
-/// Minimal JS lexer: drops comments and literal contents, keeps identifiers and
-/// punctuation, and lexes `${...}` template substitutions as code.
 fn code_tokens(source: &str) -> Vec<Token> {
     let chars: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
-    // Brace depth at which each open template substitution resumes its template.
     let mut templates: Vec<usize> = Vec::new();
     let mut depth = 0usize;
-    // Whether each open `(` starts a control-statement head.
     let mut parens: Vec<bool> = Vec::new();
     let mut i = usize::from(chars.first() == Some(&'\u{feff}'));
     if chars.get(i) == Some(&'#') && chars.get(i + 1) == Some(&'!') {
@@ -301,8 +292,6 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || (!c.is_ascii() && !c.is_whitespace())
 }
 
-// `if (`, `while (`, `for (`, `for await (` or `with (`, but not a property
-// call such as `o.if(`.
 fn opens_control_head(tokens: &[Token]) -> bool {
     let mut end = tokens.len();
     if end >= 2 && tokens[end - 1].is_ident("await") && tokens[end - 2].is_ident("for") {
@@ -315,8 +304,6 @@ fn opens_control_head(tokens: &[Token]) -> bool {
         && (end < 2 || tokens[end - 2] != Token::Punct('.'))
 }
 
-// A `/` starts a regex unless it follows something that ends an expression,
-// including a postfix `++`/`--` and a `)` other than a control-statement head's.
 fn regex_allowed(tokens: &[Token]) -> bool {
     match tokens.last() {
         None | Some(Token::HeadClose) => true,
@@ -346,7 +333,6 @@ fn skip_block_comment(chars: &[char], mut i: usize) -> usize {
     i
 }
 
-// Unterminated strings and regexes end at the line break, as in JS.
 fn skip_string(chars: &[char], mut i: usize, quote: char) -> usize {
     while i < chars.len() {
         match chars[i] {
@@ -382,8 +368,6 @@ fn skip_regex(chars: &[char], mut i: usize) -> usize {
     i
 }
 
-// Skips template text up to its closing backtick or the next `${`, which opens a
-// code substitution that the matching `}` returns from.
 fn lex_template(
     chars: &[char],
     mut i: usize,
@@ -425,7 +409,6 @@ mod tests {
         )
     }
 
-    // Node-only helpers that mention the register call only outside code.
     const HELPERS: [(&str, &str); 7] = [
         (
             "line-comment.js",
