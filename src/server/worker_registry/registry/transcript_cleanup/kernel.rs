@@ -1180,7 +1180,7 @@ mod relay_retention_tests {
         let tmp = root.join(format!("agy_acp/{channel}/tmp"));
         fs::create_dir_all(&tmp).unwrap();
         let provider = Launch {
-            program: "/bin/true".into(),
+            program: "/usr/bin/true".into(),
             resolution: None,
             args: Vec::new(),
             cwd: root.into(),
@@ -1192,7 +1192,7 @@ mod relay_retention_tests {
             plan,
             &provider,
             "fixture".into(),
-            Path::new("/bin/false"),
+            Path::new("/usr/bin/false"),
         )
         .unwrap()
     }
