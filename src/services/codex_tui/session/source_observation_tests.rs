@@ -1,4 +1,3 @@
-//! Captured Codex 0.157.1 hooks replayed against the rollout source verifier.
 #![cfg(unix)]
 
 use crate::services::session_host;
