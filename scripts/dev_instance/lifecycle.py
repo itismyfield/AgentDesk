@@ -16,7 +16,7 @@ import sys
 import time
 
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
-from . import identity
+from . import discord_rest, identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import AGY_ACP_PROFILE, home_cycle, home_move, profile_spec, same_json
@@ -328,13 +328,18 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 environment[identity.RUN_ENV] = json.dumps(run, separators=(",", ":"))
                 verification = (source.fileno(), binary_sha256, observed)
             if resources is not None:
+                result = {}
                 try:
-                    return _supervise_resources(manifest, resources, binary, environment, owner,
-                                                started + wall_timeout, stop_grace, spawn, control_stream,
-                                                verification, (measurement, source) if measurement is not None else None,
-                                                agy_acp_restart_once=agy_acp_restart_once, bots=bots)
+                    result = _supervise_resources(manifest, resources, binary, environment, owner,
+                                                  started + wall_timeout, stop_grace, spawn, control_stream,
+                                                  verification, (measurement, source) if measurement is not None else None,
+                                                  agy_acp_restart_once=agy_acp_restart_once, bots=bots)
+                    return result
                 except _VerificationRefused as error:
                     raise InstanceError(str(error) or "runtime witness verification refused") from None
+                finally:
+                    if observed is not None and result.get("status") != "STOPPED":
+                        discord_rest.archive_created_threads(manifest, observed)
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(owner.fd, bots.fd))

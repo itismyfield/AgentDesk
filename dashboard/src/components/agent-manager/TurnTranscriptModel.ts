@@ -220,9 +220,6 @@ export function buildCopyText(
   if (transcript.duration_ms != null) {
     lines.push(`${tr("소요 시간", "Duration")}: ${transcript.duration_ms}ms`);
   }
-  if (transcript.dispatch_title) {
-    lines.push(`${tr("Dispatch", "Dispatch")}: ${transcript.dispatch_title}`);
-  }
   if (transcript.user_message.trim()) {
     lines.push(`\n[${tr("사용자 요청", "Prompt")}]\n${transcript.user_message.trim()}`);
   }
