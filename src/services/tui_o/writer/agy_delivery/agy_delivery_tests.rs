@@ -2350,6 +2350,22 @@ async fn no_reply_only_turn_posts_only_its_footer() {
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     for (body, rendered) in [
+        (
+            "[System Message]: task\n> app@1.0.0 build\n> tsc\n[End System Message]\nCurrent local time: 09:30\nNO_REPLY",
+            None,
+        ),
+        (
+            "[System Message]: task\n```\nlog\n[End System Message]\n[System Message]: next\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: 경로 `log\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: a\n[End System Message]\nCurrent local time: 09:30[System Message]: b\nlog\n[End System Message]\nCurrent local time: 09:31NO_REPLY",
+            None,
+        ),
         ("NO_REPLY", None),
         (" no_reply\nNO_REPLY\n", None),
         ("NO_REPLY 이유", Some("NO_REPLY 이유")),

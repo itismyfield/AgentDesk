@@ -424,6 +424,34 @@ printf '%s\n' '{}'"#,
 }
 
 #[tokio::test]
+async fn system_blocks_end_at_speech_segment_edges() {
+    let block = "[System Message]: event\n[End System Message]";
+    let second = thought(SECOND);
+    for text in [
+        block.to_owned(),
+        format!("{block}\nCurrent local time: 09:30"),
+    ] {
+        let middle = [
+            runs("git status"),
+            says(&text),
+            thinks(SECOND),
+            says("결론"),
+        ];
+        let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+        assert_eq!(shown, ["Part one.", "git status", &second, "결론"]);
+        assert_eq!(stored.as_deref(), Some("Part one. 결론"));
+    }
+    let before_reply = [
+        says(&format!("\n{block}\nCurrent local time: 09:30")),
+        thinks(SECOND),
+        says("첫 줄\n둘째 줄"),
+    ];
+    let (shown, stored) = Resumed::finished(&before_reply, "end_turn").await;
+    assert_eq!(shown, ["Part one.", &second, "첫 줄\n둘째 줄"]);
+    assert_eq!(stored.as_deref(), Some("Part one. \n첫 줄\n둘째 줄"));
+}
+
+#[tokio::test]
 async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
     for (tail, wrapped) in [("결론", false), ("", false), ("결론", true)] {
         let mut middle = vec![runs("git status"), says("Part two."), thinks(SECOND)];
