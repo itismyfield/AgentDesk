@@ -157,8 +157,8 @@ fn secretary_channel_replaces_peer_directory() {
                 );
                 let before = format!(
                     "[Secretary Delegation]\n\
-                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes, issue registration, or incident repair. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.\n\
-                     To delegate, call `POST /api/agents/{{id}}/handoff` with the selected agent ID in the path. Send JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task and necessary context>\", \"channel_kind\": \"cc\", \"delegation\": true}}`.\n\
+                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes, issue registration, or incident repair. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If no agent with a handoff mailbox clearly fits, delegate to yourself: put your own agent ID in the path, and the server runs the work in a new thread under your identity while you stay free here.\n\
+                     To delegate, call `POST /api/agents/{{id}}/handoff` with the selected agent ID in the path. Send JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task and necessary context>\", \"channel_kind\": \"cc\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
                      Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.\n\
                      The server always posts one result card. Choose who reports the details with `report_by`: `server_card` (default, the card carries them), `secretary` (you are woken once to report them), or `worker_direct` (the worker reports them). Do not repeat details that another reporter owns.\n\
                      Set `next_check_at` (RFC 3339) when a late result matters; you are woken once if the work has not ended by then. To hand the same work to another worker, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the server cannot confirm the stop, do not start a replacement and tell the user.\n\
@@ -204,6 +204,17 @@ fn secretary_channel_replaces_peer_directory() {
                     Some(format!("<adk:peers>\n{after}\n</adk:peers>").as_str())
                 );
             }
+        }
+        let worker = PromptProfiles {
+            delegation_worker: true,
+            ..PromptProfiles::headless(DispatchProfile::Full)
+        };
+        for channel in [ChannelId::new(7_378_903), secretary] {
+            let prompt = build(channel, worker).system_prompt;
+            for guidance in ["[Secretary Delegation]", "[Peer Agent Directory]"] {
+                assert!(!prompt.contains(guidance), "{channel}: {guidance}");
+            }
+            assert!(prompt.contains("Triage role prompt"));
         }
         let config = crate::runtime_layout::config_dir(fixture.root());
         std::fs::create_dir_all(&config).unwrap();
@@ -1518,4 +1529,55 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
             assert!(text.ends_with(MARKER));
         }
     }
+}
+
+#[test]
+fn card_channel_allows_buttons_but_excludes_question_tools() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let path = "prompts/base-discord.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(path),
+            root.path().join(path),
+        )
+        .unwrap();
+        for enabled in [false, true] {
+            let mut config = crate::config::Config::default();
+            config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: claude, channels: {{claude: {{id: '41', a2ui_enabled: {enabled}}}}}}}]")).unwrap();
+            crate::config_live_reload::install(config);
+            let built = build_system_prompt_with_manifest(
+                "ctx",
+                &[],
+                "/tmp",
+                ChannelId::new(41),
+                ChannelId::new(41),
+                "",
+                None,
+                PromptProfiles::foreground(DispatchProfile::Full),
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("guide"),
+            );
+            assert!(built.system_prompt.contains("Do NOT call AskUserQuestion"));
+            assert_eq!(
+                built
+                    .system_prompt
+                    .contains("agentdesk discord-sendcard for Discord buttons"),
+                enabled
+            );
+            assert_eq!(
+                built
+                    .system_prompt
+                    .contains("does not support interactive prompts"),
+                !enabled
+            );
+        }
+    });
 }

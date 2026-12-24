@@ -15,6 +15,9 @@ decision-request/DiscussionNotSentOwner.cfg	DecisionDiscussion	NoRunnableAfterCl
 decision-request/DiscussionNoticeDoublePost.cfg	DecisionDiscussion	OpinionNoticeAtMostOnce	-
 decision-request/DiscussionOpinionClose.cfg	DecisionDiscussion	OpinionKeepsOpen	-
 decision-request/DiscussionRaw.cfg	DecisionDiscussion	OpinionRawPreserved	-
+decision-request/DiscussionRemind.cfg	DecisionDiscussion	-	-
+decision-request/DiscussionRemindAnswered.cfg	DecisionDiscussion	NoReminderAfterAnswer	-
+decision-request/DiscussionRemindTwice.cfg	DecisionDiscussion	ReminderAtMostOnce	-
 decision-request/DiscussionReplyState.cfg	DecisionDiscussion	ReplyNoLifecycleChange	-
 decision-request/DiscussionRestartClickReach.cfg	DecisionDiscussion	RestartClickNeverDelivered	-
 decision-request/DiscussionScope.cfg	DecisionDiscussion	RequesterOnly	-

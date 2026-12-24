@@ -187,14 +187,19 @@ impl Runner {
         settled_at: Instant,
     ) -> Result<Tick, LedgerError> {
         let mut report = TickReport::default();
-        let keys = o_piece_delivery::admitted_keys(&self.pool, channel).await?;
+        let keyed = o_piece_delivery::tick_keys(&self.pool, channel).await?;
         let mut rows = Vec::new();
-        for key in &keys {
+        for (key, needs_tick) in &keyed {
+            if !*needs_tick {
+                self.probes.remove(key);
+                continue;
+            }
             o_piece_attempts::settle_expired(&self.pool, key).await?;
             if let Some(row) = o_piece_delivery::load(&self.pool, key).await? {
                 rows.push((row, o_piece_attempts::attempts(&self.pool, key).await?));
             }
         }
+        let keys: Vec<_> = keyed.into_iter().map(|(key, _)| key).collect();
         let receipts = if keys.is_empty() {
             Some(BTreeMap::new())
         } else {

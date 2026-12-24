@@ -1,6 +1,5 @@
 use std::path::{Component, Path, PathBuf};
 
-/// Agent IDs are also directory names; preserve the setup API's identifier rules.
 pub fn validate_agent_id(value: &str) -> Result<(), &'static str> {
     if !value.is_empty()
         && value
@@ -25,7 +24,6 @@ pub fn canonicalize_under_root(root: &Path, candidate: &Path) -> Result<PathBuf,
     } else {
         raw_root.join(candidate)
     };
-    // Managed symlinks are operator-owned and may point to an external vault.
     let path = normalize_lexical_path(&candidate)?;
     if !path.starts_with(&raw_root) && !path.starts_with(&canonical_root) {
         return Err("path must stay under runtime root".to_string());
@@ -144,7 +142,6 @@ mod tests {
         std::fs::create_dir(&actual).unwrap();
         std::fs::write(actual.join("inside.md"), "inside").unwrap();
         std::os::unix::fs::symlink(&actual, &alias).unwrap();
-        // The temp parent may itself sit under a symlink (macOS /var -> /private/var).
         let canonical = actual.canonicalize().unwrap();
         for path in [alias.join("inside.md"), canonical.join("inside.md")] {
             assert_eq!(canonicalize_under_root(&alias, &path).unwrap(), path);
