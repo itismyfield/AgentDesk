@@ -1929,7 +1929,8 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
 
     let next = root.join("runtime/next.jsonl");
     fs::write(&next, row("next", "next input")).unwrap();
-    let next = crate::services::tui_o::shadow::capture::source_id_for("next", &next).unwrap();
+    let next =
+        crate::services::tui_o::shadow::binding_reader::source_id_for("next", &next).unwrap();
     let mut pending = capture.bindings.events.lock().unwrap()[0].clone();
     let BindingRecord::Bound { old, new, .. } = &mut pending.record else {
         panic!("the first event binds the old source");
