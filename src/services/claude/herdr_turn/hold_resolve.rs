@@ -32,7 +32,7 @@ impl Ports for LivePorts<'_> {
         self.target.execution_confirmed()
     }
     fn clear(&self) -> InputRun {
-        crate::services::claude::herdr_stop_restored::empty_composer(self.target)
+        crate::services::claude_tui::host_input::empty_composer(self.target)
     }
     fn notice(&self, hold: &str) -> Result<i64, String> {
         self.notice.ok_or("herdr turn: no hold notice outbox")?(hold)

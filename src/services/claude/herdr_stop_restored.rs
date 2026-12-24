@@ -2,15 +2,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop;
-use crate::services::claude_tui::host_input::{InputRun, run_herdr};
-use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::host_input::{InputRun, empty_composer};
 use crate::services::session_host::HerdrTarget;
 
 const PUT_BACK: Duration = Duration::from_millis(500);
-
-pub(crate) fn empty_composer(target: &HerdrTarget) -> InputRun {
-    run_herdr(target, &[TuiInputAction::EmptyComposer], None)
-}
 
 pub(crate) fn clear_settled(transcript: &Path, target: &HerdrTarget) {
     let Some(settled) = herdr_unanswered_stop::settled(transcript) else {

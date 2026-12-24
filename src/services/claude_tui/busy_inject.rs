@@ -1,10 +1,13 @@
 mod receipt;
+mod screen;
 
+pub(crate) use receipt::question_answer;
 pub use receipt::{exact as exact_receipt, pasted_inner};
 #[cfg(test)]
 mod receipt_interleave_tests;
+pub use screen::Screen;
 
-use crate::services::tui_input::human_frame::{history, question_answer};
+use crate::services::tui_input::human_frame::history;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,15 +23,6 @@ pub enum Veto {
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    Ready,
-    Blocked,
-    ActiveTurn,
-    Gone,
-    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

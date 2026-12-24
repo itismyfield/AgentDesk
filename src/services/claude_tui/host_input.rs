@@ -525,6 +525,11 @@ pub fn run_herdr(
     run_plan(&plan_target, target, actions, cancel_token)
 }
 
+#[cfg(unix)]
+pub(crate) fn empty_composer(target: &HerdrTarget) -> InputRun {
+    run_herdr(target, &[TuiInputAction::EmptyComposer], None)
+}
+
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use spy::watch_actions;
 #[cfg(any(test, feature = "test-support"))]
