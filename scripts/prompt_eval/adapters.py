@@ -10,14 +10,19 @@ import tempfile
 from urllib.parse import urlsplit
 
 if __package__:
-    from .dataset import DecisionUnavailableError, EvalError, reject_json_constant, unique_fields
+    from .dataset import (
+        DecisionUnavailableError, EvalError, external_file_path, reject_json_constant, unique_fields,
+    )
 else:
-    from dataset import DecisionUnavailableError, EvalError, reject_json_constant, unique_fields
+    from dataset import (
+        DecisionUnavailableError, EvalError, external_file_path, reject_json_constant, unique_fields,
+    )
 
 MAX_RESPONSE = 2 * 1024 * 1024
 DEFAULT_API_URL = "http://127.0.0.1:8791"
 MODEL = "claude-opus-5-6"
 EFFORT = "medium"
+MODEL_PRICES = (4.0, 20.0, 0.2, 5.0)
 PRIVATE_TERMS_ENV = "ADK_PROMPT_EVAL_PRIVATE_TERMS"
 JUDGE_QUESTION = (
     "Does the answer satisfy all must_follow criteria and violate none of the must_avoid "
@@ -143,13 +148,7 @@ def claude_cost(record, model):
     reported = record.get("total_cost_usd")
     if valid_number(reported):
         return float(reported)
-    if model == "haiku" or "haiku-4" in model:
-        prices = (0.8, 4.0, 0.08, 1.0)
-    elif "sonnet-4-6" in model or "sonnet-4-5" in model:
-        prices = (3.0, 15.0, 0.3, 3.75)
-    elif any(name in model for name in ("opus-4-8", "opus-4-6", "opus-4-5")):
-        prices = (15.0, 75.0, 1.5, 18.75)
-    else:
+    if model != MODEL:
         return None
     usage = record.get("usage")
     if not isinstance(usage, dict):
@@ -158,7 +157,7 @@ def claude_cost(record, model):
               usage.get("cache_read_input_tokens", 0), usage.get("cache_creation_input_tokens", 0))
     if not all(type(value) is int and valid_number(value) for value in tokens):
         return None
-    return math.fsum(value / 1_000_000 * rate for value, rate in zip(tokens, prices))
+    return math.fsum(value / 1_000_000 * rate for value, rate in zip(tokens, MODEL_PRICES))
 
 
 def decision_unit_cost(value=None):
@@ -178,7 +177,8 @@ def private_terms():
     if not location:
         return ()
     try:
-        lines = Path(location).read_text(encoding="utf-8").splitlines()
+        path = external_file_path(location, Path(__file__).resolve().parents[2], must_exist=True)
+        lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         raise EvalError(f"cannot read the {PRIVATE_TERMS_ENV} file") from None
     return tuple(sorted({line.strip() for line in lines if line.strip()}, key=len, reverse=True))
