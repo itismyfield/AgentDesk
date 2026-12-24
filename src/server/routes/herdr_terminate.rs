@@ -18,7 +18,7 @@ use crate::services::discord::herdr_terminate::{OperatorTerminate, terminate_reg
 use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, forward_json_response,
-    is_forwarded_request, resolve_forward_target, trusted_request,
+    forwarder_is_at, is_forwarded_request, resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::operation_policy::terminate_enabled;
 
@@ -108,7 +108,7 @@ fn local_operator(
             "local operator only",
         ));
     }
-    if !authenticated(state, principal, true) {
+    if authenticated(state, principal).is_none() {
         return Err(refused(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -121,13 +121,21 @@ fn local_operator(
 fn authenticated(
     state: &AppState,
     principal: Option<Extension<RequestPrincipal>>,
-    without_token: bool,
-) -> bool {
+) -> Option<AuthStrength> {
     let token = state.config.server.auth_token.as_deref();
-    principal.is_some_and(|Extension(principal)| match token {
-        None | Some("") => without_token,
-        Some(_) => principal.auth_strength == AuthStrength::ServerAdmin,
-    })
+    let token_mode = token.is_some_and(|token| !token.is_empty());
+    principal
+        .map(|Extension(principal)| principal.auth_strength)
+        .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
+}
+
+async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+    let Some(pool) = state.pg_pool.as_ref() else {
+        return false;
+    };
+    is_tailnet_peer(Some(peer))
+        && !headers.contains_key(ORIGIN)
+        && forwarder_is_at(&ForwardCallerContext::from(state), headers, peer.ip(), pool).await
 }
 
 /// Only a retire is success; a run that cannot say what it left is a server error.
@@ -166,15 +174,20 @@ async fn detached(work: impl Future<Output = Result<Value, Refusal>> + Send + 's
 }
 
 impl<'a> Caller<'a> {
-    fn admit(
+    async fn admit(
         state: &'a AppState,
         peer: SocketAddr,
         principal: Option<Extension<RequestPrincipal>>,
         headers: HeaderMap,
+        from_nodes: bool,
     ) -> Result<Self, Reply> {
-        if is_forwarded_request(&headers) {
-            let tailnet_node = is_tailnet_peer(Some(peer)) && !headers.contains_key(ORIGIN);
-            if !authenticated(state, principal, tailnet_node) {
+        if from_nodes && is_forwarded_request(&headers) {
+            let node = match authenticated(state, principal) {
+                Some(AuthStrength::ServerAdmin) => true,
+                Some(_) => from_registered_node(state, peer, &headers).await,
+                None => false,
+            };
+            if !node {
                 return Err(refused(
                     StatusCode::UNAUTHORIZED,
                     "unauthorized",
@@ -233,7 +246,7 @@ pub(super) async fn adopt(
     headers: HeaderMap,
     body: Result<Json<AdoptRequest>, JsonRejection>,
 ) -> Reply {
-    let caller = match Caller::admit(&state, peer, principal, headers) {
+    let caller = match Caller::admit(&state, peer, principal, headers, true).await {
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
@@ -274,7 +287,7 @@ pub(super) async fn list(
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
 ) -> Reply {
-    match Caller::admit(&state, peer, principal, headers) {
+    match Caller::admit(&state, peer, principal, headers, false).await {
         Ok(caller) => reply(external_adopt::list(caller.pool).await),
         Err(refusal) => refusal,
     }
@@ -295,11 +308,12 @@ pub(super) async fn unbind(
     thread: Result<Path<u64>, PathRejection>,
     query: Result<Query<UnbindQuery>, QueryRejection>,
 ) -> Reply {
-    let caller = match Caller::admit(&state, peer, principal, headers) {
+    let force_offline = query.as_ref().is_ok_and(|Query(query)| query.force_offline);
+    let caller = match Caller::admit(&state, peer, principal, headers, !force_offline).await {
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
-    let (Ok(Path(thread @ 1..)), Ok(Query(query))) = (thread, query) else {
+    let (Ok(Path(thread @ 1..)), Ok(_)) = (thread, query) else {
         return refused(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -307,7 +321,7 @@ pub(super) async fn unbind(
         );
     };
     let channel = ChannelId::new(thread);
-    if query.force_offline {
+    if force_offline {
         return reply(external_adopt::unbind_offline(caller.pool, channel).await);
     }
     let record = match external_adopt::adopted_row(caller.pool, channel).await {
