@@ -173,7 +173,7 @@ mod ws_auth_gate_tests {
 }
 
 #[cfg(test)]
-mod dashboard_relay_tests {
+pub(in crate::server) mod dashboard_relay_tests {
     use axum::{Router, routing::get};
     use serde_json::{Value, json};
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
@@ -184,9 +184,9 @@ mod dashboard_relay_tests {
     use crate::eventbus::{emit_event, new_broadcast};
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    pub(in crate::server) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-    async fn connect(bus: &BroadcastTx, since: &str) -> Socket {
+    pub(in crate::server) async fn connect(bus: &BroadcastTx, since: &str) -> Socket {
         let access = DashboardAccess::new(&crate::config::Config::default());
         let app = Router::new()
             .route("/ws", get(ws_handler))
@@ -200,7 +200,7 @@ mod dashboard_relay_tests {
     }
 
     #[track_caller]
-    fn next(socket: &mut Socket) -> impl Future<Output = Value> {
+    pub(in crate::server) fn next(socket: &mut Socket) -> impl Future<Output = Value> {
         let event = async move {
             loop {
                 let frame = socket.next().await.unwrap().unwrap();

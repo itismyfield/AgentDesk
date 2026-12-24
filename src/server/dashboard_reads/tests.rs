@@ -367,3 +367,276 @@ async fn kept_owner_calendar_is_never_given_to_another_viewer_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+async fn write_dashboard_batch(pool: &PgPool, commit: bool) -> uuid::Uuid {
+    let id = uuid::Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
+            target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
+            title, context, record_only)
+         VALUES ($1, 'asker', '1', '1', $1::uuid::text, $1::uuid::text, '', '',
+            'private title', 'private body', true)",
+        "INSERT INTO projects (id, workspace_id, name, status, pipeline_revision)
+         VALUES ($1::uuid::text, 'lab', 'private title', 'planned', 1)",
+        "INSERT INTO project_items (uid, project_id, id, title, body, status)
+         VALUES ($1, $1::uuid::text, $1::uuid::text, 'private title', 'private body', 'draft')",
+        "UPDATE project_items SET status = 'running', board_stage = 'review' WHERE uid = $1",
+        "INSERT INTO my_tasks (owner_id, id, fields, sync_state, actor)
+         VALUES ('42', $1, '{\"title\":\"private title\"}', 'synced', '{}')",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *tx).await.unwrap();
+    }
+    if commit {
+        tx.commit().await
+    } else {
+        tx.rollback().await
+    }
+    .unwrap();
+    id
+}
+
+async fn ready_reads(pool: &PgPool, bus: &crate::eventbus::BroadcastTx) -> Arc<DashboardReads> {
+    let reads = crate::server::dashboard_events::spawn(pool, bus.clone());
+    assert!(
+        *await_within(reads.listening.clone().wait_for(|ready| *ready), WAIT_CAP)
+            .await
+            .unwrap()
+    );
+    reads
+}
+
+#[tokio::test]
+async fn two_nodes_relay_commits_not_rollbacks_for_decisions_stages_and_tasks_pg() {
+    if let Some(dir) = std::env::var_os("ADK_ISOLATED_DASHBOARD_BENCH") {
+        serve_dashboard_bench(std::path::Path::new(&dir)).await;
+        return;
+    }
+    use crate::server::ws::dashboard_relay_tests::{connect, next};
+
+    let db = TestPostgresDb::create().await;
+    let a = db.connect_and_migrate().await;
+    let b = db.connect_and_migrate().await;
+    let (bus_a, bus_b) = (new_broadcast(), new_broadcast());
+    let (reads_a, reads_b) = tokio::join!(ready_reads(&a, &bus_a), ready_reads(&b, &bus_b));
+    let (mut socket_a, mut socket_b) = tokio::join!(connect(&bus_a, ""), connect(&bus_b, ""));
+    for writer in [&a, &b] {
+        let undone = write_dashboard_batch(writer, false).await;
+        let id = write_dashboard_batch(writer, true).await;
+        let delivery = async {
+            for socket in [&mut socket_a, &mut socket_b] {
+                for (topic, op, project, revision, hint) in [
+                    ("decision", "created", None, None, Value::Null),
+                    ("project", "created", Some(id), Some(1), Value::Null),
+                    (
+                        "project_item",
+                        "created",
+                        Some(id),
+                        Some(1),
+                        json!({"board_stage":"$todo"}),
+                    ),
+                    (
+                        "project_item",
+                        "updated",
+                        Some(id),
+                        Some(2),
+                        json!({"board_stage":"review"}),
+                    ),
+                    ("my_task", "created", None, Some(1), Value::Null),
+                ] {
+                    let wire = loop {
+                        let frame = next(socket).await;
+                        if frame["type"] != "dashboard_resync" {
+                            break frame;
+                        }
+                        assert_eq!(frame["data"], json!({"reason":"listener_reconnected"}));
+                    };
+                    assert_ne!(wire["data"]["id"], json!(undone));
+                    assert_eq!(wire["type"], "dashboard_changed");
+                    assert_eq!(
+                        wire["data"],
+                        json!({
+                            "id":id,"topic":topic,"op":op,"revision":revision,"project_id":project,"hint":hint
+                        })
+                    );
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), delivery)
+            .await
+            .unwrap();
+    }
+    drop((reads_a, reads_b, socket_a, socket_b));
+    a.close().await;
+    b.close().await;
+    db.drop().await;
+}
+
+async fn serve_dashboard_bench(dir: &std::path::Path) {
+    use crate::db::intake_outbox as inbox;
+    use axum::middleware::Next;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::io::Write;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let dir = dir.canonicalize().unwrap();
+    assert!(dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(
+        dir.file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.starts_with("adk-dash-bench-"))
+    );
+    let node = std::env::var("ADK_DASHBOARD_BENCH_NODE").unwrap();
+    assert!(matches!(node.as_str(), "a" | "b"));
+    let details: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("fixture.json")).unwrap()).unwrap();
+    let token = details["token"].as_str().unwrap();
+    assert!(token.len() >= 24);
+    let port: u16 = details[node.as_str()].as_u64().unwrap().try_into().unwrap();
+    assert!((18791..18807).contains(&port));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let sock = dir.join("socket").canonicalize().unwrap();
+    assert_eq!(sock.parent(), Some(dir.as_path()));
+    let options = PgConnectOptions::new()
+        .socket(&sock)
+        .port(25447)
+        .database("dash_bench");
+    if node == "a" {
+        let admin = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                options
+                    .clone()
+                    .username("bench_admin")
+                    .password(details["database_credentials"]["admin"].as_str().unwrap()),
+            )
+            .await
+            .unwrap();
+        crate::db::postgres::migrate(&admin).await.unwrap();
+        admin.close().await;
+    }
+    let role = format!("bench_{node}");
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(
+            options
+                .username(&role)
+                .password(
+                    details["database_credentials"][node.as_str()]
+                        .as_str()
+                        .unwrap(),
+                )
+                .application_name(&role),
+        )
+        .await
+        .unwrap();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let mut config = crate::config::Config::default();
+    config.server.port = port;
+    config.server.auth_token = Some(token.to_owned());
+    config.discord.owner_id = Some(42);
+    config.data.dir = root.path().join("data");
+    let access = crate::server::dashboard_auth::DashboardAccess::new(&config);
+    let bus = new_broadcast();
+    let reads = ready_reads(&pool, &bus).await;
+    let gate = source(0);
+    let gated = app(&gate, &reads);
+    let restricted = crate::server::routes::api_router_with_pg(
+        config,
+        bus.clone(),
+        Default::default(),
+        None,
+        Some(pool.clone()),
+    )
+    .layer(Extension(Arc::clone(&reads)));
+    let routes = Router::new()
+        .nest("/api", restricted)
+        .route(
+            "/ws",
+            get(crate::server::ws::ws_handler).with_state((bus.clone(), access)),
+        )
+        .layer(from_fn(|request: Request, next: Next| async move {
+            match (request.method(), request.uri().path()) {
+                (&Method::GET, "/ws" | "/api/users") | (&Method::PATCH, "/api/users/u_owner") => {
+                    next.run(request).await
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }));
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            routes.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let respond = |value: Value| {
+        println!("\nDASH_FIXTURE {value}");
+        std::io::stdout().flush().unwrap();
+    };
+    respond(json!({"ready": std::process::id(), "port":port}));
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    let mut pending = None;
+    while let Some(cmd) = input.next_line().await.unwrap() {
+        let result = match cmd.as_str() {
+            "mark" | "burst" => {
+                for n in 0..if cmd == "burst" { 257 } else { 1 } {
+                    crate::eventbus::emit_event(&bus, "fixture_marker", json!(n));
+                }
+                Value::Null
+            }
+            "rollback" | "commit" => json!(write_dashboard_batch(&pool, cmd == "commit").await),
+            "inflight" => {
+                let one = gated.clone();
+                pending = Some(tokio::spawn(async move { read(&one, "/value").await.body }));
+                poll_within(
+                    async || {
+                        if gate.reads.load(Ordering::SeqCst) > 0 {
+                            Ok(())
+                        } else {
+                            Err("waiting for read".to_owned())
+                        }
+                    },
+                    WAIT_CAP,
+                    "old snapshot",
+                )
+                .await
+                .unwrap();
+                Value::Null
+            }
+            "change" => {
+                send(&gated, Method::POST, "/value", &[]).await;
+                gate.open.add_permits(3);
+                json!([
+                    pending.take().unwrap().await.unwrap(),
+                    read(&gated, "/value").await.body,
+                    read(&gated, "/value").await.body,
+                    gate.reads.load(Ordering::SeqCst)
+                ])
+            }
+            "message" => {
+                let id =
+                    inbox::owner_fence_pg_tests::seed(&pool, "6000001", "pending", false).await;
+                let row =
+                    inbox::claim_pending_for_target(&pool, "fence-worker", "claude", "fixture")
+                        .await
+                        .unwrap()
+                        .unwrap();
+                json!(
+                    row.id == id
+                        && inbox::mark_accepted(&pool, id, "fixture").await.unwrap()
+                        && inbox::mark_spawned(&pool, id, "fixture").await.unwrap()
+                        && inbox::mark_done(&pool, id, "fixture").await.unwrap()
+                )
+            }
+            _ => panic!("unknown fixture operation"),
+        };
+        respond(result);
+    }
+    task.abort();
+    drop((reads, gated));
+    pool.close().await;
+}
