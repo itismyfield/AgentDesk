@@ -158,6 +158,32 @@ def checkout(clone, tree, branch, base):
 """
 
 
+def hold(run: pathlib.Path, plan: pathlib.Path) -> None:
+    import fcntl
+    import subprocess
+
+    with (run / "tool").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        tool = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60; :"], start_new_session=True,
+                                pass_fds=[held.fileno()])
+    (run / "session.part").write_text(str(os.getpid()), encoding="utf-8")
+    (run / "session.part").rename(run / "session")
+    while plan.read_text(encoding="utf-8") == "hold":
+        time.sleep(0.02)
+    os.killpg(tool.pid, 9)
+
+
+def tool_alive(run: pathlib.Path) -> bool:
+    import fcntl
+
+    with (run / "tool").open() as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def engine() -> None:
     import uuid
 
@@ -178,7 +204,9 @@ def engine() -> None:
             dict(row, type="assistant", uuid=answered, parentUuid=asked, isApiErrorMessage=True, error="rate_limit",
                  message={"role": "assistant", "model": "<synthetic>", "content": limit})]
     with (root / f"{native}.jsonl").open("a", encoding="utf-8") as transcript:
-        transcript.writelines(json.dumps(each) + "\n" for each in rows)
+        transcript.writelines(json.dumps(each) + "\n" for each in rows[:1 if plan == "hold" else 2])
+    if plan == "hold":
+        hold(result.parents[1], root / "plan")
     if plan == "unproven":
         sys.exit(255)
     if args["--acct"] == "first":
@@ -210,18 +238,24 @@ def adapter_contract() -> None:
                 "--engine", root / "engine.sh", "--host-helper", root / "helper.py", "--clone-root", root / "clones",
                 "--snapshot-file", root / "snapshot.json", "--workspace-root", root / "trees"]
 
-        def call(run: str, mode: str, **previous: object) -> dict:
-            job = {"mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run}],
+        def call(run: str, mode: str, ask: dict = {}, **previous: object) -> dict:
+            job = {**ask, "mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run}],
                    "assignment": dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD", **previous)}
             done = subprocess.run(lane, input=json.dumps(job), capture_output=True, text=True, check=True)
             return json.loads(done.stdout)["results"].get(run, {"status": "unknown"})
 
-        def follow(run: str, plan: str, **previous: object) -> dict:
-            (root / "plan").write_text(plan, encoding="utf-8")
+        def settled(run: str, mode: str, ask: dict = {}, **previous: object) -> dict:
             until = time.monotonic() + 20
-            while (reply := call(run, "run", **previous))["status"] == "pending" and time.monotonic() < until:
+            while (reply := call(run, mode, ask, **previous))["status"] == "pending" and time.monotonic() < until:
                 time.sleep(0.02)
             return reply
+
+        def follow(run: str, plan: str, **previous: object) -> dict:
+            (root / "plan").write_text(plan, encoding="utf-8")
+            return settled(run, "run", **previous)
+
+        def dispatches(run: str) -> int:
+            return (root / "state" / run / "run.log").read_text(encoding="utf-8").count("dispatch")
 
         limited, silent, retry, unproven = [str(uuid.uuid4()) for _ in range(4)]
         reached = follow(limited, "limit")
@@ -236,6 +270,34 @@ def adapter_contract() -> None:
         assert doubted["status"] == "unknown", doubted
         stopped = call(unproven, "cancel")
         assert stopped["status"] == "cancelled", stopped
+
+        (root / "plan").write_text("hold", encoding="utf-8")
+        killed, unwatched, dropped = [str(uuid.uuid4()) for _ in range(3)]
+        for run in (killed, unwatched, dropped):
+            assert call(run, "run")["status"] == "pending"
+            until = time.monotonic() + 20
+            while not (root / "state" / run / "session").exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            assert tool_alive(root / "state" / run)
+        if sys.platform == "darwin":
+            time.sleep(1.5)
+        os.kill(int((root / "state" / killed / "session").read_text(encoding="utf-8")), 9)
+        call(dropped, "cancel")
+        crashed = settled(killed, "run")
+        assert crashed["status"] == "invalid_result", crashed
+        assert not tool_alive(root / "state" / killed), "the killed session left its tool running"
+        assert settled(dropped, "cancel")["status"] == "cancelled"
+        assert not tool_alive(root / "state" / dropped), "the cancelled session left its tool running"
+        owner = json.loads((root / "state" / unwatched / "turn-1" / "owner.json").read_text(encoding="utf-8"))
+        os.kill(owner["pgid"], 9)
+        assert [call(unwatched, "run")["status"] for _ in range(3)] == ["pending"] * 3
+        assert tool_alive(root / "state" / unwatched) and dispatches(unwatched) == 1
+        orphan = follow(unwatched, "limit")
+        assert orphan["status"] == "orphaned" and dispatches(unwatched) == 1, orphan
+        ask = {"ask_id": str(uuid.uuid4()), "say": "submit"}
+        asked = settled(killed, "ask", ask)
+        assert asked["status"] == "ok" and asked["ask_id"] == ask["ask_id"], asked
+        assert asked["handle"]["session"] == crashed["handle"]["session"], asked
     print(3)
 
 
