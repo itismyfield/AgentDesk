@@ -1,4 +1,6 @@
 # Atomic write: prepare, publish
+
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs src/services/discord/status_panel_singleton_store.rs src/services/tui_prompt_dedupe/handoff.rs -->
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/stall_liveness/redrive_grace.rs -->
 <!-- doc-path-refs: removed src/services/discord/formatting/rollback_journal.rs src/services/discord/inflight/relay_circuit_evidence.rs -->
 <!-- doc-path-refs: removed src/services/discord/terminal_delivery_custody.rs src/services/discord/queued_placeholders_store.rs -->

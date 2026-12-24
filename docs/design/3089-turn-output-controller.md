@@ -1,4 +1,6 @@
 # #3089 — Unify Discord agent-output delivery behind one controller
+
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/outbound/turn_output_controller.rs src/services/discord/placeholder_live_events/status_panel.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_coord.rs src/services/discord/session_relay_sink.rs src/services/discord/turn_bridge/headless_delivery.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/status_panel.rs -->

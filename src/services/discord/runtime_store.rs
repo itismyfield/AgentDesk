@@ -9,7 +9,7 @@ use crate::services::channel_roles::{
     channels_owned_by_other_providers, list_registered_channel_bindings,
 };
 
-pub mod channel_prefs;
+mod channel_prefs;
 pub mod channel_store_path;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
@@ -120,15 +120,6 @@ pub fn discord_turn_view_reconciler_root() -> Option<PathBuf> {
 
 pub fn discord_pending_queue_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_pending_queue"))
-}
-
-/// #3154: durable store for TUI-direct synthetic turn-starts that must be
-/// claimed only AFTER the prior turn on the same channel finalizes. A wakeup/
-/// loop turn writes one record here (before any wait); a detached per-channel
-/// worker claims it post-drain and deletes the record. Restored on startup so a
-/// dcserver restart mid-wait neither loses the turn nor resubmits the prompt.
-pub fn tui_direct_pending_start_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_tui_direct_pending_start"))
 }
 
 pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {

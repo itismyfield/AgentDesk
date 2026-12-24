@@ -1,8 +1,6 @@
 use super::host_input;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
-pub use crate::services::tui_input::prompt_plan::{
-    PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
-};
+pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
 #[cfg(unix)]
 pub mod compact;
@@ -14,25 +12,6 @@ pub(crate) use composer_lock::with_composer_mutation_lock;
 pub use submission::owned_prompt_plan;
 
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
-
-#[derive(Debug)]
-pub enum CodexFollowupPromptSubmitOutcome {
-    Submitted,
-    /// Planning or delivery failed before any Enter attempt. The caller may
-    /// cold-fallback only if the pinned rollout also remained unchanged.
-    NotSubmitted {
-        error: String,
-    },
-    Cancelled,
-    Unconfirmed {
-        error: String,
-        snapshot: PromptReadinessSnapshot,
-    },
-    /// The gate refused a pane write; nothing after it was sent or retried.
-    Refused {
-        run: host_input::InputRun,
-    },
-}
 
 #[cfg(test)]
 mod tests {

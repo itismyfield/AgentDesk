@@ -418,11 +418,8 @@ state.
 - Producers: the mailbox and its queue, the dispatch reservation, the native
   owner's queue file, the completed-turn ledger, the PostgreSQL receipts and the
   records of pasted inputs.
-- Consumers: both catch-up phases. Before they decide, they publish leftover
-  delivery records of earlier releases
-  (`sym:outbound::completed_turn_ledger::o_pending::project`), so an answer that
-  was posted but not yet recorded is not asked for again. If the shared receipts
-  cannot be read, the scan stops for that channel and is tried again later.
+- Consumers: both catch-up phases. If the shared receipts cannot be read, the
+  scan stops for that channel and is tried again later.
 - Violation surface: a restart answers a message twice, or skips one that nobody
   answered.
 - Enforcement: the catch-up tests.

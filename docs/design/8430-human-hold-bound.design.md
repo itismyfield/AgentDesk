@@ -1,4 +1,6 @@
 # #8430 사람 입력 보류 상한 설계 w2 (T0)
+
+<!-- doc-path-refs: removed src/services/discord/tui_direct_pending_start/state.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs src/services/discord/router/intake_gate/stale_turn.rs -->
@@ -156,7 +158,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | S4 | iMessage | `InputOrigin::Imessage` origin.rs:7 | **적용** | person이고 running turn에 합류한다 |
 | S5 | Decision | `InputOrigin::Decision` origin.rs:9, `decision_input` v2.rs:89-96 | **적용** | `is_person` true인데 `joins_running_turn` false라 E1 `START_WAITS`에서 무한 대기할 수 있다. 같은 증상 부류다 |
 | S6 | HttpStart(wake-watch 재개, `agents/turn/start`) | origin.rs:10, context `origin:"headless"`(start.rs:95) | 미적용 | synthetic이다. 죽은 Bound 쪽은 #8422가 맡는다 |
-| S7 | Routine·예약 | origin.rs:14, `synthetic_original`(routine.rs:286-300) | 미적용 | 자기 턴에서만 완료한다(target.rs:76-78). 전달 창은 D3 |
+| S7 | Routine·예약 | origin.rs:14, `synthetic_original`(routine.rs) | 미적용 | 자기 턴에서만 완료한다(target.rs:76-78). 전달 창은 D3 |
 | S8 | EffortContinue | origin.rs:11, effort_continue.rs:5-7 | 미적용 | 기계 입력(OI:235-236) |
 | S9 | RestartSeed | origin.rs:13, restart_seed.rs:22-25 | 미적용 | greeting permit이 판정한다 |
 | S10 | 재시도·재전송 | `same_input`(ingress.rs:348-354), `Owner::retry_original`(v2.rs:101-125). retry_wait front(src/services/discord/queue_io/input_owner/drive.rs:193-197). 사용자가 다시 보낸 입력은 새 Discord 메시지 | 원래 출처를 따름. **unattempted front에만 적용** | `head_injection`·retained·attempted 입력은 재전송하지 않는다(#8328 L63 "echo가 없다는 사실은 재전송 근거가 아니다") |

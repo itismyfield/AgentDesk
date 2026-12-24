@@ -99,7 +99,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
-    pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::queue;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
@@ -269,13 +268,13 @@ pub mod services {
         #[cfg(any(test, feature = "test-support"))]
         pub mod test_fixtures;
         pub mod thread_api;
-        pub mod tui_direct_pending_start;
         pub mod turn_admission;
         pub mod turn_completion_events;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
         pub mod turn_presence;
+        pub mod turn_retirement;
         pub mod turn_stop;
         pub mod turn_view_reconciler;
         pub mod zombie_foreground_release;
@@ -393,7 +392,6 @@ pub mod services {
         pub use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
-        pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
     }
 }
 

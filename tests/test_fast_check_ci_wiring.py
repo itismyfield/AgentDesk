@@ -48,7 +48,6 @@ FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
 CROSS_OS_CONSUMER_SCRIPT = REPO_ROOT / "scripts/cross_os_consumer_paths.py"
 CFG_SHIM_CONSUMERS = (
     "src/services/discord/catch_up.rs",
-    "src/services/discord/outbound/delivery_record.rs",
     "src/services/discord/router/message_handler.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",

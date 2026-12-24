@@ -24,54 +24,6 @@ pub mod provenance;
 
 pub(super) use observation::CanonicalObservation;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedSourceSnapshot {
-    context: BindingContext,
-    execution: provenance::ExecutionProofRef,
-}
-
-impl VerifiedSourceSnapshot {
-    pub fn capture(authority: &TmuxSourceAuthority<'_>) -> io::Result<Self> {
-        let context = current_context(authority)?
-            .ok_or_else(|| invalid("Codex current context unavailable"))?;
-        let proof = binding_events::codex::read_ownership(&context)?
-            .verified
-            .ok_or_else(|| invalid("Codex current proof unavailable"))?;
-        let binding =
-            TuiRuntimeBinding::codex_claim(&proof.source.path, Some(&proof.source.session_id));
-        let proof = proof_for_binding(authority, &context, &binding)?;
-        let execution = provenance::ExecutionProofRef {
-            owner_runtime_root: context.owner_runtime_root.clone(),
-            tmux_session: context.tmux_session.clone(),
-            execution_nonce: context.execution_nonce.clone(),
-            proof_seq: proof.seq,
-            source: proof.source,
-        };
-        Ok(Self { context, execution })
-    }
-
-    pub fn context(&self) -> &BindingContext {
-        &self.context
-    }
-
-    pub fn execution(&self) -> &provenance::ExecutionProofRef {
-        &self.execution
-    }
-
-    pub fn recheck(&self, authority: &TmuxSourceAuthority<'_>) -> io::Result<()> {
-        (Self::capture(authority)? == *self)
-            .then_some(())
-            .ok_or_else(|| invalid("Codex captured source changed"))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeliveryPermission {
-    Allowed,
-    Cancelled,
-    Unknown,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnershipPublicationDecision {
     Permitted,
@@ -82,39 +34,6 @@ enum OwnershipPublicationDecision {
 enum SourceReadDecision {
     Permitted,
     Unavailable,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static PERMISSIONS: std::cell::RefCell<std::collections::HashMap<String, DeliveryPermission>> = Default::default();
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_permission_for_tests(context: &BindingContext, permission: DeliveryPermission) {
-    PERMISSIONS.with(|values| {
-        values
-            .borrow_mut()
-            .insert(context.execution_nonce.clone(), permission);
-    });
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn clear_permissions_for_tests() {
-    PERMISSIONS.with(|values| values.borrow_mut().clear());
-}
-
-pub(super) fn permission(context: &BindingContext) -> DeliveryPermission {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) =
-        PERMISSIONS.with(|values| values.borrow().get(&context.execution_nonce).copied())
-    {
-        return value;
-    }
-    production_default_permission(context)
-}
-
-fn production_default_permission(context: &BindingContext) -> DeliveryPermission {
-    // The cancellation owner supplies exact episode disposition before delivery can proceed.
-    let _ = context;
-    DeliveryPermission::Unknown
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -488,13 +407,11 @@ pub(super) fn publish_proof(
     Ok(true)
 }
 
-/// Records the source a successful resume spawn executed as that execution's ExplicitResume proof;
-/// the published native cursor then starts at the resume point instead of replaying history.
+#[cfg(any(test, feature = "test-support"))]
 pub fn record_executed_resume(
     context: &BindingContext,
     selected_session_id: &str,
     selected_rollout_path: &Path,
-    start_offset: u64,
 ) -> io::Result<bool> {
     session_host::with_tmux_source_authority(&context.tmux_session, |authority| {
         validate_context(authority, context)?;
@@ -504,21 +421,7 @@ pub fn record_executed_resume(
             selected_session_id,
             Some(selected_rollout_path),
         )?;
-        let published = publish_proof(authority, context, &fold)?;
-        if let Some(proof) = fold.verified.as_ref().filter(|_| published)
-            && !super::codex_cursor::advance_tmux_runtime_binding_offset_under_source_authority(
-                authority,
-                &proof.source.path.display().to_string(),
-                start_offset,
-            )
-        {
-            tracing::warn!(
-                tmux = context.tmux_session,
-                start_offset,
-                "Codex resume cursor stayed at the proof start"
-            );
-        }
-        Ok(published)
+        publish_proof(authority, context, &fold)
     })
 }
 
@@ -696,57 +599,6 @@ pub fn resolve_registered_claims() {
             let _ = resolve_under_authority(authority);
         });
     }
-}
-
-pub fn recover_discovered_codex_binding(tmux: &str, channel: u64) -> bool {
-    session_host::with_tmux_source_authority(tmux, |authority| {
-        recover_discovered_codex_binding_under_source_authority(authority, channel)
-    })
-}
-
-pub fn recover_discovered_codex_binding_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    channel: u64,
-) -> bool {
-    let context = match current_context(authority) {
-        Ok(None) => {
-            let nonce = match binding_context::observe_spawn_nonce_marker(authority.session()) {
-                SpawnNonceMarker::Known(nonce) => Some(nonce),
-                _ => None,
-            };
-            return binding_events::codex::context_for_nonce(
-                channel,
-                authority.session(),
-                nonce.as_deref(),
-            )
-            .is_ok_and(|context| context.is_none());
-        }
-        Ok(Some(context)) if context.channel_id == Some(channel) && channel != 0 => context,
-        _ => return false,
-    };
-    let registered = with_runtime_binding_state_under_source_authority(authority, |state| {
-        if state
-            .channel_by_tmux
-            .get(authority.session())
-            .is_some_and(|entry| entry.value != channel)
-        {
-            return false;
-        }
-        state.channel_by_tmux.insert(
-            authority.session().to_owned(),
-            TimedValue {
-                value: channel,
-                recorded_at: Instant::now(),
-            },
-        );
-        true
-    });
-    registered
-        && validate_context(authority, &context).is_ok()
-        && matches!(
-            resolve_under_authority(authority),
-            IngressOutcome::Durable(DurableKind::Adopted)
-        )
 }
 
 /// O validates the exact durable source before translating its stored file name.

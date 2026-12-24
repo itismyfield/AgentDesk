@@ -153,12 +153,6 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|turn| turn.first.is_some() && turn.eligible)
-    }
-
     fn open_for(&self, path: &Path) -> Option<&Turn> {
         self.open
             .as_ref()

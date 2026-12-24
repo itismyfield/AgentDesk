@@ -129,14 +129,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         incomplete_recent_channels,
     )
     .await;
-    // An O receipt can become publishable after the last Discord message was scanned.
-    #[cfg(unix)]
-    super::super::outbound::completed_turn_ledger::o_pending::project(
-        shared,
-        provider,
-        channel_id.get(),
-    )
-    .await;
     let ControlFlow::Continue(messages) = messages else {
         return Phase1ChannelOutcome::default();
     };
