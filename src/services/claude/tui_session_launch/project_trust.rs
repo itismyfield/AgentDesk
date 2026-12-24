@@ -4,17 +4,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::services::channel_roles::config_projection::configured_workspaces;
-
 const CONFIG: &str = ".claude.json";
 const ACCEPTED: &str = "hasTrustDialogAccepted";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_RETRY: Duration = Duration::from_millis(10);
 
-struct ClaudeConfigLock(PathBuf);
+pub(super) struct ClaudeConfigLock(PathBuf);
 
 impl ClaudeConfigLock {
-    fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
+    pub(super) fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
         let path = config.with_added_extension("lock");
         let started = Instant::now();
         loop {
@@ -37,20 +35,15 @@ impl Drop for ClaudeConfigLock {
     }
 }
 
-pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path) {
+pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path, registered: &[String]) {
     let Some(home) = dirs::home_dir() else {
         return;
     };
-    let Some(workspace) = registered_workspace(cwd, &home) else {
+    let Some(workspace) = registered_workspace(cwd, &home, registered) else {
         return;
     };
     let config = claude_home
         .map(Path::to_path_buf)
-        .or_else(|| {
-            crate::config::test_instance::environment::provider_home("claude")
-                .ok()
-                .flatten()
-        })
         .or_else(|| {
             std::env::var_os("CLAUDE_CONFIG_DIR")
                 .filter(|value| !value.is_empty())
@@ -70,7 +63,7 @@ pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path) {
     }
 }
 
-fn registered_workspace(cwd: &Path, home: &Path) -> Option<String> {
+fn registered_workspace(cwd: &Path, home: &Path, registered: &[String]) -> Option<String> {
     let home = home.canonicalize().ok()?;
     let cwd = cwd.canonicalize().ok()?;
     let repository = repository_root(&cwd);
@@ -78,7 +71,7 @@ fn registered_workspace(cwd: &Path, home: &Path) -> Option<String> {
     if !below_home(&cwd) || repository.as_deref().is_some_and(|root| !below_home(root)) {
         return None;
     }
-    let registered: Vec<PathBuf> = configured_workspaces()
+    let registered: Vec<PathBuf> = registered
         .iter()
         .filter_map(|path| Path::new(path).canonicalize().ok())
         .collect();
@@ -92,17 +85,23 @@ fn registered_workspace(cwd: &Path, home: &Path) -> Option<String> {
 }
 
 fn repository_root(cwd: &Path) -> Option<PathBuf> {
-    let output = crate::services::git::GitCommand::new()
-        .repo(cwd)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .run_output()
-        .ok()?;
-    let common = String::from_utf8(output.stdout).ok()?;
-    let common = Path::new(common.trim_end()).canonicalize().ok()?;
-    common.parent().map(Path::to_path_buf)
+    let checkout = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    let main_checkout = std::fs::read_to_string(checkout.join(".git"))
+        .ok()
+        .and_then(|link| {
+            let git_dir = checkout.join(link.strip_prefix("gitdir:")?.trim());
+            git_dir.canonicalize().ok()
+        })
+        .filter(|git_dir| {
+            git_dir
+                .parent()
+                .is_some_and(|dir| dir.ends_with(".git/worktrees"))
+        })
+        .and_then(|git_dir| git_dir.ancestors().nth(3).map(Path::to_path_buf));
+    Some(main_checkout.unwrap_or_else(|| checkout.to_path_buf()))
 }
 
-fn record(config: &Path, workspace: &str, wait: Duration) -> io::Result<bool> {
+pub(super) fn record(config: &Path, workspace: &str, wait: Duration) -> io::Result<bool> {
     let file = crate::utils::secret_file::replacement_target(config)?;
     let read = || -> io::Result<Value> { Ok(serde_json::from_slice(&std::fs::read(&file)?)?) };
     let trusted = |value: &Value| value["projects"][workspace][ACCEPTED] == true;
@@ -132,7 +131,3 @@ fn record(config: &Path, workspace: &str, wait: Duration) -> io::Result<bool> {
     .map_err(|failure| failure.error)?;
     Ok(true)
 }
-
-#[cfg(test)]
-#[path = "project_trust_tests.rs"]
-mod project_trust_tests;
