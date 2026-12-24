@@ -108,6 +108,15 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
+pub fn receipt_input(value: &Value) -> Option<String> {
+    if value["type"] == "response_item" && value["payload"]["role"] == "user" {
+        codex::message_text(&value["payload"]["content"])
+    } else {
+        receipt_body(value).map(|(_, _, text)| dequeue_key(&text).to_owned())
+    }
+}
+
 pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
     let record = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
     if record.meta || record.sidechain || record.native_notification() {
@@ -627,7 +636,7 @@ mod projection {
             self.read(&record.line)
         }
         pub(crate) fn closed_through(&self) -> u64 {
-            self.closed_through
+            self.closed_through.max(self.rollout.closed_through)
         }
         pub(crate) fn provider(&self) -> ShadowProvider {
             self.binding.provider
