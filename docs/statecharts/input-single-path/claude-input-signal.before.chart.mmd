@@ -19,14 +19,16 @@ stateDiagram-v2
   [*] --> s0
   s0 --> s1: the turn ends
   s0 --> s2: paste and Enter into the turn
-  s0 --> s3: the turn opens a window
+  s0 --> s3: a window opens
   s1 --> s4: write the hold file and paste
+  s1 --> s3: a window opens
   s2 --> s5: paste and Enter into the turn
-  s2 --> s3: the turn opens a window
+  s2 --> s3: a window opens
+  s4 --> s3: a window opens
   s2 --> s6: the turn ends
   s6 --> s4: write the hold file and paste
+  s6 --> s3: a window opens
   s4 --> s2: the Enter is confirmed, the hold ends
-  s4 --> s3: the turn opens a window
   s4 --> s6: the Enter is confirmed, the hold ends
   s5 --> s7: the text is found in the transcript
   s4 --> s5: the Enter is confirmed, the hold ends

@@ -4,7 +4,7 @@ const front = (r) => (r.q[1] === "queued" ? "first" : r.q[2] === "queued" ? "nex
 export const state = (v) => {
   const r = v.r;
   if (r.badStart) return "RED: keys sent before Claude took keys";
-  if (r.badNext) return "RED: input typed after text left in the composer";
+  if (r.badKey) return "RED: a key approved what a permission window asked";
   if (r.badTwice) return "RED: the same input typed twice";
   const input = front(r);
   if (r.mode === "before" && input && r.win !== "none") {
@@ -25,7 +25,7 @@ export const state = (v) => {
 };
 const steps = {
   Boot: "Claude reports SessionStart",
-  WindowOpens: "the turn opens a window",
+  WindowOpens: "a window opens",
   WindowAnswered: "a person answers at the pane",
   Record: "the transcript records the text",
   TurnEnds: "the turn ends",
@@ -38,7 +38,7 @@ const steps = {
   Settle: "the text is found in the transcript",
   Tell: "15 s without the text: one not-delivered notice",
   Note: "the hold file records that notice",
-  Empty: "the next input empties the composer unseen",
+  Release: "the next input ends the hold, no key deletes text",
   Refuse: "the wait times out: refused with the folder's name",
 };
 export const step = (action) => (action === "Wait" ? null : steps[action] ?? action);

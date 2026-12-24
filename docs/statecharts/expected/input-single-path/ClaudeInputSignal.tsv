@@ -4,6 +4,7 @@ input-single-path/ClaudeInputSignalAfterNoStart.cfg	ClaudeInputSignal	-	-
 input-single-path/ClaudeInputSignalAfterUnclear.cfg	ClaudeInputSignal	-	-
 input-single-path/ClaudeInputSignalBeforeLive.cfg	ClaudeInputSignal	-	EveryInputEnds,ComposerGetsInput
 input-single-path/ClaudeInputSignalMutClock.cfg	ClaudeInputSignal	TakenIsNotTold	-
+input-single-path/ClaudeInputSignalMutEmptyFirst.cfg	ClaudeInputSignal	NoKeyApproves	-
 input-single-path/ClaudeInputSignalMutKeepReady.cfg	ClaudeInputSignal	-	EveryInputEnds,ComposerGetsInput
 input-single-path/ClaudeInputSignalMutNewKey.cfg	ClaudeInputSignal	ToldOnce	-
 input-single-path/ClaudeInputSignalMutNoLock.cfg	ClaudeInputSignal	TakenIsNotTold	-
@@ -11,6 +12,5 @@ input-single-path/ClaudeInputSignalMutNoRetry.cfg	ClaudeInputSignal	-	EveryInput
 input-single-path/ClaudeInputSignalMutNoStart.cfg	ClaudeInputSignal	NoKeyBeforeStart,LostIsTold	EveryInputEnds
 input-single-path/ClaudeInputSignalMutOneKey.cfg	ClaudeInputSignal	ToldOnce	-
 input-single-path/ClaudeInputSignalMutPromptOnly.cfg	ClaudeInputSignal	-	EveryInputEnds
-input-single-path/ClaudeInputSignalMutReleaseAnyway.cfg	ClaudeInputSignal	NextTypedAlone	-
 input-single-path/ClaudeInputSignalMutRetype.cfg	ClaudeInputSignal	TypedOnce	EveryInputEnds,ComposerGetsInput
 input-single-path/ClaudeInputSignalMutSilent.cfg	ClaudeInputSignal	LostIsTold	EveryInputEnds

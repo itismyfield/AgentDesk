@@ -7,17 +7,17 @@ CONSTANTS
     Mode,      \* "after" is the code; each other mode changes one rule, see Modes
     Fresh,     \* the first input launches the session
     Starts,    \* FALSE: a folder trust or first-run window keeps Claude from its composer
-    Windows,   \* permission and question windows that running turns open
+    Windows,   \* permission and question windows; a background task may open one while no turn runs
     Answers,   \* FALSE: nobody answers those windows at the pane
     Unclear,   \* how many Enters into an idle composer lose their reply
-    Refusals,  \* how often the pane refuses to be emptied or the outbox refuses a notice
+    Refusals,  \* how often the outbox refuses a notice
     Restarts   \* dcserver restarts: the hold file, the outbox and the transcript survive
 VARIABLE r
 
 \* "before"         an input waits while a permission or question window is open
 \* "no-start"       the first input does not wait for the SessionStart hook
 \* "clock"          a held input is told as not delivered on time alone, without the transcript
-\* "release-anyway" a hold ends although the pane refused to be emptied
+\* "empty-first"    keys that delete a line are sent before the text
 \* "silent"         a hold ends as not delivered without a notice
 \* "prompt-only"    a text that Claude took as a question's answer is not found in the transcript
 \* "retype"         after a restart an input whose keys went is queued again
@@ -26,7 +26,7 @@ VARIABLE r
 \* "keep-ready"     the readiness that a lost input reserved is not given back
 \* "one-key"        the notices of all held inputs share one outbox key
 \* "new-key"        a notice repeated after a restart gets a new outbox key
-Modes == {"after", "before", "no-start", "clock", "release-anyway", "silent", "prompt-only",
+Modes == {"after", "before", "no-start", "clock", "empty-first", "silent", "prompt-only",
           "retype", "no-lock", "no-retry", "keep-ready", "one-key", "new-key"}
 Ids == 1..2
 
@@ -39,7 +39,7 @@ Init == r = [mode |-> Mode,  \* constant, kept for the chart labels
              rows |-> [i \in Ids |-> {}], noted |-> FALSE,  \* notices: in the outbox, in the hold
              reserved |-> FALSE, asleep |-> FALSE,          \* process memory
              unclear |-> Unclear, refusals |-> Refusals, restarts |-> Restarts,
-             badStart |-> FALSE, badNext |-> FALSE, badTwice |-> FALSE]
+             badStart |-> FALSE, badKey |-> FALSE, badTwice |-> FALSE]
 
 \* ---- what each judgment reads ----
 First(i) == r.q[i] = "queued" /\ \A j \in 1..(i - 1) : r.q[j] # "queued"
@@ -57,8 +57,8 @@ Boot ==
     /\ Starts /\ r.pane = "launching"
     /\ r' = [r EXCEPT !.pane = "composer"]
 WindowOpens ==
-    /\ r.turn /\ r.win = "none" /\ r.windows > 0
-    /\ \E w \in {"permission", "question"} : r' = [r EXCEPT !.win = w, !.windows = @ - 1]
+    /\ Started /\ r.win = "none" /\ r.windows > 0
+    /\ \E w \in {"permission"} \cup (IF r.turn THEN {"question"} ELSE {}) : r' = [r EXCEPT !.win = w, !.windows = @ - 1]
 WindowAnswered ==
     /\ Answers /\ r.win # "none"
     /\ r' = [r EXCEPT !.win = "none"]
@@ -74,7 +74,7 @@ TurnEnds ==
 \* ---- AgentDesk ----
 Typed(i) == [r EXCEPT !.q[i] = "typed",
                       !.badStart = @ \/ ~Started,
-                      !.badNext = @ \/ \E j \in Ids : r.at[j] = "composer",
+                      !.badKey = @ \/ (Mode = "empty-first" /\ r.win = "permission"),
                       !.badTwice = @ \/ r.at[i] # "none"]
 \* Into a running turn: paste and Enter at once. Claude queues the text, also under a permission
 \* window; a question window may take it as the answer instead.
@@ -91,8 +91,12 @@ Paste ==
         /\ First(i) /\ ~r.turn /\ r.step = "none" /\ r.hold = 0 /\ ~r.reserved /\ MayType(i)
         /\ r' = [Typed(i) EXCEPT !.at[i] = IF Started THEN "composer" ELSE "lost",
                                  !.hold = i, !.step = "pasted"]
+\* Text that an earlier input left in the composer goes in together with the next input.
 Submitted == IF r.at[r.hold] = "composer"
-             THEN [r EXCEPT !.at[r.hold] = "prompt", !.turn = TRUE] ELSE r
+             THEN [r EXCEPT !.turn = TRUE,
+                            !.at = [i \in Ids |-> IF i = r.hold THEN "prompt"
+                                                 ELSE IF @[i] = "composer" THEN "joined" ELSE @[i]]]
+             ELSE r
 Enter ==
     /\ r.step = "pasted"
     /\ r' = [Submitted EXCEPT !.step = "entered"]
@@ -135,14 +139,12 @@ Tell ==
 Note ==
     /\ Judging /\ ~r.noted /\ r.q[r.hold] = "told"
     /\ r' = [r EXCEPT !.noted = TRUE]
-\* The next input empties the composer without looking at it. The hold ends with the emptied
-\* composer, not with a refused try.
-Released(t) == [t EXCEPT !.hold = 0, !.noted = FALSE, !.reserved = @ /\ Mode = "keep-ready"]
-Empty ==
+\* The next input ends the hold. No key deletes the text that may be left in the composer: under a
+\* permission window such a key turns the following Enter into an approval.
+Release ==
     /\ Judging /\ r.step = "none" /\ \E i \in Ids : First(i)
     /\ r.noted \/ (Mode = "silent" /\ ~Taken(r.hold))
-    /\ \/ r' = Released([r EXCEPT !.at[r.hold] = IF @ = "composer" THEN "lost" ELSE @])
-       \/ r.refusals > 0 /\ r' = IF Mode = "release-anyway" THEN Released(Refused) ELSE Refused
+    /\ r' = [r EXCEPT !.hold = 0, !.noted = FALSE, !.reserved = @ /\ Mode = "keep-ready"]
 \* No SessionStart: this try ends with nothing typed and a reason that names the folder. The
 \* queue's later tries and time are not modelled: the start can never come here.
 Refuse ==
@@ -152,11 +154,11 @@ Refuse ==
 Wait == UNCHANGED r
 
 Next == Boot \/ WindowOpens \/ WindowAnswered \/ Record \/ TurnEnds \/ TypeBusy \/ Paste \/ Enter
-        \/ EnterUnclear \/ Outcome \/ Restart \/ Settle \/ Tell \/ Note \/ Empty \/ Refuse \/ Wait
+        \/ EnterUnclear \/ Outcome \/ Restart \/ Settle \/ Tell \/ Note \/ Release \/ Refuse \/ Wait
 Spec == Init /\ [][Next]_r
         /\ WF_r(Boot) /\ WF_r(WindowAnswered) /\ WF_r(Record) /\ WF_r(TurnEnds) /\ WF_r(TypeBusy)
         /\ WF_r(Paste) /\ WF_r(Enter) /\ WF_r(Outcome) /\ WF_r(Settle) /\ WF_r(Tell)
-        /\ WF_r(Note) /\ WF_r(Empty) /\ WF_r(Refuse)
+        /\ WF_r(Note) /\ WF_r(Release) /\ WF_r(Refuse)
 
 \* ---- rules ----
 InputTypeOK ==
@@ -166,17 +168,18 @@ InputTypeOK ==
     /\ r.step \in {"none", "pasted", "entered"} /\ (r.step # "none" => r.hold # 0)
     /\ (r.noted \/ r.asleep => r.hold # 0) /\ (Mode # "keep-ready" /\ r.reserved => r.hold # 0)
     /\ \A i \in Ids : /\ r.q[i] \in {"queued", "typed", "done", "told", "refused"}
-                      /\ r.at[i] \in {"none", "composer", "prompt", "answer", "lost"}
+                      /\ r.at[i] \in {"none", "composer", "prompt", "answer", "joined", "lost"}
 \* No key reaches the shell or a window that stands before the composer.
 NoKeyBeforeStart == ~r.badStart
-\* No input is typed after text that another input left in the composer.
-NextTypedAlone == ~r.badNext
+\* No key of an input approves what a permission window asks.
+NoKeyApproves == ~r.badKey
 \* An input is typed once, also across a restart.
 TypedOnce == ~r.badTwice
-\* An input that Claude took is never reported as not delivered.
+\* An input that Claude took by itself is never reported as not delivered.
 TakenIsNotTold == \A i \in Ids : r.q[i] = "told" => ~Taken(i)
-\* An input that Claude can no longer get was reported.
-LostIsTold == \A i \in Ids : r.at[i] = "lost" => r.q[i] = "told"
+\* An input that is lost, left in the composer after its hold, or joined to the next was reported.
+LostIsTold == \A i \in Ids :
+    (r.at[i] \in {"lost", "joined"} \/ (r.at[i] = "composer" /\ r.hold # i)) => r.q[i] = "told"
 \* A reported input has one notice of its own, also when a restart repeats the try.
 ToldOnce == \A i \in Ids : r.q[i] = "told" => Cardinality(r.rows[i]) = 1
 \* Every input is found in the transcript, reported as not delivered, or refused with a reason.
