@@ -298,7 +298,7 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
         for failure in failures:
             print(f"  {failure}")
         return 1
-    print("OK: every changed Rust file is identical once comments and rustfmt layout are removed")
+    print("OK: every changed Rust file is byte-identical once comments and rustfmt layout are removed")
     return 0
 
 
