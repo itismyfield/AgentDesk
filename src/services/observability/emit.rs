@@ -273,31 +273,6 @@ pub fn record_invariant_check_with_severity(
     false
 }
 
-pub fn emit_intake_placeholder_post_failed(
-    provider: &str,
-    channel_id: u64,
-    user_msg_id: Option<u64>,
-    phase: &str,
-    recovery: &str,
-    error: &str,
-) {
-    emit_event(
-        "intake_placeholder_post_failed",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        normalize_string(phase).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "phase": normalize_string(phase),
-            "recovery": normalize_string(recovery),
-            "user_msg_id": user_msg_id,
-            "error": normalize_string(error),
-        }),
-    );
-}
-
 pub fn emit_intake_latency_spans(
     provider: &str,
     channel_id: u64,
