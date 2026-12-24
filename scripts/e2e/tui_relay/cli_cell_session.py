@@ -128,6 +128,27 @@ def _thread_runtime(driver, context, thread, original, early, late):
     }
 
 
+def _settled(driver, context, channel):
+    detail = context.get("/api/health/detail")
+    mailboxes = detail.get("mailboxes")
+    if type(mailboxes) is not list or any(type(box) is not dict for box in mailboxes):
+        raise SessionEvidenceError("mailbox observation unavailable")
+    if any(driver._mailbox_channel_id(box) == channel for box in mailboxes):
+        try:
+            driver._assert_health_target_idle(detail, channel_id=channel, cell=context.cell)
+        except driver.assertions.AssertionError:
+            return False
+    return True
+
+
+def _wait_for_free_slot(driver, context, timeout):
+    deadline = monotonic() + timeout
+    while not _settled(driver, context, context.channel_id):
+        if monotonic() >= deadline:
+            raise SessionEvidenceError("cell turn still holds the only execution slot of the test instance")
+        sleep(0.2)
+
+
 def _wait_for_termination(driver, context, evidence, late, timeout):
     thread = evidence["thread_id"]
     deadline = monotonic() + timeout
@@ -135,17 +156,7 @@ def _wait_for_termination(driver, context, evidence, late, timeout):
         rows = _thread_sessions(context, thread)
         if len(rows) != 1 or rows[0].get("session_key") != evidence["session_key"] or rows[0].get("id") != evidence["row_id"]:
             raise SessionEvidenceError("force-kill proof lost the original thread session identity")
-        if rows[0].get("status") in {"disconnected", "aborted"}:
-            detail = context.get("/api/health/detail")
-            mailboxes = detail.get("mailboxes")
-            if type(mailboxes) is not list or any(type(box) is not dict for box in mailboxes):
-                raise SessionEvidenceError("force-kill mailbox observation unavailable")
-            if any(driver._mailbox_channel_id(box) == thread for box in mailboxes):
-                try:
-                    driver._assert_health_target_idle(detail, channel_id=thread, cell=context.cell)
-                except driver.assertions.AssertionError:
-                    sleep(min(0.2, max(0, deadline - monotonic())))
-                    continue
+        if rows[0].get("status") in {"disconnected", "aborted"} and _settled(driver, context, thread):
             message_ids = _observe_thread_messages(context, thread, evidence["input_message_id"], forbidden=late)
             return {**evidence, "status": rows[0]["status"], "response_ids": message_ids, "settled": True}
         sleep(min(0.2, max(0, deadline - monotonic())))
@@ -175,6 +186,7 @@ def _owned_kill(driver, context, marker, cli, timeout):
     from scripts.dev_instance.turn_evidence import provider_input
 
     context.verify()
+    _wait_for_free_slot(driver, context, timeout)
     thread = context.owned_threads.create_thread(context.channel_id)
     if _thread_sessions(context, thread) or context.owned_threads.messages(thread, thread):
         raise SessionEvidenceError("new test thread is not empty")

@@ -61,6 +61,7 @@ class CellHelpers(unittest.TestCase):
                     SimpleNamespace(manifest={"instance_id":instance, "root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
+                parent_turn_reads = []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
 
                 def provider_turn(channel, mid, early, text):
@@ -85,6 +86,7 @@ class CellHelpers(unittest.TestCase):
                         self.assertEqual(body["type"], 11)
                         return dict(type=11, id=thread, parent_id=parent, owner_id=notify, name=body["name"])
                     if method == "POST" and route == f"/channels/{thread}/messages":
+                        self.assertNotIn(parent, mailboxes, "one-slot instance refuses a second turn")
                         early = re.search(r"ADK-CLI-[\w-]+_KILL_STARTED", body["content"]).group()
                         row_key = "claude/testing/other:AgentDesk-live" if fault == "foreign-session" else key
                         provider_turn(thread, original, early, body["content"])
@@ -108,6 +110,10 @@ class CellHelpers(unittest.TestCase):
                 ctx.owned_threads._request = thread_api
                 def get(path):
                     if path == "/api/health/detail":
+                        if parent in mailboxes:
+                            if parent_turn_reads:
+                                del mailboxes[parent]
+                            parent_turn_reads.append(path)
                         return {"mailboxes":list(mailboxes.values())}
                     if path == "/api/dispatched-sessions?includeMerged=1":
                         return {"sessions":session_rows}
