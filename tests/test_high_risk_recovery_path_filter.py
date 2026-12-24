@@ -198,7 +198,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             "src/services/provider.rs",
             "src/services/provider/cancel_watchdog.rs",
             "src/services/process.rs", "src/services/process/stream_child.rs",
-            "src/services/stream_json_cli/runner.rs",
+            "src/services/agy_acp/request.rs",
         ):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
