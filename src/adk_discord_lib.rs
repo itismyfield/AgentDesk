@@ -179,14 +179,12 @@ pub mod services {
         pub mod bot_settings_state;
         pub mod command_audit;
         pub mod completion_footer_metadata;
-        pub mod delete_ownership;
         pub mod discord_io;
         #[cfg(unix)]
         pub mod external_adopt;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
-        pub mod footer_retirement;
         pub mod formatting;
         pub mod gateway;
         pub mod gateway_tenure;
@@ -265,7 +263,6 @@ pub mod services {
         pub mod shared_state;
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
-        pub mod status_panel_singleton_store;
         pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;

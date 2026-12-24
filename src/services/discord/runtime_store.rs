@@ -131,17 +131,8 @@ pub fn tui_direct_pending_start_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_tui_direct_pending_start"))
 }
 
-/// #3003: durable retry store for orphaned status-panel-v2 message deletes that
-/// failed transiently when no per-turn inflight handle survived (e.g. a
-/// stopped/cancelled TUI-direct turn). Drained by the placeholder sweeper.
 pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_status_panel_orphans"))
-}
-
-/// #4860: durable current-panel binding for the two-message singleton. Unlike
-/// the orphan store, this record intentionally survives normal turn completion.
-pub fn discord_status_panel_singletons_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_status_panel_singletons"))
 }
 
 /// #4888: durable per-input busy-notice binding and aggregate retry budget.

@@ -385,10 +385,9 @@ state.
 - Definition: `sym:tui_o::cutover::owns_output` answers whether the writer owns
   the output of a channel.
 - Consumers: a Claude or Codex turn leaves its answer to the writer; agy's answers
-  go through its recorded relay. Before the relay deletes a Discord message it
-  asks `sym:tui_o::cutover::cleanup_reach`, which has a third answer, `Unknown`,
-  for a channel whose owner is not decided. `Unknown` reads the wider evidence;
-  it is never treated as "nobody".
+  go through its recorded relay.
+- `sym:tui_o::cutover::cleanup_reach` has a third answer, `Unknown`, for a
+  channel whose owner is not decided. No relay path deletes a message on it.
 - Violation surface: the same answer appears twice, from two publishers.
 - Enforcement: the cutover tests and the settlement tests of the writer.
 
