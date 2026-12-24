@@ -281,7 +281,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 | 모델 전이·규칙 | 코드 | 진입점 |
 |---|---|---|
 | RemindQueue · ReminderAtMostOnce | `src/services/discord/decisions/followup.rs:250` `remind_unanswered`. 요청 행을 잠그고 `("notice","unanswered-1")` 한 행만 넣는다 | `src/services/discord/decisions/worker.rs:151` 답글 스캔이 성공한 sweep |
-| RemindSend · NoReminderAfterAnswer | `src/services/discord/decisions/followup.rs:367` `still_wanted`. 게시 직전에 다시 확인하고 답이 있으면 올리지 않는다 | 공용 outbox → `src/services/discord/decisions/followup.rs:301` `send` |
+| RemindSend · NoReminderAfterAnswer | `src/services/discord/decisions/followup.rs` `lock_unanswered`. 게시 직전에 요청 행을 잠그고 다시 확인해 답이 있으면 올리지 않는다 | 공용 outbox → `src/services/discord/decisions/followup.rs:301` `send` |
 | ReminderIsNoInput | 안내는 followup 행이고 입력 event를 만들지 않는다 | — |
 
 | cfg | 바꾼 동작 | 기대 |

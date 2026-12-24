@@ -49,6 +49,21 @@ pub(super) async fn delegation_requester(
     )))
 }
 
+async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    let channel = poise::serenity_prelude::ChannelId::new(channel);
+    let Some(handle) = ChannelMailboxRegistry::global_handle(channel) else {
+        return Ok(false);
+    };
+    let state = handle
+        .try_snapshot()
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?;
+    Ok(state.active_user_message_id.is_some()
+        || state.cancel_token.is_some()
+        || state.pending_user_dispatch.is_some())
+}
+
 pub(super) async fn delegation_worker(
     pool: &sqlx::PgPool,
     agent: &str,
@@ -56,10 +71,8 @@ pub(super) async fn delegation_worker(
     own_thread: bool,
 ) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
     use crate::services::agents::delegation::thread_worker::{
-        reuse_thread_worker, worker_channels,
+        is_thread_worker, reuse_thread_worker, worker_channels,
     };
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
     let Some(request) = &prepared.delegation else {
         return Ok(None);
     };
@@ -70,21 +83,19 @@ pub(super) async fn delegation_worker(
         return Ok(Some(worker));
     }
     let denied = (403, "delegation_worker_cannot_delegate");
+    let requester = request.origin.requester_channel;
+    if is_thread_worker(pool, requester)
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?
+    {
+        return Err(denied);
+    }
+    if turn_running(requester).await? {
+        return Ok(None);
+    }
     for channel in worker_channels(pool, agent).await? {
-        if channel == request.origin.requester_channel {
+        if turn_running(channel).await? {
             return Err(denied);
-        }
-        if let Some(handle) = ChannelMailboxRegistry::global_handle(ChannelId::new(channel)) {
-            let state = handle
-                .try_snapshot()
-                .await
-                .map_err(|_| (503, "delegation_state_unavailable"))?;
-            if state.active_user_message_id.is_some()
-                || state.cancel_token.is_some()
-                || state.pending_user_dispatch.is_some()
-            {
-                return Err(denied);
-            }
         }
     }
     Ok(None)

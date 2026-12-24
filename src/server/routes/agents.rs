@@ -881,6 +881,7 @@ pub async fn agent_handoff(
     .await;
     let terms = terms.with_parent(parent_turn_id.as_deref());
     let prefix = body.prefix.unwrap_or(true);
+    let minted = route.is_none();
     let started = match &delegation {
         Some(delegation) if own_thread => {
             let handoff = ThreadWorkerHandoff {
@@ -918,7 +919,7 @@ pub async fn agent_handoff(
     };
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
-    if let (true, None, Some(delegation)) = (never_started && !own_thread, &route, &delegation)
+    if let (true, Some(delegation)) = (never_started && minted, &delegation)
         && let Err(error) = forget_next_check(pool, &delegation.origin).await
     {
         tracing::warn!(%error, "refused delegation keeps its next check");

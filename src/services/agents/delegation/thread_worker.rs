@@ -63,12 +63,9 @@ pub async fn is_thread_worker(pool: &PgPool, channel: u64) -> Result<bool, sqlx:
 
 pub async fn worker_channels(pool: &PgPool, agent: &str) -> Result<Vec<u64>, Refusal> {
     let targets: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT a.action FROM audit_logs a
-          WHERE a.entity_type = $1 AND a.detail ? 'thread_parent'
-            AND a.detail->>'requester_agent' = $2
-            AND NOT EXISTS (SELECT 1 FROM turns t
-                 WHERE t.consumed_origin_ids @> ARRAY[a.entity_id]::TEXT[]
-                   AND 'channel=' || t.channel_id = a.action AND t.terminal_outcome IS NOT NULL)",
+        "SELECT DISTINCT action FROM audit_logs
+          WHERE entity_type = $1 AND detail ? 'thread_parent'
+            AND detail->>'requester_agent' = $2",
     )
     .bind(TARGET_AUDIT_TYPE)
     .bind(agent.trim())

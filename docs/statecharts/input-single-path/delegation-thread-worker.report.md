@@ -20,13 +20,13 @@ stateDiagram-v2
 
 | 모델 전이 | 코드 | 진입점 |
 |---|---|---|
-| Place | `src/services/discord/agent_handoff/thread_worker.rs:132` `place`, 기록 `src/services/agents/delegation.rs:571` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs:895` |
-| Retry | `src/services/agents/delegation/thread_worker.rs:19` `reuse_thread_worker` | 같은 `origin_id`의 같은 요청 |
-| Start | `src/services/discord/agent_handoff/thread_worker.rs:102` `HttpStart::start` | 기록 커밋 뒤에만 도달 |
+| Place | `src/services/discord/agent_handoff/thread_worker.rs` `ThreadWorkerHandoff::start`, 기록 `src/services/agents/delegation.rs` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs` `agent_handoff` |
+| Retry | `src/services/agents/delegation/thread_worker.rs` `reuse_thread_worker` | 같은 `origin_id`의 같은 요청 |
+| Start | `src/services/discord/agent_handoff/thread_worker.rs` `ThreadWorkerHandoff::start`의 `HttpStart::start` | 기록 커밋 뒤에만 도달 |
 | Run · Finish | 기존 스레드 턴 경로 (변경 없음) | 자식 스레드의 actor |
-| Stop | `src/services/discord/delegation_card.rs:114` `Loopback::stop`, 권한 `src/services/agents/delegation.rs:700` `Actor::for_card_click` | 수락 카드 `[중단]` |
-| WorkerDelegates | `src/services/agents/delegation/thread_worker.rs:80` `refuse_worker_delegation` | 워커가 부른 handoff → `src/server/routes/agents.rs:829` |
-| Card | `src/services/agents/delegation.rs:1097` `publish_result_cards` (변경 없음) | 결과 카드 루프 |
+| Stop | `src/services/discord/delegation_card.rs` `Loopback::stop`, 권한 `src/services/agents/delegation.rs` `Actor::for_card_click` | 수락 카드 `[중단]` |
+| WorkerDelegates | `src/server/routes/agents_turn_target.rs` `delegation_worker` | 워커가 부른 handoff → `src/server/routes/agents.rs` `agent_handoff` |
+| Card | `src/services/agents/delegation.rs` `publish_result_cards` (변경 없음) | 결과 카드 루프 |
 
 | cfg | 바꾼 동작 | 기대 |
 |---|---|---|
@@ -36,6 +36,8 @@ stateDiagram-v2
 | DelegationThreadWorkerRecursive | 워커의 위임을 받음 | `NoNestedDelegation` 반례 |
 
 모델 밖: 스레드 생성과 기록 커밋 사이에 프로세스가 죽으면 빈 스레드 하나가 남고 재시도가 새 스레드를 연다. 첫 입력은 커밋 뒤에만 나가므로 두 번 실행되지 않는다.
+
+워커의 위임은 요청 채널로 가린다. 요청 채널이 기록된 워커 스레드이거나, 요청 채널은 쉬는데 같은 agent의 워커가 실행 중이면 403이다. 요청 채널 자신의 턴이 실행 중이면 비서의 새 위임으로 보고 받는다. 부모와 워커가 함께 실행 중일 때 워커가 부모 채널을 적은 요청은 본문만으로 구별할 수 없어 받으며, 모델은 이 경우를 다루지 않는다.
 
 ## 배포 후 실물 확인 절차 (미실행)
 

@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, InputResult, TerminalDetails, lookup, origin_channels, resolve_channel,
-    start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, lookup, origin_channels,
+    resolve_channel, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -138,7 +138,7 @@ impl DelegationTerms {
 struct RecordedDelegation {
     origin: DelegationOrigin,
     requester_agent: Option<String>,
-    channel: Option<u64>,
+    channel: Option<DelegatedChannel>,
 }
 
 async fn sole_agent_on(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
@@ -181,6 +181,7 @@ async fn recorded_delegation(
     let Some(origin) = route.as_ref().map(CallerRoute::origin).or_else(minted) else {
         return Ok(None);
     };
+    let own_thread = (terms.as_ref()).is_some_and(|terms| terms.0.thread_parent.is_some());
     let named = route
         .map(|route| route.requester_agent)
         .or_else(|| terms.and_then(|terms| terms.0.requester_agent));
@@ -191,7 +192,7 @@ async fn recorded_delegation(
     Ok(Some(RecordedDelegation {
         origin,
         requester_agent,
-        channel: recorded_target(&action),
+        channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
     }))
 }
 
@@ -199,7 +200,7 @@ pub async fn delegated_channel(
     pool: &PgPool,
     agent_id: &str,
     origin_id: &str,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<DelegatedChannel>, String> {
     let recorded = recorded_delegation(pool, origin_id).await?;
     Ok(recorded
         .filter(|recorded| recorded.origin.worker_agent == agent_id)

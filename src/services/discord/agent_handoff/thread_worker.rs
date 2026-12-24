@@ -5,7 +5,7 @@ use super::{
     AgentHandoffError, AgentHandoffTurnResponse, HandoffInput, ReplyRoute, ThreadWorkerHandoff,
     build_agent_handoff_content,
 };
-use crate::services::agents::delegation::{forget_next_check, record_target};
+use crate::services::agents::delegation::record_target;
 use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -23,7 +23,6 @@ impl ThreadWorkerHandoff<'_> {
         }
         let provider = &self.delegation.requester_provider;
         let origin = &self.delegation.origin;
-        let fresh = self.reused.is_none();
         let (parent, terms, thread) = match self.reused {
             Some(worker) => (worker.parent, worker.terms, Some(worker.thread)),
             None => {
@@ -92,15 +91,7 @@ impl ThreadWorkerHandoff<'_> {
             Ok::<_, String>((start, previous))
         }
         .await;
-        let (start, previous) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if fresh && let Err(error) = forget_next_check(pool, origin).await {
-                    tracing::warn!(%error, "unstarted thread worker keeps its next check");
-                }
-                return Err(AgentHandoffError::turn_unavailable(error));
-            }
-        };
+        let (start, previous) = prepared.map_err(AgentHandoffError::turn_unavailable)?;
         let (turn_id, status) = match previous {
             Some(previous) => previous,
             None => {
