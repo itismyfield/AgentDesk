@@ -239,6 +239,7 @@ pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids:
         shared,
         channel,
         ids.iter().copied(),
+        false,
         "queue_exit_accept_pending",
     ))
     .await;

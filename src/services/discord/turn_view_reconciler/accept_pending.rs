@@ -114,11 +114,11 @@ impl TurnViewReconciler {
             .collect()
     }
 
-    /// Resolves an untaken early reaction under its target lock. Each retry rechecks custody.
     pub(in crate::services::discord) async fn settle_accept_pending<F, Q>(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
+        started: bool,
         desired: F,
         source: &'static str,
     ) where
@@ -129,7 +129,10 @@ impl TurnViewReconciler {
         for attempt in 0..3 {
             // The PUT can hold the target lock before an early view exists in memory or on disk.
             let lock = self.existing_target_lock(target).or_else(|| {
-                let recorded = self.targets.get(&target).map(|view| view.early_accept);
+                let recorded = self
+                    .targets
+                    .get(&target)
+                    .map(|view| started || view.early_accept);
                 recorded
                     .unwrap_or_else(|| {
                         Self::persisted_target_path(target).is_some_and(|path| path.is_file())
@@ -141,7 +144,7 @@ impl TurnViewReconciler {
             };
             let done = crate::logging::intake_stage::after(async {
                 let _guard = lock.lock().await;
-                self.settle_early_locked(shared, target, &desired, source, &lock)
+                self.settle_early_locked(shared, target, started, &desired, source, &lock)
                     .await
             })
             .await;
@@ -168,6 +171,7 @@ impl TurnViewReconciler {
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
+        started: bool,
         desired: &F,
         source: &'static str,
         lock: &Arc<tokio::sync::Mutex<()>>,
@@ -177,18 +181,22 @@ impl TurnViewReconciler {
         Q: std::future::Future<Output = Option<TurnViewState>>,
     {
         let current = self.current_view(shared, target, source);
-        let Some(view) = current.filter(|view| view.early_accept) else {
+        let Some(view) =
+            current.filter(|view| view.early_accept || started && !view.applied.terminal())
+        else {
             return true;
         };
         let Some(state) = desired().await else {
             return true;
         };
         let delivery = self
-            .apply_diff(
+            .apply_diff_or_cold_terminal(
                 shared,
                 target,
-                TurnViewState::Pending,
+                view.applied,
                 state,
+                false,
+                &view.legacy_queue_reactions,
                 &view.identity,
                 source,
             )

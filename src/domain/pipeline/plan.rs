@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::board::{Board, Case, Slot};
-use super::definition::{BUDGET_STAGE, Candidate, LimitChoice, Stage, Work, option, retry_or_stop};
+use super::definition::{
+    BUDGET_STAGE, Candidate, LimitChoice, Stage, Work, option, retry_or_stop, stop,
+};
 use super::run::{Ask, Executor, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
 
 const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
@@ -428,13 +430,19 @@ impl Case {
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
         let name = &stage.name;
-        let question = format!("{name} 단계가 {class} 이유로 {count}회 떨어졌습니다.");
+        let question = format!("{name} 단계가 같은 종류의 문제로 {count}회 떨어졌습니다.");
         let mut ask = Ask::new(question, Vec::new());
         let maker = stage.maker();
         for choice in maker.map_or_else(retry_or_stop, |maker| maker.on_limit.clone()) {
             match choice {
-                LimitChoice::Retry => ask.options.push(option("retry", "다시 시도")),
-                LimitChoice::Stop => ask.options.push(option("stop", "중단")),
+                LimitChoice::Retry => {
+                    let limit = stage.limit(class);
+                    let detail = format!(
+                        "이 단계를 다시 실행합니다. 같은 종류의 문제로 {limit}회 더 떨어지면 다시 묻습니다."
+                    );
+                    ask.options.push(option("retry", "다시 시도", detail));
+                }
+                LimitChoice::Stop => ask.options.push(stop()),
                 LimitChoice::Accept => {
                     let rounds = history.iter().rev();
                     let rejected = rounds.filter(|run| run.ended(Outcome::Rejected));
@@ -444,7 +452,8 @@ impl Case {
                         };
                         let key = format!("accept-{}-{name}", run.attempt);
                         let label = format!("{}회차 {name}", self.round(run));
-                        ask.options.push(option(&key, label));
+                        let detail = "이 결과를 그대로 받아들이고 다음 단계로 넘어갑니다.";
+                        ask.options.push(option(&key, label, detail));
                         ask.accepts.insert(key, (run.id, name.to_owned()));
                     }
                 }
@@ -468,20 +477,25 @@ impl Case {
     fn appeal(&self, board: &Board, stage: &Stage, key: &str, targets: &BTreeSet<Uuid>) -> Ask {
         let name = &stage.name;
         let question = format!("{name} 단계의 판정이 다시 만들 수 없는 결과를 지목했습니다.");
-        let mut ask = Ask::new(question, vec![option("retry", "이 단계만 다시")]);
+        let detail = "지목된 결과는 그대로 두고 이 단계만 다시 실행합니다.";
+        let retry = option("retry", "이 단계만 다시", detail);
+        let mut ask = Ask::new(question, vec![retry]);
         ask.targets = Some(targets.clone());
         if !targets.is_empty() {
-            let remake = option("remake", "받아들인 것을 거두고 다시");
+            let detail =
+                "사람이 받아들였던 결과를 취소하고 그 결과를 만든 단계부터 다시 실행합니다.";
+            let remake = option("remake", "받아들인 것을 거두고 다시", detail);
             ask.options.push(remake);
         }
         let mut limits = stage.maker().into_iter().flat_map(|maker| &maker.on_limit);
         let accept = limits.find(|by| **by == LimitChoice::Accept);
         if let Some((made, draft)) = accept.and_then(|_| self.chosen(board, stage, key)) {
             let accepted = (made.id, draft.name.clone());
-            ask.options.push(option("accept", "그대로 쓰기"));
+            let detail = "지적을 받아들이지 않고 이 단계의 지금 결과로 다음 단계로 넘어갑니다.";
+            ask.options.push(option("accept", "그대로 쓰기", detail));
             ask.accepts.insert("accept".to_owned(), accepted);
         }
-        ask.options.push(option("stop", "중단"));
+        ask.options.push(stop());
         ask
     }
 
@@ -523,6 +537,6 @@ impl Case {
 
 fn triage_ask(stage: &Stage) -> Ask {
     let question = format!("{} 실행이 멈췄습니다. 어떻게 할까요?", stage.name);
-    let options = vec![option("retry", "다시 시도"), option("stop", "중단")];
-    Ask::new(question, options)
+    let detail = "멈춘 실행을 거두고 이 단계를 다시 실행합니다.";
+    Ask::new(question, vec![option("retry", "다시 시도", detail), stop()])
 }
