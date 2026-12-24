@@ -18,7 +18,6 @@ pub enum ProviderRouteError {
     Database(String),
 }
 
-/// Provider, owning channel and model a routine turn starts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRoute {
     pub provider: ProviderKind,
@@ -26,7 +25,6 @@ pub struct ProviderRoute {
     pub model: Option<String>,
 }
 
-/// An agent's channel bindings plus the provider-keyed config channels mirrored into `agents`.
 pub struct AgentProviderChannels {
     bindings: AgentChannelBindings,
     configured: Option<Value>,
@@ -64,7 +62,6 @@ impl AgentProviderChannels {
         })
     }
 
-    /// A channel the agent owns for `provider`; another provider's channel never stands in.
     fn channel(&self, provider: &ProviderKind) -> Option<String> {
         let owned = self
             .bindings
@@ -85,8 +82,6 @@ impl AgentProviderChannels {
         self.bindings.resolved_primary_provider_kind()
     }
 
-    /// Resolve the Discord parent against this agent's provider registrations. A parent several
-    /// providers share belongs to `preferred` only when it is one of them.
     pub fn registered_parent(
         &self,
         parent: u64,
@@ -120,7 +115,6 @@ impl AgentProviderChannels {
         {
             match self.bindings.provider_for_channel(matches) {
                 Some(provider) => own(provider, &channel),
-                // Only explicit provider columns count; a legacy primary never stands in for one.
                 None => {
                     let bindings = &self.bindings;
                     let column = |value: &Option<String>| value.as_deref().is_some_and(&matches);
@@ -146,7 +140,6 @@ impl AgentProviderChannels {
         }
     }
 
-    /// More than one provider owns a channel here, so one bot's refusal proves no owner.
     pub(super) fn owner_providers(&self) -> Vec<ProviderKind> {
         let configured = self
             .configured
@@ -167,8 +160,6 @@ impl AgentProviderChannels {
         owners
     }
 
-    /// No choice keeps the primary provider and channel; a chosen provider without a channel of
-    /// its own fails instead of running on another provider.
     pub fn route(
         &self,
         agent_id: &str,
@@ -212,7 +203,6 @@ impl AgentProviderChannels {
     }
 }
 
-/// Read Discord's parent relation. A failed lookup remains distinct from a non-thread.
 pub async fn read_thread_parent(
     http: &poise::serenity_prelude::Http,
     thread: poise::serenity_prelude::ChannelId,
@@ -268,7 +258,6 @@ mod tests {
                 .route("agent", &choice)
                 .map(|route| (route.provider, route.channel))
         };
-        // The Claude lookup falls back to the primary column, which here is the Antigravity channel.
         let antigravity = channels("antigravity", Some("9"), None, json!({}));
         assert!(route(&antigravity, "claude").is_err());
         let claude = channels("claude", None, Some("1"), json!({"antigravity": "3"}));

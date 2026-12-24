@@ -1,4 +1,6 @@
 # Record 잠금 획득 (#8626)
+
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs src/services/discord/outbound/delivery_record.rs src/services/discord/outbound/delivery_record/owner_context.rs src/services/discord/outbound/delivery_record/store.rs -->
 <!-- doc-path-refs: removed src/services/discord/outbound/delivery_record/frontier.rs src/services/discord/terminal_delivery_custody.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/reachability/ledger.rs -->
 
@@ -67,15 +69,15 @@ flock하기 사이에 sidecar를 교체한다. 수정 전에는 반환된 guard�
 | [`health/reachability/ledger.rs 292행`](https://github.com/itismyfield/AgentDesk/blob/6b63a1270ded232370de8b81e0bfe6d65e211d5e/src/services/discord/health/reachability/ledger.rs#L292) | `transact_ledger_at` (bootstrap·rebootstrap·record_observation 공용) |
 | [`inject_disposition.rs:367`](../../../src/services/discord/inject_disposition.rs#L367) | `record_terminal` |
 | [`outbound/completed_turn_ledger.rs:215`](../../../src/services/discord/outbound/completed_turn_ledger.rs#L215) | `mutate_at_with_sync` |
-| [`outbound/completed_turn_ledger/o_pending.rs:188`](../../../src/services/discord/outbound/completed_turn_ledger/o_pending.rs#L188) | `capture_blocking` |
-| [`outbound/completed_turn_ledger/o_pending.rs:251`](../../../src/services/discord/outbound/completed_turn_ledger/o_pending.rs#L251) | `project`의 스냅샷 읽기 |
-| [`outbound/completed_turn_ledger/o_pending.rs:292`](../../../src/services/discord/outbound/completed_turn_ledger/o_pending.rs#L292) | `project`의 결과 기록 |
-| [`outbound/delivery_record.rs`](../../../src/services/discord/outbound/delivery_record.rs) | `proven_gone_reanchor_blocked_writer_preserves_concurrent_anchor_swap_4911` 시험 |
+| `outbound/completed_turn_ledger/o_pending.rs:188` | `capture_blocking` |
+| `outbound/completed_turn_ledger/o_pending.rs:251` | `project`의 스냅샷 읽기 |
+| `outbound/completed_turn_ledger/o_pending.rs:292` | `project`의 결과 기록 |
+| `outbound/delivery_record.rs` | `proven_gone_reanchor_blocked_writer_preserves_concurrent_anchor_swap_4911` 시험 |
 | [`outbound/delivery_record/frontier.rs:166`](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/src/services/discord/outbound/delivery_record/frontier.rs#L166) | `reanchor_current_generation_frontier_at` |
 | [`outbound/delivery_record/frontier.rs:315`](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/src/services/discord/outbound/delivery_record/frontier.rs#L315) | `stable_edit_failure_frontier_at` |
-| [`outbound/delivery_record/owner_context.rs:31`](../../../src/services/discord/outbound/delivery_record/owner_context.rs#L31) | `record_historical_pinned_delivery` |
-| [`outbound/delivery_record/owner_context.rs`](../../../src/services/discord/outbound/delivery_record/owner_context.rs) | `write_watcher_owner_context_at` |
-| [`outbound/delivery_record/store.rs`](../../../src/services/discord/outbound/delivery_record/store.rs) | `mutate_record_at` |
-| [`outbound/delivery_record/store.rs`](../../../src/services/discord/outbound/delivery_record/store.rs) | `write_confirmed_frontier_guarded_at_with_lock_authority` |
+| `outbound/delivery_record/owner_context.rs:31` | `record_historical_pinned_delivery` |
+| `outbound/delivery_record/owner_context.rs` | `write_watcher_owner_context_at` |
+| `outbound/delivery_record/store.rs` | `mutate_record_at` |
+| `outbound/delivery_record/store.rs` | `write_confirmed_frontier_guarded_at_with_lock_authority` |
 | [`restart_report.rs:81`](../../../src/services/discord/restart_report.rs#L81) | `lock_restart_report_path` |
 | [`terminal_delivery_custody.rs:315`](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/src/services/discord/terminal_delivery_custody.rs#L315) | `lock`의 블로킹 작업 |

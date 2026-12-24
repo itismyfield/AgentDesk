@@ -115,31 +115,16 @@ pub(in crate::services::discord) fn local_custody(
     channel: u64,
     provider: ShadowProvider,
 ) -> Result<Custody, String> {
-    let kind = match provider {
-        ShadowProvider::Claude => ProviderKind::Claude,
-        ShadowProvider::Codex => ProviderKind::Codex,
-        ShadowProvider::Antigravity => return Err("agy uses committed spool custody".into()),
-    };
-    let pending = |record: &super::super::tui_direct_pending_start::TuiDirectPendingStart| {
-        record.channel_id == channel && record.provider.eq_ignore_ascii_case(kind.as_str())
-    };
-    let pending_start = super::super::tui_direct_pending_start::load_all()
-        .iter()
-        .any(pending)
-        || super::super::tui_direct_pending_start::pending_synthetic_start_present(
-            kind.as_str(),
-            channel,
-        );
+    if provider == ShadowProvider::Antigravity {
+        return Err("agy uses committed spool custody".into());
+    }
     #[cfg(test)]
     {
         use crate::services::tui_o::writer::activation::test_hook;
         test_hook::run(channel, test_hook::Step::CustodyRead)?;
     }
-    Ok(if pending_start {
-        Custody::PendingStart(None)
-    } else {
-        Custody::Free
-    })
+    let _ = channel;
+    Ok(Custody::Free)
 }
 
 impl HostIo for GatewayHost {
@@ -450,8 +435,7 @@ mod pane_confirmation {
                 ShadowProvider::Claude => ProviderKind::Claude,
                 ShadowProvider::Codex => ProviderKind::Codex,
             };
-            let confirm =
-                super::super::tui_direct_pending_start::turn_retirement::confirm_turn_channels;
+            let confirm = super::super::turn_retirement::confirm_turn_channels;
             let confirmed = confirm(Some(&self.turn), || vec![channel]);
             super::super::turn_presence::supervisor::register(&kind, &confirmed);
         }

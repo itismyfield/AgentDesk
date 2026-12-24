@@ -149,7 +149,7 @@ pub const FIELDS: &[FieldReload] = &[
     custom("tui_o.writer.late_adopt", Restart, Detect::Custom(detect::tui_o_writer_late_adopt), "`src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable)"),
     custom("tui_o.writer.dormant_channels", Restart, Detect::Custom(detect::tui_o_writer_dormant_channels), "`src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots)"),
     row("tui_o.tool_cards.enabled", Live, "`src/services/tui_o/store/tool_card_switch.rs` global_enabled (current())"),
-    row("tui_o.turn", Restart, "`src/services/discord/tui_direct_pending_start/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set)"),
+    row("tui_o.turn", Restart, "`src/services/discord/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set)"),
     row("tui_o.alert_channel_id", Restart, "`src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot)"),
     row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("agy_acp.thinking_translate_endpoint", Live, "`src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current())"),

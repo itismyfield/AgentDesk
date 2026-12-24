@@ -1,5 +1,7 @@
 # Relay Live-State Taxonomy and Ownership Gates
 
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
+
 This document classifies the current Discord relay live-state surfaces by
 persistence and ownership. It is a current-state map, not approval of a future
 multinode handoff design. In particular, it does not give a host-local file

@@ -1,4 +1,3 @@
-//! Public results and attention notices exclude the run's diagnostic payload.
 use super::super::store::ROUTINE_HISTORY_GUIDANCE;
 use super::*;
 
@@ -12,8 +11,6 @@ pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> Strin
 }
 
 impl RoutineDiscordLogger {
-    /// A run that ended for want of its thread gets neither a saved thread nor a new one, so
-    /// every notice about it reaches the agent's primary channel.
     pub(super) async fn run_log_subject<'a>(
         &self,
         store: &'a RoutineStore,

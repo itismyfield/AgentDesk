@@ -9,7 +9,6 @@ use super::{
     RoutineStore, bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
 
-// Observation warnings share the routine store's tracing target.
 const LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::services::routines::store");
 
 pub(super) const API_FRICTION_OBSERVATION_QUERY: &str = r#"
@@ -60,14 +59,6 @@ fn observation(
 }
 
 impl RoutineStore {
-    /// Fetch recent routine and system signals formatted as bounded observation items.
-    ///
-    /// Used to populate `ctx.observations` in `RoutineTickContext` so JS routines
-    /// can accumulate evidence of recurring patterns without raw log or DB scanning.
-    /// Precomputed digest rows must be stored under `routine_observation:*` keys
-    /// in `kv_meta`; this keeps memento-derived inputs bounded to topic/count/examples
-    /// snapshots instead of raw memory bodies.
-    /// Results are truncated to `max_items` and `max_payload_bytes` before return.
     pub async fn fetch_recent_run_observations(
         &self,
         current_script_ref: Option<&str>,
@@ -123,7 +114,6 @@ impl RoutineStore {
         }
     }
 
-    /// Source 1: kv_meta precomputed digests.
     async fn fetch_kv_meta_observations(&self) -> Vec<Value> {
         let now = Utc::now();
         let query = sqlx::query(
@@ -150,7 +140,6 @@ impl RoutineStore {
         .await
     }
 
-    /// Source 2: api_friction_issues.
     async fn fetch_api_friction_observations(&self) -> Vec<Value> {
         let query = sqlx::query(API_FRICTION_OBSERVATION_QUERY);
         self.observe("api_friction_issues", query, |row| {
@@ -173,7 +162,6 @@ impl RoutineStore {
         .await
     }
 
-    /// Source 3: message_outbox grouped failures.
     async fn fetch_outbox_observations(&self) -> Vec<Value> {
         let query = sqlx::query(
             r#"
@@ -211,11 +199,6 @@ impl RoutineStore {
         .await
     }
 
-    /// Source 4: routine_runs grouped by (script_ref, action, status).
-    ///
-    /// Grouped so that repeated failures from the same routine emit one observation with
-    /// a stable evidence_ref instead of one raw row per UUID run.  The raw UUID approach
-    /// caused evidence_count to inflate ~N/tick and saturated score=100 after one tick.
     async fn fetch_routine_run_observations(&self, current_script_ref: Option<&str>) -> Vec<Value> {
         let query = sqlx::query(
             r#"

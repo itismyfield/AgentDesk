@@ -201,14 +201,6 @@ pub use super::session_status_hook::{
 mod selector;
 pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
-pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
-    if context_window == 0 {
-        return 0;
-    }
-    let percent = ((u128::from(tokens) * 100) / u128::from(context_window)) as u64;
-    percent.min(100)
-}
-
 /// Fetch the stored executable provider session selector from DB for a given session_key.
 /// Prefer the server-resolved `session_id` field: it may distrust a stale
 /// legacy `claude_session_id` when the raw provider selector points at the
@@ -569,18 +561,6 @@ mod session_key_basis_tests {
             channel_key, snapshot_key,
             "a snapshot turn must derive a session_key distinct from the channel's live session"
         );
-    }
-}
-
-#[cfg(test)]
-mod context_usage_tests {
-    use super::context_usage_percent;
-
-    #[test]
-    fn context_usage_percent_is_bounded_to_window() {
-        assert_eq!(context_usage_percent(850, 1_000), 85);
-        assert_eq!(context_usage_percent(1_780, 1_000), 100);
-        assert_eq!(context_usage_percent(1, 0), 0);
     }
 }
 

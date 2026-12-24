@@ -19,15 +19,6 @@ impl TuiPromptDedupeState {
 
     pub(super) fn purge_expired(&mut self) {
         let now = Instant::now();
-        self.pending_by_tmux.retain(|_, queue| {
-            while queue
-                .front()
-                .is_some_and(|entry| now.duration_since(entry.recorded_at) > PENDING_PROMPT_TTL)
-            {
-                queue.pop_front();
-            }
-            !queue.is_empty()
-        });
         self.recent_observed_by_tmux.retain(|_, queue| {
             while queue
                 .front()
@@ -47,11 +38,6 @@ impl TuiPromptDedupeState {
         }
         self.native_turn_by_tmux
             .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
-        self.ssh_direct_observation_by_tmux
-            .retain(|_, entry| now.duration_since(entry.recorded_at) <= SSH_DIRECT_OBSERVATION_TTL);
-        self.external_input_relay_lease_by_tmux.retain(|_, entry| {
-            now.duration_since(entry.recorded_at) <= EXTERNAL_INPUT_RELAY_LEASE_TTL
-        });
         // #3540: relayed-entry-id ledger — purge ids older than PROMPT_ANCHOR_TTL
         // (30min), long enough to span a watermark-reset / jsonl-rotation +
         // self-loop window while bounding memory growth.
@@ -65,7 +51,6 @@ impl TuiPromptDedupeState {
             !queue.is_empty()
         });
         self.purge_expired_injected_steers(now);
-        self.expire_handoffs(now);
     }
 
     pub(super) fn purge_expired_runtime_binding_under_authority(

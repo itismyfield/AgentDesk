@@ -376,9 +376,6 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     }
     assert_eq!(announcement_count(&mock), 1);
     assert!(mock.unhandled.lock().unwrap().is_empty());
-    assert!(!dedupe::external_input_relay_lease_present(
-        "codex", &logical, CHANNEL
-    ));
     eprintln!(
         "T14_ACTUAL_CODEX {}",
         json!({"mode":"user_default", "ingress":"mock_full_event",
