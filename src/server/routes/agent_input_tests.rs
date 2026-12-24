@@ -1149,10 +1149,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         let result = outcomes[0].result_json.as_ref().unwrap();
         assert_eq!(result["id"], reference.run_id.as_str());
-        assert_eq!(result["checkpoint"]["round"], 1);
+        assert_eq!(result["checkpoint"]["round"].as_f64(), Some(1.0));
+        let generation = &result["trigger"]["generation"];
+        assert_eq!(generation.as_f64(), Some(1.0));
         assert_eq!(
             result["trigger"],
-            json!({"source":"human_gate","type":"screen","outcome":"done","generation":1})
+            json!({"source":"human_gate","type":"screen","outcome":"done","generation":generation})
         );
         assert!(restart.claim_due_runs(1).await.unwrap().is_empty());
         assert_eq!(restart.list_runs(&fx.id, 10).await.unwrap().len(), 1);
@@ -1251,7 +1253,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (outcome.run_id, outcome.status),
             (second.run_id, "succeeded".to_owned())
         );
-        assert_eq!(outcome.result_json.unwrap()["trigger"]["generation"], 2);
+        assert_eq!(
+            outcome.result_json.unwrap()["trigger"]["generation"].as_f64(),
+            Some(2.0)
+        );
         fx.dispose().await;
     }
 

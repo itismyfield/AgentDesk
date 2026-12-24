@@ -257,17 +257,21 @@ pub(super) async fn fail_tick(
         error = %diagnostic,
         "routine tick evaluation failed"
     );
-    let closed = if terminal_failure_should_pause(pause_on_terminal_failure) {
-        store
-            .fail_run_and_pause_routine(&claimed.run_id, &public_reason, result_json.clone())
-            .await?
-    } else {
-        store
-            .fail_run(&claimed.run_id, &public_reason, result_json.clone(), None)
-            .await?
-    };
-    if !closed {
-        return Ok(None);
+    use crate::services::routines::store::CloseOutcome;
+    let pause = terminal_failure_should_pause(pause_on_terminal_failure);
+    match store
+        .fail_claimed_run(
+            &claimed.run_id,
+            &public_reason,
+            result_json.clone(),
+            pause,
+            None,
+        )
+        .await?
+    {
+        CloseOutcome::Expired => return Ok(Some(expired_outcome(claimed))),
+        CloseOutcome::Unchanged => return Ok(None),
+        CloseOutcome::Closed => {}
     }
     Ok(Some(RoutineRunOutcome {
         run_id: claimed.run_id,

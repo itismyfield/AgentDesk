@@ -22,8 +22,8 @@ struct ScreenSchedule {
 }
 
 impl ScreenSchedule {
-    fn next_due(self, timezone: &str, expired: bool) -> Result<Option<DateTime<Utc>>> {
-        if self.absolute || (expired && self.schedule.is_none()) {
+    fn next_due(self, timezone: &str) -> Result<Option<DateTime<Utc>>> {
+        if self.absolute {
             return Ok(None);
         }
         if self.hook || self.next_due_at.is_some_and(|due| due > self.started_at) {
@@ -100,9 +100,9 @@ impl RoutineStore {
             .fetch_optional(&mut *tx).await?;
         if registered.is_none() {
             let live: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.in_flight_run_id=rr.id AND r.id=rr.routine_id
+                "SELECT EXISTS(SELECT 1 FROM routine_runs rr
                  WHERE rr.id=$1 AND rr.screen_generation=$2 AND rr.status='running' AND rr.action IS NULL
-                 AND rr.lease_expires_at>clock_timestamp() AND r.status='enabled')"
+                 AND rr.lease_expires_at>clock_timestamp())"
             ).bind(&claim.run_id).bind(claim.screen_generation.unwrap_or(0)).fetch_one(&mut *tx).await?;
             return if live {
                 Err(anyhow!("screen wait definition or deadline changed"))
@@ -167,7 +167,7 @@ impl RoutineStore {
         sqlx::query_scalar::<_, String>(
             "UPDATE routines SET status='enabled', pause_reason=NULL, next_due_at=$3, updated_at=clock_timestamp()
              WHERE id=$1 AND in_flight_run_id=$2 AND status='paused' AND pause_reason='screen' RETURNING id"
-        ).bind(owner).bind(run).bind(schedule.next_due(&self.default_timezone,false)?).fetch_one(&mut **tx).await?;
+        ).bind(owner).bind(run).bind(schedule.next_due(&self.default_timezone)?).fetch_one(&mut **tx).await?;
         Ok(Some(claim))
     }
 
@@ -197,7 +197,7 @@ impl RoutineStore {
             ).bind(&run).bind(clock).fetch_optional(&mut *tx).await?;
             let Some(schedule) = row else { continue };
             let absolute = schedule.absolute;
-            let due = schedule.next_due(&self.default_timezone, true)?;
+            let due = schedule.next_due(&self.default_timezone)?;
             sqlx::query_scalar::<_, String>(
                 "UPDATE routines SET in_flight_run_id=NULL, status=CASE WHEN $3 THEN 'paused' ELSE 'enabled' END,
                  pause_reason=CASE WHEN $3 THEN 'expired' END, next_due_at=$4, last_result='screen_expired', updated_at=clock_timestamp()

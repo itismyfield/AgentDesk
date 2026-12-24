@@ -632,12 +632,12 @@ async fn close_action(
                 } => {
                     let pause = terminal_failure_should_pause(pause_on_terminal_failure);
                     let closed = store
-                        .fail_agent_run(
+                        .fail_claimed_run(
                             &claimed.run_id,
                             &error,
                             Some(result.clone()),
                             pause,
-                            claimed_input,
+                            Some(claimed_input),
                         )
                         .await?;
                     (closed, "failed", result, Some(error))

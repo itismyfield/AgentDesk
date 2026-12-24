@@ -462,24 +462,23 @@ async fn done(
     tokio::spawn(async move {
         let (hash, mut session) = open(&sessions, &id, &headers, peer, false).await?;
         let target = session.resume.as_ref().ok_or(HandoffError::Closed)?;
-        match target {
-            ResumeTarget::Routine(wait, agent) => {
-                let completed = wait
-                    .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
-                    .await
-                    .map_err(|_| HandoffError::Unavailable)?;
-                if !completed {
-                    return Err(HandoffError::Closed);
-                }
-            }
+        let completed = match target {
+            ResumeTarget::Routine(wait, agent) => wait
+                .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
+                .await
+                .map_err(|_| HandoffError::Unavailable)?,
             ResumeTarget::Human(..) if state.health_registry.is_none() => {
                 return Err(HandoffError::Unavailable);
             }
-            ResumeTarget::Human(..) => {}
-        }
+            ResumeTarget::Human(..) => true,
+        };
         let target = session.resume.take().ok_or(HandoffError::Closed)?;
         session.capture.stop(HandoffError::Closed);
         driver::close(&sessions.driver_bin, &session.driver).await;
+        sessions.remove(&hash);
+        if !completed {
+            return Err(HandoffError::Closed);
+        }
         let error = match target {
             ResumeTarget::Routine(..) => None,
             ResumeTarget::Human(request, thread) => {
@@ -491,7 +490,6 @@ async fn done(
                 }
             }
         };
-        sessions.remove(&hash);
         let status = error.map_or("delivered", |_| "failed");
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
