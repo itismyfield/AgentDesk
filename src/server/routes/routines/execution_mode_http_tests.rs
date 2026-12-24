@@ -1252,6 +1252,8 @@ mod placement {
              INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, status, next_due_at)
              VALUES ('off-home', 'custody-agent', 'off-home', 'run.js', 'thread', 'enabled', '2000-01-01')")
             .execute(&f.pool).await.unwrap();
+        config.cluster.instance_id = Some("mac-b".into());
+        crate::config_live_reload::install(config.clone());
         let gateway =
             crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -1259,17 +1261,16 @@ mod placement {
             "Asia/Seoul",
             1024,
         );
-        for node in ["mac-a", "mac-b"] {
+        for (node, homed, expected) in [("mac-b", true, 0), ("mac-a", true, 0), ("mac-a", false, 1)]
+        {
             config.cluster.instance_id = Some(node.into());
-            let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
             crate::config_live_reload::install(config.clone());
+            let _boot =
+                homed.then(|| test_override::force_boot(BootChannels::validate(&config).unwrap()));
             let cluster = ClusterRuntime::test_node(node, node == "mac-b");
             let local = |candidate| is_local_routine(&store, &cluster, Some(&registry), candidate);
             let claimed = store.claim_placed_due_runs(1, local).await.unwrap();
-            assert!(
-                claimed.is_empty(),
-                "{node} claimed a run its channel refuses"
-            );
+            assert_eq!(claimed.len(), expected, "{node} with a mac-b home: {homed}");
         }
         gateway.unlock().await.unwrap();
         f.finish().await;
