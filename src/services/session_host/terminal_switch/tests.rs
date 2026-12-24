@@ -7,7 +7,6 @@ use super::super::model::CreateSpec;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 
@@ -362,7 +361,8 @@ async fn asking_whether_a_core_answers_opens_and_ends_nothing_there() {
     let rex = rig.core(HostKind::Rex);
     rex.world().on_create = None;
     let foreign = rex.host().create(&CreateSpec {
-        host_name: &build_hosted_session_name(channel),
+        host_name: "mine",
+        plain_name: "mine",
         cwd: std::path::Path::new("/"),
         argv: &["/bin/program".to_owned()],
         env: &[],

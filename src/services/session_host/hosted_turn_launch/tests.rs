@@ -850,6 +850,7 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
         rig.lose_temp_files();
+        name_channel(channel, "renamed-cc");
         rig.core(kind).world().down = false;
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(

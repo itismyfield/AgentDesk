@@ -1,6 +1,7 @@
 use super::ProviderKind;
 use crate::utils::format::safe_prefix;
 use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
 
 static TEST_PREFIX: OnceLock<String> = OnceLock::new();
 const TMUX_SESSION_PREFIX: &str = "AgentDesk";
@@ -29,6 +30,20 @@ pub fn build_hosted_session_name(channel_id: u64) -> String {
     format!("adk-{channel_id}")
 }
 
+pub fn build_channel_session_name(channel_name: &str, thread_id: Option<u64>) -> Option<String> {
+    let name = session_name_text(channel_name.nfc());
+    name.contains(char::is_alphanumeric)
+        .then(|| match thread_id {
+            Some(thread_id) => format!("{name}-{thread_id}"),
+            None => name,
+        })
+}
+
+fn session_name_text(text: impl Iterator<Item = char>) -> String {
+    let kept = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    text.map(|c| if kept(c) { c } else { '-' }).collect()
+}
+
 pub fn legacy_thread_parts(name: &str) -> Option<(&str, &str)> {
     let (parent, id) = name.rsplit_once("-t")?;
     if parent.is_empty()
@@ -48,16 +63,7 @@ pub fn parse_thread_channel_name(channel_name: &str) -> Option<(&str, &str)> {
 
 impl ProviderKind {
     pub fn build_tmux_session_name(&self, channel_name: &str) -> String {
-        let sanitized: String = channel_name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
+        let sanitized = session_name_text(channel_name.chars());
         let name = if let Some((parent, id)) = sanitized.rsplit_once("-t")
             && sanitized.len() > 44
             && !id.is_empty()

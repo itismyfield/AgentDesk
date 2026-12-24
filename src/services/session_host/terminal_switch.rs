@@ -13,7 +13,7 @@ use super::thread_host::{
 };
 use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
-use crate::config::session_hosts::boot::{local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pending_pg,
 };
@@ -67,6 +67,24 @@ async fn live_sessions(
     Ok(live)
 }
 
+fn runs_at(channel: u64) -> Result<ChannelEndpoint, String> {
+    match parent_policy(channel) {
+        PolicyHost::Hosted { endpoint, .. } => Ok(endpoint),
+        PolicyHost::Unconfigured => Err("이 채널에는 세션 호스트가 없어요".into()),
+        PolicyHost::Unknown(why) => Err(format!("현재 호스트를 알 수 없어요({why})")),
+    }
+}
+
+pub fn current(channel: u64) -> String {
+    match runs_at(channel) {
+        Ok(at) if switching(channel) == Some(at.host) => {
+            format!("터미널 엔진을 {}(으)로 바꾸는 중이에요.", at.host.label())
+        }
+        Ok(at) => format!("터미널 엔진은 {}예요.", at.host.label()),
+        Err(why) => format!("{why}."),
+    }
+}
+
 pub struct Switch {
     channel: u64,
     host: HostKind,
@@ -110,11 +128,7 @@ impl Switch {
         let core = (local_cores().into_iter())
             .find(|core| core.host.label() == engine)
             .ok_or_else(|| format!("이 노드에 {engine} 소켓이 설정되어 있지 않아요"))?;
-        let now = match parent_policy(channel) {
-            PolicyHost::Hosted { endpoint, .. } => endpoint,
-            PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
-            PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
-        };
+        let now = runs_at(channel)?;
         if now.host == core.host {
             return Err(format!("이미 {engine}에서 실행해요"));
         }

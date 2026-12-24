@@ -153,6 +153,15 @@ pub fn remember_channel_identity(channel: &GuildChannel) {
     }
 }
 
+pub fn known_channel_name(channel_id: u64) -> Option<String> {
+    let known = CHANNEL_IDENTITIES.get(&channel_id);
+    known.and_then(|known| known.name.clone()).or_else(|| {
+        let config = crate::config::runtime_config_optional()?;
+        let (_, _, channel) = find_channel_binding(&config, ChannelId::new(channel_id), None)?;
+        channel.channel_name()
+    })
+}
+
 pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
     let Some(config) = crate::config::snapshot()
         .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))

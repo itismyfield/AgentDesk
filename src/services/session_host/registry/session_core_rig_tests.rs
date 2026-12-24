@@ -554,6 +554,7 @@ impl FakeCore {
         let name = build_hosted_session_name(channel);
         let created = host.create(&CreateSpec {
             host_name: &name,
+            plain_name: &name,
             cwd: Path::new("/"),
             argv: &["/bin/program".to_owned()],
             env: &[],

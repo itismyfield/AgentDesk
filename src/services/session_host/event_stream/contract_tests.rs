@@ -9,7 +9,7 @@ use super::super::model::{
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
     HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome,
 };
-use super::super::registry::session_core_rig_tests::FakeCore;
+use super::super::registry::session_core_rig_tests::{CoreSession, FakeCore};
 use super::super::rex::RexHost;
 use super::super::traits::{HostOscEventStream, InteractiveSessionHost};
 use super::{
@@ -43,7 +43,8 @@ fn with_spec<R>(key: &str, run: impl FnOnce(&CreateSpec<'_>) -> R) -> R {
         ("adk_logical", KOREAN.to_owned()),
     ];
     run(&CreateSpec {
-        host_name: &name,
+        host_name: "adk-cc",
+        plain_name: &name,
         cwd: Path::new("/work/개발-방"),
         argv: &argv(),
         env: &[("AGENTDESK_NOTE".into(), "값".into())],
@@ -111,13 +112,21 @@ fn contract_create_naming_and_korean_channel() {
         };
         assert_eq!(
             (session.name.as_str(), session.key.as_str()),
-            (&*name, "op-1")
+            ("adk-cc", "op-1")
         );
         assert_eq!(session.argv, serde_json::json!(argv()));
         assert_eq!(session.env["AGENTDESK_NOTE"], "값");
         if core.kind() == HostKind::HerdrCore {
             assert_eq!(session.labels["adk_logical"], KOREAN);
         }
+        drop(world);
+        with_spec("op-2", |spec| host.create(spec)).unwrap();
+        let named = |it: &CoreSession| (it.live, it.name.clone());
+        let second = core.world().sessions.last().map(named);
+        let free = core.kind() == HostKind::Rex;
+        let expected = if free { "adk-cc" } else { &*name };
+        assert_eq!(second, Some((true, expected.to_owned())));
+        assert!(core.world().sessions[0].live, "the name's holder is kept");
     });
 }
 
@@ -125,7 +134,7 @@ fn contract_create_naming_and_korean_channel() {
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
-        let recover = |key| host.find_by_idempotency_key(&build_hosted_session_name(CHANNEL), key);
+        let recover = |key| host.find_by_idempotency_key(key);
         core.world().lose_reply = true;
         let created = with_spec("op-1", |spec| host.create(spec));
         assert!(

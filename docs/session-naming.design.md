@@ -44,6 +44,12 @@ main에 이미 있는 canonical identity/alias·channel ID 기반 inflight 파�
 
 비채널 hint만 provider 구분자를 유지한다. DM은 `dm-<provider>-<DMchannelID>`, scheduled는 `scheduled-<provider>-<definitionID>`, recovery는 `recovery-<provider>-<channelID>`다. DM 라우팅 hint `dm-<userID>`는 유지한다. **routine은 main의 읽기 쉬운 이름+agent 순서를 보존한 `routine-<provider>-<routine_name>-<agent_id>`를 기본값**으로 하며 routineID를 표시 이름에 새로 넣지 않는다. main의 compact/90자 basis와 fresh/persistent 재사용, DM+tmux routine의 canonical DM 공유, process attempt 분리, scheduled 정의별 재사용/native continuity reset을 유지한다. 같은 provider·agent의 동명 routineID 충돌은 기존 결함 후보로 남기고 이번에 ID 이름 정책으로 넓혀 고치지 않는다. 부록 F는 producer/재구성 58호출·43파일을 담는다.
 
+### hc·rex 세션 이름 (#7583)
+
+- 새 세션 이름은 `<채널 이름>`, 스레드는 `<부모 채널 이름>-<스레드ID>`다(`build_channel_session_name`, NFC). 채널 이름을 모르거나 글자·숫자가 없으면 `adk-<채널ID>`다.
+- rex 라벨은 128자까지라 그대로 쓴다. hc 이름은 `a-z 0-9 - _` 1~32자이고 살아 있는 터미널끼리 겹칠 수 없다. 규격에 맞지 않거나 hc가 거절하면 `adk-<채널ID>`로 열고 원래 이름은 `adk_name` 라벨에 남긴다. 이름을 먼저 쓰던 세션은 건드리지 않는다.
+- 이름은 표시용이다. 실행 기록의 `named_session`은 `adk-<채널ID>`이고, 응답을 잃은 생성은 실행 nonce로만 찾는다. 채널 이름이 바뀌어도 살아 있는 세션의 대조는 그대로다.
+
 ## 관리 표식·마지막 관문·생성 실패
 
 tmux에는 compact JSON **한 개 `AGENTDESK_IDENTITY` 세션 환경 변수**를 `new-session -e AGENTDESK_IDENTITY=<json>`으로 생성과 동시에 저장한다. owner_scope 해시·채널 ID는 비밀이 아니다. 예시는 fixture이며 운영 값이 아니다. layout 선택은 이 JSON에 의존하지 않는다.

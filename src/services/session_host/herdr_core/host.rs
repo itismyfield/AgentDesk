@@ -17,6 +17,8 @@ use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessi
 
 const MUTATION_WAIT: Duration = Duration::from_secs(15);
 const OPERATION_LABEL: &str = "adk_op";
+const NAME_LABEL: &str = "adk_name";
+const NAME_MAX: usize = 32;
 
 pub struct HerdrCoreHost {
     socket: CoreSocket,
@@ -25,6 +27,11 @@ pub struct HerdrCoreHost {
 fn created(record: &Value) -> Option<CreatedSession> {
     let handle = record["address"].as_str()?.to_owned();
     Some(CreatedSession { handle })
+}
+
+fn takes_name(name: &str) -> bool {
+    let taken = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
+    name.len() <= NAME_MAX && name.bytes().all(taken)
 }
 
 impl HerdrCoreHost {
@@ -64,21 +71,26 @@ impl InteractiveSessionHost for HerdrCoreHost {
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
         labels.insert(OPERATION_LABEL, spec.idempotency_key);
+        labels.insert(NAME_LABEL, spec.host_name);
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
-        let params = json!({
-            "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": spec.host_name,
-            "labels": labels, "keep": false, "no_parent": true, "no_notify": true,
-        });
-        let record = self.socket.call("terminal.run", params, MUTATION_WAIT)?;
+        let run = |name: &str| {
+            let params = json!({
+                "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": name,
+                "labels": labels, "keep": false, "no_parent": true, "no_notify": true,
+            });
+            self.socket.call("terminal.run", params, MUTATION_WAIT)
+        };
+        let differs = spec.host_name != spec.plain_name && takes_name(spec.host_name);
+        let named = differs.then(|| run(spec.host_name));
+        let record = match named {
+            None | Some(Err(CallFailure::Refused(_))) => run(spec.plain_name),
+            Some(ran) => ran,
+        }?;
         created(&record)
             .ok_or_else(|| CreateError::Indeterminate("terminal.run named no terminal".into()))
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        _host_name: &str,
-        key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
+    fn find_by_idempotency_key(&self, key: &str) -> Result<Option<CreatedSession>, HostError> {
         let params = json!({"labels": {OPERATION_LABEL: key}});
         let reply = self.socket.call("terminal.list", params, READ_WAIT)?;
         match reply["terminals"].as_array().map(Vec::as_slice) {
