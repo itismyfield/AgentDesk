@@ -1581,6 +1581,7 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
 #[test]
 fn idle_cleanup_distinguishes_a_claude_touch_from_a_rewrite() {
     use crate::services::claude_tui::activity::{self, Background};
+    use std::io::Write;
 
     let claude = idle_claude();
     let target = herdr_registry::registry().target(&claude.row).unwrap();
@@ -1590,8 +1591,8 @@ fn idle_cleanup_distinguishes_a_claude_touch_from_a_rewrite() {
             .map_err(|why| why.as_str())
     };
     assert_eq!(activity::observe(IDLE_CLAUDE).background, Background::Clear);
-    let file = std::fs::File::options()
-        .write(true)
+    let mut file = std::fs::File::options()
+        .append(true)
         .open(&claude.path)
         .unwrap();
     let later = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(3600);
@@ -1600,8 +1601,21 @@ fn idle_cleanup_distinguishes_a_claude_touch_from_a_rewrite() {
 
     let original = std::fs::read_to_string(&claude.path).unwrap();
     std::fs::write(&claude.path, original.replace("hello", "world")).unwrap();
+    file.set_modified(later).unwrap();
+    let same_mtime = proof();
     file.set_modified(later + Duration::from_secs(1)).unwrap();
-    assert_eq!(proof(), Err("claude_background_unknown"));
+    let changed_mtime = proof();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"result","timestamp":claude.at,"sessionId":IDLE_CLAUDE_SID})
+    )
+    .unwrap();
+    let after_append = proof();
+    assert_eq!(
+        [same_mtime, changed_mtime, after_append],
+        [Err("claude_background_unknown"); 3]
+    );
 }
 
 #[test]
@@ -1610,8 +1624,10 @@ fn idle_cleanup_resumes_a_claude_transcript_beyond_one_read_budget() {
 
     let claude = idle_claude();
     let target = herdr_registry::registry().target(&claude.row).unwrap();
-    let initial = std::fs::read(&claude.path).unwrap();
-    let mut file = std::fs::File::create(&claude.path).unwrap();
+    let mut file = std::fs::File::options()
+        .append(true)
+        .open(&claude.path)
+        .unwrap();
     let padding = format!(
         "{}\n",
         json!({"type":"attachment","content":"x".repeat(256 * 1024)})
@@ -1619,7 +1635,12 @@ fn idle_cleanup_resumes_a_claude_transcript_beyond_one_read_budget() {
     for _ in 0..1024 {
         file.write_all(padding.as_bytes()).unwrap();
     }
-    file.write_all(&initial).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"result","timestamp":claude.at,"sessionId":IDLE_CLAUDE_SID})
+    )
+    .unwrap();
     let proof = || {
         target
             .idle_cleanup_proven(&claude.row, 360)
