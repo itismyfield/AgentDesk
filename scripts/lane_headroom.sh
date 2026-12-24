@@ -138,7 +138,7 @@ probe_run() {
 probe_cpu_idle_pct() {
   # `CPU usage: 41.7% user, 16.42% sys, 42.49% idle` → 42.49
   command -v top >/dev/null 2>&1 || return 0
-  probe_run top -l 1 -n 0 | awk '
+  probe_run top -l 2 -s 2 -n 0 | awk '
     /CPU usage/ {
       for (i = 2; i <= NF; i++) {
         if ($i ~ /^idle/) { v = $(i - 1); sub(/%$/, "", v); last = v }
@@ -219,12 +219,12 @@ capture_memory_pressure
 cpu_idle="$(probe_cpu_idle_pct)"
 if ! is_num "$cpu_idle"; then
   reasons+=("cpu-idle=unreadable")
-  details+=("$(printf '  %-13s %s' 'cpu-idle' "unreadable (top -l 1 -n 0 failed or gave no 'CPU usage' line) — need >= ${MIN_CPU_IDLE_PCT}%")")
+  details+=("$(printf '  %-13s %s' 'cpu-idle' "unreadable (top -l 2 -s 2 -n 0 failed or gave no 'CPU usage' line) — need >= ${MIN_CPU_IDLE_PCT}%")")
 elif num_lt "$cpu_idle" "$MIN_CPU_IDLE_PCT"; then
   reasons+=("cpu-idle=${cpu_idle}%(min=${MIN_CPU_IDLE_PCT}%)")
-  details+=("$(printf '  %-13s %s' 'cpu-idle' "${cpu_idle}% — BELOW the ${MIN_CPU_IDLE_PCT}% floor [top -l 1 -n 0]")")
+  details+=("$(printf '  %-13s %s' 'cpu-idle' "${cpu_idle}% — BELOW the ${MIN_CPU_IDLE_PCT}% floor [top -l 2 -s 2 -n 0]")")
 else
-  details+=("$(printf '  %-13s %s' 'cpu-idle' "${cpu_idle}% (need >= ${MIN_CPU_IDLE_PCT}%) [top -l 1 -n 0]")")
+  details+=("$(printf '  %-13s %s' 'cpu-idle' "${cpu_idle}% (need >= ${MIN_CPU_IDLE_PCT}%) [top -l 2 -s 2 -n 0]")")
 fi
 
 # (2) Memory free % — memory_pressure only, never top's "unused"
