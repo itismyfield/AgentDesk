@@ -161,7 +161,7 @@ pub async fn get_stats(State(state): State<AppState>) -> AppResult<Json<Dashboar
 }
 
 #[cfg(test)]
-pub(super) mod memento_feedback_stats_pg_tests {
+pub(crate) mod memento_feedback_stats_pg_tests {
     use super::{get_stats_pg, load_working_session_rows_pg};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::logging::test_capture::pin_callsite_interest;
@@ -181,9 +181,7 @@ pub(super) mod memento_feedback_stats_pg_tests {
 
     const PG_TEST_PREFIX: &str = "agentdesk_pg_stats";
 
-    pub(in crate::server::routes) async fn count_statements<T>(
-        future: impl Future<Output = T>,
-    ) -> (T, u64) {
+    pub(crate) async fn count_statements<T>(future: impl Future<Output = T>) -> (T, u64) {
         #[derive(Clone, Default)]
         struct StatementCount(Arc<AtomicU64>);
 

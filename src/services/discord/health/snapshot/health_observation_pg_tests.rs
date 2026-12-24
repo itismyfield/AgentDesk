@@ -311,6 +311,7 @@ async fn health_reads_every_channels_session_in_one_statement_pg() {
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
         insert_session, owner, record,
     };
+    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
     const NODE: &str = "test-node";
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -330,7 +331,7 @@ async fn health_reads_every_channels_session_in_one_statement_pg() {
     }
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared).await;
-    let (body, statements) = crate::logging::pg_census::tests::count_statements(async {
+    let (body, statements) = count_statements(async {
         serde_json::to_value(super::super::build_health_snapshot(&registry).await).unwrap()
     })
     .await;
