@@ -1,5 +1,3 @@
-//! Shared durable origin admission without granting reply authority to external sources.
-
 use std::future::Future;
 
 use axum::{Json, http::StatusCode};
@@ -95,7 +93,6 @@ async fn replay(
         }
         "unknown" => failure(StatusCode::ACCEPTED, "admission_unknown"),
         "admitted" => {
-            // A worker can exit after the database commits and before it removes its receipt.
             if let Some(path) =
                 audit_receipts::origin_path(pool, &row.origin_id, source, &row.request_hash)
             {
@@ -128,7 +125,6 @@ async fn finish_audited(
     match settle_audited_admission(pool, origin_id, pending).await {
         Ok(true) => return Some(stored_response(response)),
         Ok(false) => {
-            // A concurrent retry can have committed this exact result while we waited.
             if let Ok(Some(row)) = read_obligation(pool, origin_id).await
                 && row.admission == "admitted"
                 && row.admission_result.as_ref() == response
@@ -143,7 +139,6 @@ async fn finish_audited(
     None
 }
 
-/// Existing admissions are authorized and replayed before a new delivery needs readiness.
 pub async fn replay_existing(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
@@ -190,7 +185,6 @@ pub type AuditedDelivery = (
     Option<DeliveryAuditEntry>,
 );
 
-/// Authorize before reserving an origin; only the INSERT winner can enter the backend.
 pub async fn deliver_once<A, AF, D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
@@ -246,7 +240,6 @@ where
     match reserved {
         Ok(true) => {}
         Ok(false) => {
-            // Read after the INSERT completes: its conflict snapshot may predate the winning row.
             return match read_obligation(pool, input.origin_id).await {
                 Ok(Some(row)) => {
                     replay(pool, &row, &identity, source, &legacy_request_hash(input)).await
@@ -281,7 +274,6 @@ where
             turn_id.clone(),
         ),
         Err(HumanInputError::AuthorNotAllowed) => ("refused", None, None, None),
-        // Delivery errors can follow pane or handback effects; absence of evidence is not refusal.
         Err(_) => ("unknown", None, None, None),
     };
     let response = serialize(result);

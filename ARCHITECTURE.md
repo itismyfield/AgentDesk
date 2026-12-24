@@ -39,7 +39,6 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
 | [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) | Watcher lifecycle and restore. |
 | `src/services/discord/recovery_engine.rs` | Restart-time reattachment and retirement of Herdr executions. |
-| `src/services/discord/placeholder_controller/queued_card_gate.rs` | #5035: sole enforcement point for destroying a channel's queued `📬` card. Evaluates contract G (G1 ∧ G2) under the channel persist lock over the whole mailbox queue and hands out a `QueuedCardTeardown` token no other module can construct. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
 | `src/services/discord/commands/` | Slash command handlers for session, config, diagnostics, models, receipts, skills. |
 | `src/services/discord/agentdesk_config.rs` | YAML/DB/legacy config source-of-truth handling. |

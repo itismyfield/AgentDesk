@@ -111,11 +111,8 @@ echo "$category_json"
 category_id="$(printf '%s' "$category_json" | extract_id)"
 
 channels=(
-  "adk-claude-pipe-e2e|Claude pipe runtime E2E worker"
   "adk-claude-tui-e2e|Claude tui runtime E2E worker"
-  "adk-codex-pipe-e2e|Codex pipe runtime E2E worker"
   "adk-codex-tui-e2e|Codex tui runtime E2E worker"
-  "adk-e2e-orchestrator|Multi-provider E2E orchestrator (전체 e2e 시작 등)"
 )
 
 for entry in "${channels[@]}"; do
@@ -141,6 +138,6 @@ Next steps:
      shape.)
   3. \`agentdesk restart-dcserver\` so the workers come online.
   4. Smoke a single cell:
-       scripts/e2e/run_tui_relay.py --cell claude-pipe \\
-         --channel-id <id of adk-claude-pipe-e2e>
+       scripts/e2e/run_tui_relay.py --cell claude-herdr \\
+         --channel-id <id of adk-claude-tui-e2e>
 NEXT
