@@ -446,10 +446,9 @@ mod thread_role_inheritance_tests {
         };
         let agents =
             serde_json::json!([agent("parent-role", parent.0), agent("child-role", child)]);
-        crate::config_live_reload::install(crate::config::Config {
-            agents: serde_json::from_value(agents).unwrap(),
-            ..Default::default()
-        });
+        let mut config = crate::config::Config::default();
+        config.agents = serde_json::from_value(agents).unwrap();
+        crate::config_live_reload::install(config);
 
         let inherited =
             resolve_thread_role_binding(ChannelId::new(43_170_203), None, Some(&parent));
