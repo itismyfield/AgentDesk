@@ -79,7 +79,8 @@ async fn live_transcripts_reach_the_session_node_and_report_when_it_is_gone_pg()
     .unwrap();
     let turns = json!([{"turn_id":"discord:42:43","status":"running","revision":7,"partial":true}]);
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (reply, asked) = (answer(turns.clone(), "ok", Value::Null), seen.clone());
+    let partly = answer(turns, "unavailable", json!("session_transcript_unreadable"));
+    let (reply, asked) = (partly.clone(), seen.clone());
     let peer = Router::new().route(
         &format!("/api/agents/{AGENT}/transcripts/live"),
         get(move |uri: axum::http::Uri, headers: HeaderMap| async move {
@@ -95,10 +96,7 @@ async fn live_transcripts_reach_the_session_node_and_report_when_it_is_gone_pg()
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
     let query = format!("{uri}?channel_id=42&after=5");
     let (status, body) = await_within(call(&app, &query), WAIT_CAP).await;
-    assert_eq!(
-        (status, body),
-        (StatusCode::OK, answer(turns, "ok", Value::Null))
-    );
+    assert_eq!((status, body), (StatusCode::OK, partly));
     assert_eq!(
         *seen.lock().unwrap(),
         [(

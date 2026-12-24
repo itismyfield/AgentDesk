@@ -2620,6 +2620,13 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             .unwrap();
         }
         let turn_id = turn(&run);
+        {
+            let registry = crate::services::discord::health::HealthRegistry::new();
+            registry.register("claude".into(), shared.clone()).await;
+            let live = registry.live_turns(&ProviderKind::Claude, run.channel_id, None);
+            let live = format!("{:?}", live.await);
+            assert_eq!(live.contains(&turn_id), records, "{case}: {live}");
+        }
         fixture
             .commit(&owner, &attempt, &f, Some("restored answer"))
             .await;

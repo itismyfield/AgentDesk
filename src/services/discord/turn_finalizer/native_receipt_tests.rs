@@ -87,6 +87,36 @@ async fn native_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
     capture.sources.offer_native(&port).await;
 }
 
+async fn live(shared: &Arc<SharedData>, channel: u64) -> Value {
+    use crate::services::discord::turn_finalizer::live_turn::read;
+    json!(read(shared, channel, None).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_running_turn_never_shows_the_next_turn_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 940_000_000_010_164;
+    let (f, _, _owner) = registered_primary(&shared, &root, channel, "dlg:10164:own").await;
+    b2b_active(&f, &shared).await;
+    let mut transcript = primary_rows(&f, false);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    let own = live(&shared, channel).await;
+    assert_eq!(own[0]["assistant_message"], "the native answer");
+    let (next, reply) = (user("next", "next"), answer("reply", "next answer"));
+    writeln!(transcript, "{CLOSE}\n{next}\n{reply}").unwrap();
+    assert_eq!(live(&shared, channel).await, own);
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(live(&shared, channel).await, json!([]));
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
     shared
         .restart

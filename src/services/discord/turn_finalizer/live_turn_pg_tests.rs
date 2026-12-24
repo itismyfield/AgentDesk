@@ -3,7 +3,7 @@ use crate::services::discord::turn_finalizer::live_turn::{changed, read};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 async fn notice(listener: &mut PgListener) -> Value {
     let notice = await_within(listener.recv(), WAIT_CAP).await.unwrap();
@@ -11,7 +11,7 @@ async fn notice(listener: &mut PgListener) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_running_turn_is_announced_once_a_second_and_closes_with_its_stored_id_pg() {
+async fn an_unchanged_running_turn_stays_quiet_and_closes_with_its_stored_id_pg() {
     let fixture = CompletionFixture::new().await;
     let shared = fixture.shared(1);
     let channel = 101_640_000;
@@ -26,7 +26,6 @@ async fn a_running_turn_is_announced_once_a_second_and_closes_with_its_stored_id
 
     let hint =
         |running: bool| json!({"agent_id":null,"channel_id":channel.to_string(),"running":running});
-    let began = Instant::now();
     changed(&shared, channel);
     let created = notice(&mut listener).await;
     assert_eq!(
@@ -37,12 +36,6 @@ async fn a_running_turn_is_announced_once_a_second_and_closes_with_its_stored_id
     for _ in 0..50 {
         changed(&shared, channel);
     }
-    let updated = notice(&mut listener).await;
-    assert_eq!(
-        (&updated["op"], &updated["hint"]),
-        (&json!("updated"), &hint(true))
-    );
-    assert!(began.elapsed() >= Duration::from_secs(1));
     assert!(
         tokio::time::timeout(Duration::from_millis(2500), listener.recv())
             .await
