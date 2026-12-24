@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
 use poise::serenity_prelude::ChannelId;
 
 use super::HealthRegistry;
-use super::runtime_resolve::resolve_direct_channel_runtime;
+use super::runtime_resolve::{live_parent_id, resolve_direct_channel_runtime};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::SharedData;
@@ -30,6 +30,10 @@ pub(crate) struct ThreadTurnRuntime {
 impl ThreadTurnRuntime {
     pub(crate) fn parent_id(&self) -> u64 {
         self.parent.get()
+    }
+
+    pub(crate) async fn active_turn_id(&self) -> Option<String> {
+        live_parent_id(&self.shared, self.channel).await.ok()?
     }
 
     pub(crate) async fn read(
