@@ -1421,3 +1421,214 @@ mod placement {
         f.finish().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
+    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::turn_orchestrator::{
+        Intervention, InterventionMode, QueuePersistenceContext,
+    };
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES
+         ('agent-a', 'a', 'claude', '8540001'), ('agent-b', 'b', 'claude', '8540002')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let shared = make_shared_data_for_tests();
+    let registry = HealthRegistry::new();
+    registry.register("claude".into(), shared.clone()).await;
+    let mut state = conditional_state(pool.clone(), root.path());
+    state.health_registry = Some(Arc::new(registry));
+    let app = conditional_router(state.clone());
+    let call = async |method: &str, path: &str, body: Value| {
+        let body = body.to_string();
+        let (status, _, answer) =
+            conditional_request(&app, method, path, "127.0.0.1:1", &body).await;
+        (status, answer)
+    };
+    let (status, all) = call("GET", "/api/automations", Value::Null).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the unified list must answer: {all}"
+    );
+
+    let (mailboxes, _) = shared.queue_fixture_parts();
+    let (user_a, user_b) = (854_000_000_000_000_001, 854_000_000_000_000_002);
+    let mut turns = Vec::new();
+    for (channel, user, message) in [(8_540_001, user_a, 11), (8_540_002, user_b, 21)] {
+        let mailbox = mailboxes.handle(ChannelId::new(channel));
+        let token = Arc::new(CancelToken::new());
+        let (owner, message) = (UserId::new(user), MessageId::new(message));
+        assert!(mailbox.try_start_turn(token, owner, message).await);
+        turns.push(mailbox);
+    }
+    let waiting = |author, id| Intervention {
+        author_id: UserId::new(author),
+        author_is_bot: false,
+        message_id: MessageId::new(id),
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        source_message_ids: vec![MessageId::new(id)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "private-input-8540".into(),
+        mode: InterventionMode::Soft,
+        created_at: std::time::Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
+    let queued = vec![waiting(user_a, 31), waiting(user_b, 32)];
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+    turns[1].replace_queue(queued, persistence).await;
+
+    let register = async |fields: Value| {
+        let mut body = json!({"script_ref": "daily.js", "schedule": "@every 5m"});
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let (status, created) = call("POST", "/api/routines", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let token = created["hook"]["path"].as_str().map(str::to_string);
+        (
+            created["routine"]["id"].as_str().unwrap().to_string(),
+            token,
+        )
+    };
+    let watch = |agent: &str, channel: &str| {
+        json!({
+            "script_ref": "builtin/watch-web", "execution_mode": "channel", "agent_id": agent,
+            "wake_on_check": true, "requester_channel_id": channel,
+            "check_input": {
+                "url": "https://example.com/private-path-8540", "expect": {"status": 200}
+            },
+        })
+    };
+    let (watch_a, _) = register(watch("agent-a", "8540001")).await;
+    let (schedule_a, _) = register(json!({
+        "agent_id": "agent-a", "one_shot": true, "execution_mode": "channel",
+        "requester_channel_id": "8540001",
+    }))
+    .await;
+    let (routine_a, hook) = register(json!({
+        "agent_id": "agent-a", "hook": true, "requester_channel_id": "8540001",
+    }))
+    .await;
+    let (watch_b, _) = register(watch("agent-b", "8540002")).await;
+    let (unknown, _) = register(json!({"agent_id": "agent-a"})).await;
+    let refused = json!({
+        "script_ref": "daily.js", "agent_id": "agent-a", "requester_channel_id": "8540002",
+    });
+    let (status, body) = call("POST", "/api/routines", refused).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let ids = |list: &Value| -> std::collections::BTreeSet<String> {
+        let items = list["items"].as_array().unwrap().iter();
+        let live = items.filter(|item| item["allowed_actions"] == json!(["stop"]));
+        live.map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+    let routine = |id: &str| format!("routine:{id}");
+    let own = "/api/automations?requester=me&caller_channel_id=8540001";
+    let (status, listed) = call("GET", own, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["complete"], true, "{listed}");
+    let (a, b, c) = (routine(&watch_a), routine(&schedule_a), routine(&routine_a));
+    let turn_a = "turn:8540001:11";
+    let owned = [a.as_str(), &b, &c, turn_a, "input:8540002:31"];
+    assert_eq!(ids(&listed), set(&owned), "{listed}");
+    let secret = hook.unwrap().rsplit('/').next().unwrap().to_string();
+    for private in ["check_input", "private-", "tokenSha256", &secret] {
+        assert!(!listed.to_string().contains(private), "{private}: {listed}");
+    }
+    let (status, body) = call(
+        "GET",
+        "/api/automations?caller_channel_id=8540009",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let stop = async |fields: Value| {
+        let mut body = json!({"action": "stop", "caller_channel_id": "8540001"});
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        call("POST", "/api/automations/control", body).await
+    };
+    for other in [
+        routine(&watch_b),
+        routine(&unknown),
+        "turn:8540002:21".into(),
+    ] {
+        let (status, body) = stop(json!({"scope": "item", "id": other})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{other}: {body}");
+    }
+    let foreign = json!({"scope": "requester", "requester_user_id": user_b.to_string()});
+    let (status, body) = stop(foreign).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let store = super::helpers::routine_store(&state).unwrap();
+    let running = store.claim_run_now(&schedule_a).await.unwrap().unwrap();
+    let others = async || {
+        let rows = rows(&pool).await.into_iter();
+        rows.filter(|row| [&watch_b, &unknown].contains(&&row["id"].as_str().unwrap().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let before = others().await;
+    let (status, stopped) = stop(json!({"scope": "requester"})).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    let outcome = |id: &str| {
+        let results = stopped["results"].as_array().unwrap();
+        let found = results.iter().find(|result| result["id"] == id);
+        found.map(|result| result["result"].clone())
+    };
+    for id in [&a, &b, &c] {
+        assert_eq!(outcome(id), Some(json!("stopped")), "{stopped}");
+    }
+    assert_eq!(outcome(turn_a), Some(json!("caller_turn")), "{stopped}");
+    let input = outcome("input:8540002:31");
+    assert_eq!(input, Some(json!("cancelled_before_start")), "{stopped}");
+    assert_eq!(stopped["results"].as_array().unwrap().len(), 5, "{stopped}");
+
+    let (_, listed) = call("GET", own, Value::Null).await;
+    assert_eq!(ids(&listed), set(&[turn_a]), "{listed}");
+    assert_eq!(others().await, before);
+    let (_, all) = call("GET", "/api/automations", Value::Null).await;
+    let (b_watch, no_requester) = (routine(&watch_b), routine(&unknown));
+    let left = [
+        b_watch.as_str(),
+        &no_requester,
+        turn_a,
+        "turn:8540002:21",
+        "input:8540002:32",
+    ];
+    assert_eq!(ids(&all), set(&left), "{all}");
+    let run: (String, bool) =
+        sqlx::query_as("SELECT status, lease_expires_at IS NULL FROM routine_runs WHERE id = $1")
+            .bind(&running.run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run, ("skipped".to_string(), true));
+
+    sqlx::query("UPDATE routines SET next_due_at = NOW() - INTERVAL '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
+    let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();
+    assert_eq!(claimed, set(&[watch_b.as_str(), &unknown]));
+    pool.close().await;
+    db.drop().await;
+}
