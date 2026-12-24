@@ -19,7 +19,6 @@ use parser::{
 };
 
 mod parser;
-pub(crate) mod provenance;
 
 pub type UserMessageSink = Box<dyn FnMut(&str) + Send>;
 

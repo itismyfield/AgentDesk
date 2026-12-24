@@ -41,7 +41,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         piece: &PieceWork,
         attachment: &ImageAttachment,
-        admission: Option<Admission<'_>>,
         settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
@@ -53,15 +52,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .record(image_attempt(piece))
                 .map_or_else(|step| step, |()| Step::Done);
         }
-        self.send_prepared(
-            piece,
-            admission,
-            None,
-            None,
-            Some(attachment),
-            settled_coord,
-        )
-        .await
+        self.send_prepared(piece, None, None, Some(attachment), settled_coord)
+            .await
     }
 
     pub(super) fn close_open_image(&mut self) -> Result<(), Step> {

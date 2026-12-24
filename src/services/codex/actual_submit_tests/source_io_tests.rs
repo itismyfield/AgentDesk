@@ -12,7 +12,6 @@ static WATCHED: LazyLock<Mutex<HashMap<Identity, Samples>>> = LazyLock::new(Defa
 pub struct Stats {
     pub read_calls: u64,
     pub read_bytes: u64,
-    pub advance_commits: u64,
     pub events: Vec<(&'static str, u64, u64)>,
 }
 
@@ -72,16 +71,4 @@ pub(crate) fn read(file: &File, kind: &'static str, bytes: u64) {
     stats.read_calls += 1;
     stats.read_bytes += bytes;
     stats.events.push((kind, bytes, 0));
-}
-
-pub(crate) fn advance(path: &Path, kind: &'static str, start: u64, end: u64) {
-    if start == end {
-        return;
-    }
-    let Some(samples) = std::fs::metadata(path).ok().and_then(samples) else {
-        return;
-    };
-    let mut stats = samples.lock().unwrap();
-    stats.advance_commits += 1;
-    stats.events.push((kind, start, end));
 }

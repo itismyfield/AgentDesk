@@ -2,7 +2,6 @@
 
 use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
-use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 
 const FRESH_REFUSAL: &str = "O writer refused fresh input";
 
@@ -225,8 +224,9 @@ fn judge_at(
         if super::accepts(channel) {
             return IntakeRoute::Gateway;
         }
-        let refusal = host::initial_fresh_refusal(channel);
-        if let Some(refusal) = refusal.or_else(|| herdr_bootstrap_pin(channel).err()) {
+        let refusal = host::initial_fresh_refusal(channel)
+            .or_else(|| crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).err());
+        if let Some(refusal) = refusal {
             reason = refusal;
             return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
         }
