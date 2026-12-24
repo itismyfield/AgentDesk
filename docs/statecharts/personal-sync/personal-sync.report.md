@@ -37,10 +37,11 @@ The models bound request generations and device operations; they do not certify 
 
 ## Existing regression module
 
-* `src/server/routes/release_notes.rs:339` retains the older note and projects its original period end without its body.
-* `src/server/routes/release_notes.rs:481` exercises CRUD, idempotency/revision, ETag, unauthorized and offline views.
-* `src/server/routes/release_notes.rs:656` exercises 100 concurrent GETs, no demand, wrong/missing/revoked sessions and retained stale data.
-* `src/server/routes/release_notes.rs:803` exercises atomic multi-page reads, cancellation, failure, 410, no-op writes and fencing.
-* `src/server/routes/release_notes.rs:1153` exercises reassignment exclusion, same ID recovery, offline operations, device-wins and unchanged snapshots.
+* `src/server/routes/release_notes.rs:341` retains the older note and projects its original period end without its body.
+* `src/server/routes/release_notes.rs:483` exercises CRUD, idempotency/revision, ETag, unauthorized and offline views.
+* `src/server/routes/release_notes.rs:658` exercises 100 concurrent GETs, no demand, wrong/missing/revoked sessions and retained stale data.
+* `src/server/routes/release_notes.rs:869` exercises atomic multi-page reads, cancellation, failure, 410, no-op writes and fencing.
+* `src/services/google_calendar/client.rs:299` exercises the HTTP client: request tokens, paging, 410 and zero-length events.
+* `src/server/routes/release_notes.rs:1235` exercises reassignment exclusion, same ID recovery, offline operations, device-wins and unchanged snapshots.
 
 Full Rust/HTTP and live owner-device checks remain separate. Use a dedicated test account on the Mac mini to confirm create/complete/delete, a device edit, offline/reconnect and the unique command marker after a forced loss of acknowledgment; never infer live success from a model or fixture.
