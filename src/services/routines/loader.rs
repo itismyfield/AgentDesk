@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 mod discovery;
@@ -24,6 +24,10 @@ fn recover_poisoned_lock<T>(e: PoisonError<T>) -> T {
     e.into_inner()
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(recover_poisoned_lock)
+}
+
 #[derive(Debug, Clone)]
 pub struct LoadedRoutineScript {
     pub name: String,
@@ -36,8 +40,6 @@ pub struct LoadedRoutineScript {
     pub(super) needs_observations: bool,
     pub(super) needs_inventory: bool,
 }
-
-pub type RoutineScriptStore = Arc<Mutex<HashMap<String, LoadedRoutineScript>>>;
 
 #[derive(Debug)]
 struct RoutineScriptCandidate {
@@ -66,8 +68,9 @@ struct RoutineScriptFailure {
     warning_emitted: bool,
 }
 
+#[derive(Default)]
 struct SharedRoutineLoaderState {
-    scripts: RoutineScriptStore,
+    scripts: Mutex<HashMap<String, LoadedRoutineScript>>,
     failed_scripts: Mutex<HashMap<PathBuf, RoutineScriptFailure>>,
     load_gate: Mutex<discovery::DiscoveryCache>,
     #[cfg(any(test, feature = "test-support"))]
@@ -76,22 +79,8 @@ struct SharedRoutineLoaderState {
     load_error_emissions: std::sync::atomic::AtomicUsize,
 }
 
-impl SharedRoutineLoaderState {
-    fn new() -> Self {
-        Self {
-            scripts: Arc::new(Mutex::new(HashMap::new())),
-            failed_scripts: Mutex::new(HashMap::new()),
-            load_gate: Mutex::default(),
-            #[cfg(any(test, feature = "test-support"))]
-            evaluation_attempts: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(any(test, feature = "test-support"))]
-            load_error_emissions: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-}
-
 static SHARED_LOADER_STATES: LazyLock<Mutex<HashMap<PathBuf, Arc<SharedRoutineLoaderState>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(Mutex::default);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,20 +160,15 @@ impl RoutineScriptLoader {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new() -> Result<Self> {
         Ok(Self {
-            state: Arc::new(SharedRoutineLoaderState::new()),
+            state: Arc::default(),
         })
     }
 
     pub fn new_shared(roots: &[PathBuf]) -> Result<Self> {
         let key = routine_roots_identity(roots);
-        let mut states = SHARED_LOADER_STATES
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
+        let mut states = lock(&SHARED_LOADER_STATES);
         states.retain(|_, state| Arc::strong_count(state) > 1);
-        let state = states
-            .entry(key)
-            .or_insert_with(|| Arc::new(SharedRoutineLoaderState::new()))
-            .clone();
+        let state = states.entry(key).or_default().clone();
         Ok(Self { state })
     }
 
@@ -202,11 +186,7 @@ impl RoutineScriptLoader {
             "loaded routine script"
         );
         let script_ref = script.script_ref.clone();
-        self.state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .insert(script_ref.clone(), script);
+        lock(&self.state.scripts).insert(script_ref.clone(), script);
         Ok(script_ref)
     }
 
@@ -224,37 +204,21 @@ impl RoutineScriptLoader {
         roots: &[PathBuf],
         mut read_source: impl FnMut(&Path) -> std::io::Result<String>,
     ) -> Result<usize> {
-        let mut cache = self
-            .state
-            .load_gate
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
+        let mut cache = lock(&self.state.load_gate);
         let mut seen_refs = HashSet::new();
         let mut candidates_by_ref: BTreeMap<String, Vec<RoutineScriptCandidate>> = BTreeMap::new();
-        let existing_scripts: HashMap<String, LoadedRoutineScript> = self
-            .state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .clone();
+        let existing_scripts: HashMap<String, LoadedRoutineScript> =
+            lock(&self.state.scripts).clone();
 
         for (root_index, root) in roots.iter().enumerate() {
-            if !root.exists() {
-                tracing::warn!("Routines directory does not exist: {}", root.display());
-                add_cached_candidates_for_root(
-                    &existing_scripts,
-                    &mut candidates_by_ref,
-                    &mut seen_refs,
-                    root_index,
-                    root,
-                );
-                continue;
-            }
-
             let mut entries = Vec::new();
-            if let Err(e) =
-                collect_routine_script_paths(root, &existing_scripts, &mut entries, &mut cache)
-            {
+            if let Err(e) = collect_routine_script_paths(
+                root,
+                root,
+                &existing_scripts,
+                &mut entries,
+                &mut cache,
+            ) {
                 tracing::warn!(
                     routines_dir = %root.display(),
                     error = %e,
@@ -286,130 +250,32 @@ impl RoutineScriptLoader {
             }
         }
 
-        let existing_refs: HashSet<String> = existing_scripts.keys().cloned().collect();
         let candidate_paths: HashSet<PathBuf> = candidates_by_ref
             .values()
-            .flat_map(|candidates| {
-                candidates
-                    .iter()
-                    .map(|candidate| candidate_failure_key(&candidate.path))
-            })
+            .flatten()
+            .map(|candidate| candidate_failure_key(&candidate.path))
             .collect();
 
         let mut loaded = 0;
         let mut loaded_scripts = Vec::new();
         for (script_ref, candidates) in candidates_by_ref {
-            let has_existing = existing_refs.contains(&script_ref);
+            let existing = existing_scripts.get(&script_ref);
             let mut selected = None;
             for candidate in candidates.iter().rev() {
-                let candidate_key = candidate_failure_key(&candidate.path);
-                if let Some(script) = &candidate.cached {
-                    tracing::warn!(
-                        routine_script = %script_ref,
-                        root = %candidate.root.display(),
-                        root_index = candidate.root_index,
-                        "preserving cached routine script after root scan failure"
-                    );
-                    selected = Some((script.clone(), false));
+                selected = self.load_candidate(&script_ref, candidate, existing, &mut read_source);
+                if selected.is_some() || existing.is_some() {
                     break;
-                }
-
-                let source = match read_source(&candidate.path) {
-                    Ok(source) => source,
-                    Err(e) => {
-                        let now = Instant::now();
-                        if self.should_retry_candidate(&candidate_key, None, now, has_existing) {
-                            let retry_delay = self.record_failure(&candidate_key, None, now);
-                            #[cfg(any(test, feature = "test-support"))]
-                            self.state
-                                .load_error_emissions
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            tracing::error!(
-                                routine_script = %candidate.path.display(),
-                                error = %e,
-                                retry_after_seconds = retry_delay.as_secs(),
-                                "failed to read routine script; keeping last-known-good registry"
-                            );
-                        }
-                        if has_existing {
-                            break;
-                        }
-                        continue;
-                    }
-                };
-                if let Some(script) = existing_scripts
-                    .get(&script_ref)
-                    .filter(|script| script.file == candidate.path && script.source == source)
-                {
-                    self.state
-                        .failed_scripts
-                        .lock()
-                        .unwrap_or_else(recover_poisoned_lock)
-                        .remove(&candidate_key);
-                    selected = Some((script.clone(), false));
-                    break;
-                }
-                let source_version = full_source_version(&source);
-                let now = Instant::now();
-                if !self.should_retry_candidate(
-                    &candidate_key,
-                    Some(&source_version),
-                    now,
-                    has_existing,
-                ) {
-                    if has_existing {
-                        break;
-                    }
-                    continue;
-                }
-
-                #[cfg(any(test, feature = "test-support"))]
-                self.state
-                    .evaluation_attempts
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                match load_single_routine_script_from_source(
-                    &candidate.root,
-                    &candidate.path,
-                    source,
-                ) {
-                    Ok(script) => {
-                        self.state
-                            .failed_scripts
-                            .lock()
-                            .unwrap_or_else(recover_poisoned_lock)
-                            .remove(&candidate_key);
-                        if candidates.len() > 1 {
-                            tracing::info!(
-                                routine_script = %script_ref,
-                                root = %candidate.root.display(),
-                                root_index = candidate.root_index,
-                                "selected routine script override"
-                            );
-                        }
-                        selected = Some((script, true));
-                        break;
-                    }
-                    Err(e) => {
-                        let retry_delay =
-                            self.record_failure(&candidate_key, Some(source_version.clone()), now);
-                        #[cfg(any(test, feature = "test-support"))]
-                        self.state
-                            .load_error_emissions
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        tracing::error!(
-                            routine_script = %candidate.path.display(),
-                            script_version = %source_version,
-                            retry_after_seconds = retry_delay.as_secs(),
-                            error = %e,
-                            "failed to load routine script; keeping last-known-good registry"
-                        );
-                        if has_existing {
-                            break;
-                        }
-                    }
                 }
             }
-
+            if candidates.len() > 1
+                && let Some((script, true)) = &selected
+            {
+                tracing::info!(
+                    routine_script = %script_ref,
+                    root = %script.root.display(),
+                    "selected routine script override"
+                );
+            }
             if let Some((script, fresh_load)) = selected {
                 let script_ref = script.script_ref.clone();
                 if fresh_load {
@@ -422,17 +288,83 @@ impl RoutineScriptLoader {
             }
         }
 
-        self.state
-            .failed_scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .retain(|path, _| candidate_paths.contains(path));
-        let pruned = self.apply_dir_reload(loaded_scripts, &seen_refs)?;
+        lock(&self.state.failed_scripts).retain(|path, _| candidate_paths.contains(path));
+        let mut scripts = lock(&self.state.scripts);
+        for script in loaded_scripts {
+            scripts.insert(script.script_ref.clone(), script);
+        }
+        let before = scripts.len();
+        scripts.retain(|script_ref, _| seen_refs.contains(script_ref));
+        let pruned = before - scripts.len();
         if pruned > 0 {
             tracing::info!(count = pruned, "pruned missing routine scripts");
         }
 
         Ok(loaded)
+    }
+
+    fn load_candidate(
+        &self,
+        script_ref: &str,
+        candidate: &RoutineScriptCandidate,
+        existing: Option<&LoadedRoutineScript>,
+        read_source: &mut impl FnMut(&Path) -> std::io::Result<String>,
+    ) -> Option<(LoadedRoutineScript, bool)> {
+        if let Some(script) = &candidate.cached {
+            tracing::warn!(
+                routine_script = %script_ref,
+                root = %candidate.root.display(),
+                root_index = candidate.root_index,
+                "preserving cached routine script after root scan failure"
+            );
+            return Some((script.clone(), false));
+        }
+
+        let key = candidate_failure_key(&candidate.path);
+        let read = read_source(&candidate.path);
+        if let (Some(script), Ok(source)) = (existing, &read)
+            && script.file == candidate.path
+            && script.source == *source
+        {
+            lock(&self.state.failed_scripts).remove(&key);
+            return Some((script.clone(), false));
+        }
+        let source_version = read.as_ref().ok().map(|source| full_source_version(source));
+        let now = Instant::now();
+        if !self.should_retry_candidate(&key, source_version.as_ref(), now, existing.is_some()) {
+            return None;
+        }
+        let evaluated = read
+            .map_err(|e| ("read", anyhow::Error::from(e)))
+            .and_then(|source| {
+                #[cfg(any(test, feature = "test-support"))]
+                self.state
+                    .evaluation_attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                load_single_routine_script_from_source(&candidate.root, &candidate.path, source)
+                    .map_err(|e| ("load", e))
+            });
+        match evaluated {
+            Ok(script) => {
+                lock(&self.state.failed_scripts).remove(&key);
+                Some((script, true))
+            }
+            Err((stage, error)) => {
+                let retry_delay = self.record_failure(&key, source_version.clone(), now);
+                #[cfg(any(test, feature = "test-support"))]
+                self.state
+                    .load_error_emissions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::error!(
+                    routine_script = %candidate.path.display(),
+                    script_version = source_version.as_deref(),
+                    retry_after_seconds = retry_delay.as_secs(),
+                    error = %error,
+                    "failed to {stage} routine script; keeping last-known-good registry"
+                );
+                None
+            }
+        }
     }
 
     fn should_retry_candidate(
@@ -442,18 +374,11 @@ impl RoutineScriptLoader {
         now: Instant,
         has_existing: bool,
     ) -> bool {
-        let mut failures = self
-            .state
-            .failed_scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
+        let mut failures = lock(&self.state.failed_scripts);
         let Some(failure) = failures.get_mut(path) else {
             return true;
         };
-        if failure.source_version.as_ref() != source_version {
-            return true;
-        }
-        if now >= failure.retry_at {
+        if failure.source_version.as_ref() != source_version || now >= failure.retry_at {
             return true;
         }
 
@@ -483,11 +408,7 @@ impl RoutineScriptLoader {
         source_version: Option<String>,
         now: Instant,
     ) -> Duration {
-        let mut failures = self
-            .state
-            .failed_scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
+        let mut failures = lock(&self.state.failed_scripts);
         let consecutive_failures = failures
             .get(path)
             .filter(|failure| failure.source_version == source_version)
@@ -510,11 +431,7 @@ impl RoutineScriptLoader {
     }
 
     pub fn get_script(&self, script_ref: &str) -> Result<Option<LoadedRoutineScript>> {
-        let scripts = self
-            .state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
+        let scripts = lock(&self.state.scripts);
         if let Some(script) = scripts.get(script_ref).cloned() {
             return Ok(Some(script));
         }
@@ -526,65 +443,23 @@ impl RoutineScriptLoader {
         Ok(None)
     }
 
-    pub fn execute_tick(
-        &self,
-        script_ref: &str,
-        tick_context: RoutineTickContext,
-    ) -> Result<crate::services::routines::RoutineAction> {
-        let Some(script) = self.get_script(script_ref)? else {
-            return Err(anyhow!("routine script {script_ref} is not loaded"));
-        };
-        self.execute_loaded_tick(&script, tick_context)
-    }
-
     pub(super) fn execute_loaded_tick(
         &self,
         script: &LoadedRoutineScript,
         tick_context: RoutineTickContext,
     ) -> Result<super::RoutineAction> {
-        let action_json = evaluate_tick_action(script, &tick_context)?;
-        crate::services::routines::RoutineAction::validate(action_json)
+        super::RoutineAction::validate(evaluate_tick_action(script, &tick_context)?)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_script(&self, script_ref: &str) -> Result<bool> {
-        Ok(self
-            .state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .contains_key(script_ref))
+        Ok(lock(&self.state.scripts).contains_key(script_ref))
     }
 
     pub fn script_refs(&self) -> Result<Vec<String>> {
-        let mut refs: Vec<String> = self
-            .state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock)
-            .keys()
-            .cloned()
-            .collect();
+        let mut refs: Vec<String> = lock(&self.state.scripts).keys().cloned().collect();
         refs.sort();
         Ok(refs)
-    }
-
-    fn apply_dir_reload(
-        &self,
-        loaded_scripts: Vec<LoadedRoutineScript>,
-        seen_refs: &HashSet<String>,
-    ) -> Result<usize> {
-        let mut scripts = self
-            .state
-            .scripts
-            .lock()
-            .unwrap_or_else(recover_poisoned_lock);
-        for script in loaded_scripts {
-            scripts.insert(script.script_ref.clone(), script);
-        }
-        let before = scripts.len();
-        scripts.retain(|script_ref, _| seen_refs.contains(script_ref));
-        Ok(before.saturating_sub(scripts.len()))
     }
 }
 
@@ -595,17 +470,10 @@ impl RoutineScriptLoader {
 pub fn discover_routine_script_refs(roots: &[PathBuf]) -> Vec<String> {
     let mut refs = std::collections::BTreeSet::new();
     for root in roots {
-        if !root.is_dir() {
-            continue;
-        }
         let mut entries = Vec::new();
-        if collect_routine_script_paths(
-            root,
-            &HashMap::new(),
-            &mut entries,
-            &mut Default::default(),
-        )
-        .is_err()
+        let no_scripts = HashMap::new();
+        let mut cache = Default::default();
+        if collect_routine_script_paths(root, root, &no_scripts, &mut entries, &mut cache).is_err()
         {
             continue;
         }
@@ -642,17 +510,11 @@ fn load_single_routine_script_from_source(
     path: &Path,
     source: String,
 ) -> Result<LoadedRoutineScript> {
-    let fallback_name = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
     let script_ref = script_ref(root, path);
     let script_version = full_source_version(&source)[..12].to_owned();
-
-    let (name, metadata) =
-        evaluate_routine_script_metadata(&source, &fallback_name, &script_ref, path)?;
-
+    let (name, metadata) = with_registered_routine(&source, &script_ref, path, |_, routine| {
+        Ok((routine.name, routine.metadata))
+    })?;
     let (needs_observations, needs_inventory) = discovery::tick_inputs(&source);
     Ok(LoadedRoutineScript {
         needs_observations,
@@ -667,22 +529,20 @@ fn load_single_routine_script_from_source(
     })
 }
 
-fn evaluate_routine_script_metadata(
+fn with_registered_routine<T>(
     source: &str,
-    fallback_name: &str,
     script_ref: &str,
     path: &Path,
-) -> Result<(String, Value)> {
+    use_routine: impl for<'js> FnOnce(rquickjs::Ctx<'js>, CapturedRoutineRegistration<'js>) -> Result<T>,
+) -> Result<T> {
     let runtime =
         Runtime::new().map_err(|e| anyhow!("routine QuickJS runtime creation failed: {e}"))?;
     install_interrupt_handler(&runtime, Duration::from_secs(5));
     let context = Context::full(&runtime)
         .map_err(|e| anyhow!("routine QuickJS context creation failed: {e}"))?;
-
-    context.with(|ctx| -> Result<(String, Value)> {
-        let registration =
-            capture_registered_routine(ctx.clone(), source, fallback_name, script_ref, path)?;
-        Ok((registration.name, registration.metadata))
+    context.with(|ctx| {
+        let routine = capture_registered_routine(ctx.clone(), source, script_ref, path)?;
+        use_routine(ctx, routine)
     })
 }
 
@@ -690,26 +550,8 @@ fn evaluate_tick_action(
     script: &LoadedRoutineScript,
     tick_context: &RoutineTickContext,
 ) -> Result<Value> {
-    let runtime =
-        Runtime::new().map_err(|e| anyhow!("routine QuickJS runtime creation failed: {e}"))?;
-    install_interrupt_handler(&runtime, Duration::from_secs(5));
-    let context = Context::full(&runtime)
-        .map_err(|e| anyhow!("routine QuickJS context creation failed: {e}"))?;
-    let fallback_name = script
-        .file
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-
-    context.with(|ctx| -> Result<Value> {
-        let registration = capture_registered_routine(
-            ctx.clone(),
-            &script.source,
-            &fallback_name,
-            &script.script_ref,
-            &script.file,
-        )?;
+    let (source, script_ref) = (&script.source, &script.script_ref);
+    with_registered_routine(source, script_ref, &script.file, |ctx, routine| {
         let context_json = serde_json::to_string(tick_context)
             .map_err(|e| anyhow!("encode routine tick context: {e}"))?;
         let context_literal = serde_json::to_string(&context_json)
@@ -717,7 +559,7 @@ fn evaluate_tick_action(
         let js_context: rquickjs::Value = ctx
             .eval(format!("JSON.parse({context_literal})"))
             .map_err(|e| anyhow!("build routine tick context: {e}"))?;
-        let tick = registration
+        let tick = routine
             .tick
             .ok_or_else(|| anyhow!("wake check declarations do not have a tick"))?;
         let action_value: rquickjs::Value = match tick.call((js_context,)) {
@@ -791,7 +633,6 @@ pub(super) fn wake_prompt(metadata: &Value) -> Result<&str> {
 fn capture_registered_routine<'js>(
     ctx: rquickjs::Ctx<'js>,
     source: &str,
-    fallback_name: &str,
     script_ref: &str,
     path: &Path,
 ) -> Result<CapturedRoutineRegistration<'js>> {
@@ -843,7 +684,10 @@ fn capture_registered_routine<'js>(
         .get::<_, rquickjs::Value>("name")
         .ok()
         .and_then(|v| v.as_string().and_then(|s| s.to_string().ok()))
-        .unwrap_or_else(|| fallback_name.to_string());
+        .unwrap_or_else(|| {
+            let stem = path.file_stem().unwrap_or_default();
+            stem.to_string_lossy().into_owned()
+        });
 
     let metadata = routine_obj
         .get::<_, rquickjs::Value>("metadata")
@@ -902,10 +746,7 @@ fn js_value_to_json(value: rquickjs::Value<'_>) -> Result<Value> {
             anyhow!("routine action string conversion failed: {e}")
         })?));
     }
-    if value.is_array() {
-        let array = value
-            .into_array()
-            .ok_or_else(|| anyhow!("routine action array conversion failed"))?;
+    if let Some(array) = value.as_array() {
         let mut out = Vec::with_capacity(array.len());
         for index in 0..array.len() {
             let item: rquickjs::Value = array
@@ -915,10 +756,7 @@ fn js_value_to_json(value: rquickjs::Value<'_>) -> Result<Value> {
         }
         return Ok(Value::Array(out));
     }
-    if value.is_object() {
-        let object = value
-            .into_object()
-            .ok_or_else(|| anyhow!("routine action object conversion failed"))?;
+    if let Some(object) = value.as_object() {
         let mut out = Map::new();
         for key in object.keys::<String>() {
             let key =

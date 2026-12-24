@@ -65,13 +65,11 @@ async fn paused_routine_queries_preserve_post_prompt_pg() {
     let mut definition = new_routine("quiet-failure", None, None);
     definition.post_prompt = Some(false);
     let routine = store.attach_routine(definition).await.unwrap();
-    let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
-    assert!(
-        store
-            .fail_run_and_pause_routine(&claimed.run_id, "fixture failure", None)
-            .await
-            .unwrap()
-    );
+    let no_scripts = RoutineScriptLoader::new().unwrap();
+    let (_, failed) = run_due_tick(&store, &no_scripts, None, None, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(failed[0].status, "failed", "{failed:?}");
 
     let cutoff = Utc::now() + Duration::minutes(1);
     for rows in [

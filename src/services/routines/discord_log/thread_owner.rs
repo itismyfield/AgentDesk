@@ -1,7 +1,6 @@
 use super::super::provider_choice::{ProviderChoice, ProviderRoute, read_thread_parent};
 use super::*;
 use crate::domain::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
 
 #[derive(Debug)]
 pub struct ThreadOwnerUnread {
@@ -9,7 +8,7 @@ pub struct ThreadOwnerUnread {
     pub message: String,
 }
 
-async fn routine_thread_route(
+pub(super) async fn routine_thread_route(
     pool: &PgPool,
     routine_id: &str,
     agent_id: &str,
@@ -28,21 +27,12 @@ async fn routine_thread_route(
 }
 
 impl RoutineDiscordLogger {
-    pub(super) async fn routine_thread_route(
-        &self,
-        routine_id: &str,
-        agent_id: &str,
-    ) -> Result<(ProviderChoice, ProviderRoute, AgentProviderChannels)> {
-        routine_thread_route(&self.pool, routine_id, agent_id).await
-    }
-
     pub(super) async fn routine_thread_bot(
         &self,
         routine_id: &str,
         agent_id: &str,
     ) -> Result<String, String> {
-        let (_, route, _) = self
-            .routine_thread_route(routine_id, agent_id)
+        let (_, route, _) = routine_thread_route(&self.pool, routine_id, agent_id)
             .await
             .map_err(|error| error.to_string())?;
         let candidates = routine_log_bot_candidates(Some(route.provider.as_str()), Some(agent_id));
