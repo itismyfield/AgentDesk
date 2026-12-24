@@ -72,9 +72,6 @@ async fn consolidate(config: &MementoRuntimeConfig, receipt_dir: &Path) -> Resul
     .await
 }
 
-/// Consolidation can remove or merge facts under other client credentials.
-/// Invalidate before dispatch and after every outcome, including a lost reply.
-/// A failed pre-invalidation stops maintenance before it can mutate the store.
 async fn with_receipt_invalidation<F, Fut>(
     config: &MementoRuntimeConfig,
     receipt_dir: &Path,
