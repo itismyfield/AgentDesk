@@ -29,9 +29,23 @@ Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 
 
 [수정 전 구성](WriterToolCardCallsBefore.cfg)은 `CallDeadline` 반례를 재현한다. [수정 후 구성](WriterToolCardCalls.cfg)에서는 `CallDeadline`, `ReplayKeepsBoundary`, `ReplayKeepsMessage`, `CallCardPostsOnce`가 성립한다. 기존 표시·저장 payload 모델도 같은 선택 범위에서 통과했다.
 
+## #7651 보내지 못한 카드와 끝나지 않는 편집
+
+수정 전 코드 기준은 `3ea608c8c5`다. 응답이 모두 429였거나 PostgreSQL이 답하지 않아 요청이 나가지 않은 게시는 `NotSent`로 기록한다. 이 카드는 부재가 확정된 상태이므로 30초 뒤 같은 저장 바이트로 다시 보낸다. 요청이 한 번이라도 나갔고 응답을 잃은 게시는 이전처럼 이력으로만 부재를 확인한다. 편집은 게시가 `Unresolved`·`Ambiguous`·`NotFound`로 끝났거나 PATCH가 400·403·404로 거절되면 끝난다. 다시 보낼 게시가 남은 동안에는 편집도 남는다.
+
+| 전이 | 코드 |
+| --- | --- |
+| `ThrottlePrepared` | [o_writer_io.rs:315](../../../src/services/discord/outbound/o_writer_io.rs#L315)과 [o_writer_io.rs:184](../../../src/services/discord/outbound/o_writer_io.rs#L184)가 보내지 못한 게시를 가르고, [prepared.rs:132](../../../src/services/tui_o/writer/deliver/prepared.rs#L132)가 `NotSent`를 기록한다. |
+| `ResendUnsent` | [piece.rs:36](../../../src/services/tui_o/store/ledger/piece.rs#L36)가 다시 보낼 게시를 정하고, [local_retry.rs:153](../../../src/services/tui_o/writer/local_retry.rs#L153)가 저장 바이트로 보낸다. |
+| `ExcludeStaleUnsent` | [deliver.rs:368](../../../src/services/tui_o/writer/deliver.rs#L368)가 재시작 뒤 오래된 진행 카드를 제외한다. |
+| `LosePrepared`, `HistoryUnproved` | [deliver.rs:802](../../../src/services/tui_o/writer/deliver.rs#L802)가 이력을 읽고 확정하지 못한 게시를 `Unresolved`·`Ambiguous`로 끝낸다. |
+| `ObserveEdit`, `EndEdit` | [card_edits.rs:10](../../../src/services/tui_o/writer/deliver/card_edits.rs#L10)가 끝난 게시의 편집을 끝낸다. [card_edits.rs:115](../../../src/services/tui_o/writer/deliver/card_edits.rs#L115)는 거절된 PATCH를 끝낸다. 모델은 PATCH 응답을 따로 두지 않는다. |
+
+[수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 81번). [수정 후 구성](WriterToolCardProjection.cfg)에서는 두 규칙과 기존 네 규칙이 모두 성립한다.
+
 ## 기존 표시와 정산 모델
 
-TLC 2.19 (tla2tools 1.7.4)는 도달 상태 577개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송 전에는 읽을 수 있는 이력에서 부재를 확인한 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
+TLC 2.19 (tla2tools 1.7.4)는 도달 상태 3,385개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송은 읽을 수 있는 이력에서 부재를 확인했거나 요청이 나가지 않은 `NotSent`인 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
 
 ## 모델 전이와 코드 좌표
 

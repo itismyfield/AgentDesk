@@ -5,16 +5,18 @@ pub mod agy;
 mod attachment;
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
+use tokio::time::Instant;
 
 use super::super::SharedData;
 use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
-use crate::services::tui_o::repost::io::{RepostHttp, Unsupported};
+use crate::services::tui_o::repost::io::{RepostHttp, Unsupported, create_message, wire_client};
+use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
     DeliveryLease, DiscordPort, PostOutcome, SeenMessage, confirm,
@@ -22,6 +24,8 @@ use crate::services::tui_o::writer::{
 
 /// Covers a POST and its settlement, each under its own timeout.
 const O_LEASE_TTL: Duration = Duration::from_secs(180);
+const UNSENT_LIMIT: Duration = Duration::from_secs(55);
+const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
     POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
 );
@@ -37,6 +41,7 @@ pub struct GatewayPort {
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
     nonce: Option<String>,
+    client: Arc<OnceLock<reqwest::Client>>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
@@ -53,6 +58,7 @@ impl GatewayPort {
             preview_source: None,
             reply_to: None,
             nonce: None,
+            client: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -115,6 +121,23 @@ impl GatewayPort {
         RepostHttp::new(Arc::clone(&self.http)).map(configure)
     }
 
+    fn wire_base(&self) -> Option<String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(base) = &self.repost_base {
+            return Some(base.clone());
+        }
+        let direct = self.http.ratelimiter.is_some();
+        (!direct).then(|| self.http.proxy.clone()).flatten()
+    }
+
+    fn wire_client(&self) -> Result<reqwest::Client, String> {
+        if let Some(client) = self.client.get() {
+            return Ok(client.clone());
+        }
+        let built = wire_client(self.wire_base().is_some())?;
+        Ok(self.client.get_or_init(|| built).clone())
+    }
+
     /// The credentials that transport reads with, named without building it.
     pub fn repost_credentials(&self) -> String {
         RepostHttp::credentials_of(&self.http)
@@ -151,16 +174,17 @@ async fn owner_guarded(
     request: impl Future<Output = PostOutcome> + Send + 'static,
 ) -> PostOutcome {
     use crate::services::cluster::intake_router_hook::owner_record::output;
-    let guard = match output::acquire(
-        scope.as_ref(),
-        &channel.to_string(),
-        &content,
-        origin.as_ref(),
-    )
-    .await
-    {
-        Ok(guard) => guard,
-        Err(error) => return PostOutcome::Withheld(error.to_string()),
+    let channel = channel.to_string();
+    let acquired = output::acquire(scope.as_ref(), &channel, &content, origin.as_ref());
+    let guard = match tokio::time::timeout(UNSENT_LIMIT, acquired).await {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(output::AcquireError::Withheld(reason))) => {
+            return PostOutcome::Withheld(reason.into());
+        }
+        Ok(Err(output::AcquireError::Database(error))) => {
+            return PostOutcome::NotSent(error.to_string());
+        }
+        Err(_) => return PostOutcome::NotSent("output owner check timed out".into()),
     };
     guard
         .run(request)
@@ -246,6 +270,8 @@ impl DiscordPort for GatewayPort {
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         let source = self.preview_source;
+        let (client, base) = (self.wire_client(), self.wire_base());
+        let deadline = agy.is_none().then(|| Instant::now() + UNSENT_LIMIT);
         async move {
             let message = crate::services::discord::http::text_message(source)
                 .content(content)
@@ -267,7 +293,40 @@ impl DiscordPort for GatewayPort {
                     .enforce_nonce(true),
                 _ => message,
             };
-            match admitted(ChannelId::new(channel).send_message(&*http, message)).await {
+            let body = match serde_json::to_vec(&message) {
+                Ok(body) => body,
+                Err(error) => return PostOutcome::Uncertain(error.to_string()),
+            };
+            let client = match client {
+                Ok(client) => client,
+                Err(error) => return PostOutcome::NotSent(error),
+            };
+            let guard = AttemptGuard::until(deadline);
+            let sent = create_message(
+                (&http, &client, base.as_deref()),
+                ChannelId::new(channel),
+                body,
+                &guard,
+                deadline,
+            );
+            let response = match sent.await {
+                Ok(response) => response,
+                Err(WireOutcome::Throttled) if agy.is_none() => {
+                    return PostOutcome::NotSent("only 429 answers".into());
+                }
+                Err(WireOutcome::Unsent(reason)) if agy.is_none() => {
+                    return PostOutcome::NotSent(reason);
+                }
+                Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
+            };
+            let status = response.status();
+            if !status.is_success() {
+                return refusal(Some(status.as_u16())).map_or_else(
+                    || PostOutcome::Uncertain(format!("HTTP {status}")),
+                    PostOutcome::Refused,
+                );
+            }
+            match response.json::<serenity::Message>().await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -278,10 +337,7 @@ impl DiscordPort for GatewayPort {
                     )
                 }
                 Ok(message) => PostOutcome::Created(seen(message)),
-                Err(error) => refusal(http_status(&error)).map_or_else(
-                    || PostOutcome::Uncertain(error.to_string()),
-                    PostOutcome::Refused,
-                ),
+                Err(error) => PostOutcome::Uncertain(error.to_string()),
             }
         }
     }

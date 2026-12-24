@@ -45,10 +45,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
-        if attachment.already_uploaded || ledger.excluded(&piece.unit_key).is_some() {
+        let unsent = ledger.unsent_original(&piece.unit_key, piece.index);
+        if attachment.already_uploaded
+            || (unsent.is_none() && ledger.excluded(&piece.unit_key).is_some())
+        {
             return Step::Done;
         }
-        if ledger.image_attempted(&attachment.sha256) {
+        if unsent.is_some_and(resend_waits) {
+            return Step::LeaseBusy;
+        }
+        if unsent.is_none() && ledger.image_attempted(&attachment.sha256) {
             return self
                 .record(image_attempt(piece))
                 .map_or_else(|step| step, |()| Step::Done);
@@ -110,10 +116,29 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             PostOutcome::Refused(status) => format!("image_refused:{status}"),
             PostOutcome::Uncertain(detail) => format!("image_unconfirmed: {detail}"),
             PostOutcome::Withheld(reason) => reason,
+            PostOutcome::NotSent(reason) => return self.record_not_sent(serial, &reason),
         };
         tracing::warn!(channel = self.channel, serial, %reason, "[tui_o] image upload unconfirmed");
         self.record(LedgerEntry::Unresolved { serial, reason })
             .map_or_else(|step| step, |()| Step::Done)
+    }
+
+    fn record_not_sent(&mut self, serial: u64, reason: &str) -> Step {
+        tracing::warn!(
+            channel = self.channel,
+            serial,
+            reason,
+            "[tui_o] piece not sent; it stays owed"
+        );
+        if let Err(step) = self.record(LedgerEntry::NotSent { serial }) {
+            return step;
+        }
+        let local = self.store.ledger().piece(serial);
+        if local.is_some_and(|piece| piece.local_retry.is_some()) {
+            Step::Done
+        } else {
+            Step::LeaseBusy
+        }
     }
 
     /// Shares the native reader's anchors, after the bindings already durable are read back.
@@ -129,6 +154,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
+        let ledger = self.store.ledger();
+        if let Some((serial, _)) = ledger.unsent_original(&piece.unit_key, piece.index) {
+            return Ok(ledger.reply_to(serial));
+        }
         let (coord, can_reply) = match &piece.reply {
             Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
@@ -242,6 +271,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     settled_coord,
                 }
             }
+            PostOutcome::NotSent(reason) => return self.record_not_sent(serial, &reason),
             PostOutcome::Withheld(reason) => {
                 if let Err(step) = self.record(LedgerEntry::Unresolved {
                     serial,

@@ -247,6 +247,7 @@ pub struct LedgerState {
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
     budget_roots: BTreeSet<u64>,
+    unsent_originals: BTreeSet<u64>,
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
@@ -426,6 +427,9 @@ impl LedgerState {
                 }
             }
             None => PieceDisposition::Open { serial },
+            Some(PieceOutcome::NotSent) if self.unsent_originals.contains(&serial) => {
+                PieceDisposition::Fresh
+            }
             Some(_) => PieceDisposition::Settled,
         }
     }
@@ -668,6 +672,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
+                self.index_original(serial, &unit_key, piece_index, local_retry.is_none());
                 self.index_prepared(serial, &unit_key, piece_index);
                 let piece = PieceRecord {
                     tool_card_members,

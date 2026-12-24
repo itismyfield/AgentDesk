@@ -156,3 +156,88 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
     assert_eq!(writer.retry_local_for_test(Utc::now()).await, Step::Done);
     assert_eq!(harness.port.posts(), [fresh.payload]);
 }
+
+struct PostgresManaged;
+
+impl<W> crate::services::tui_o::repost::runner::RepostHook<W> for PostgresManaged {
+    fn turn<'a>(
+        &'a mut self,
+        _: &'a mut W,
+    ) -> crate::services::tui_o::repost::runner::Turned<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn original(
+        &mut self,
+        _: u64,
+        _: crate::services::tui_o::store::ledger::PieceRecord,
+    ) -> crate::services::tui_o::repost::runner::Turned<
+        '_,
+        crate::services::tui_o::repost::admission::OriginalGate,
+    > {
+        Box::pin(async { crate::services::tui_o::repost::admission::OriginalGate::SendPgManaged })
+    }
+
+    fn receipts(
+        &mut self,
+    ) -> crate::services::tui_o::repost::runner::Turned<
+        '_,
+        crate::services::tui_o::repost::projection::ReceiptOverlay,
+    > {
+        Box::pin(async { crate::services::tui_o::repost::projection::ReceiptOverlay::Disabled })
+    }
+}
+
+#[tokio::test]
+async fn an_unsent_managed_answer_stays_first_in_the_queue_with_its_reply() {
+    use crate::services::tui_o::writer::reply_anchor::ReplyRef;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    (harness.port.replies.lock().unwrap()).extend([Reply::NotSent, Reply::Created]);
+    let Derived::Piece(mut answer) = piece("answer", "answer") else {
+        unreachable!()
+    };
+    answer.reply = Some(ReplyRef::Fixed(4242));
+    let answer = Derived::Piece(answer);
+    let managed = || {
+        harness
+            .writer()
+            .with_repost(Some(Box::new(PostgresManaged)))
+    };
+    let mut writer = managed();
+    for _ in 0..3 {
+        assert_eq!(writer.deliver(&answer).await, Step::LeaseBusy);
+        assert!(!writer.is_stopped());
+        assert_eq!(harness.port.posts().len(), 1);
+    }
+    drop(writer);
+
+    let path = ledger_path(&harness);
+    let earlier = Utc::now() - chrono::Duration::from_std(local_retry::LOCAL_RETRY_DELAY).unwrap();
+    let aged: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["at"] = serde_json::to_value(earlier).unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(&path, aged).unwrap();
+
+    let mut writer = managed();
+    for _ in 0..2 {
+        assert_eq!(writer.deliver(&answer).await, Step::Done);
+        assert_eq!(
+            outcome(&mut writer, "answer"),
+            Some(PieceOutcome::Posted(1000))
+        );
+    }
+    assert_eq!(harness.port.posts(), ["answer", "answer"]);
+    assert_eq!(harness.port.history.lock().unwrap().len(), 1);
+    assert_eq!(
+        *harness.port.reply_to.lock().unwrap(),
+        [Some(4242), Some(4242)]
+    );
+}

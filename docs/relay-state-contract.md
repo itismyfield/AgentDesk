@@ -367,6 +367,9 @@ state.
 - Producers: `sym:tui_o::writer::PostOutcome::Created` by this bot is recorded as
   posted. `sym:tui_o::writer::PostOutcome::Refused` and
   `sym:tui_o::writer::PostOutcome::Withheld` are recorded and stop the writer.
+  `sym:tui_o::writer::PostOutcome::NotSent` — PostgreSQL did not answer before the
+  request, or Discord answered only 429 — means that no message exists, so the
+  piece stays owed and is sent again.
   `sym:tui_o::writer::PostOutcome::Uncertain` — a server error, a timeout or a
   broken connection — means the message may exist, so the writer reads the
   channel's history and records what it found: posted, not found, ambiguous or

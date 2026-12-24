@@ -9,6 +9,7 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateMessage};
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 /// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
@@ -249,6 +250,17 @@ pub struct AttemptGuard {
 }
 
 impl AttemptGuard {
+    pub fn until(deadline: Option<Instant>) -> Self {
+        Self {
+            count: Arc::default(),
+            live: Arc::new(move || deadline.is_none_or(|at| Instant::now() < at)),
+        }
+    }
+
+    pub fn in_flight(&self) -> bool {
+        self.count.counted.load(Ordering::SeqCst) > 0
+    }
+
     /// Refuses once a counted request went out or `live` (holder, source, deadline) says stop.
     pub fn begin(&self) -> Result<(), String> {
         if self.count.counted.load(Ordering::SeqCst) > 0 {

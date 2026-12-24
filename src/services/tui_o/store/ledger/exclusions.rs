@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
-use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
+use super::{LedgerState, PieceOutcome, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -93,6 +93,20 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(super) fn index_original(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
+        let previous = self.latest_piece(key, index).map(|(previous, piece)| {
+            (
+                previous,
+                matches!(piece.outcome, Some(PieceOutcome::Rejected(_))),
+            )
+        });
+        let unposted = previous
+            .is_none_or(|(previous, rejected)| self.unsent_originals.remove(&previous) || rejected);
+        if queued && unposted {
+            self.unsent_originals.insert(serial);
+        }
+    }
+
     pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32) {
         self.latest_probe
             .insert(latest_fingerprint(key, index), serial);
@@ -144,8 +158,12 @@ impl LedgerState {
             notices.covered = notices.covered.max(count);
         }
         if let Some(piece) = self.pieces.get(&serial)
-            && piece.outcome == Some(PieceOutcome::NotFound)
-            && piece.local_retry == Some(LocalRetryMark::Budget)
+            && piece.outcome != Some(PieceOutcome::NotSent)
+        {
+            self.unsent_originals.remove(&serial);
+        }
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.next_send(serial).is_some()
             && self
                 .latest_piece(&piece.unit_key, piece.piece_index)
                 .is_some_and(|(latest, _)| latest == serial)
