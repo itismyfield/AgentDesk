@@ -10,7 +10,6 @@ pub enum StopRefusal {
 #[derive(Clone)]
 pub enum StopTarget {
     Process,
-    Recorded,
     Refused { name: String, refusal: StopRefusal },
 }
 
@@ -38,16 +37,13 @@ impl StopTarget {
     }
 
     pub(super) fn judge(
-        provider: &ProviderKind,
-        token: &CancelToken,
+        _: &ProviderKind,
+        _: &CancelToken,
         name: Option<String>,
         approved: Option<Option<&str>>,
     ) -> Self {
         let Some(name) = name else {
-            return match (provider, token.child_pid_value()) {
-                (ProviderKind::Antigravity, None) => Self::Recorded,
-                _ => Self::Process,
-            };
+            return Self::Process;
         };
         let refusal = match approved {
             Some(approved) if Some(name.as_str()) != approved => StopRefusal::NotApproved,
@@ -62,14 +58,14 @@ impl StopTarget {
 
     pub(super) fn expected_binding(&self) -> ExpectedBinding<'_> {
         match self {
-            Self::Process | Self::Recorded => ExpectedBinding::Decided(None),
+            Self::Process => ExpectedBinding::Decided(None),
             Self::Refused { name, .. } => ExpectedBinding::Decided(Some(name)),
         }
     }
 
     pub(super) fn settlement(&self, host_refused: bool) -> StopSettlement {
         match self {
-            Self::Process | Self::Recorded if !host_refused => StopSettlement::Legacy,
+            Self::Process if !host_refused => StopSettlement::Legacy,
             _ => StopSettlement::Refused,
         }
     }
