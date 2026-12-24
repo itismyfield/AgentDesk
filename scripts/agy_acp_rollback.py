@@ -153,6 +153,7 @@ def journal_versions(root, live):
             if custody is None and version not in (1, 2, 3):
                 raise ValueError("recorded ACP execution custody is missing")
             execution = nonce(custody["execution_nonce"]) if custody is not None else None
+            versions.add(version)
             if stage == "Complete":
                 footer = row["footer"]
                 if ((version >= 3 and not isinstance(row.get("recorded"), dict))
@@ -165,7 +166,6 @@ def journal_versions(root, live):
                 raise ValueError("recorded ACP O journal stage is unknown")
             if execution is not None:
                 live.add(execution)
-            versions.add(version)
     return versions
 
 
