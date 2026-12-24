@@ -957,6 +957,13 @@ fn claude_stop_failure_closes_current_turn_once() {
         let (id, asked) = (uuid(), chrono::Utc::now());
         if turn == 1 {
             assert_eq!(fail(&payload, &id, &current), 425, "{error}: no input row");
+            let mut unnamed = payload.clone();
+            unnamed.as_object_mut().unwrap().remove("prompt_id");
+            assert_eq!(
+                fail(&unnamed, &uuid(), &current),
+                425,
+                "{error}: the closed turn is not the one that failed"
+            );
         }
         write(
             json!({"type": "user", "uuid": format!("prompt-{turn}"), "promptId": format!("id-{turn}"),

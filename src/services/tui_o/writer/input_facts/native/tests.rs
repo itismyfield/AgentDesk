@@ -654,6 +654,43 @@ fn a_failure_recorded_before_its_error_row_closes_the_turn_on_that_row() {
 }
 
 #[test]
+fn a_late_failure_closes_its_own_turn_and_leaves_the_next_one_open() {
+    let f = Fixture::new();
+    f.append(&[user("u1", "first")]);
+    let first = f.reopen().through();
+    f.append(&[failed("rate_limit")]);
+    let first_end = f.reopen().through();
+    f.append(&[user("u2", "second"), failed("authentication_failed")]);
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let mut live = f.reopen();
+    live.install_failures(vec![first]);
+    let reopened = Projection::reopen_with_failures(
+        f.binding.clone(),
+        bytes.len() as u64,
+        &hex::encode(sha2::Sha256::digest(&bytes)),
+        vec![first],
+    );
+    for (case, projection) in [("live", live), ("reopened", reopened.unwrap().1.unwrap())] {
+        assert_eq!(projection.closed_through(), first_end, "{case}");
+        assert!(!projection.idle(), "{case}: the second turn has no end yet");
+    }
+}
+
+#[test]
+fn an_error_row_of_another_session_ends_no_turn() {
+    let f = Fixture::new();
+    f.append(&[user("u1", "first")]);
+    let start = f.reopen().through();
+    let mut foreign = failed("rate_limit");
+    foreign["sessionId"] = json!("foreign");
+    f.append(&[foreign]);
+    let mut facts = InputFacts::open(f.binding.clone()).unwrap();
+    facts.failed_openers.push(start);
+    facts.poll(u64::MAX).unwrap();
+    assert!(facts.open_window().is_some());
+}
+
+#[test]
 fn a_failed_turn_never_reads_as_executed() {
     let f = Fixture::new();
     let own = f.register_as("own", "first", true);
