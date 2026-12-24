@@ -26,7 +26,6 @@ pub(crate) mod delegation_card;
 use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
-use adk_discord::services::discord::footer_retirement;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;

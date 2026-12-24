@@ -39,8 +39,6 @@
 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:344` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/runtime_store.rs:542` | 함수 포인터 등록; 실행 runtime_store.rs:612 |
 | `src/services/discord/status_panel_orphan_store.rs:165` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:69` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:94` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:258` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:348` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/turn_view_reconciler/store.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |

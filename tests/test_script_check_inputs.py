@@ -34,7 +34,7 @@ SRC_SCAN_CHECKS = {
     "Input thread mapping census",
     "Dependency crate test-only cfg ratchet",
     "Production-only Rust cfg ratchet (#9106)",
-    "TUI O activation and retired panel boot wiring",
+    "TUI O activation",
     "Config snapshot disk-reader zero guard",
     "Dormant boot retirement census",
     "Intake-outbox done writer per-file call-site allowlist (#5071 T2)",
@@ -483,16 +483,15 @@ class ScriptCheckInputSelection(unittest.TestCase):
                     self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
                     self.assertEqual(counts.read_text(), "")
 
-    def test_tui_o_activation_block_keeps_activation_and_boot_wiring(self) -> None:
+    def test_tui_o_activation_block_keeps_activation(self) -> None:
         aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
-                  if '"TUI O activation and retired panel boot wiring' in block.splitlines()[0]]
+                  if '"TUI O activation"' in block.splitlines()[0]]
         self.assertEqual(len(blocks), 1)
         self.assertIn("run_check guards ", blocks[0].splitlines()[0])
         calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
                  if line.startswith('"$PYTHON"')]
-        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_retired_panel_boot_wiring'), 1)
         self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_admission.py'), 1)
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_admission'), 1)
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
