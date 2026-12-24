@@ -87,7 +87,6 @@ async fn execution_capacity_atomic_reservations_execution_and_fenced_expiry_pg()
         .execute(&pool)
         .await
         .unwrap();
-    // Delivery finished, but the provider is still running and occupies a slot.
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM node_execution_occupancy('mac')")
             .fetch_one(&pool)
@@ -166,7 +165,6 @@ async fn execution_capacity_atomic_reservations_execution_and_fenced_expiry_pg()
         .await
         .unwrap();
     assert_eq!(semaphore.available_permits(), 1);
-    // Normal release completes before another turn acquires the same identity.
     for _ in 0..2 {
         let pool = pool.clone();
         let semaphore = semaphore.clone();

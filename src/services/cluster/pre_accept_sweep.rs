@@ -47,7 +47,6 @@ fn select_target_index(
                 || crate::domain::cluster_policy::supports_attachment_transfer(node))
             && super::readiness::evaluate_declared(node, &source.provider, &auth_profile).eligible
     });
-    // The first eligible node with a malformed ID remains NoCapableTarget.
     Ok(selected.filter(|index| targets[*index]["instance_id"].as_str().is_some()))
 }
 

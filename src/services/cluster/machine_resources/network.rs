@@ -1,5 +1,3 @@
-//! Select the interface that owns the advertised API address and measure its
-//! receive/transmit byte counters. Virtual adapters are never summed together.
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::time::Instant;
@@ -74,8 +72,6 @@ impl NetworkSampler {
                 return Some(interface);
             }
         }
-        // Without an address match, only a known physical wired interface is
-        // eligible. This avoids reporting VPN or Hyper-V traffic as Ethernet.
         self.networks
             .iter()
             .filter(|(name, data)| {

@@ -1,5 +1,3 @@
-//! Test builds may stand in for the external TUI turn; every outbox transition around it stays real.
-//! The stand-in executor and its port live with the discord-layer tests; these hooks stay beside the worker.
 use std::cell::RefCell;
 
 thread_local! {
@@ -10,7 +8,6 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checkpoint {
-    /// The claim picked its row and has not confirmed it yet.
     ClaimSelected,
     AfterClaim,
     PreAccept,
@@ -38,7 +35,6 @@ pub(super) async fn checkpoint(point: Checkpoint) {
         pending.await;
     }
 }
-/// The claim's checkpoint between its SELECT and its confirming UPDATE.
 pub(crate) async fn claim_selected() {
     checkpoint(Checkpoint::ClaimSelected).await;
 }
@@ -64,7 +60,6 @@ pub fn fail_execution() {
     FAIL.with(|fail| *fail.borrow_mut() = true);
 }
 
-/// While alive, each executed turn records its channel instead of starting a TUI turn.
 pub struct Recorder;
 
 pub fn record() -> Recorder {

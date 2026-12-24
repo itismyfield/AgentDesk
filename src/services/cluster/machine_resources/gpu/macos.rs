@@ -42,7 +42,6 @@ fn parse(output: &[u8]) -> Option<Vec<GpuResources>> {
                     memory_used_bytes: shared_memory
                         .then(|| number("In use system memory"))
                         .flatten(),
-                    // Apple Silicon uses unified memory. No invented VRAM capacity.
                     memory_total_bytes: None,
                     shared_memory,
                 })

@@ -168,7 +168,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2853 — adk-cc relay "stuck on missing expected rollout session file"
 
-- `expected_rollout_path_for(session)` (cluster `session_matcher.rs:425`) always
+- `expected_rollout_path_for(session)` (cluster `session_matcher.rs`) always
   returns `session_temp_path(session, "jsonl")` — the **codex-wrapper** rollout
   convention.
 - **claude-TUI sessions never write that `.jsonl`.** On disk the adk-cc session

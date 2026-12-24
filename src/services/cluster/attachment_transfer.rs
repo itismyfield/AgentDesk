@@ -1,12 +1,6 @@
-//! `AttachmentBundleV1` — the byte contract for forwarding one Discord message's
-//! attachments to another cluster node. Storage and materialization share the
-//! same validator; durable queue references contain no node-local path or URL.
-
 pub mod materialize;
 pub mod store;
 pub mod staged {
-    //! Local attachment custody during a PG outage. A queue reference is published only after
-    //! the complete, validated bundle reaches disk.
     use super::{AttachmentBundleV1, ValidatedAttachmentBundle, store, uploads::StagedBundle};
     use crate::services::discord::runtime_store::{
         AtomicWriteContext,
@@ -89,13 +83,10 @@ pub(crate) async fn worker_uploads(
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Envelope version this build understands; any other value is rejected.
 pub const ATTACHMENT_BUNDLE_V1: u16 = 1;
 
 pub use uploads::AttachmentMessageIdentity;
 
-/// One attachment. `filename` is untrusted display text: S2 derives the storage
-/// name from ordinal and digest, and a consumer escapes it before echoing it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentEntryV1 {
     pub filename: String,
@@ -103,21 +94,14 @@ pub struct AttachmentEntryV1 {
     pub bytes: Vec<u8>,
 }
 
-/// Ordered attachment bytes for exactly one message. No CDN URL and no sending-
-/// node path: the receiver materializes from the envelope alone, so an expired
-/// or re-signed URL cannot turn a stored bundle into an unreadable one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentBundleV1 {
     pub version: u16,
     pub identity: AttachmentMessageIdentity,
-    /// Attachments on the source message. `entries` must carry exactly this many,
-    /// so a producer that lost one download cannot ship a quietly shorter turn.
     pub source_attachment_count: u32,
     pub entries: Vec<AttachmentEntryV1>,
 }
 
-/// A bundle that passed [`validate_attachment_bundle_v1`]. Consumers receive
-/// only this type, so a partially checked bundle is unrepresentable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedAttachmentBundle(AttachmentBundleV1);
 
@@ -127,8 +111,6 @@ impl ValidatedAttachmentBundle {
     }
 }
 
-/// Why a bundle was refused. Every variant is fail-closed: no caller may degrade
-/// an attachment turn into a text-only one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentBundleError {
     UnsupportedVersion,
@@ -137,15 +119,10 @@ pub enum AttachmentBundleError {
     HashMismatch,
 }
 
-/// Lowercase hex SHA-256, the digest form stored in [`AttachmentEntryV1`].
 pub fn attachment_sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Validate a bundle against the message it claims to belong to. All-or-nothing
-/// per message: a wrong version, a foreign identity, a short or padded entry
-/// set, or one corrupted entry rejects the whole bundle. Size ceilings belong to
-/// S2 transport, which sees the encoded envelope before it is decoded.
 pub fn validate_attachment_bundle_v1(
     bundle: AttachmentBundleV1,
     expected: &AttachmentMessageIdentity,
