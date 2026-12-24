@@ -58,7 +58,7 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         start = text.index("pub async fn log_stale_paused")
         end = text.index("async fn log_to_routine_target(", start)
         stale_path = text[start:end]
-        self.assertIn("log_actionable_to_routine_target_with_ttl", stale_path)
+        self.assertIn("LogDedupe::AlertTtl(", stale_path)
         # #5993: no operator fallback target; a thread-less stall is a WARN.
         self.assertNotIn("health_target", text)
         self.assertNotIn("log_to_target_with_ttl(", stale_path)
@@ -66,7 +66,7 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         recovery = text[text.index("pub async fn log_recovery") : start]
         self.assertIn("tracing::info!", recovery)
 
-        helper_start = text.index("async fn log_actionable_to_routine_target_with_ttl")
+        helper_start = text.index("async fn log_to_routine_target(")
         helper_end = text.index("async fn resolve_routine_log_target(", helper_start)
         self.assertIn(ANNOUNCE, text[helper_start:helper_end])
 

@@ -97,7 +97,7 @@ pub struct RoutineRunDayCounts {
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineMetrics {
     pub routines_total: i64,
     pub routines_enabled: i64,
