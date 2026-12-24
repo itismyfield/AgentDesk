@@ -147,6 +147,16 @@ pub async fn recover_ended(
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    recover_channel(shared, channel, owner, clear, false).await
+}
+
+async fn recover_channel(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
+    observe_exit: bool,
+) -> Result<Option<HashSet<AttemptId>>, String> {
     let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
@@ -156,7 +166,7 @@ pub async fn recover_ended(
     {
         return Ok(None);
     }
-    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
+    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str(), observe_exit);
     if candidates.is_empty() {
         return Ok(Some(deferred));
     }
@@ -167,6 +177,10 @@ pub async fn recover_ended(
             Err(_) => return Ok(None),
         },
     };
+    let active = candidates.iter().filter(|(_, group, keyed)| observe_exit && *keyed && group.0.attempt.target.host == "herdr")
+        .filter_map(|(id, _, _)| Some((id.clone(), state.native_ticket(id)?)))
+        .filter(|(_, ticket)| ticket.owning_episode.is_some())
+        .collect::<Vec<_>>();
     drop(state);
     let pool = shared
         .pg_pool
@@ -182,18 +196,23 @@ pub async fn recover_ended(
     };
     let record = match host {
         HostedLookup::Missing => None,
-        HostedLookup::Found(row) => Some(&row.record),
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) => Some((row, record)),
+            HostedRecord::Legacy => None,
+            HostedRecord::Unknown(_) => return Err("native recovery host unknown".into()),
+        },
         HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
             return Err("native recovery selector unconfirmed".into());
         }
     };
     match record {
-        Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
-            candidates.retain(|(_, group, _)| {
-                group.0.attempt.target.execution_nonce != host.execution_nonce
-            });
+        Some((row, host)) if host.state != HostedState::Retired => {
+            let exited = host.state == HostedState::Bound && host.external().is_none() && !active.is_empty()
+                && provider_exit::end_exited(shared, pool, channel, owner, row, host, active).await?;
+            if !exited {
+                candidates.retain(|(_, group, _)| group.0.attempt.target.execution_nonce != host.execution_nonce);
+            }
         }
-        Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
@@ -266,19 +285,7 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
             let id = ChannelId::new(channel);
-            if let Some(pool) = shared.pg_pool.as_ref()
-                && let Err(detail) = provider_exit::end_exited(
-                    shared,
-                    pool,
-                    id,
-                    &owner,
-                    canonical_host(shared, pool, id),
-                )
-                .await
-            {
-                tracing::warn!(channel_id = channel, %detail, "provider exit pending");
-            }
-            if let Err(detail) = recover_ended(shared, id, &owner, None).await {
+            if let Err(detail) = recover_channel(shared, id, &owner, None, true).await {
                 tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
             }
         }

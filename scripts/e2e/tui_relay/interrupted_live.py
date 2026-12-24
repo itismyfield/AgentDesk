@@ -14,7 +14,7 @@ ALIASES = ("channel", "channel_id")
 MAX_LOG_WINDOW = 8 * 1024 * 1024
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 FIELD = re.compile(r'\b([a-z_]+)=(?:"([^"\r\n]*)"|([^\s",}]+))')
-KNOWN_SIGNALS = {s.name for s in signals.Signals} | {str(s.value) for s in signals.Signals} | {"unknown"}
+KNOWN_SIGNALS = {s.name for s in signals.Signals} | {str(s.value) for s in signals.Signals}
 HERDR_END_EVENTS = {"execution_retired", "pane_missing", "root_replaced", "provider_exited"}
 
 
@@ -119,10 +119,9 @@ def _log_evidence(log_text, identity):
     if len(exits) == 1:
         line_no, values = exits[0]
         exit_code, signal, event = (values.get(key) or "" for key in ("exit_code", "signal", "herdr_event"))
-        reported = ((exit_code == "unknown" or re.fullmatch(r"[0-9]{1,3}", exit_code) and int(exit_code) <= 255)
-                    and signal in KNOWN_SIGNALS)
-        if reported and event in HERDR_END_EVENTS:
-            cause = {"window_line": line_no, "event": event, "exit_code": exit_code, "signal": signal}
+        observed = (re.fullmatch(r"[0-9]{1,3}", exit_code) and int(exit_code) <= 255) or signal in KNOWN_SIGNALS
+        if observed and event in HERDR_END_EVENTS:
+            cause = {"window_line": line_no, "event": event, "exit_code": exit_code or None, "signal": signal or None}
     return {"alarms": alarms, "unattributed_alarms": unscoped, "exit_events": len(exits), "cause": cause}
 
 
