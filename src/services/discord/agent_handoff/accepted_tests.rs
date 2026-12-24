@@ -92,8 +92,9 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             cluster_instance_id: None,
         };
         let body = serde_json::from_value(serde_json::json!({
-            "from_agent_id":AGENT, "prompt":"고객 홍길동 환불 조사", "delegation":true,
+            "from_agent_id":AGENT, "prompt":"환불 내역\n시험 표식", "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
+            "message_kind":"user_decision",
             "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
         }))
         .unwrap();
@@ -144,7 +145,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let beside_worker = delegate("expert", "G-3", Some(parent.get()), None).await;
     mailbox_finish_turn(&host.shared, &ProviderKind::Claude, parent).await;
     let (submitted, _) = capture.await;
-    assert!(submitted.contains("고객 홍길동 환불 조사"), "{submitted}");
     assert_eq!(retry["turn_id"], first["turn_id"]);
     assert!(first["accept_card"]["message_id"].is_string(), "{first}");
     assert_eq!(retry["accept_card"], first["accept_card"]);
@@ -152,18 +152,26 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
     let created = host.mock.thread_creates.lock().unwrap()[0].clone();
     assert_eq!(created["type"], 12);
-    assert!(!created["name"].as_str().unwrap().contains("홍길동"));
+    assert!(!created["name"].as_str().unwrap().contains("환불"));
+    let header = format!("↪ {AGENT} → {AGENT} · 사용자 결정");
+    assert_eq!(submitted.matches(header.as_str()).count(), 1);
+    assert!(
+        submitted.contains(&format!("{header}\n\n> 환불 내역\n> 시험 표식")),
+        "{submitted}"
+    );
     assert!(submitted.contains(&requester.to_string()), "{submitted}");
     assert!(!submitted.contains(&format!("--to {AGENT}")), "{submitted}");
-    let cards = host
-        .mock
-        .channel_posts
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"))
-        .count();
-    assert_eq!(cards, 1);
+    {
+        let posts = host.mock.channel_posts.lock().unwrap();
+        let mut cards = posts
+            .iter()
+            .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"));
+        let (_, card) = cards.next().unwrap();
+        assert!(card.contains(&format!("📤 **보냄** · <#{requester}> → `{AGENT}`")));
+        assert!(card.contains(&format!("📨 **위임 접수** · <#{}>", thread.get())));
+        assert!(card.contains("origin `G-1`"));
+        assert!(cards.next().is_none());
+    }
     let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
