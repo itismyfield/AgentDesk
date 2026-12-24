@@ -36,9 +36,9 @@ use std::sync::atomic::Ordering;
 use serde::{Deserialize, Serialize};
 
 use crate::services::platform::BinaryResolution;
-use crate::services::stream_json_cli::ProviderTurnRequest;
-use crate::services::stream_json_cli::policy::ToolPolicy;
+mod request;
 use dialect::Dialect;
+pub use request::{ProviderTurnRequest, ToolPolicy, compose_envelope};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
@@ -97,10 +97,7 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     let dialect = Dialect::named(request.provider.as_str())
         .ok_or("this provider has no recorded ACP launch")?;
-    if !matches!(
-        request.tool_policy.effective_for_stream_json(),
-        ToolPolicy::ProviderDefault
-    ) {
+    if request.tool_policy != ToolPolicy::ProviderDefault {
         return Err(format!(
             "UnsupportedToolPolicy: {} restricted tool policy is not proven",
             dialect.label()
@@ -108,7 +105,7 @@ pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Resu
     }
     let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
     let resolution = match dialect {
-        Dialect::Agy => crate::services::stream_json_cli::dialects::agy::resolve_agy_binary(),
+        Dialect::Agy => crate::services::platform::resolve_agy_binary(),
         Dialect::Claude => CLAUDE_CLI
             .get()
             .ok_or("Claude CLI resolver not registered")?()?,

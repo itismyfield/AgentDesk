@@ -25,20 +25,23 @@ fn spawn_agy() -> Result<(), String> {
         &Default::default(),
     )
     .map_err(|error| format!("{error:?}"))?;
-    let request = crate::services::stream_json_cli::request::ProviderTurnRequest {
+    let request = crate::services::agy_acp::ProviderTurnRequest {
         provider: ProviderKind::Antigravity,
         prompt: "hello".into(),
         system_prompt: None,
-        tool_policy: crate::services::stream_json_cli::policy::ConfiguredToolPolicy::for_new_stream_json_provider(),
+        tool_policy: Default::default(),
         model: None,
         working_directory: current()?.unwrap().root.join("tmp"),
-        session: None,
         timeout: std::time::Duration::from_secs(10),
-        cancel: None,
         auth_overlay: overlay,
     };
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    crate::services::stream_json_cli::dialects::agy::execute(request, sender)
+    let launch = crate::services::agy_acp::installed(&request, 1)?;
+    launch
+        .provider_command()?
+        .current_dir(launch.cwd)
+        .status()
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[test]

@@ -117,7 +117,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
     pub(crate) use adk_runtime::services::settings;
-    pub(crate) use adk_runtime::services::stream_json_cli;
 
     pub(crate) use adk_runtime::services::tui_input;
     pub(crate) use adk_runtime::services::tui_o;

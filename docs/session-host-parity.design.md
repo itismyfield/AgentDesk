@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
 <!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->

@@ -25,12 +25,12 @@ server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
 
 [High-risk recovery: Accepted turn lifetime regressions]
-child_exit_tests
+stdout_and_exit_remain_checkable_after_controller_disconnects
 services::process::stream_child::stream_queue::tests
 services::process::process_group_tests
 services::process::simple_cancel_watcher_tests
 services::provider::cancel_token_cleanup::executor::tests
-accepted_stream_runs_past_virtual_day_until_real_eof
+blocked_stdin_and_detach_preserve_accepted_work_across_barrier
 services::provider::cancel_watchdog::tests
 
 [High-risk recovery: Local model durable queue wake regression]

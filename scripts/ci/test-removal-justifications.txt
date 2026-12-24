@@ -1763,6 +1763,11 @@ adk-runtime services::session_host::resolve::tests::herdr_record_outlives_marker
 adk-runtime services::session_host::resolve::tests::retired_herdr_cannot_be_adopted_by_a_process_using_the_same_name | removed | #7651: 호출하는 곳이 없는 세션 호스트 판정과 함께 지웠다.
 adk-runtime services::session_host::resolve::tests::tui_kind_is_not_reclassified_as_process_on_a_registry_hit | removed | #7651: 호출하는 곳이 없는 세션 호스트 판정과 함께 지웠다.
 adk-runtime services::session_host::submit::tests::bounded_timeout_keeps_uncertainty_and_original_cleanup_evidence | removed | #8705 T3: Retired agent-session tmux transport; preserve active Herdr writer and native-proof tests.
+adk-runtime services::stream_json_cli::child_ownership::tests::* | removed | Refs #8339 --print 자식 그룹 소유권과 재시작 회수 경로 폐기
+adk-runtime services::stream_json_cli::codec::tests::* | removed | Refs #8339 --print 전용 JSON 스트림 파서 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::default_argv_uses_conversation_not_continue | removed | Refs #8339 --print 인자 구성 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::envelope_preserves_lengths | removed | Refs #8339 6범주 밖 문자열 단언. ACP fresh_agy_session_envelope_contains_memento_anchors_and_scope_hints에서 길이 검증
+adk-runtime services::stream_json_cli::policy::tests::* | removed | Refs #8339 6범주 밖 도구 설정 helper 폐기. 읽기 전용 차단은 ACP restricted_policy_fails_before_prepare에서 확인
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_nonzero_child_exit_cannot_commit_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_spawn_failure_settles_the_reservation | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::an_unsynced_segment_does_not_advance_the_frontier | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
@@ -1771,6 +1776,9 @@ adk-runtime services::stream_json_cli::runner::agy_recording_tests::legacy_headl
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::records_a_terminal_after_the_legacy_receiver_disconnects | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::same_imessage_origin_cannot_reserve_two_execution_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::stores_authoritative_body_and_preserves_the_legacy_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::child_exit_tests::* | removed | Refs #8339 --print 프로세스 종료·취소 경로 폐기
+adk-runtime services::stream_json_cli::runner::tests::* | removed | Refs #8339 --print stdout 감시·stderr 수집·시작 제한 설정 폐기
+adk-runtime services::stream_json_cli::session::tests::* | removed | Refs #8339 --print conversation UUID 파싱 폐기
 adk-runtime services::terminal_status_formatting::tests::legacy_sonnet_bucket_is_not_relabeled_as_fable_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::quota_only_formatter_omits_context_window_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::renders_context_window_when_quota_is_unavailable_4822 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
@@ -2601,6 +2609,9 @@ agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an_orphaned_reservation_without_a_marker_settles_with_the_card_cleaned | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::held_rows_survive_another_save_and_a_restart_judges_them_again | removed | #9307: Renamed to a_torn_queue_is_held_with_its_input_and_a_restart_restores_it. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_receipt_failure_reopens_agy_admission | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_settles_active_agy_before_publishing_receipt | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::real_sigterm_persists_state_and_settles_active_agy_before_exit | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
 agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::shared_data_placeholder_uses_the_installed_display_mode | removed | #7651: the placeholder display setting and the live-event store that read it are deleted
 agentdesk services::discord::runtime_bootstrap::spawns::reachability_tests::warnings_follow_failures_and_recovery_per_watcher | removed | #8705 T3: Removed startup workers that install and retry managed tmux watchers. Former case: warnings follow failures and recovery per watcher.
 agentdesk services::discord::runtime_bootstrap::spawns::tests::t4_retry_interval_parse_contract | removed | #9307: 대기 카드 삭제 재시도 주기 설정을 없앴다.

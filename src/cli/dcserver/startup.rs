@@ -1,17 +1,5 @@
 //! Platform startup resource limits.
 
-#[cfg(unix)]
-pub(super) fn initialize_agy_ownership(
-    singleton: &crate::services::dcserver_singleton::Singleton,
-) -> Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot> {
-    let owner = singleton.recovery_root();
-    crate::services::stream_json_cli::child_ownership::initialize(
-        crate::config::runtime_root().as_deref(),
-        owner.as_ref(),
-    );
-    owner
-}
-
 use crate::services::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
 
 /// Keeps macOS allocator diagnostics, which dyld already applied to this process, out of every
