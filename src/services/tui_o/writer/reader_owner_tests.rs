@@ -231,33 +231,33 @@ async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded
             assert_eq!(writer.store().cursor(source).unwrap().captured_through, len);
         }
     }
-    let set_silence = |seconds| {
-        let modified = SystemTime::now() - Duration::from_secs(seconds);
-        for source in &ids {
-            std::fs::File::options()
-                .write(true)
-                .open(&source.path)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-        }
-    };
-    set_silence(3_300);
+    let written = SystemTime::now();
+    for source in &ids {
+        std::fs::File::options()
+            .write(true)
+            .open(&source.path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
+    let written = std::fs::metadata(&ids[0].path).unwrap().modified().unwrap();
     let (mut sources, (mut writer, health, counts), _) =
         restarted_as(&harness, bindings, ShadowProvider::Codex);
     let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
     tokio::time::advance(RETIRE_QUIET).await;
-    sources.tend(&mut writer).unwrap();
+    sources
+        .tend_at(&mut writer, written + Duration::from_secs(3_599))
+        .unwrap();
     assert!(active(&health).contains(&reason));
     assert!(
         ids.iter()
             .all(|source| !writer.store().cursor(source).unwrap().retired)
     );
 
-    set_silence(3_601);
-    sources.tend(&mut writer).unwrap();
-    tokio::time::advance(RETIRE_QUIET).await;
-    sources.tend(&mut writer).unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    sources
+        .tend_at(&mut writer, written + Duration::from_secs(3_600))
+        .unwrap();
     let (current, superseded) = ids.split_last().unwrap();
     assert!(
         superseded
