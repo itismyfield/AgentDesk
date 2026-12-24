@@ -839,7 +839,7 @@ def probe(module, matrix_module) -> None:
         sys.argv = [
             str(source_path),
             "--cell",
-            "claude-pipe",
+            "claude-herdr",
             "--channel-id",
             "bounded-5274",
         ]
@@ -907,7 +907,7 @@ def probe_cli(module, matrix_module=None) -> None:
         sys.argv = [
             str(source_path),
             "--cell",
-            "claude-pipe",
+            "claude-herdr",
             "--channel-id",
             "bounded-5274",
             "--turn-start-timeout-s",
