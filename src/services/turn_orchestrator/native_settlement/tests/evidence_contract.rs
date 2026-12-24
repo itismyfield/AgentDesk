@@ -705,7 +705,10 @@ async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
         );
         drop(permit);
         let proof = proof.unwrap();
-        store.confirm_no_first_key(&id, &proof).await.unwrap();
+        store
+            .confirm_no_first_key(&id, &proof, false)
+            .await
+            .unwrap();
         store.ack_no_first_key(&id).await.unwrap();
         assert!(store.settlement().attempt(&id).is_none());
 
@@ -977,7 +980,7 @@ async fn native_retry_protects_a_refused_queue_entry_until_acknowledgment() {
         &mut store,
         SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
             attempt: attempt.clone(),
-            reason: "no first key".into(),
+            debt: super::super::phase::NoKeyQueueDebt::Refused("no first key".into()),
         }),
     )
     .unwrap();
@@ -1055,7 +1058,7 @@ async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
             &mut store,
             SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
                 attempt: attempt.clone(),
-                reason: "no first key".into(),
+                debt: super::super::phase::NoKeyQueueDebt::Refused("no first key".into()),
             })
         ),
         Err(Refused(ControlMismatch)),

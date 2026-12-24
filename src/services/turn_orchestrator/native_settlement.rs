@@ -131,7 +131,7 @@ pub enum SettlementEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeRefusal {
     attempt: AttemptId,
-    reason: String,
+    debt: phase::NoKeyQueueDebt,
 }
 
 #[cfg(unix)]
@@ -330,8 +330,7 @@ impl ChannelSettlement {
                 self.transition(&mut next, &attempt, &command, Origin::Live)?
             }
             #[cfg(unix)]
-            SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, reason }) => {
-                let reason = phase::NoKeyQueueDebt::Refused(reason);
+            SettlementEvent::ConfirmNativeRefusal(NativeRefusal { attempt, debt }) => {
                 let current = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
                 let live = current
                     .attribution
@@ -339,7 +338,7 @@ impl ChannelSettlement {
                     .filter(|a| a.channel.is_some())
                     .ok_or(Refusal::UnknownAttempt)?;
                 if let Some(old) = &live.queue_refusal {
-                    return if old == &reason {
+                    return if old == &debt {
                         Ok(None)
                     } else {
                         Err(Refusal::OutcomeFixed)
@@ -382,7 +381,7 @@ impl ChannelSettlement {
                 };
                 if changed {
                     let live = next.live_mut(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                    live.queue_refusal = Some(reason);
+                    live.queue_refusal = Some(debt);
                 }
                 changed
             }

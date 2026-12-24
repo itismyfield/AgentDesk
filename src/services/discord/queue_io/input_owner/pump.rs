@@ -143,7 +143,10 @@ pub async fn submit_channel_front(
     intent: crate::services::tui_input::human_frame::history::v2::native::Intent,
     clock: Clock,
     leaf: Leaf,
-    owner: Arc<crate::services::discord::native_owners::ChannelOwner>,
+    (owner, shutdown): (
+        Arc<crate::services::discord::native_owners::ChannelOwner>,
+        crate::services::discord::grant_fence::GrantFence,
+    ),
 ) -> Result<Completion, Failure> {
     let attribution = intent.attribution(&prepared.sources);
     submit_with_attribution(
@@ -153,7 +156,7 @@ pub async fn submit_channel_front(
         attribution,
         clock,
         leaf,
-        Settler::Native(owner),
+        Settler::Native(owner, shutdown),
     )
     .await
 }
