@@ -320,8 +320,7 @@ pub fn agent_bot_names(config: &Config) -> HashSet<String> {
                 matches!(
                     normalized_provider.as_deref(),
                     Some(provider) if provider_keys.contains(provider)
-                ) && (matches!(normalized_name.as_str(), "provider" | "provider_2")
-                    || bot.is_unmigrated_provider_slot(name));
+                ) && matches!(normalized_name.as_str(), "provider" | "provider_2");
             let has_explicit_agent = normalized_agent
                 .as_deref()
                 .is_some_and(|agent_id| agent_ids.contains(agent_id));
@@ -388,26 +387,26 @@ mod worktree_isolation_policy_tests {
     use super::*;
 
     #[test]
-    fn provider_bot_slots_and_unmigrated_aliases_require_a_bound_provider() {
-        for (first, second) in [("provider", "provider_2"), ("command", "command_2")] {
-            let mut config: Config = serde_json::from_value(serde_json::json!({
-                "server": {},
-                "discord": {"bots": {
-                    (first): {"provider":"claude"},
-                    (second): {"provider":"codex"},
-                    "announce": {"provider":"claude"},
-                    "notify": {"provider":"codex"}
-                }},
-                "agents": [{"id":"sample", "name":"Sample",
-                    "channels":{"claude":{"id":"100000000000000041"}, "codex":{"id":"100000000000000042"}}}]
-            })).unwrap();
-            assert_eq!(
-                agent_bot_names(&config),
-                HashSet::from([first.to_owned(), second.to_owned()])
-            );
-            config.agents.clear();
-            assert!(agent_bot_names(&config).is_empty());
-        }
+    fn only_provider_slots_launch_for_a_bound_provider() {
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "discord": {"bots": {
+                "provider": {"provider":"claude"},
+                "provider_2": {"provider":"codex"},
+                "command": {"provider":"claude"},
+                "command_2": {"provider":"codex"},
+                "announce": {"provider":"claude"},
+                "notify": {"provider":"codex"}
+            }},
+            "agents": [{"id":"sample", "name":"Sample",
+                "channels":{"claude":{"id":"100000000000000041"}, "codex":{"id":"100000000000000042"}}}]
+        })).unwrap();
+        assert_eq!(
+            agent_bot_names(&config),
+            HashSet::from(["provider".to_owned(), "provider_2".to_owned()])
+        );
+        config.agents.clear();
+        assert!(agent_bot_names(&config).is_empty());
     }
 
     #[test]
