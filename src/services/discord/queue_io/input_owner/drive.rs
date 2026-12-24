@@ -5,15 +5,15 @@ use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
-use crate::logging::observation::Change;
-use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
+use crate::logging::observation::{Change, Observations};
+use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
 
@@ -259,6 +259,20 @@ impl Recheck {
     }
 }
 
+fn log_block(channel: u64, source: Source, reason: DriveBlock) {
+    static BLOCKS: LazyLock<Observations<u64, (Source, DriveBlock)>> =
+        LazyLock::new(Observations::default);
+    if BLOCKS.record(channel, (source, reason)) != Change::Repeated {
+        tracing::info!(
+            channel_id = channel,
+            message_id = source.0,
+            queued_generation = source.1,
+            ?reason,
+            "owner front blocked"
+        );
+    }
+}
+
 struct DeadlineRetry {
     due_ms: u64,
     failures: u32,
@@ -396,7 +410,12 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 return None;
             }
             let reason: &dyn std::fmt::Debug = match (state.blocked, &held) {
-                (Some(DriveBlock::HeadInjection), _) => return None,
+                (Some(DriveBlock::HeadInjection), _) => {
+                    if pass.is_none() {
+                        log_block(drive.channel, source, DriveBlock::HeadInjection);
+                    }
+                    return None;
+                }
                 (Some(DriveBlock::OutstandingClaim), _) if pass.is_some() => return None,
                 (_, Some((front, reason))) if *front == source => reason,
                 (Some(ref blocked), _) => {
@@ -645,13 +664,16 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let mut front = owner.front();
             if (stalled || recheck) && owner.front_outstanding() {
-                return Ok(None);
+                return Ok(Err(owner.front_state()));
             }
             if running
                 && let Some(waiting) = front.as_ref().filter(|_| owner.front_waits_for_turn())
             {
                 if !owner.prefer_person(waiting)? {
-                    return Ok(None);
+                    return Ok(Err(Some(FrontState {
+                        source: (waiting.1.message_id, waiting.1.queued_generation),
+                        blocked: Some(DriveBlock::TurnRunning),
+                    })));
                 }
                 front = owner.front();
             }
@@ -660,21 +682,37 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 && ((recheck && owner.retry_waiting_for_recheck(front))
                     || !owner.grant_front(front)?)
             {
-                return Ok(None);
+                return Ok(Err(Some(FrontState {
+                    source: (front.1.message_id, front.1.queued_generation),
+                    blocked: Some(DriveBlock::RetryWait),
+                })));
             }
             let Some(front) = front else {
-                return Ok(None);
+                return Ok(Err(owner.front_state()));
             };
             if let Some(now) = episode {
                 owner.open_episode(&front, now);
             }
-            Ok(Some((front, episode.is_some())))
+            Ok(Ok((front, episode.is_some())))
         })
         .await;
-    granted.unwrap_or_else(|error| {
-        tracing::warn!(channel_id = drive.channel, %error, "owner front unavailable");
-        None
-    })
+    match granted {
+        Ok(Ok(granted)) => Some(granted),
+        Ok(Err(refused)) => {
+            if let Some(FrontState {
+                source,
+                blocked: Some(reason),
+            }) = refused
+            {
+                log_block(drive.channel, source, reason);
+            }
+            None
+        }
+        Err(error) => {
+            tracing::warn!(channel_id = drive.channel, %error, "owner front unavailable");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
