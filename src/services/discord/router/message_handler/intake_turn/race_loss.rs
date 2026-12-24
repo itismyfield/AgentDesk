@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::gateway::send_intake_placeholder;
 
 pub(in crate::services::discord::router::message_handler) mod mailbox_reaction;
 mod queued_intake_cause;
@@ -85,8 +84,6 @@ pub(super) async fn handle_race_loss_enqueue(
     token: &str,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    original_channel_id: ChannelId,
-    turn_kind: TurnKind,
     request_owner: UserId,
     user_msg_id: MessageId,
     user_text: &str,
@@ -94,7 +91,6 @@ pub(super) async fn handle_race_loss_enqueue(
     has_reply_boundary: bool,
     merge_consecutive: bool,
     pending_uploads: &[crate::services::cluster::attachment_transfer::uploads::Upload],
-    reply_to_user_message: bool,
     preserve_on_cancel: bool,
     verified_human_origin: bool,
     cause: QueuedIntakeCause,
@@ -127,9 +123,7 @@ pub(super) async fn handle_race_loss_enqueue(
     // the token; the helper above suppresses it and kicks only if the
     // channel is already idle by the time the enqueue lands.
 
-    // Every refusal, the failed save and unreachable mailbox included, is judged before the
-    // branches below; the notice replies where the user wrote, not in a routed dispatch thread.
-    let ids = (original_channel_id, user_msg_id);
+    let ids = (channel_id, user_msg_id);
     crate::services::discord::router::enqueue_loss::notify_if_lost(
         http,
         shared,
@@ -159,7 +153,7 @@ pub(super) async fn handle_race_loss_enqueue(
         // #2728: log which refusal branch fired so race-loss dedup
         // incidents can be classified without re-reading code.
         tracing::info!(
-            "  [{ts}] 🔁 RACE: race-lost intervention refused by mailbox before placeholder POST (channel {}, refusal_reason={}); no duplicate queue entry retained",
+            "  [{ts}] 🔁 RACE: race-lost intervention refused by mailbox (channel {}, refusal_reason={}); no duplicate queue entry retained",
             channel_id,
             enqueue_outcome
                 .refusal_reason
@@ -169,78 +163,39 @@ pub(super) async fn handle_race_loss_enqueue(
         return Ok(());
     }
 
-    let background_placeholder = if turn_kind.is_background_trigger() {
-        let reference = reply_to_user_message.then_some((channel_id, user_msg_id));
-        match send_intake_placeholder(http.clone(), shared.clone(), channel_id, reference).await {
-            Ok(message_id) => Some(message_id),
-            Err(error) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] ⚠ RACE: placeholder POST failed for race-lost message AFTER enqueue (channel {}, error={}); message remains queued, dispatch will POST fresh card",
-                    channel_id,
-                    error
-                );
-                crate::services::observability::emit_intake_placeholder_post_failed(
-                    provider.as_str(),
-                    channel_id.get(),
-                    Some(user_msg_id.get()),
-                    "race_after_enqueue",
-                    "fresh_card_via_dispatch",
-                    &error.to_string(),
-                );
-                return Ok(());
-            }
-        }
-    } else {
-        None
-    };
-
     // #1116/#2036: enqueue already happened above, then the marker path
     // rechecks ownership after the Discord await so a fast dequeue cannot
     // leave a stale 📬 behind.
-    let routed_to_thread = channel_id != original_channel_id;
-    if !routed_to_thread {
-        let emoji = crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
-        mailbox_reaction::note_queue_pending(
+    let emoji = crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
+    mailbox_reaction::note_queue_pending(
+        shared,
+        http,
+        channel_id,
+        user_msg_id,
+        "race_loss_message_queued",
+    )
+    .await;
+    if !crate::services::discord::router::intake_gate::original_still_queued(
+        shared,
+        channel_id,
+        user_msg_id,
+    )
+    .await
+    {
+        crate::services::discord::queue_marker::note_removed_current(
             shared,
             http,
             channel_id,
             user_msg_id,
-            enqueue_outcome.merged,
-            None,
-            "race_loss_message_queued",
+            emoji,
+            "race_loss_queue_self_heal",
         )
         .await;
-        if !crate::services::discord::router::intake_gate::original_still_queued(
-            shared,
-            channel_id,
-            user_msg_id,
-        )
-        .await
-        {
-            crate::services::discord::queue_marker::note_removed_current(
-                shared,
-                http,
-                channel_id,
-                user_msg_id,
-                emoji,
-                "race_loss_queue_self_heal",
-            )
-            .await;
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 🔁 RACE: queue-pending {emoji} reacted after dequeue promotion (channel {}, msg {}); removed stale reaction",
-                channel_id,
-                user_msg_id
-            );
-        }
-    }
-    if let Some(message_id) = background_placeholder {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
-            "  [{ts}] 🔔 RACE: background-trigger placeholder preserved (channel {}, msg {})",
+            "  [{ts}] 🔁 RACE: queue-pending {emoji} reacted after dequeue promotion (channel {}, msg {}); removed stale reaction",
             channel_id,
-            message_id
+            user_msg_id
         );
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
