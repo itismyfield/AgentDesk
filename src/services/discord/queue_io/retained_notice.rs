@@ -115,9 +115,6 @@ pub async fn enqueue(
         _ if identity["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
         }
-        Some(crate::services::turn_orchestrator::queued_head::v2_types::RESTART_KEYED_NOTICE) => {
-            "⚠️ 재시작 시 이 입력의 전달 여부를 확인하지 못해 원문을 보관했습니다. 중복 실행을 막기 위해 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."
-        }
         Some("retained_retry_required") => {
             "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 다시 보내 주세요."
         }
