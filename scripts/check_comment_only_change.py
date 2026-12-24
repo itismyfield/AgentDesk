@@ -9,7 +9,10 @@ raw-string and char literal bytes verbatim. The verdict is byte equality of
 those normal forms, so the answer does not move with line numbers, indentation
 or where a comment sat on its line. Any other change -- one character of code,
 one byte inside a literal, an added or deleted file -- fails with the first
-diverging source line on each side.
+diverging source line on each side. When the normal forms differ, both are run
+through ``rustfmt`` and accepted only if the outputs are identical, so a trailing
+comma ``rustfmt`` adds once a comment is gone still reads as comment-only. A
+missing or failing ``rustfmt`` keeps the failure.
 
 Declared holes: whitespace outside literals is not compared, so a pure blank
 line or indentation reflow also reads as comment-only (``cargo fmt --check``
@@ -121,6 +124,22 @@ def first_divergence(base_text: str, head_text: str) -> tuple[int, int] | None:
         line_at(offset, base_starts, base_lines),
         line_at(offset, head_starts, head_lines),
     )
+
+
+def rustfmt_normal_form(text: str) -> bytes | None:
+    try:
+        return subprocess.run(
+            ["rustfmt", "--edition", "2024", "--config", "skip_children=true"],
+            cwd=REPO_ROOT, input=normalize(text)[0].encode("utf-8"),
+            capture_output=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def same_after_rustfmt(base_text: str, head_text: str) -> bool:
+    formatted = rustfmt_normal_form(base_text)
+    return formatted is not None and formatted == rustfmt_normal_form(head_text)
 
 
 def parse_name_status(payload: str) -> list[tuple[str, str, str]]:
@@ -257,7 +276,7 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
             failures.append(f"{new_path}: could not read both sides as UTF-8 text")
             continue
         divergence = first_divergence(base_text, head_text)
-        if divergence is None:
+        if divergence is None or same_after_rustfmt(base_text, head_text):
             continue
         base_line, head_line = divergence
         failures.append(
@@ -279,7 +298,7 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
         for failure in failures:
             print(f"  {failure}")
         return 1
-    print("OK: every changed Rust file is byte-identical once comments are removed")
+    print("OK: every changed Rust file is identical once comments and rustfmt layout are removed")
     return 0
 
 
