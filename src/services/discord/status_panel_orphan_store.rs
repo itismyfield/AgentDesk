@@ -4,8 +4,6 @@
 //! inflight lifecycle, so [`drain`] can retry the delete across sweeps and
 //! restarts until it commits or the message is permanently gone (404/403/410).
 //!
-//! Layout (atomic temp+rename writes, mirroring `queued_placeholders_store`):
-//!
 //! ```text
 //! runtime/discord_status_panel_orphans/<provider>/<token_hash>/<channel_id>.json
 //! ```
@@ -17,6 +15,7 @@
 //! Path resolution is split into `*_in_root` helpers so tests inject an explicit
 //! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
 
+use adk_runtime::services::discord_http::admitted;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -329,7 +328,10 @@ pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> Disc
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
         Some(ctx) => Some(ctx.cache.current_user().id),
-        None => http.get_current_user().await.ok().map(|bot| bot.id),
+        None => admitted(http.get_current_user())
+            .await
+            .ok()
+            .map(|bot| bot.id),
     }
 }
 
@@ -537,7 +539,7 @@ pub async fn drain(
         if panel_msg_id == 0 || !is_queued(provider, token_hash, channel_id, panel_msg_id) {
             continue;
         }
-        if drain_one(http, shared, provider, token_hash, channel_id, panel_msg_id).await {
+        if drain_one(http, provider, token_hash, channel_id, panel_msg_id).await {
             cleared += 1;
         }
     }
@@ -546,7 +548,6 @@ pub async fn drain(
 
 async fn drain_one(
     http: &Arc<serenity::Http>,
-    shared: &Arc<super::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
@@ -566,15 +567,13 @@ async fn drain_one(
     }
     let target = super::delete_ownership::DeleteTarget {
         provider,
-        token_hash,
         channel_id,
         message_id: panel_msg_id,
     };
-    if !super::delete_ownership::delete_permitted(shared, target, "status_panel_orphan_store_drain")
-    {
+    if !super::delete_ownership::delete_permitted(target, "status_panel_orphan_store_drain") {
         return false;
     }
-    let delete_result = channel.delete_message(http, message).await;
+    let delete_result = admitted(channel.delete_message(http, message)).await;
     let terminal = terminal_delete_outcome(&delete_result);
     emit_orphan_drain_delete(
         provider,

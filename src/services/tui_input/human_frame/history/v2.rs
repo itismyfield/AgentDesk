@@ -53,7 +53,7 @@ impl Frame {
                 .map_or(text, |(head, _)| head)
                 .to_string()
                 + "]",
-            screen_prefix: screen::prefix(text),
+            screen_prefix: screen_prefix(text),
         }
     }
     fn bind(&self, key: &Key, source: &Source) -> Entry {

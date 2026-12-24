@@ -7,7 +7,7 @@ use crate::utils::input_validation::validate_agent_id;
 fn agent_channel_for_provider<'a>(
     agent: &'a crate::config::AgentDef,
     provider: Option<&str>,
-) -> Option<&'a crate::config::AgentChannel> {
+) -> Option<&'a crate::config::AgentChannelConfig> {
     let provider = provider
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -56,7 +56,7 @@ pub(crate) fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) 
     if let Some(config) = config
         && let Some(agent) = config.agents.iter().find(|agent| agent.id == agent_id)
         && let Some(path) = agent_channel_for_provider(agent, provider)
-            .and_then(crate::config::AgentChannel::prompt_file)
+            .and_then(crate::config::AgentChannelConfig::prompt_file)
     {
         return Some(resolve_configured_path(&runtime_root, &path));
     }

@@ -1,4 +1,5 @@
 use super::*;
+use adk_runtime::services::discord_http::admitted;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_bot_framework_setup(
@@ -21,7 +22,8 @@ pub(super) async fn run_bot_framework_setup(
         .known_slash_commands
         .set(cmd_names.clone());
     for guild in &ready.guilds {
-        if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
+        if let Err(e) = admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
+        {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
                 guild.id,
@@ -46,9 +48,6 @@ pub(super) async fn run_bot_framework_setup(
         shared_for_migrate.clone(),
         provider_for_setup.clone(),
     );
-    super::drain_pending_queue_exit_placeholder_clears(&shared_for_migrate).await;
-    // Parking remains enabled even when the periodic retry is disabled.
-    super::spawns::run_bot_spawn_queue_exit_clear_retry(&shared_for_migrate);
     health_registry_for_setup
         .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
         .await;
@@ -142,7 +141,7 @@ async fn audit_or_prune_global_slash_commands(
     ctx: &serenity::Context,
     current_guild_command_names: std::collections::HashSet<String>,
 ) {
-    let globals = match serenity::Command::get_global_commands(ctx).await {
+    let globals = match admitted(serenity::Command::get_global_commands(ctx)).await {
         Ok(commands) => commands,
         Err(error) => {
             tracing::warn!("failed to list global slash commands for pruning: {error}");
@@ -174,7 +173,9 @@ async fn audit_or_prune_global_slash_commands(
             );
             continue;
         }
-        if let Err(error) = serenity::Command::delete_global_command(ctx, command.id).await {
+        if let Err(error) =
+            admitted(serenity::Command::delete_global_command(ctx, command.id)).await
+        {
             tracing::warn!(
                 command = %command_name,
                 command_id = command.id.get(),

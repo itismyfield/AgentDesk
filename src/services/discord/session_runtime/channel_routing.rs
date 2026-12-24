@@ -4,6 +4,7 @@ pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
+use adk_runtime::services::discord_http::admitted;
 
 type ChannelReads = std::cell::RefCell<Vec<(Arc<serenity::Http>, serenity::Channel)>>;
 
@@ -41,7 +42,7 @@ pub async fn timed_channel_read(
         timing.finish("cached");
         return Ok(value);
     }
-    let response = channel.to_channel(http).await;
+    let response = admitted(channel.to_channel(http)).await;
     let result = match &response {
         Ok(_) => "read",
         Err(serenity::Error::Http(error)) => match error.status_code().map(|code| code.as_u16()) {
@@ -615,7 +616,9 @@ pub async fn checked_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Result<Option<serenity::model::id::ChannelId>, serenity::Error> {
-    let serenity::model::channel::Channel::Guild(gc) = channel_id.to_channel(http).await? else {
+    let serenity::model::channel::Channel::Guild(gc) =
+        admitted(channel_id.to_channel(http)).await?
+    else {
         return Ok(None);
     };
     let parent = gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind));

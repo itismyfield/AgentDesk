@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
@@ -33,8 +34,7 @@ impl<'a> DiscordResponseChunkTransport<'a> {
     }
 
     pub(super) async fn bot_user_id(&self) -> Result<u64, String> {
-        self.http
-            .get_current_user()
+        admitted(self.http.get_current_user())
             .await
             .map(|user| user.id.get())
             .map_err(|error| format!("resolve response bot identity: {error}"))
@@ -50,8 +50,7 @@ impl<'a> DiscordResponseChunkTransport<'a> {
         if let Some(before) = before_message_id {
             builder = builder.before(MessageId::new(before));
         }
-        ChannelId::new(channel_id)
-            .messages(self.http, builder)
+        admitted(ChannelId::new(channel_id).messages(self.http, builder))
             .await
             .map_err(classify_serenity_history_error)?
             .into_iter()

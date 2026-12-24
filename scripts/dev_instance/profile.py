@@ -23,7 +23,8 @@ ENV_FLAGS = {
     "ADK_IMSG_OBLIGATIONS": {"0"},
 }
 CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
-FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "capacity_aware", "preferred_node"}
+FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
+OPTIONAL_FEATURE_KEYS = {"routines", "capacity_aware", "herdr_claude", "herdr_codex"}
 
 
 class Unevaluable(InstanceError):
@@ -64,8 +65,7 @@ def spec_for_bots(bots):
 
 def home_cycle(profile):
     features = profile.get("features", {})
-    return (profile.get("name") == AGY_ACP_PROFILE and features.get("capacity_aware") is True
-            and features.get("preferred_node") == "test-home")
+    return profile.get("name") == AGY_ACP_PROFILE and features.get("preferred_node") == "test-home"
 
 
 def home_move(manifest, run):
@@ -97,7 +97,7 @@ def validate_profile(profile):
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
-    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - {"routines", "herdr_claude", "herdr_codex"}:
+    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - OPTIONAL_FEATURE_KEYS:
         raise InstanceError("invalid feature fields")
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
@@ -118,11 +118,9 @@ def validate_profile(profile):
         if any(snowflake(value) not in channels for value in selected):
             raise InstanceError("feature channel outside test allowlist")
         applied[key] = ",".join(selected)
-    for key in ("tui_writer", "tui_turn", "capacity_aware"):
-        if type(features[key]) is not bool:
+    for key in ("tui_writer", "tui_turn", "routines", "capacity_aware"):
+        if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
-    if "routines" in features and type(features["routines"]) is not bool:
-        raise InstanceError("feature switches must be explicit booleans")
     for key in ("herdr_claude", "herdr_codex"):
         if key in features and (
                 profile["name"] != "tui-live" or type(features[key]) is not bool
@@ -152,7 +150,7 @@ def require_preconditions(manifest, witness):
     features = manifest["profile"]["features"]
     if not profile_spec(manifest["profile"])["gated"]:
         return
-    if (not all(features[key] for key in ("tui_writer", "tui_turn", "capacity_aware"))
+    if (not all(features[key] for key in ("tui_writer", "tui_turn"))
             or manifest["applied_env"]["ADK_INTAKE_ROUTING_MODE"] != "enforce"
             or manifest["applied_env"]["ADK_TURN_PRESENCE_TAIL"] != "1"
             or set(manifest["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"].split(","))

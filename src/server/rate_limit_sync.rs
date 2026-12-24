@@ -206,7 +206,7 @@ fn config_uses_antigravity(config: &crate::config::Config) -> bool {
 }
 
 fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
-    let resolution = crate::services::stream_json_cli::dialects::agy::resolve_agy_binary();
+    let resolution = crate::services::platform::resolve_agy_binary();
     let path = resolution
         .resolved_path
         .as_deref()

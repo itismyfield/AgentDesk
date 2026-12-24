@@ -13,14 +13,14 @@ description: AgentDesk Discord 릴레이에서 TUI·pipe 입력, 응답 전달, 
 
 ```bash
 python3 scripts/e2e/run_tui_relay.py \
-  --cell "${E2E_CELL:?}" --channel-id "${E2E_CHANNEL_ID:?}" \
+  --cell "${E2E_CELL:?}" --channel-id "${E2E_CHANNEL_ID:?}" --herdr-endpoint "${E2E_HERDR_ENDPOINT:?}" \
   --base-url "${AGENTDESK_API_URL:-http://127.0.0.1:8791}" \
   --queue-runtime-root "${AGENTDESK_ROOT_DIR:?}/runtime" \
   --filter E-1 --no-reset-before-each --required-coverage-class live
 ```
 
-- 드라이버 셀: `claude-pipe`, `codex-pipe`, `claude-herdr`, `codex-herdr`. Herdr은 셀별 endpoint(`--herdr-endpoint`)와 준비 조건이 추가되며 위 예시를 그대로 실행하지 않는다. 별도 격리 Antigravity 검증은 `docs/design/i8297/agy-e2e.md`를 따른다.
-- 여러 셀은 `scripts/e2e/run_multi_provider_matrix.py`로 실행한다. `--config`에 전용 인스턴스 설정을 넘기고 `--base-url`과 `--queue-runtime-root`를 같은 인스턴스로 맞춘다. 기본 매트릭스는 네 셀을 모두 돌리므로 `--herdr-endpoint`도 넘긴다. 설치 환경에 오케스트레이터 채널이 설정돼 있으면 `docs/e2e/multi-provider-e2e.md`의 오케스트레이터 절차를 사용할 수 있다.
+- 드라이버 셀은 `claude-herdr`, `codex-herdr` 두 개다. 별도 격리 Antigravity 검증은 `docs/design/i8297/agy-e2e.md`를 따른다.
+- 두 셀을 함께 확인할 때는 워커 채널 밖에서 `scripts/e2e/run_multi_provider_matrix.py`를 쓴다. 전용 인스턴스의 `--config`, `--base-url`, `--queue-runtime-root`, `--herdr-endpoint`를 맞춘다.
 - 첫 검증에는 `--dry-run`으로 시나리오 선택을 확인한다. 실제 실행은 전용 셀의 유휴 상태를 확인한 뒤 한다. 초기화가 필요한 시나리오는 `--no-reset-before-each`를 빼기 전에 초기화 범위를 확인한다. 재시작·취소·세션 초기화 시나리오는 격리 환경과 명시적 승인이 없으면 실행하지 않는다.
 
 ## 실패를 분리하는 순서

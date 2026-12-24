@@ -12,13 +12,13 @@ use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
 };
+use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
 use crate::services::tui_o::{
     cutover,
     ownership::{self, OwnershipGate},
@@ -296,27 +296,22 @@ impl Candidate {
             .ok_or("agy recorded PG is unavailable")?;
         let context = input.context.clone();
         let launch_context = context.clone();
-        let (prompt, system, model, cwd, tools, cancel) = (
+        let (prompt, system, model, cwd, tools) = (
             input.prompt.to_owned(),
             (!input.system.is_empty()).then(|| input.system.to_owned()),
             input.model.map(str::to_owned),
             input.cwd.to_owned(),
-            ConfiguredToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
-            input.cancel.clone(),
+            ToolPolicy::from_legacy_allowed_tools(input.allowed_tools),
         );
         let request = tokio::task::spawn_blocking(move || {
             crate::services::platform::with_provider_execution_context(context, || {
                 ProviderTurnRequest::for_discord_turn(
-                    ProviderKind::Antigravity,
                     prompt,
                     system,
                     tools,
                     model,
                     cwd.into(),
-                    None,
-                    false,
                     Duration::from_secs(300),
-                    Some(cancel),
                     Some(channel),
                 )
             })
@@ -341,10 +336,13 @@ impl Candidate {
                 .await
                 .map_err(|error| error.to_string())?,
         );
-        let bot = tokio::time::timeout(Duration::from_secs(5), http.get_current_user())
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        let bot = tokio::time::timeout(
+            Duration::from_secs(5),
+            adk_runtime::services::discord_http::admitted(http.get_current_user()),
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         let port = GatewayPort::new(http.clone(), bot.id.get()).with_owner_scope(scope);
         let session = state
             .session_key
@@ -533,6 +531,7 @@ impl Handoff {
         };
         let plan = produce_recorded(
             ApprovedTurn {
+                cancel: Some(self.cancel.clone()),
                 heartbeat_interval: Duration::from_secs(30),
                 handoff: Some(handoff),
                 placement: self.placement,
@@ -2515,16 +2514,12 @@ mod tests {
         )
         .unwrap();
         let request = ProviderTurnRequest::for_discord_turn(
-            ProviderKind::Antigravity,
             state.user_text.clone(),
             None,
-            ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
+            ToolPolicy::default(),
             None,
             root.into(),
-            None,
-            false,
             Duration::from_secs(1),
-            Some(cancel.clone()),
             Some(channel.get()),
         )
         .unwrap();

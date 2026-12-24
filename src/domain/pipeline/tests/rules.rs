@@ -830,6 +830,67 @@ fn a_hash_of_digits_still_makes_a_valid_option() {
     crate::domain::decision_options::stored_options(&options, false).unwrap();
 }
 
+#[test]
+fn every_engine_question_explains_its_choices_without_internal_names() {
+    let asked = |flow: &Flow, place: &str| {
+        let ask = flow.run(flow.only(place)).input.ask.clone().unwrap();
+        (place.to_owned(), ask)
+    };
+    let mut asks = Vec::new();
+    let mut art = until(Flow::new("concept_art", 0), "sheet");
+    art.pass("sheet");
+    asks.push(asked(&art, BUDGET_STAGE));
+    art.case.paid_cap_usd = Some(9.0);
+    art.plan();
+    for _ in 0..3 {
+        art.pass("draw");
+        art.pass("inspect");
+        art.miss("evaluate", "default", &[]);
+    }
+    asks.push(asked(&art, "draw"));
+
+    let mut unpriced = Flow::new("youtube_video", 0);
+    unpriced.scenes[0]["seconds"] = Value::Null;
+    let mut unpriced = until(unpriced, "storyboard_check");
+    unpriced.pass("storyboard_check");
+    asks.push(asked(&unpriced, BUDGET_STAGE));
+
+    let mut blamed = until(accepted_clip(), "compose_check");
+    blamed.miss("compose_check", "clip", &["s01"]);
+    asks.push(asked(&blamed, "compose"));
+
+    let mut broken = until(Flow::new("code", 0), "close");
+    loop {
+        let plan = broken.plan();
+        let Some(id) = broken.open().first().copied() else {
+            broken.case.now = plan.waiting[0].until.unwrap();
+            continue;
+        };
+        if broken.run(id).executor == Executor::Decision {
+            break;
+        }
+        broken
+            .case
+            .end(id, Outcome::Errored, "종료 코드 1")
+            .unwrap();
+    }
+    asks.push(asked(&broken, "close"));
+
+    let mut keys = BTreeSet::new();
+    for (place, ask) in asks {
+        for name in ["default", "draw", "$budget"] {
+            assert!(!ask.question.contains(name), "{place}: {}", ask.question);
+        }
+        for option in ask.options {
+            let key = option.key.unwrap();
+            assert!(!option.detail.trim().is_empty(), "{place}: {key}");
+            keys.insert(key.split("-").next().unwrap().to_owned());
+        }
+    }
+    let every = ["accept", "item", "project", "remake", "retry", "stop"];
+    assert_eq!(keys, BTreeSet::from(every.map(str::to_owned)));
+}
+
 fn accepted_clip() -> Flow {
     let mut flow = until(Flow::new("youtube_video", 0), "clip[s01]");
     for _ in 0..2 {

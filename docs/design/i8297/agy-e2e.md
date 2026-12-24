@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/codec.rs src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 <!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
@@ -140,7 +141,7 @@ cat > ~/.adk/dev/agy-cell/profile.json <<'JSON'
  "features": {"env": {"ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
                       "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
                       "ADK_IMSG_OBLIGATIONS": "0"},
-              "tui_writer": false, "tui_turn": false, "capacity_aware": true, "preferred_node": "local"}}
+              "tui_writer": false, "tui_turn": false, "preferred_node": "local"}}
 JSON
 cat > ~/.adk/dev/agy-cell/admission.json <<'JSON'
 {"kind":"admission","schema":1,"identities":{"antigravity_bot_token":"1687925866667000000","announce_bot_token":"<ANNOUNCE_APP_ID>","notify_bot_token":"<NOTIFY_APP_ID>"}}

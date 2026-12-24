@@ -193,17 +193,6 @@ async fn kickoff_idle_queue_channel_inner(
             &source_message_generations,
         )
         .await;
-
-        let drained_cards = gateway::drain_merged_queued_placeholders(
-            shared,
-            channel_id,
-            intervention.message_id,
-            &intervention.source_message_ids,
-        )
-        .await;
-        for teardown in drained_cards {
-            let _ = queued_card_gate::teardown_delete(deps.http, shared, teardown).await;
-        }
     });
     let admission = QueuedAdmission {
         provider: provider.clone(),
@@ -311,8 +300,7 @@ async fn kickoff_idle_queue_channel_inner(
 pub async fn queued_owner_name(http: &serenity::Http, author: UserId) -> String {
     match author.get() {
         0 | 1 => "system".to_string(),
-        id => author
-            .to_user(http)
+        id => adk_runtime::services::discord_http::admitted(author.to_user(http))
             .await
             .map_or_else(|_| format!("user-{id}"), |u| u.name),
     }
