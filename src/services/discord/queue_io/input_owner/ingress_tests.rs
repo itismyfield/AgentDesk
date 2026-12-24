@@ -370,7 +370,6 @@ async fn antigravity_intake_does_not_use_an_installed_owner() {
     assert_eq!(snapshot(&handle).await, before);
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     use crate::services::discord::health::{
