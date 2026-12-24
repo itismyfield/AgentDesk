@@ -107,21 +107,6 @@ impl Source {
         let source = sources.next()?.clone();
         sources.next().is_none().then_some(source)
     }
-
-    #[cfg(unix)]
-    pub(super) fn dialog_open(&self) -> bool {
-        let claude_home = self.path.ancestors().nth(3);
-        let sessions = claude_home.and_then(|home| std::fs::read_dir(home.join("sessions")).ok());
-        sessions
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| std::fs::read(entry.path()).ok())
-            .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .filter(|state| state["sessionId"] == self.native.as_str())
-            .max_by_key(|state| state["updatedAt"].as_i64())
-            .is_some_and(|state| state["waitingFor"] == "dialog open")
-    }
 }
 
 #[cfg(unix)]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::claude_tui::readiness;
 use crate::services::session_host::try_with_tmux_source_authority;
 
 impl Context {
@@ -10,7 +11,7 @@ impl Context {
         if !self.target.present() {
             return Reading::held(HeldReason::PaneUnproven);
         }
-        if self.cleared() || self.idle_ready() {
+        if self.cleared() || readiness::dialog_open(&self.logical) || self.idle_ready() {
             return Reading::idle();
         }
         if !self.accepts_output() {
@@ -75,7 +76,6 @@ impl Context {
 
     // This only delegates; the Idle driver reserves and checks again before its first key.
     fn idle_ready(&self) -> bool {
-        use crate::services::claude_tui::readiness;
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
