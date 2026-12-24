@@ -5,6 +5,7 @@ use super::*;
 /// Passive state of a registration the queue proved was never sent; it can own no native row.
 pub(super) const ABANDONED: &str = "abandoned";
 
+#[cfg(any(test, feature = "test-support"))]
 /// Whether another registration could still own the native row `entry` is being matched to.
 pub(super) fn contested(
     state: &Snapshot,
@@ -33,6 +34,7 @@ pub(super) fn contests_migrated(state: &Snapshot, entry: &Entry, kind: &str, off
         })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn challenges(
     other: Candidate<'_>,
     (registration, entry): (&Registration, &Entry),

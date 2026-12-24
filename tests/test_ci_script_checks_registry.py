@@ -39,6 +39,7 @@ SPLIT_INVENTORY = (
     ('guards', 'message_outbox validated-insert guard (#4424)'),
     ('guards', 'Directory fsync single-path guard'),
     ('guards', 'TUI output shadow write-zero census'),
+    ('guards', 'Recorded settlement isolation (#9054)'),
     ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
     ('guards', 'State/lint hardening guard'),
     ('guards', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),

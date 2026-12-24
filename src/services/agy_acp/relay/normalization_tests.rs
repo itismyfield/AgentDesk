@@ -19,7 +19,7 @@ impl Drop for super::journal::Scan {
 
 impl TurnOutput {
     fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
-        self.render_with_speech(finished, |_, _, _| Vec::new())
+        self.render_with_speech(finished, &Default::default(), |_, _, _| Vec::new())
     }
 }
 
@@ -407,7 +407,9 @@ fn payloads(turn: &TurnOutput) -> Vec<String> {
             payload: text.to_owned(),
         }]
     };
-    let cards = turn.render_with_speech(true, spoken).into_iter();
+    let cards = turn
+        .render_with_speech(true, &Default::default(), spoken)
+        .into_iter();
     cards.map(|card| card.payload).collect()
 }
 
