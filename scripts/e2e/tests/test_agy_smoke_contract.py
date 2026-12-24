@@ -82,12 +82,17 @@ class AgySmokeContract(fx.CellFixture):
         self.assertEqual(copied.with_name("linked").read_bytes(), b"old build")
         self.assertFalse(any("cargo" in part for call in commands for part in call))
         deployed = self.deploy_binary("b" * 40, b"another head")
-        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
+        commands.clear()
+        with self.assertRaisesRegex(instance.DeployedBuildUnavailable, "DEPLOYED_SHA_MISMATCH"):
             ensure()
         self.deploy_binary()
         deployed.write_bytes(b"tampered")
-        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
+        with self.assertRaisesRegex(instance.DeployedBuildUnavailable, "DEPLOYED_SHA_UNVERIFIED"):
             ensure()
+        deployed.unlink()
+        with self.assertRaisesRegex(instance.DeployedBuildUnavailable, "DEPLOYED_SHA_UNVERIFIED"):
+            ensure()
+        self.assertEqual(commands, [])
         self.assertEqual((copied.read_bytes(), len(prepared)), (b"deployed", 1))
 
     def test_manual_ensure_does_not_prepare_during_a_cell_run(self):
