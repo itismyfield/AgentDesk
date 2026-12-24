@@ -11,8 +11,7 @@ use crate::services::session_host::ServerWitness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Driver {
-    /// `agy --print`.
-    Print,
+    Disabled,
     /// The resident `agy acp` client.
     Acp,
 }
@@ -53,13 +52,11 @@ pub fn independent_task(provider: &ProviderKind, text: &str) -> bool {
 }
 
 impl ExecutionPlan {
-    /// `enabled` is the boot switch, `eligible` the turn's own ACP admission, `host` a recorded
-    /// placement its caller already read. Off or ineligible is `--print` with no host.
     pub fn select(enabled: bool, eligible: bool, host: Option<RecordedStdio>) -> Self {
         let driver = if enabled && eligible {
             Driver::Acp
         } else {
-            Driver::Print
+            Driver::Disabled
         };
         let recorded = host.filter(|_| driver == Driver::Acp && cfg!(unix));
         Self { driver, recorded }
@@ -72,12 +69,12 @@ mod tests {
 
     #[test]
     fn agy_channel_input_uses_acp_only_while_it_is_enabled() {
-        use Driver::{Acp, Print};
+        use Driver::{Acp, Disabled};
         use ProviderKind::{Antigravity, Claude};
         for (enabled, provider, expected) in [
             (true, Antigravity, Acp),
-            (false, Antigravity, Print),
-            (true, Claude, Print),
+            (false, Antigravity, Disabled),
+            (true, Claude, Disabled),
         ] {
             let eligible = allows_input(enabled, &provider);
             assert_eq!(eligible, expected == Driver::Acp);
