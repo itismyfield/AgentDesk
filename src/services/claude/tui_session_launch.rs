@@ -671,6 +671,7 @@ invalid
                     flag_mode.map(|mode| if mode { "1" } else { "0" }),
                     "{tag}"
                 );
+                let plugin = argv.last().copied().expect("session state plugin argument");
                 assert_eq!(
                     argv,
                     [
@@ -685,9 +686,22 @@ invalid
                         PROMPT,
                         "--effort",
                         EFFORT,
+                        "--plugin-dir",
+                        plugin,
                     ],
                     "{tag}"
                 );
+                let hooks: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(Path::new(plugin).join("hooks/hooks.json")).unwrap(),
+                )
+                .unwrap();
+                let module = hooks["modules"][0].as_str().expect("one hooks module");
+                assert!(Path::new(plugin).join("hooks").join(module).is_file());
+                let relay = launch_settings["env"]["AGENTDESK_SESSION_STATE_HOOK"]
+                    .as_str()
+                    .expect("the plugin's relay command");
+                assert!(relay.contains("claude-hook-relay"), "{relay}");
+                assert!(relay.contains("--event SessionState"), "{relay}");
                 assert_eq!(
                     env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
                     home.to_str()
