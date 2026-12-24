@@ -22,15 +22,13 @@ pub(super) struct AgentTurnTarget {
     pub(super) thread: Option<ThreadTurnRuntime>,
 }
 
-type DelegationRequester = ((u64, bool), (u64, ProviderKind));
-
 pub(super) async fn delegation_requester(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,
     requester: &str,
     delegates: bool,
     channel: Option<&str>,
-) -> Result<Option<DelegationRequester>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Option<AgentTurnTarget>, (StatusCode, Json<serde_json::Value>)> {
     let Some(raw) = channel.map(str::trim) else {
         return Ok(None);
     };
@@ -39,14 +37,9 @@ pub(super) async fn delegation_requester(
         return Err((StatusCode::BAD_REQUEST, Json(refused)));
     }
     let agent = requester.trim();
-    let target = resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw)).await?;
-    Ok(Some((
-        (
-            target.logical_channel(),
-            target.thread.as_ref().is_some_and(|thread| thread.private),
-        ),
-        (target.channel_id, target.provider),
-    )))
+    resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw))
+        .await
+        .map(Some)
 }
 
 async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
@@ -112,23 +105,45 @@ pub(super) async fn handoff_parent_turn_id(
     let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) else {
         return registry.active_turn_id_for_agent_channels(bindings).await;
     };
+    if id.starts_with("discord:") {
+        let channel = discord_parent_channel(id)?;
+        return super::agents::channel_override_is_allowed(&channel.to_string(), bindings)
+            .then(|| id.to_owned());
+    }
+    recorded_parent(pool, requester, id, None, false).await
+}
+
+fn discord_parent_channel(id: &str) -> Option<u64> {
+    let (channel, message) = id.strip_prefix("discord:")?.split_once(':')?;
+    let channel = channel.parse::<u64>().ok().filter(|n| *n != 0)?;
+    let message = message.parse::<u64>().ok().filter(|n| *n != 0)?;
+    (id == crate::db::turns::discord_turn_id(channel, message)).then_some(channel)
+}
+
+async fn recorded_parent(
+    pool: &sqlx::PgPool,
+    requester: &str,
+    id: &str,
+    channel: Option<u64>,
+    channel_proven: bool,
+) -> Option<String> {
     if id.chars().any(char::is_control) {
         return None;
     }
-    if let Some(discord) = id.strip_prefix("discord:") {
-        let (channel, message) = discord.split_once(':')?;
-        let channel_id = channel.parse::<u64>().ok().filter(|n| *n != 0)?;
-        let message_id = message.parse::<u64>().ok().filter(|n| *n != 0)?;
-        let canonical = crate::db::turns::discord_turn_id(channel_id, message_id);
-        return (canonical == id && super::agents::channel_override_is_allowed(channel, bindings))
-            .then_some(canonical);
-    }
     let owned = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT FROM turns WHERE turn_id = $1 AND agent_id = $2
-         UNION ALL SELECT FROM session_transcripts WHERE turn_id = $1 AND agent_id = $2)",
+        "WITH evidence AS (
+            SELECT agent_id, channel_id FROM turns WHERE turn_id = $1
+            UNION ALL SELECT agent_id, channel_id FROM session_transcripts WHERE turn_id = $1
+         )
+         SELECT ($4 OR EXISTS (SELECT FROM evidence WHERE agent_id = $2
+                               AND ($3::text IS NULL OR channel_id = $3)))
+            AND ($3 IS NULL OR NOT EXISTS (SELECT FROM evidence
+                          WHERE agent_id <> $2 OR channel_id <> $3))",
     )
     .bind(id)
     .bind(requester.trim())
+    .bind(channel.map(|c| c.to_string()))
+    .bind(channel_proven)
     .fetch_one(pool)
     .await
     .unwrap_or_else(|error| {
@@ -139,6 +154,29 @@ pub(super) async fn handoff_parent_turn_id(
 }
 
 impl AgentTurnTarget {
+    pub(super) async fn handoff_parent_turn_id(
+        &self,
+        pool: &sqlx::PgPool,
+        registry: &HealthRegistry,
+        requester: &str,
+        requested: Option<&str>,
+    ) -> Option<String> {
+        let Some(raw) = requested.filter(|id| !id.trim().is_empty()) else {
+            return registry
+                .active_turn_id_for_requester(self.channel_id, &self.provider, self.thread.as_ref())
+                .await;
+        };
+        if raw.chars().any(char::is_control) {
+            return None;
+        }
+        let id = raw.trim();
+        let discord = id.starts_with("discord:");
+        if discord && discord_parent_channel(raw)? != self.channel_id {
+            return None;
+        }
+        recorded_parent(pool, requester, id, Some(self.channel_id), discord).await
+    }
+
     pub(super) fn logical_channel(&self) -> u64 {
         self.thread
             .as_ref()

@@ -88,6 +88,364 @@ async fn provider_channels_antigravity_new_session_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delegation_parent_uses_verified_requester_thread_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    use crate::server::routes::agents::agent_handoff;
+    use crate::server::routes::agents_turn_target::{delegation_requester, handoff_parent_turn_id};
+    use crate::services::agents::{
+        delegation::{DelegationTerms, handoff_origin, record_target},
+        input_result::metadata_receipt_origins,
+    };
+    use crate::services::discord::{
+        admin_host_guard::tests::api_child,
+        health::{
+            claim_kinded, end_turn,
+            test_support::{HeadlessHost, admit_child_thread},
+        },
+    };
+    use crate::services::{agent_protocol::RuntimeHandoffKind, turn_orchestrator::ActiveTurnKind};
+    use axum::{
+        Json,
+        extract::{Path, State},
+    };
+    use poise::serenity_prelude::ChannelId;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::delegation_parent_uses_verified_requester_thread_pg"
+    )) {
+        return;
+    }
+    const AGENT: &str = "thread-start-agent";
+    const EXPERT: &str = "parent-link-expert";
+    let parent = ChannelId::new(9_749_101);
+    let worker = ChannelId::new(9_749_102);
+    let requester = ChannelId::new(9_749_103);
+    let other = ChannelId::new(9_749_104);
+    let foreign = ChannelId::new(9_749_105);
+    let host = HeadlessHost::with_thread(parent, worker, ProviderKind::Claude).await;
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    let tui = admit_child_thread(parent, worker, RuntimeHandoffKind::ClaudeTui);
+    let expert = "9749201";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        AGENT,
+        Some(&parent.to_string()),
+        None,
+    )
+    .await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, EXPERT, Some(expert), None)
+        .await;
+    host.mock.add_thread_kind(worker.get(), parent.get(), 12);
+    host.mock.add_thread_kind(requester.get(), parent.get(), 12);
+    host.mock.add_thread(other.get(), parent.get());
+    host.mock
+        .add_thread(foreign.get(), expert.parse::<u64>().unwrap());
+
+    let parent_id = discord_turn_id(parent.get(), parent.get() + 10);
+    let requester_id = discord_turn_id(requester.get(), requester.get() + 10);
+    let other_id = discord_turn_id(other.get(), other.get() + 10);
+    let foreign_id = discord_turn_id(foreign.get(), foreign.get() + 10);
+    let foreign_owner = discord_turn_id(requester.get(), requester.get() + 20);
+    let seed_transcript = async |id: &str, agent: &str, channel: &str| {
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, agent_id, channel_id, provider)
+             VALUES ($1, $2, $3, 'claude')
+             ON CONFLICT (turn_id) DO UPDATE
+                SET agent_id = EXCLUDED.agent_id, channel_id = EXCLUDED.channel_id",
+        )
+        .bind(id)
+        .bind(agent)
+        .bind(channel)
+        .execute(&host.pool)
+        .await
+        .unwrap();
+    };
+    for (id, owner, channel) in [
+        (parent_id.as_str(), AGENT, parent),
+        (requester_id.as_str(), AGENT, requester),
+        (other_id.as_str(), AGENT, other),
+        (foreign_id.as_str(), EXPERT, foreign),
+        (foreign_owner.as_str(), EXPERT, requester),
+    ] {
+        seed_transcript(id, owner, &channel.to_string()).await;
+    }
+    seed_transcript("legacy-no-parent", AGENT, &parent.to_string()).await;
+    seed_transcript("opaque-owned", AGENT, &requester.to_string()).await;
+    seed_transcript("opaque-foreign", EXPERT, expert).await;
+
+    let _parent = claim_kinded(&host.shared, parent.get(), ActiveTurnKind::UserOrAgent).await;
+    let requester_turn =
+        claim_kinded(&host.shared, requester.get(), ActiveTurnKind::UserOrAgent).await;
+    let _other = claim_kinded(&host.shared, other.get(), ActiveTurnKind::UserOrAgent).await;
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(&host.pool, AGENT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!bindings.all_channels().contains(&requester.to_string()));
+    let scope = delegation_requester(
+        &host.pool,
+        &host.registry,
+        AGENT,
+        true,
+        Some(&requester.to_string()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let resolve = async |requested: Option<&str>| {
+        scope
+            .handoff_parent_turn_id(&host.pool, &host.registry, AGENT, requested)
+            .await
+    };
+    for id in [None, Some(" "), Some(requester_id.as_str())] {
+        assert_eq!(resolve(id).await.as_deref(), Some(requester_id.as_str()));
+    }
+    assert_eq!(
+        resolve(Some("opaque-owned")).await.as_deref(),
+        Some("opaque-owned")
+    );
+    let leading_zero = format!("discord:0{}:{}", requester.get(), requester.get() + 10);
+    let control = format!("discord:{}:\n{}", requester.get(), requester.get() + 10);
+    for wrong in [
+        parent_id.as_str(),
+        other_id.as_str(),
+        foreign_id.as_str(),
+        foreign_owner.as_str(),
+        "opaque-foreign",
+        "legacy-no-parent",
+        "discord:0:123",
+        leading_zero.as_str(),
+        control.as_str(),
+    ] {
+        assert_eq!(resolve(Some(wrong)).await, None, "{wrong}");
+    }
+    assert!(
+        delegation_requester(
+            &host.pool,
+            &host.registry,
+            AGENT,
+            true,
+            Some(&foreign.to_string())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&bindings), AGENT, None)
+            .await
+            .as_deref(),
+        Some(parent_id.as_str()),
+    );
+    host.shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .push(other.get());
+    let mut other_only = bindings.clone();
+    other_only.discord_channel_cc = Some(other.to_string());
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&other_only), AGENT, None)
+            .await
+            .as_deref(),
+        Some(other_id.as_str()),
+    );
+    let mut multiple = bindings.clone();
+    multiple
+        .provider_channels
+        .insert("claude".to_owned(), other.to_string());
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&multiple), AGENT, None).await,
+        None,
+    );
+    host.shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .retain(|id| *id != other.get());
+
+    let complete = async |turn: &str, agent: &str, channel: &str, origins: &[String]| {
+        seed_transcript(turn, agent, channel).await;
+        record_turn_receipt(
+            &host.pool,
+            &TurnReceipt {
+                turn_id: turn,
+                channel_id: channel,
+                agent_id: Some(agent),
+                provider: "claude",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: origins,
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = crate::server::routes::AppState {
+        pg_pool: Some(host.pool.clone()),
+        config: Arc::new(crate::config::Config::default()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(host.registry.clone()),
+        cluster_instance_id: None,
+    };
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    let run_handoff = async |target: &str, channel: ChannelId, explicit: Option<&str>| {
+        let prompt = format!("delegate {target} parent fixture");
+        let capture = host.capture_turn(channel, target);
+        let mut body = json!({
+            "from_agent_id": AGENT,
+            "prompt": prompt,
+            "delegation": true,
+            "requester_channel_id": requester.to_string()
+        });
+        if let Some(id) = explicit {
+            body["parent_turn_id"] = json!(id);
+        }
+        let (status, Json(response)) = Box::pin(agent_handoff(
+            State(state.clone()),
+            Path(target.to_owned()),
+            Json(serde_json::from_value(body).unwrap()),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["channel_id"], channel.to_string());
+        assert!(capture.await.0.contains(prompt.as_str()));
+        let turn = response["turn_id"].as_str().unwrap();
+        let origin = response["origin_id"].as_str().unwrap().to_owned();
+        let detail: Value = sqlx::query_scalar(
+            "SELECT detail FROM audit_logs
+             WHERE entity_type = 'delegation_target' AND entity_id = $1",
+        )
+        .bind(&origin)
+        .fetch_one(&host.pool)
+        .await
+        .unwrap();
+        assert_eq!(detail["parent_turn_id"], requester_id);
+        complete(turn, target, &channel.to_string(), &[origin]).await;
+        turn.to_owned()
+    };
+    let worker_id = run_handoff(AGENT, worker, None).await;
+
+    let expert_channel = ChannelId::new(expert.parse().unwrap());
+    let expert_name = format!("headless-fixture-{expert_channel}-cc");
+    host.mock
+        .allow_guild_channel(expert_channel.get(), &expert_name);
+    host.shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .push(expert_channel.get());
+    crate::services::discord::host_defer_gate::tests::map_channel(
+        &host.shared,
+        expert_channel,
+        &expert_name,
+    )
+    .await;
+    {
+        let mut core = host.shared.core.lock().await;
+        let workspace = core.sessions[&parent].current_path.clone().unwrap();
+        core.sessions.get_mut(&expert_channel).unwrap().current_path = Some(workspace);
+    }
+    let child_id = {
+        let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
+        run_handoff(EXPERT, expert_channel, Some(&requester_id)).await
+    };
+
+    requester_turn.publish_cancel("test-cancel");
+    assert_eq!(resolve(None).await, None);
+    end_turn(&host.shared, requester.get()).await;
+    assert_eq!(resolve(None).await, None);
+    let _background = claim_kinded(&host.shared, requester.get(), ActiveTurnKind::Background).await;
+    assert_eq!(resolve(None).await, None);
+    end_turn(&host.shared, requester.get()).await;
+    let unlinked = handoff_origin(
+        &host.pool,
+        AGENT,
+        EXPERT,
+        true,
+        None,
+        None,
+        Some((scope.channel_id, scope.provider.clone())),
+    )
+    .await
+    .unwrap();
+    let missing = resolve(None).await;
+    record_target(
+        &host.pool,
+        unlinked.metadata.as_ref(),
+        expert.parse().unwrap(),
+        &DelegationTerms::from_request(true, AGENT, None, None, None)
+            .unwrap()
+            .with_parent(missing.as_deref()),
+        None,
+    )
+    .await
+    .unwrap();
+    let no_parent_id = discord_turn_id(expert.parse().unwrap(), 11);
+    let origins = metadata_receipt_origins(unlinked.metadata.as_ref()).collect::<Vec<_>>();
+    complete(&no_parent_id, EXPERT, expert, &origins).await;
+
+    let mut expected = [worker_id.as_str(), child_id.as_str()];
+    expected.sort_unstable();
+    let (status, row) = get(&app, &format!("/agents/{AGENT}/transcripts/{requester_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(row["child_turn_ids"], json!(expected));
+    assert!(row.get("parent_turn_id").is_none());
+    for (agent, child) in [(AGENT, worker_id.as_str()), (EXPERT, child_id.as_str())] {
+        let (status, row) = get(&app, &format!("/agents/{agent}/transcripts/{child}")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["parent_turn_id"], requester_id);
+        assert!(row.get("child_turn_ids").is_none());
+    }
+    for (agent, id) in [
+        (AGENT, parent_id.as_str()),
+        (AGENT, other_id.as_str()),
+        (AGENT, "legacy-no-parent"),
+        (EXPERT, no_parent_id.as_str()),
+    ] {
+        let (status, row) = get(&app, &format!("/agents/{agent}/transcripts/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert!(row.get("parent_turn_id").is_none(), "{row}");
+        assert!(row.get("child_turn_ids").is_none(), "{row}");
+    }
+    let denied = get(
+        &app,
+        &format!("/agents/{EXPERT}/transcripts/{requester_id}"),
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::NOT_FOUND, "{}", denied.1);
+
+    for ch in [parent, requester, other] {
+        end_turn(&host.shared, ch.get()).await;
+    }
+    for ch in [requester, other, expert_channel] {
+        host.shared.mailboxes.remove_fixture_for_test(ch);
+    }
+    let name = ProviderKind::Claude.build_tmux_session_name(&expert_name);
+    if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
+        crate::services::session_backend::terminate_process_handle(handle);
+    }
+    outbox.abort();
+    drop((app, scope, tui, hosts));
+    host.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_thread_clear_busy_delivery_contract_pg() {
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};

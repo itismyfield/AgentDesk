@@ -14,6 +14,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::outbound::bot_http;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::MailboxUnreachable;
 
 /// Resolve the bot HTTP client by alias.
 /// Utility aliases are parsed into a stable role before provider lookup.
@@ -29,7 +30,59 @@ pub async fn resolve_bot_http(
     .await
 }
 
+async fn live_parent_id(
+    shared: &SharedData,
+    channel: ChannelId,
+) -> Result<Option<String>, MailboxUnreachable> {
+    let Some(handle) = shared.mailbox_peek(channel) else {
+        return Ok(None);
+    };
+    let snapshot = tokio::time::timeout(std::time::Duration::from_secs(2), handle.try_snapshot())
+        .await
+        .map_err(|_| MailboxUnreachable)??;
+    if shared
+        .mailbox_peek(channel)
+        .is_none_or(|current| !current.same_actor(&handle))
+    {
+        return Err(MailboxUnreachable);
+    }
+    Ok(
+        match (snapshot.cancel_token, snapshot.active_user_message_id) {
+            (Some(token), Some(message))
+                if !snapshot.active_turn_kind.is_background()
+                    && !crate::services::provider::cancel_requested(Some(&token)) =>
+            {
+                Some(crate::db::turns::discord_turn_id(
+                    channel.get(),
+                    message.get(),
+                ))
+            }
+            _ => None,
+        },
+    )
+}
+
 impl HealthRegistry {
+    pub(crate) async fn active_turn_id_for_requester(
+        &self,
+        id: u64,
+        provider: &ProviderKind,
+        thread: Option<&super::ThreadTurnRuntime>,
+    ) -> Option<String> {
+        let channel = ChannelId::new(id);
+        let shared = match thread {
+            Some(thread) if thread.channel == channel => Arc::clone(&thread.shared),
+            Some(_) => return None,
+            None => resolve_direct_channel_shared(self, channel, provider)
+                .await
+                .ok()?,
+        };
+        if shared.provider != *provider {
+            return None;
+        }
+        live_parent_id(&shared, channel).await.ok()?
+    }
+
     pub(crate) async fn active_turn_id_for_agent_channels(
         &self,
         bindings: &crate::db::agents::AgentChannelBindings,
@@ -47,16 +100,7 @@ impl HealthRegistry {
             let shared = resolve_direct_channel_shared(self, channel, &provider)
                 .await
                 .ok()?;
-            let mailbox = crate::services::discord::mailbox_snapshot(&shared, channel).await;
-            if let (Some(token), Some(message)) =
-                (mailbox.cancel_token, mailbox.active_user_message_id)
-            {
-                if mailbox.active_turn_kind.is_background()
-                    || crate::services::provider::cancel_requested(Some(&token))
-                {
-                    continue;
-                }
-                let turn = crate::db::turns::discord_turn_id(id, message.get());
+            if let Some(turn) = live_parent_id(&shared, channel).await.ok()? {
                 if active.as_ref().is_some_and(|known| known != &turn) {
                     return None;
                 }
