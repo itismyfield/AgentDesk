@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
 
 use super::{FailedPreAcceptSweepOutcome, IntakeOutboxRow, IntakeOutboxStatus};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
@@ -223,24 +223,6 @@ pub(crate) async fn record_exhausted_notice(
         .execute(&mut **tx)
         .await?;
     Ok(())
-}
-
-pub async fn exhausted_notice_sent(
-    pool: &PgPool,
-    provider: &str,
-    channel_id: u64,
-    user_msg_id: u64,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM intake_outbox
-          WHERE channel_id = $1 AND user_msg_id = $2 AND provider = $3
-            AND exhausted_notice_outbox_id IS NOT NULL)",
-    )
-    .bind(channel_id.to_string())
-    .bind(user_msg_id.to_string())
-    .bind(provider)
-    .fetch_one(pool)
-    .await
 }
 
 fn capable_worker_sql(provider: &str, preserve_on_cancel: &str, labels: &str) -> String {
