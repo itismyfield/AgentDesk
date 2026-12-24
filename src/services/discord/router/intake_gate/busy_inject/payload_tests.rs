@@ -109,6 +109,8 @@ pub(in crate::services::discord::router) fn acp_child(
         .collect::<Vec<_>>()
         .join(&tool);
     if !reply.is_empty() {
+        reply.insert_str(0, &line(json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"model","type":"select","currentValue":"agy-fixture","options":[{"value":"agy-fixture"}]}]})));
         let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{
             "inputTokens":20,"cachedReadTokens":3,"cachedWriteTokens":2,"outputTokens":7,"totalTokens":27}}});
         reply.push_str(&format!("{done}\n"));

@@ -239,7 +239,14 @@ fn read_run(
         .filter_map(record_id)
         .collect();
     let mut tools = match (source.provider.as_str(), run) {
-        ("codex", _) => WatcherToolState::for_native_codex_run(opener.as_ref()),
+        ("codex", _) => {
+            let mut tools = WatcherToolState::for_native_codex_run(opener.as_ref());
+            if let Some(run) = run {
+                file.seek(SeekFrom::Start(run)).map_err(|e| e.to_string())?;
+                tools.observe_native_codex_head(file.by_ref().take(start - run))?;
+            }
+            tools
+        }
         ("claude", Some(_)) => WatcherToolState::for_native_claude_run(
             opener.as_ref().and_then(claude_transcript_line_timestamp),
             &source.session_id,

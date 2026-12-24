@@ -327,7 +327,7 @@ pub mod projection {
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
             (steered, fingerprint): (&[u64], [u8; 32]),
-            usage: Option<crate::db::turns::TurnTokenUsage>,
+            (usage, model): (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
@@ -393,6 +393,7 @@ pub mod projection {
                 );
                 let result = SessionTranscriptEvent {
                     content: body.to_owned(),
+                    model: model.map(str::to_owned),
                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                 };
                 let channel_text = channel.to_string();
