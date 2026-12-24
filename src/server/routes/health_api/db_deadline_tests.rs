@@ -295,10 +295,6 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     let db = Db::start(Duration::ZERO, 8).await;
     db.warm(4).await;
     let mut config = crate::config::Config::default();
-    #[cfg(unix)]
-    {
-        config.runtime.relay_verdict_source = crate::config::RelayVerdictSource::Composite;
-    }
     config.agents = serde_json::from_value(json!([
         {"id": "cell", "name": "Cell", "channels": {
             "claude": {"id": CELL.to_string(), "e2e_cell": true}
@@ -320,9 +316,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         .restart
         .reconcile_done
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    registry
-        .register_worker("claude".to_owned(), shared.clone())
-        .await;
+    registry.register_worker("claude".to_owned(), shared).await;
     let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
     let addr = serve(api).await;
     let alarms = AlarmRouter::for_process(None, None);
@@ -415,125 +409,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             "{detail}"
         );
     }
-    #[cfg(unix)]
-    {
-        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
-
-        shared.mailboxes.handle(ChannelId::new(CELL_THREAD));
-        let operational = ChannelId::new(OPERATIONAL);
-        shared.mailboxes.handle(operational);
-        let vote = format!("relay_verdict_unknown_claude_{operational}");
-        for busy in [false, true] {
-            if busy {
-                nameless_turn(&shared, operational).await;
-            }
-            let (_, public, _) = http_get(addr, "/api/health").await;
-            let (_, detail, _) = http_get(addr, "/api/health/detail").await;
-            assert_eq!(public["ok"], !busy, "{public}");
-            assert_eq!(
-                detail["status"],
-                if busy { "degraded" } else { "healthy" },
-                "{detail}"
-            );
-            for body in [&public, &detail] {
-                assert_eq!(reasons(body).contains(&vote), busy, "{body}");
-                assert_eq!(
-                    body["idle_unobserved_relays"],
-                    if busy { json!([]) } else { json!([&vote]) },
-                    "{body}"
-                );
-            }
-            assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
-            assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
-            assert_eq!(
-                detail["e2e_cells"]["alarms"][0]["kind"],
-                "relay_verdict_unknown"
-            );
-        }
-    }
     db.finish().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn active_agy_relay_unknown_is_diagnostic_only_pg() {
-    use serde_json::json;
-
-    use crate::services::discord::host_teardown_gate::test_support::{
-        mailbox_turn_active, nameless_turn,
-    };
-    use crate::services::provider::ProviderKind;
-    use crate::services::tui_o::cutover::test_override;
-
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::active_agy_relay_unknown_is_diagnostic_only_pg"
-    )) {
-        return;
-    }
-    const ACTIVE: u64 = 7_921_100_001;
-    const IDLE: u64 = 7_921_100_002;
-    const CELL: u64 = 7_921_100_003;
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let db = Db::start(Duration::ZERO, 8).await;
-    db.warm(4).await;
-    let mut config = crate::config::Config::default();
-    config.runtime.relay_verdict_source = crate::config::RelayVerdictSource::Composite;
-    config.agents = serde_json::from_value(json!([{
-        "id": "cell", "name": "Cell", "provider": "antigravity", "channels": {
-            "antigravity": {"id": CELL.to_string(), "e2e_cell": true}
-        }
-    }]))
-    .unwrap();
-    crate::config_live_reload::install(config.clone());
-    let _channels = test_override::force_channels(&[]);
-
-    let registry = Arc::new(HealthRegistry::new());
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
-    shared.settings.write().await.provider = ProviderKind::Antigravity;
-    registry
-        .register_worker("antigravity".to_owned(), shared.clone())
-        .await;
-    shared.mailboxes.handle(ChannelId::new(IDLE));
-    shared.mailboxes.handle(ChannelId::new(CELL));
-    let active = ChannelId::new(ACTIVE);
-    nameless_turn(&shared, active).await;
-
-    let addr = serve(axum::Router::new().nest("/api", app(&db.pool, Some(registry), config))).await;
-    let (status, detail, _) = http_get(addr, "/api/health/detail").await;
-    let (public_status, public, _) = http_get(addr, "/api/health").await;
-    let active_turn_kept = mailbox_turn_active(&shared, active).await;
-    db.finish().await;
-
-    assert_eq!((status, public_status), (200, 200), "{detail} {public}");
-    for body in [&detail, &public] {
-        assert_eq!(body["degraded_reasons"], json!([]), "{body}");
-        assert_eq!(body["status"], "healthy", "{body}");
-        assert_eq!(
-            body["idle_unobserved_relays"],
-            json!([format!("relay_verdict_unknown_antigravity_{IDLE}")]),
-            "{body}"
-        );
-    }
-    assert_eq!(public["ok"], true, "{public}");
-    assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
-    assert_eq!(
-        detail["e2e_cells"]["alarms"],
-        json!([{"kind": "relay_verdict_unknown", "channel_id": CELL}]),
-        "{detail}"
-    );
-    let mailbox = mailbox_rows(&detail)
-        .iter()
-        .find(|row| row["channel_id"] == ACTIVE)
-        .expect("active agy mailbox in detail");
-    assert!(active_turn_kept);
-    assert_eq!(mailbox["provider"], "antigravity", "{mailbox}");
-    assert_eq!(mailbox["agent_turn_status"], "active", "{mailbox}");
-    let reachability = &mailbox["reachability"];
-    assert_eq!(reachability["verdict"], "unknown", "{mailbox}");
-    assert_eq!(reachability["reason"], "never_observed", "{mailbox}");
-    assert_eq!(reachability["governs_health_polarity"], false, "{mailbox}");
 }
 
 pub(super) fn state(

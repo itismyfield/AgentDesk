@@ -141,10 +141,7 @@ fn deploy_unknown_group_is_nonblocking_without_waiving_other_causes() {
     };
     for jq in [true, false] {
         assert!(deploy_ready(&body(vec![valid]), jq));
-        assert!(deploy_ready(
-            &body(vec![valid, "relay_verdict_unknown_codex_88"]),
-            jq
-        ));
+        assert!(deploy_ready(&body(vec![valid, "tui_o:released:88"]), jq));
         for blocker in [
             "disk_low_free_bytes:1",
             "db_unavailable",

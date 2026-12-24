@@ -4,8 +4,6 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RuntimeSettingsConfig {
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub relay_verdict_source: RelayVerdictSource,
     /// Heartbeat-absence TTL for stale dispatched debt; unset defaults to 1800 seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_dispatched_cutoff_secs: Option<u64>,
@@ -88,44 +86,6 @@ impl RuntimeSettingsConfig {
                 .unwrap_or(200)
                 .clamp(1, 500) as i64,
         )
-    }
-}
-
-/// Which verdict the relay health surface treats as authoritative — #5071 T4-B6
-/// (4987 §5.1).
-///
-/// The composed verdict `worst(ReachabilityVerdict, ExternalRelayVerdict)` is
-/// produced in both modes; this switch only decides whether it is allowed to
-/// change the reported health polarity. Rolling back to `Structural` therefore
-/// stops the composition from being consulted for polarity, but does not
-/// un-land the composition, the sidecar reader, or the durable ledger.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RelayVerdictSource {
-    /// Only the pre-existing structural signals set the health polarity. The
-    /// composed verdict is still computed and published on the detail surface,
-    /// where it can be compared against the structural answer before the
-    /// switch is moved.
-    #[default]
-    Structural,
-    /// The composed verdict sets the polarity too: a composed verdict other
-    /// than `Reachable` denies GREEN for that channel's detail entry, on the
-    /// 4987 §4.1 rule that an unobservable or uncovered relay is not a healthy
-    /// one. It adds a degraded reason and worsens the reported status; it does
-    /// not lift a status the structural signals already worsened, and it does
-    /// not reach `Unhealthy` on its own.
-    Composite,
-}
-
-impl RelayVerdictSource {
-    /// Whether the composed verdict may change the reported health polarity.
-    /// `Structural` publishes the same composed value without letting it
-    /// decide anything.
-    pub const fn governs_health_polarity(self) -> bool {
-        match self {
-            Self::Structural => false,
-            Self::Composite => true,
-        }
     }
 }
 

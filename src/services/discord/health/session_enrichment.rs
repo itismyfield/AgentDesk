@@ -11,15 +11,6 @@ use crate::services::session_host::{
 };
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
-/// Evidence about an execution owner used by the reachability ledger.
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum ExecutorWitness {
-    Present,
-    Absent,
-    Unwitnessed,
-}
-
 /// #5071 relay-tail S1 (I-4): one channel's relay coordinate, read once.
 pub(super) fn observe_coord_frontier(
     shared: &SharedData,
