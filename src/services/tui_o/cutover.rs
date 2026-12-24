@@ -624,7 +624,14 @@ pub mod test_override {
         force_snapshot(unadopted(channels).foreign(home))
     }
 
-    pub fn retire_child(boot: &BootChannels, channel: u64) {
+    pub fn bind_and_retire_child(
+        boot: &BootChannels,
+        mut store: crate::services::tui_o::store::ChannelStore,
+    ) {
+        let channel = store.init().channel;
+        let rotation = store.rotation().unwrap();
+        store.commit_binding(&rotation, 1, None, None).unwrap();
+        drop(store);
         let ticket = boot.child_retirement_ticket(channel).unwrap();
         assert!(boot.begin_child_retirement(&ticket));
         assert!(boot.commit_child_retirement(&ticket).unwrap());

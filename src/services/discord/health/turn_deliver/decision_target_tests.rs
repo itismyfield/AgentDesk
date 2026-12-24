@@ -303,8 +303,8 @@ async fn cold_thread_starts_once(retired: bool) {
             "server": {}, "tui_o": {"writer": {"channels": [parent.get()]}},
             "agents": [{"id": "decision-agent", "name": "Decision", "channels": {
                 "claude": {"id": parent.to_string(), "runtime": "tui"}}}],
-        }));
-        let config = config.unwrap();
+        }))
+        .unwrap();
         let scope = BootChannels::validate(&config)
             .unwrap()
             .init_scope_view_for_test();
@@ -312,7 +312,8 @@ async fn cold_thread_starts_once(retired: bool) {
             .begin_era_as_for_test(&init, InitOrigin::Fresh, &scope, Some(&surface))
             .unwrap();
         let boot = || BootChannels::reboot_from_store_for_test(&config, &root).unwrap();
-        test_override::retire_child(&boot(), child.get());
+        let child_store = store.open_channel(&era, child.get()).unwrap().unwrap();
+        test_override::bind_and_retire_child(&boot(), child_store);
         test_override::force_boot(boot())
     });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
