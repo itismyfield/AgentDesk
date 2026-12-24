@@ -152,11 +152,12 @@ async fn deliver_channel_message(
     channel_id: u64,
     message: &str,
 ) -> Result<(), String> {
-    let client = HttpOutboundClient::new(
+    let mut client = HttpOutboundClient::new(
         adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         adk_runtime::services::discord_http::discord_api_base_url(),
     );
+    client.agent_channel = Some(ChannelId::new(channel_id));
     let outbound_msg = DiscordOutboundMessage::new(
         format!("discord-io:no-idempotency:{channel_id}"),
         "discord-io:no-idempotency",
@@ -261,6 +262,43 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "policy mismatches: {mismatches:#?}");
+    }
+
+    #[test]
+    fn standalone_cli_uses_file_preview_policy() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            let config = "agents:\n  - id: relay\n    name: Relay\n    link_previews: true\n    channels:\n      claude: {id: '7001'}\n";
+            fixture.write(config);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mock =
+                        crate::services::discord::test_fixtures::discord_http::MockDiscord::start()
+                            .await;
+                    let base = format!("http://127.0.0.1:{}", mock.port);
+                    let _env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                        "AGENTDESK_DISCORD_API_BASE_URL",
+                        std::ffi::OsStr::new(&base),
+                    );
+                    send_message_to_channel("test-token", 7001, "https://example.test")
+                        .await
+                        .unwrap();
+                    let channel = 7001;
+
+                    let post = mock
+                        .requests_for(channel)
+                        .into_iter()
+                        .find(|request| request.starts_with("POST "))
+                        .unwrap();
+                    let payload: serde_json::Value =
+                        serde_json::from_str(post.splitn(3, ' ').nth(2).unwrap()).unwrap();
+                    assert_eq!(payload["flags"], 0, "{post}");
+                });
+        });
     }
 
     #[tokio::test(flavor = "current_thread")]

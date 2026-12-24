@@ -25,6 +25,7 @@ impl Projection {
             .filter_map(|f| f.receipt.as_ref())
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
+        let mut ticketed = std::collections::HashSet::new();
         // A membership without a row id is evidence only when its record is the absorption.
         let absorptions: std::collections::HashSet<(u64, u64)> = self
             .facts
@@ -39,6 +40,7 @@ impl Projection {
             &scoped,
             self.through,
             Some(&mut |registration, range, row| {
+                ticketed.insert(range.0);
                 let known = members.iter().any(|(namespace, ticket, _)| {
                     *namespace == registration.namespace && *ticket == registration.ticket
                 });
@@ -68,6 +70,23 @@ impl Projection {
                         run.end = Some(range.1);
                     }
                 }
+            }
+        }
+        let known: std::collections::HashSet<&String> =
+            registrations.iter().flat_map(|r| &r.receipts).collect();
+        for fact in &self.facts {
+            let at = fact.range.0;
+            let ours =
+                ticketed.contains(&at) || fact.row.as_ref().is_some_and(|row| known.contains(row));
+            let next = runs.partition_point(|run| run.start <= at);
+            let inside = next > 0 && runs[next - 1].end.is_none_or(|end| at < end);
+            let Some(run) = runs.get_mut(next - usize::from(inside)) else {
+                continue;
+            };
+            let covered = matches!(fact.event, Some(Event::Human(_)))
+                && run.pieces.last().is_some_and(|piece| piece.1);
+            if ours || (fact.typed && inside && run.start < at && !covered) {
+                run.pieces.push((at.max(run.start), ours));
             }
         }
         let mut placed: Vec<(usize, bool, u64, u64)> = Vec::new();

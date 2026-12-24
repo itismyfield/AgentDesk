@@ -1,6 +1,7 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 
 use super::discord_api_url;
+use poise::serenity_prelude::MessageFlags;
 
 const DISCORD_RATE_LIMIT_MAX_RETRIES: u32 = 3;
 pub const DISCORD_RATE_LIMIT_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
@@ -69,9 +70,10 @@ pub async fn post_raw_message_once(
     base_url: &str,
     channel_id: &str,
     message: &str,
+    flags: MessageFlags,
 ) -> Result<String, DispatchMessagePostError> {
     let message_url = discord_api_url(base_url, &format!("/channels/{channel_id}/messages"));
-    let payload = crate::services::message_outbox::mentions::relay_message_payload(message);
+    let payload = crate::services::message_outbox::mentions::relay_message_payload(message, flags);
     let response = send_with_rate_limit_retry(|| {
         client
             .post(&message_url)
@@ -129,6 +131,7 @@ pub async fn edit_raw_message_once(
     channel_id: &str,
     message_id: &str,
     content: &str,
+    flags: MessageFlags,
 ) -> Result<String, DispatchMessagePostError> {
     let url = discord_api_url(
         base_url,
@@ -138,9 +141,7 @@ pub async fn edit_raw_message_once(
         client
             .patch(&url)
             .header("Authorization", format!("Bot {}", token))
-            .json(
-                &serde_json::json!({ "content": content, "flags": super::NO_LINK_PREVIEWS.bits() }),
-            )
+            .json(&serde_json::json!({ "content": content, "flags": flags.bits() }))
     })
     .await
     .map_err(|error| {

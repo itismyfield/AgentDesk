@@ -93,7 +93,7 @@ pub async fn send_terminal_notice_http_once(
     }
     let notice_http = builder.build();
     crate::services::discord::rate_limit_wait(shared, channel_id).await;
-    crate::services::discord::http::send_channel_message(&notice_http, channel_id, content)
+    crate::services::discord::http::send_channel_message(&notice_http, channel_id, content, false)
         .await
         .map(|message| message.id)
         .map_err(|error| error.to_string())

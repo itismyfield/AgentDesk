@@ -170,6 +170,7 @@ impl TurnGateway for DriverGateway {
         &'a self,
         channel_id: ChannelId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         self.observe(DriverCall::Send, _content);
         self.sink(channel_id, SinkOp::Post, _content);
@@ -219,7 +220,7 @@ impl TurnGateway for DriverGateway {
                 ))
             });
         }
-        let sent = TurnGateway::send_message(self, channel_id, content);
+        let sent = TurnGateway::send_message(self, channel_id, content, true);
         let lose_ack = self.replace == ReplaceBehaviour::LoseFirstNoticeAck && first_post;
         Box::pin(async move {
             // Every POST creates a message, even when the nonce has already been seen.
@@ -236,6 +237,7 @@ impl TurnGateway for DriverGateway {
         channel_id: ChannelId,
         _message_id: MessageId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         self.observe(DriverCall::Edit, _content);
         self.sink(channel_id, SinkOp::Patch, _content);
