@@ -47,17 +47,15 @@ struct ScreenClaim {
     schedule: ScreenSchedule,
 }
 
-async fn lock_owner(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-    skip: bool,
-) -> Result<Option<String>> {
-    let skip = if skip { " SKIP LOCKED" } else { "" };
-    Ok(sqlx::query_scalar(&format!(
-        "WITH run AS MATERIALIZED (SELECT id, routine_id FROM routine_runs WHERE id=$1 FOR UPDATE{skip})
-         SELECT r.id FROM run JOIN routines r ON r.id=run.routine_id AND r.in_flight_run_id=run.id
-         FOR UPDATE OF r{skip}"
-    )).bind(run_id).fetch_optional(&mut **tx).await?)
+async fn lock_owner(tx: &mut sqlx::PgConnection, run: &str, skip: bool) -> Result<Option<String>> {
+    macro_rules! sql {
+        ($mode:literal) => {
+            concat!("WITH run AS MATERIALIZED (SELECT id, routine_id FROM routine_runs WHERE id=$1 FOR UPDATE", $mode,
+                ") SELECT r.id FROM run JOIN routines r ON r.id=run.routine_id AND r.in_flight_run_id=run.id FOR UPDATE OF r", $mode)
+        };
+    }
+    let sql = if skip { sql!(" SKIP LOCKED") } else { sql!("") };
+    Ok(sqlx::query_scalar(sql).bind(run).fetch_optional(tx).await?)
 }
 
 impl RoutineStore {
