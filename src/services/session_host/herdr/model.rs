@@ -194,13 +194,6 @@ pub enum HerdrReadSource {
     Detection,
 }
 
-/// A `pane.read` rendering other than Herdr's default `text`; only `Ansi` keeps SGR styling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HerdrReadFormat {
-    Ansi,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "method", content = "params")]
 pub enum HerdrRequest {
@@ -219,8 +212,6 @@ pub enum HerdrRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         lines: Option<u32>,
         strip_ansi: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        format: Option<HerdrReadFormat>,
     },
     #[serde(rename = "pane.close")]
     PaneClose { pane_id: String },
@@ -300,7 +291,6 @@ pub struct HerdrPane {
     pub revision: u64,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
-    pub agent_status: Option<String>,
     pub terminal_title: Option<String>,
 }
 
