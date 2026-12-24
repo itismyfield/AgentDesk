@@ -8,10 +8,22 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::codex_provenance::known_fields;
 use super::{ChannelStore, durable};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
+
+fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Object};
+    match (read, model) {
+        (Object(read), Object(model)) => read.iter().all(|(key, value)| {
+            model
+                .get(key)
+                .is_some_and(|expected| known_fields(value, expected))
+        }),
+        (Array(read), Array(model)) => read.iter().zip(model).all(|(a, b)| known_fields(a, b)),
+        _ => true,
+    }
+}
 
 pub const DIR_NAME: &str = "o_codex_ends";
 const MAX_RECORDS: usize = 16;

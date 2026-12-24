@@ -1,5 +1,3 @@
-//! Verified rotated sources drain their retained descriptor under historical ownership.
-
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION};
 
@@ -75,8 +73,6 @@ impl<B: BindingEvents> Sources<B> {
                 ));
             }
         }
-        let verified = self.source_proven(index);
-        let retained = verified && self.readers[index].rotated_at.is_some();
         let reader = &mut self.readers[index];
         let Some(capture) = reader
             .capture
@@ -104,19 +100,12 @@ impl<B: BindingEvents> Sources<B> {
         let retried = reader.pending.is_some();
         let batch = match reader.pending.take() {
             Some(batch) => batch,
-            None => match if verified {
-                capture.poll_verified(MAX_READ_BYTES, retained)
-            } else {
-                capture.poll(MAX_READ_BYTES)
-            } {
+            None => match capture.poll(MAX_READ_BYTES) {
                 CaptureOutcome::Batch(batch) => batch,
                 CaptureOutcome::Anomaly(anomaly) => {
                     let (kind, detail) = (anomaly.kind, anomaly.detail);
                     if kind == SourceAnomalyKind::Missing {
-                        return if (!deriver.has_unsealed()
-                            && self.retire_archived(writer, index)?)
-                            || verified
-                        {
+                        return if !deriver.has_unsealed() && self.retire_archived(writer, index)? {
                             Ok(())
                         } else if self.reader_config.is_some() {
                             self.cleanup_missing(writer, index, SystemTime::now())
@@ -126,9 +115,6 @@ impl<B: BindingEvents> Sources<B> {
                                 detail: format!("source {kind:?}: {detail}"),
                             })
                         };
-                    }
-                    if verified && kind == SourceAnomalyKind::Replaced {
-                        return Ok(());
                     }
                     // The file no longer holds the prefix this source's native seed was read from.
                     if matches!(
@@ -441,18 +427,6 @@ impl<B: BindingEvents> Sources<B> {
             .map_err(halted("boundary replay"))?;
         self.finish_source(store, deriver, owed, source, None)?;
         Ok(())
-    }
-
-    fn source_proven(&self, index: usize) -> bool {
-        let reader = &self.readers[index];
-        self.provider == ShadowProvider::Codex
-            && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
-                self.channel,
-            )
-            && crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
-                self.channel,
-                &reader.source,
-            )
     }
 }
 
