@@ -767,11 +767,7 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
     std::fs::write(marker, &next.execution_nonce).unwrap();
     rig.admit_transcript_execution(&provider, &name, &next.execution_nonce)
         .await;
-    dedupe::set_codex_delivery_permission_for_tests(
-        &next,
-        dedupe::CodexDeliveryPermissionForTests::Allowed,
-    );
-    assert!(dedupe::codex_verified::record_executed_resume(&next, id, &native, 0).unwrap());
+    assert!(dedupe::codex_verified::record_executed_resume(&next, id, &native).unwrap());
     let current = p5::codex::read_ownership(&next).unwrap();
     assert!(current.pending.is_empty() && !current.conflicted);
     assert_eq!(current.verified.unwrap().source.session_id, id);

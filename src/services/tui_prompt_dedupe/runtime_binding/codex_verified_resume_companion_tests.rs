@@ -123,10 +123,8 @@ fn executed_resume_companion_partial_rejection_recovers_after_restart() {
             h.absent();
             dedupe::reset_state_for_tests();
             binding_events::forget_channel_for_tests(584_504);
-            assert!(codex_verified::recover_discovered_codex_binding(
-                &h.context.tmux_session,
-                584_504
-            ));
+            register_tmux_channel(&h.context.tmux_session, 584_504);
+            codex_verified::resolve_registered_claims();
             assert_terminal_contract(&h, &pending);
         }
     }

@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs src/services/discord/outbound/decision.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs src/services/discord/outbound/o_delivery_evidence.rs -->
 <!-- doc-path-refs: removed src/services/discord/tmux_placeholder_suppression/unicode_units_tests.rs src/services/discord/tmux_watcher/completion_gate_tests.rs src/services/discord/tmux_watcher/session_bound_ack_tests.rs src/services/discord/tmux_watcher/tests.rs src/services/discord/tmux_watcher/turn_identity_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/delivery_lease_key.rs src/services/discord/formatting/footer_retirement_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/formatting/replace_long_message.rs src/services/discord/gateway/headless.rs src/services/discord/gateway/headless_exact.rs -->

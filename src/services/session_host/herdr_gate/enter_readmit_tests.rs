@@ -104,7 +104,7 @@ fn run_plans(after: After, plans: &[&[TuiInputAction]]) -> (InputRun, Vec<Value>
     let _registry =
         herdr_registry::force_for_test(registry.with_reads((Ok(admitted_witness(&rig)), os)));
     let stored = stored(&rig.server, HostedState::Bound);
-    let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &stored);
+    let target = InputTarget::from_record_for_test(&stored);
     let other = herdr(&target).clone();
     let _watch = watch_actions(other.clone(), move |action| {
         if let TuiInputAction::PasteBuffer(_) = action {

@@ -24,17 +24,9 @@ from pathlib import Path
 # attributes permitted across the workspace. Lower this as sites are removed;
 # never raise it casually.
 #
-# 34 → 36 (#3982): the two backstop regression tests
-# `backstop_orphan_reclaim_downgrades_then_claims` and
-# `backstop_failed_reclaim_falls_back_to_bounded_abort`
-# (src/services/discord/tui_direct_pending_start/tests.rs) hold `worker_test_lock()`
-# across `tokio::time::advance` awaits that drive `run_worker`. The guard
-# serializes tests mutating the process-wide PRESENT index / durable-store root;
-# releasing it before the awaits would let concurrent tests stomp the statics.
-# Both are test-only and cannot deadlock a live task. Justified, reviewable raise.
 # -2: pruning duplicate relay tests removed two test-only allow sites.
 # -1 (#8709): retiring the tmux health probe removed its call-site witness test.
-BASELINE = 32  # Maximum number of allowed await_holding_lock sites.
+BASELINE = 22  # Maximum number of allowed await_holding_lock sites.
 
 ALLOW_LITERAL = "clippy::await_holding_lock"
 ALLOW_RE = re.compile(r"#\[allow\([^)]*\bclippy::await_holding_lock\b")

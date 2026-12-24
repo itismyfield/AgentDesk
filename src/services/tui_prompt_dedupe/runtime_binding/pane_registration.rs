@@ -1,7 +1,7 @@
 use super::*;
-use crate::services::session_host::{
-    TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
-};
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::session_host::with_tmux_source_authority;
+use crate::services::session_host::{TmuxSourceAuthority, current_tmux_owner_marker};
 use crate::services::tui_prompt_dedupe::binding_context::{
     self, CapturedContext, HookBindingEnvelope, SpawnNonceMarker,
 };
@@ -36,125 +36,20 @@ struct UnreadyPane {
 }
 static FAILED_PANES: LazyLock<Mutex<HashMap<Pane, UnreadyPane>>> = LazyLock::new(Default::default);
 #[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static BLOCK_ALIAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-#[cfg(any(test, feature = "test-support"))]
-thread_local! { pub static BEFORE_COMPLETE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn register_claude_pane(tmux: &str, channel: u64, binding: TuiRuntimeBinding) {
-    register_claude_pane_with(tmux, channel, binding, Record::Stat);
-}
-
-/// A launch registration without a judged binding, for tests that drive it directly.
-#[cfg(any(test, feature = "test-support"))]
-pub fn register_launched_claude_pane(
-    tmux: &str,
-    channel: u64,
-    binding: TuiRuntimeBinding,
-    context_path: Option<&std::path::Path>,
-) -> bool {
-    register_claude_pane_with_cause(tmux, channel, binding, Record::Stat, context_path)
-        .is_some_and(Persisted::published)
-}
-
-/// A restore names how the pane's binding is logged; see `Record`. `None` when nothing was published;
-/// an unpublished `Persisted` when the pane's pin refused it.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn register_claude_pane_with(
-    tmux: &str,
-    channel: u64,
-    binding: TuiRuntimeBinding,
-    record: Record,
-) -> Option<Persisted> {
-    register_claude_pane_with_cause(tmux, channel, binding, record, None)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn register_claude_pane_with_cause(
-    tmux: &str,
-    channel: u64,
-    binding: TuiRuntimeBinding,
-    record: Record,
-    context_path: Option<&std::path::Path>,
-) -> Option<Persisted> {
-    register_claude_pane_judged(tmux, channel, binding, record, context_path, |_| true)
-}
-
-fn register_claude_pane_judged(
-    tmux: &str,
-    channel: u64,
-    binding: TuiRuntimeBinding,
-    record: Record,
-    context_path: Option<&std::path::Path>,
-    unmoved: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
-) -> Option<Persisted> {
-    let key = pane_key(tmux);
-    begin_pane_registration(&key, &binding);
-    let mut moved = false;
-    let registered = with_tmux_source_authority(tmux, |authority| {
-        if !unmoved(authority) {
-            moved = true;
-            return None;
-        }
-        let cause = launch_cause(authority, channel, &binding, context_path)?;
+pub fn register_launched_claude_pane(tmux: &str, channel: u64, binding: TuiRuntimeBinding) -> bool {
+    with_tmux_source_authority(tmux, |authority| {
         register_rehydrated_under_source_authority(
-            authority, "claude", channel, binding, record, cause,
+            authority,
+            "claude",
+            channel,
+            binding,
+            Record::Stat,
+            CauseSource::Launch,
         )
-    });
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(complete) = BEFORE_COMPLETE.with_borrow_mut(Option::take) {
-        complete();
-    }
-    // A binding a hook moved meanwhile completes the registration if it is ready, as an adoption does.
-    finish_registration(&key, moved || registered.is_some_and(Persisted::published));
-    registered
+        .is_some_and(Persisted::published)
+    })
 }
 
-// The selector and context path come from the same launch script observation.
-// Refuse replaced executions while keeping same-execution continuations observed.
-fn launch_cause(
-    authority: &TmuxSourceAuthority<'_>,
-    channel: u64,
-    binding: &TuiRuntimeBinding,
-    context_path: Option<&std::path::Path>,
-) -> Option<CauseSource> {
-    let Some(path) = context_path else {
-        return Some(CauseSource::Observed);
-    };
-    let CapturedContext::Captured(context) =
-        HookBindingEnvelope::capture_from_env("claude", |name| {
-            (name == "AGENTDESK_BINDING_CONTEXT").then(|| path.as_os_str().to_owned())
-        })
-        .context
-    else {
-        return None;
-    };
-    let tmux = authority.session();
-    let nonce = match binding_context::observe_spawn_nonce_marker(tmux) {
-        SpawnNonceMarker::Known(nonce) => nonce,
-        _ => return None,
-    };
-    if context.execution_nonce != nonce
-        || binding_context::pane_context(tmux, &nonce).as_ref() != Some(context.as_ref())
-        || binding.runtime_kind != RuntimeHandoffKind::ClaudeTui
-        || context.channel_id != Some(channel)
-        || context.owner_runtime_root != current_tmux_owner_marker()
-    {
-        return None;
-    }
-    let cause = if binding.session_id.as_deref().is_some_and(|session| {
-        !session.trim().is_empty() && context.expected_native_session_id.as_deref() == Some(session)
-    }) && matches!(context.launch_mode.as_str(), "fresh" | "resume")
-    {
-        CauseSource::Launch
-    } else {
-        CauseSource::Observed
-    };
-    Some(cause)
-}
-
-/// `register_claude_pane_with` for a caller that holds the pane's source authority across its
-/// own judgment, so the registration and its completion land in that same hold.
 pub fn register_claude_pane_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     channel: u64,
@@ -269,25 +164,16 @@ fn begin_pane_registration(key: &Pane, binding: &TuiRuntimeBinding) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn note_claude_pane_registration(tmux: &str, launch: Option<&str>, ok: bool) {
     let Some(launch) = launch.filter(|s| !s.trim().is_empty()) else {
         return;
     };
     let key = pane_key(tmux);
     if ok {
-        finish_registration(&key, true);
+        with_tmux_source_authority(tmux, |_| finish_under_authority(&key, true));
     } else {
         begin_registration(&key, launch);
-    }
-}
-
-/// `note_claude_pane_registration(.., true)` for a caller holding the pane's source authority.
-pub(crate) fn note_claude_pane_registered_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    launch: Option<&str>,
-) {
-    if launch.is_some_and(|s| !s.trim().is_empty()) {
-        finish_under_authority(&pane_key(authority.session()), true);
     }
 }
 
@@ -328,12 +214,6 @@ fn begin_registration(key: &Pane, launch: &str) {
     );
 }
 
-fn finish_registration(key: &Pane, ok: bool) {
-    with_tmux_source_authority(&key.0, |_| {
-        finish_under_authority(key, ok);
-    });
-}
-
 fn finish_under_authority(key: &Pane, ok: bool) {
     let tmux = key.0.as_str();
     let mut failed = FAILED_PANES.lock().unwrap_or_else(|p| p.into_inner());
@@ -351,10 +231,6 @@ fn finish_under_authority(key: &Pane, ok: bool) {
         return;
     }
     let Some(pane) = failed.get(key) else { return };
-    #[cfg(any(test, feature = "test-support"))]
-    if BLOCK_ALIAS.get() {
-        return;
-    }
     let mut state = STATE.lock().unwrap_or_else(|p| p.into_inner());
     let ready = state.runtime_by_tmux.get(tmux).is_some_and(|b| {
         b.value.runtime_kind == RuntimeHandoffKind::ClaudeTui

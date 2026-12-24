@@ -9,13 +9,12 @@ fn held(decision: &HostDecision) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
+async fn a_legacy_key_in_hand_decides_without_a_token_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let (parent, child, gone) = (8_118_450, 8_118_451, 8_118_452);
+    let (parent, child) = (8_118_450, 8_118_451);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
     let _child = force_relation_for_test(child, Relation::Child { parent });
-    let _gone = force_relation_for_test(gone, Relation::Child { parent });
     let legacy = "test-node:AgentDesk-claude-s1b-legacy";
     sqlx::query(
         "INSERT INTO sessions (session_key, status, thread_channel_id) VALUES ($1, 'idle', $2)",
@@ -31,13 +30,7 @@ async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
         host_decision_for_key(Some(&pool), legacy, None, child).await,
         endpoint
     );
-    assert_eq!(host_decision_for_rows(&pool, child).await, endpoint);
-    assert_eq!(host_decision_for_rows(&pool, gone).await, endpoint);
     pool.close().await;
-    assert!(
-        held(&host_decision_for_rows(&pool, gone).await),
-        "a failed read holds"
-    );
     db.drop().await;
 }
 

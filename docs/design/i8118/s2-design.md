@@ -117,7 +117,7 @@ S2는 Claude 자식의 부모 workspace 내 tab 배치, 첫 입력과 출력 보
 | 분할 | S2a: 현재 소비자·판정 정합 → S2b: 부팅·복구·해제 → S2c: tab 배치·첫 입력·활성화. 활성화는 S2c에만 둔다. |
 
 
-현재 코드에서 이 결정을 요구하는 지점은 turn_host.rs:219–243, host_decision.rs:197–204, herdr_reader.rs:207–218,363–366, session_idle_cleanup.rs:25–42,75–81, auto_queue/runtime.rs:498–507,555–590이다.
+현재 코드에서 이 결정을 요구하는 지점은 turn_host.rs:219–243, host_decision.rs, herdr_reader.rs:207–218,363–366, session_idle_cleanup.rs:25–42,75–81, auto_queue/runtime.rs:498–507,555–590이다.
 
 2. Q1~Q16 답
 Q1. FreshAfterKill은 Herdr인가, tmux인가?
@@ -540,7 +540,7 @@ tab 배치만 먼저 착지시키지 않는다. S2a·S2b는 기존 생산 소비
 
 | ID | 확정 계약 | 코드 대응 |
 |---|---|---|
-| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs, turn_host.rs:157–187, host_decision.rs:183–205 |
+| C1 | 다음 정책·현재 실행·명령 대상은 구별한다. fresh plan은 현재 Bound 증거가 아니다. | thread_host.rs, turn_host.rs:157–187, host_decision.rs |
 | C2 | 스레드는 기존 tmux 세션이나 selector가 있어도 tmux를 기동하지 않는다. | `thread_launch.rs:92` |
 | C3 | ChildFresh는 기존 tmux 종료·native resume·handoff journal 신규 개시를 하지 않는다. | 두 claude_handoff 경로, Q2 좌표 — [w2-P1-2] 공통 `first_input` write의 예약 강제로 exact retry도 같은 경계를 지난다. |
 | C4 | 신규 자식 owner는 자식이며 배치는 검증된 부모 workspace의 tab이다. | herdr_launch.rs:224–235,548–603, launch_host.rs:594–655 |

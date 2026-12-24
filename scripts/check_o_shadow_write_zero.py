@@ -182,7 +182,7 @@ BAD = [
     ("fn f() { let _ = crate::services::tmux_common::write_tmux_channel_binding(a, 1); }", False),
     ("fn f() { let _ = std::fs::write(p, b); }", True),
     ("fn f() { use std::{process::Command as Proc}; let _ = Proc::new(a).spawn(); }", False),
-    ("async fn f() { let _ = crate::db::cancel_tombstones::prune_expired_cancel_tombstones(p).await; }", False),
+    ("async fn f() { let _ = crate::db::provider_session_prompts::load_channel(p).await; }", False),
     ("fn f() { let s = std::net::TcpStream::connect(a); }", False),
     ("use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority;", False),
     ("fn f() { let _ = reqwest::get(u); }", False),

@@ -3,5 +3,4 @@
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
 
-pub mod cancel_tombstones;
 pub mod provider_session_prompts;

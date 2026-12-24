@@ -12,7 +12,6 @@ use crate::services::discord::runtime_store::durable_publish::*;
 use crate::services::discord::runtime_store::{
     AtomicWriteContext, PARENT_DIR_FSYNC_FLUSHES, rename_fault,
 };
-use crate::services::discord::tui_direct_pending_start;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
@@ -313,25 +312,6 @@ fn b6_sync_only_after_successful_rename() {
         "published, then removed by the clear"
     );
     assert_eq!(marker_flushes[1].1, None);
-
-    let record = tui_direct_pending_start::TuiDirectPendingStart {
-        provider: "codex".into(),
-        channel_id: channel.get(),
-        anchor_message_id: 71_900,
-        ..Default::default()
-    };
-    tui_direct_pending_start::persist(&record).unwrap();
-    tui_direct_pending_start::delete(&record);
-    let records = env.runtime().join("discord_tui_direct_pending_start");
-    assert!(
-        watch
-            .events()
-            .into_iter()
-            .any(|e| e.step == Step::ParentSync
-                && e.ok
-                && e.target_bytes.is_some()
-                && e.dir == records)
-    );
 }
 
 /// A parent flush failure after the rename keeps the enqueue accepted: no memory rollback, no
@@ -429,26 +409,6 @@ fn retirement_syncs_without_resurrecting_memory() {
         flushes_of(&watch, &marker, Step::ParentSync).last(),
         Some(&(false, None))
     );
-
-    let record = tui_direct_pending_start::TuiDirectPendingStart {
-        provider: "codex".into(),
-        channel_id: channel.get(),
-        anchor_message_id: 71_903,
-        ..Default::default()
-    };
-    tui_direct_pending_start::persist(&record).unwrap();
-    tui_direct_pending_start::delete(&record);
-    assert!(!tui_direct_pending_start::pending_synthetic_start_present(
-        "codex",
-        channel.get()
-    ));
-    let records = env.runtime().join("discord_tui_direct_pending_start");
-    let removed = watch
-        .events()
-        .into_iter()
-        .filter(|e| e.dir == records && e.target_bytes.is_none());
-    assert_eq!(removed.count(), 1);
-    assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
 }
 
 /// One channel's directory flush stuck in the kernel holds no lock other channels need: their
