@@ -1,7 +1,7 @@
 //! Codex append receipts extend the existing frame entry without changing exact-frame readers.
-use crate::services::tui_o::shadow::capture::stat;
 use super::*;
 use crate::services::session_host::resolve_session_temp_path;
+use crate::services::tui_o::shadow::capture::stat;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

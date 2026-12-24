@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::services::codex_tui::rollout_index::strict_parent_session;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{MAX_READ_BYTES, ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::is_codex_context_record;

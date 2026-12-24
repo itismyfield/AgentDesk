@@ -16,7 +16,7 @@ use super::{
     durable,
 };
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::shadow::capture::{stat, FileMatch, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, stat};
 use crate::services::tui_o::shadow::{
     CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId, THINKING_LABEL_VERSION,
 };

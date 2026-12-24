@@ -3,7 +3,8 @@ use super::*;
 
 impl Source {
     pub fn validate(&self, key: &Key) -> Result<(), String> {
-        let meta = crate::services::tui_o::shadow::capture::stat::path(&self.transcript).map_err(|e| e.to_string())?;
+        let meta = crate::services::tui_o::shadow::capture::stat::path(&self.transcript)
+            .map_err(|e| e.to_string())?;
         if !same_file_at_path(file_id(&meta), self.file) || meta.len() < self.offset {
             return Err("source execution/file identity mismatch".into());
         }

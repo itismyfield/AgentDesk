@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 
 pub(super) fn bind(path: &std::path::Path, provider: ShadowProvider) -> SourceBinding {
     let (dev, ino) = file_identity(&stat::path(path).unwrap());

@@ -134,7 +134,9 @@ impl Fingerprint {
 
 /// Whether two sources name one file, the volume's dev aside.
 pub fn same_file(a: &SourceId, b: &SourceId) -> bool {
-    a.session_id == b.session_id && a.path == b.path && file_match(a, (b.dev, b.ino)) != FileMatch::Other
+    a.session_id == b.session_id
+        && a.path == b.path
+        && file_match(a, (b.dev, b.ino)) != FileMatch::Other
 }
 
 /// Renumbers chosen files' dev as a reboot would, keyed by their real (dev, ino).

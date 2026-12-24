@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::ChannelStore;
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::shadow::capture::{stat, self, Fingerprint, PrefixConsumer};
+use crate::services::tui_o::shadow::capture::{self, Fingerprint, PrefixConsumer, stat};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
 
 pub(crate) const DIR_NAME: &str = "o_restart_ends";

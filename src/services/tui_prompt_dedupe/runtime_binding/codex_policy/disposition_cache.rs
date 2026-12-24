@@ -3,7 +3,7 @@
 
 use super::SourcePolicyState;
 use crate::services::session_host::{self, TmuxSourceAuthority};
-use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use std::collections::HashMap;
 use std::path::PathBuf;

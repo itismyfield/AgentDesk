@@ -20,7 +20,7 @@ use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
 pub use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
 pub use herdr_resume::{latest_logged_read, start_log_read};

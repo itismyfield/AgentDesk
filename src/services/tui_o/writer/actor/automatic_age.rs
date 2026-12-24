@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::shadow::capture::{stat, FileMatch, Fingerprint, file_match};
+use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_match, stat};
 use crate::services::tui_o::store::spool::Cursor;
 
 pub(in crate::services::tui_o::writer) const MAX_BYTES: u64 = 32 << 20;

@@ -831,7 +831,9 @@ async fn live_pinned_unowned_case() {
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
         *driver.queued_dispatches.lock().unwrap() = Some(0);
         let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
-        let rollout = crate::services::tui_o::shadow::capture::stat::path(state.inflight_state.output_path.as_deref().unwrap());
+        let rollout = crate::services::tui_o::shadow::capture::stat::path(
+            state.inflight_state.output_path.as_deref().unwrap(),
+        );
         let pinned = crate::services::tui_o::shadow::capture::file_identity(&rollout.unwrap());
         state.inflight_state.tui_terminal_source_file_identity = Some(pinned);
         state.inflight_state.full_response = body.clone();

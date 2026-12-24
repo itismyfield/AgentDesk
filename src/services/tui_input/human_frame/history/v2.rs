@@ -1,7 +1,7 @@
 //! Queue-owned frame registrations; passive evidence never consumes a live slot.
-use crate::services::tui_o::shadow::capture::stat;
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
+use crate::services::tui_o::shadow::capture::stat;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -541,8 +541,7 @@ impl Registry {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)
                     && e.is_some_and(|e| {
-                        e.path == path
-                            && stat::path(path).is_ok_and(|m| file_id(&m) == e.file)
+                        e.path == path && stat::path(path).is_ok_and(|m| file_id(&m) == e.file)
                     })
             }))
         })

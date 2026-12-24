@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use crate::services::tui_o::store::fault::{self, Step};
 
 fn witness(root: &Path, id: &str) -> RestartEnd {

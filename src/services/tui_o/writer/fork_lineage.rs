@@ -8,7 +8,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
-use crate::services::tui_o::shadow::capture::{stat, FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match, stat,
+};
 use crate::services::tui_o::shadow::identity::row_key;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
 

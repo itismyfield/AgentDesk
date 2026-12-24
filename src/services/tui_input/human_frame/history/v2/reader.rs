@@ -1,6 +1,6 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
-use crate::services::tui_o::shadow::capture::stat;
 use super::*;
+use crate::services::tui_o::shadow::capture::stat;
 
 pub(in super::super) struct NoticeRegistration<'a> {
     pub namespace: &'a str,

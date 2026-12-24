@@ -11,7 +11,9 @@ use super::rotation::bound_source;
 use crate::services::tui_o::cutover::claude_thread::{
     empty_pending, matches_prelaunch_source, matches_startup, superseded_before_binding,
 };
-use crate::services::tui_o::shadow::capture::{stat, FileMatch, Fingerprint, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, Fingerprint, file_identity, file_match, stat,
+};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId, UnitKind};
 use crate::services::tui_o::store::InitSource;

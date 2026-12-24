@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::session_host::adopted;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use std::collections::btree_map::Entry;
 
 const CHILD_SCAN: Duration = Duration::from_secs(2);

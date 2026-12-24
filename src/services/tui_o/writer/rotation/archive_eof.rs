@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId};
 use crate::services::tui_o::store::spool::Cursor;
 

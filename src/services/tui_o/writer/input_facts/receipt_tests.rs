@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 
 fn reader(root: &tempfile::TempDir) -> (std::path::PathBuf, InputFacts) {
     let path = root.path().join("parent.jsonl");

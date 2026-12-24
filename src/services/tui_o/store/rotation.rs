@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::ledger::{self, LedgerEntry};
 use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::{ChannelStore, LEDGER_FILE, OStore, StoreError, damage, durable};
-use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,

@@ -1,7 +1,7 @@
 //! Reuses a source census only while its cursor and full file fingerprint still match; an
 //! appended source resumes from its last prefix-proven cursor instead of rescanning from byte 0.
-use crate::services::tui_o::shadow::capture::stat;
 use super::*;
+use crate::services::tui_o::shadow::capture::stat;
 use crate::services::tui_o::shadow::{SourceId, capture::Fingerprint};
 #[cfg(unix)]
 use std::collections::VecDeque;

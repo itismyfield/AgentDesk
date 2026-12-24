@@ -209,8 +209,7 @@ impl Snapshot {
                     {
                         Ok(None) => missing(),
                         Ok(Some((metadata, _, expired))) => {
-                            *expired
-                                && file[1] != 0 && file_id(metadata) == file
+                            *expired && file[1] != 0 && file_id(metadata) == file
                         }
                         Err(_) => false,
                     };

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::reactions::ReactionPort;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 
 fn binding(path: &std::path::Path, provider: ShadowProvider, channel_id: u64) -> SourceBinding {
     let (dev, ino) = file_identity(&stat::path(path).unwrap());

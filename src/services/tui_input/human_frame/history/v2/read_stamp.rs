@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
-use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use std::io::Read;
 use std::time::{Duration, SystemTime};
 

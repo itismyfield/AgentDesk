@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Closed, Parse, Suffix};
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::shadow::capture::{stat, file_identity};
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 
 /// One record as adoption reads it; only `Quiet` may sit past Legacy's checkpoint.

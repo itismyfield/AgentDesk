@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::pieces::{Derived, UnitDeriver};
-use crate::services::tui_o::shadow::capture::{stat, SourceCapture, file_identity};
+use crate::services::tui_o::shadow::capture::{SourceCapture, file_identity, stat};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId,
 };

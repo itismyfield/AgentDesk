@@ -411,7 +411,8 @@ mod verified_adoption {
     }
 
     fn source(session: &str, path: &Path) -> SourceId {
-        let (dev, ino) = file_identity(&crate::services::tui_o::shadow::capture::stat::path(path).unwrap());
+        let (dev, ino) =
+            file_identity(&crate::services::tui_o::shadow::capture::stat::path(path).unwrap());
         let (session_id, path) = (session.to_owned(), path.to_path_buf());
         SourceId {
             session_id,

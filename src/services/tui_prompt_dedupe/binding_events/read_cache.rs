@@ -1,4 +1,4 @@
-use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fs;

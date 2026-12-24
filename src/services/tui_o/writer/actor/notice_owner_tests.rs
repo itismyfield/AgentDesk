@@ -22,8 +22,9 @@ struct Case {
 }
 
 fn registration(path: &Path, logical: &str, nonce: &str, id: u64, pre: bool) -> Value {
-    let (dev, ino) =
-        crate::services::tui_o::shadow::capture::file_identity(&crate::services::tui_o::shadow::capture::stat::path(path).unwrap());
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+        &crate::services::tui_o::shadow::capture::stat::path(path).unwrap(),
+    );
     json!({"identity":{"primary":id,"queued_generation":5,"sources":[{"message_id":id,"queued_generation":5}]},
         "attempt":{"nonce":format!("notice-attempt-{id}"),"provider":"claude",
             "target":{"host":"tmux","owner":logical,"root":"/tmp","execution_nonce":nonce},

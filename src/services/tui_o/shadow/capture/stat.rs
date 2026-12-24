@@ -15,7 +15,9 @@ mod windows {
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
 
     #[derive(Debug, Clone)]
     pub struct Metadata {
@@ -34,13 +36,24 @@ mod windows {
         let info = winapi_util::file::information(file)?;
         let identity = (info.volume_serial_number(), info.file_index());
         if identity == (0, 0) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing file identity"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing file identity",
+            ));
         }
-        Ok(Metadata { inner: file.metadata()?, identity })
+        Ok(Metadata {
+            inner: file.metadata()?,
+            identity,
+        })
     }
 
     fn open(path: &Path, flags: u32) -> io::Result<Metadata> {
-        file(&OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags).open(path)?)
+        file(
+            &OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+                .open(path)?,
+        )
     }
 
     pub fn path(path: impl AsRef<Path>) -> io::Result<Metadata> {
