@@ -8,6 +8,7 @@ pub(super) async fn automatic_stale_sweep_warrants(
     _registry: &HealthRegistry,
     _session_key: &str,
     _provider_name: &str,
+    _: Option<&str>,
     site: AxisBSite,
 ) -> bool {
     site.is_stale_sweep()
@@ -18,6 +19,7 @@ pub(super) async fn automatic_stale_sweep_warrants(
     registry: &HealthRegistry,
     session_key: &str,
     provider_name: &str,
+    channel_id: Option<&str>,
     site: AxisBSite,
 ) -> bool {
     if !site.is_stale_sweep() {
@@ -31,11 +33,14 @@ pub(super) async fn automatic_stale_sweep_warrants(
     let Some(provider) = ProviderKind::from_str(provider_name) else {
         return true;
     };
-    let Some((identity_provider, channel)) = identity.provider_and_channel() else {
+    let Some((identity_provider, _)) = identity.provider_and_channel() else {
         return true;
     };
-    let Ok(channel_id) = channel.parse::<u64>() else {
-        return true;
+    let Some(channel_id) = channel_id
+        .and_then(|id| id.parse::<u64>().ok())
+        .filter(|id| *id != 0)
+    else {
+        return false;
     };
     if crate::services::tui_o::cutover::owns_output(channel_id) {
         return false;

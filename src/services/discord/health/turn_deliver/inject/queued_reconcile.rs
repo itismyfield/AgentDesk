@@ -50,19 +50,16 @@ pub(crate) async fn v2_settle_exact(
         .await
 }
 
-use std::collections::HashMap;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::queued_provider::QueuedProvider;
 use super::queued_support::{HEAD_UNKNOWN, RECONCILED};
 use super::{HumanInputRequest, InjectAttempt, SharedData, live_tui_session};
 use crate::services::claude_tui::busy_inject;
 use crate::services::tui_input::human_frame;
-use crate::services::turn_orchestrator::{
-    PendingQueueItem, QueueIdentity, SourceMessageQueuedGeneration,
-};
+use crate::services::turn_orchestrator::{PendingQueueItem, SourceMessageQueuedGeneration};
 use poise::serenity_prelude::ChannelId;
 
 type FileId = (u64, u64);
@@ -109,13 +106,11 @@ pub(super) async fn mend(
         offset: attempt.offset,
     });
     let provider = QueuedProvider::select(&request.provider, channel.get())?;
-    let (identity, original, transcript) =
-        (head.identity.clone(), head.original.clone(), bound.clone());
-    let proof = tokio::task::spawn_blocking(move || {
-        provider.proof(&identity, &original, recorded, &transcript)
-    })
-    .await
-    .ok()??;
+    let (original, transcript) = (head.original.clone(), bound.clone());
+    let proof =
+        tokio::task::spawn_blocking(move || provider.proof(&original, recorded, &transcript))
+            .await
+            .ok()??;
     #[cfg(test)]
     super::test_hook::before_queued(channel.get(), "mend_commit").await;
     if bound_transcript(shared, request).await.as_ref() != Some(&bound) {
@@ -214,13 +209,10 @@ pub(super) struct Recorded {
     pub(super) offset: u64,
 }
 
-/// Where a search may resume per transcript and head: no line before it names the head's source.
-type ScanKey = (PathBuf, FileId, u64, u64);
-static RESUME: Mutex<Option<HashMap<ScanKey, u64>>> = Mutex::new(None);
-
 /// What proves this head: its frame under the nonce of the paste it recorded.
 struct Want {
-    key: ScanKey,
+    path: PathBuf,
+    file: FileId,
     from: u64,
     author: String,
     text: String,
@@ -252,22 +244,12 @@ pub(super) struct Proof {
 }
 
 impl Want {
-    fn of(
-        identity: &QueueIdentity,
-        original: &PendingQueueItem,
-        recorded: Option<Recorded>,
-        bound: &Bound,
-    ) -> Option<Self> {
+    fn of(original: &PendingQueueItem, recorded: Option<Recorded>, bound: &Bound) -> Option<Self> {
         // Only the paste's own transcript file and session can hold its record.
         let recorded = recorded.filter(|recorded| recorded.matches(bound))?;
-        let key = (
-            bound.path.clone(),
-            bound.file,
-            identity.primary,
-            identity.queued_generation,
-        );
         Some(Self {
-            key,
+            path: bound.path.clone(),
+            file: bound.file,
             from: recorded.offset,
             author: original.author_id.to_string(),
             text: original.text.clone(),
@@ -277,31 +259,20 @@ impl Want {
     }
 
     fn search(self) -> Option<Proof> {
-        let mut file = std::fs::File::open(&self.key.0).ok()?;
-        let meta = file
-            .metadata()
-            .ok()
-            .filter(|m| file_id(m) == Some(self.key.1))?;
-        let resume = {
-            let resume = RESUME.lock().unwrap_or_else(|e| e.into_inner());
-            resume.as_ref().and_then(|map| map.get(&self.key).copied())
-        };
-        let start = resume.filter(|at| *at <= meta.len()).unwrap_or(0);
-        let start = start.max(self.from);
-        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut file = std::fs::File::open(&self.path).ok()?;
+        if file_id(&file.metadata().ok()?) != Some(self.file) {
+            return None;
+        }
+        file.seek(SeekFrom::Start(self.from)).ok()?;
         let mut reader = std::io::BufReader::new(file);
-        let (mut offset, mut first, mut line, mut seen) = (start, None, Vec::new(), Vec::new());
+        let (mut offset, mut line, mut seen) = (self.from, Vec::new(), Vec::new());
         // A line without its newline may still be mid-write, so the search stops before it.
         while reader.read_until(b'\n', &mut line).ok()? > 0 && line.ends_with(b"\n") {
             let text = std::str::from_utf8(&line).unwrap_or_default();
-            first.get_or_insert(offset);
             seen.extend(self.record(text, offset));
             offset += line.len() as u64;
             line.clear();
         }
-        let mut resume = RESUME.lock().unwrap_or_else(|e| e.into_inner());
-        let resume = resume.get_or_insert_with(HashMap::new);
-        resume.insert(self.key.clone(), first.unwrap_or(offset));
         self.decide(&seen)
     }
 
@@ -349,8 +320,8 @@ impl Want {
         let (header, _) = human_frame::parse(busy_inject::pasted_inner(body).unwrap_or(body))?;
         let (id, name) = (self.nonce.as_str(), header.name);
         let frame = human_frame::plain_inject("", &self.author, name, id, &self.text);
-        (human_frame::history::registered(id, &self.key.0, &frame)
-            && human_frame::history::unique_attempt(id, &self.key.0, &frame)
+        (human_frame::history::registered(id, &self.path, &frame)
+            && human_frame::history::unique_attempt(id, &self.path, &frame)
             && busy_inject::exact_receipt(body, &frame))
         .then(|| id.to_string())
     }
@@ -399,12 +370,11 @@ impl Recorded {
 }
 
 pub(super) fn claude_proof(
-    identity: &QueueIdentity,
     original: &PendingQueueItem,
     recorded: Option<Recorded>,
     bound: &Bound,
 ) -> Option<Proof> {
-    Want::of(identity, original, recorded, bound)?.search()
+    Want::of(original, recorded, bound)?.search()
 }
 
 #[cfg(test)]
@@ -444,7 +414,8 @@ fn mismatched_file_identity_refuses_transcript_proof() {
         .unwrap_or((0, 0));
     assert_ne!(actual, Some(different));
     let want = Want {
-        key: (path.clone(), different, 1, 1),
+        path: path.clone(),
+        file: different,
         from: 0,
         author: "200".into(),
         text: "status?".into(),

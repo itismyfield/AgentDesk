@@ -23,7 +23,6 @@ fn reachable_grace_keeps_pending_on_the_wire() {
 fn project(case: &Case, now: u64) -> RelayVerdict {
     let (in_band, coverage) = evaluate_reachability(ReachabilityInputs {
         provider: &provider(),
-        divergence: case.divergence,
         ledger: case.ledger.as_ref(),
         ledger_present: case.ledger_present,
         ledger_observed_at_epoch_ms: case.ledger_observed_at_epoch_ms,

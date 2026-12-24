@@ -56,7 +56,7 @@ fn spawn_watchdog_thread(
             let loopback = crate::config::loopback();
             let addr = format!("{loopback}:{port}");
             let started = Instant::now();
-            driver::run(
+            driver::run_with_clock(
                 &policy::WatchdogPolicy::DEFAULT,
                 mode,
                 policy::WatchdogState::new(started),
@@ -88,6 +88,7 @@ fn spawn_watchdog_thread(
                     },
                     exit: |_, _| std::process::exit(1),
                 },
+                driver::SystemClock,
             );
         })
         .expect("Failed to spawn watchdog thread");

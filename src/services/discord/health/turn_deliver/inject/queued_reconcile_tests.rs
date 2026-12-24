@@ -27,14 +27,6 @@ fn original(text: &str, author: u64) -> PendingQueueItem {
     .unwrap()
 }
 
-fn identity(sources: &[u64]) -> QueueIdentity {
-    let sources: Vec<Value> = (sources.iter())
-        .map(|id| json!({"message_id": id, "queued_generation": 290}))
-        .collect();
-    serde_json::from_value(json!({"primary": HEAD, "queued_generation": 290, "sources": sources}))
-        .unwrap()
-}
-
 fn wrap(frame: String, wrapped: bool) -> String {
     match wrapped {
         true => format!("<pasted_content id=\"b0ac\">\n{frame}\n</pasted_content id=\"b0ac\">"),
@@ -102,9 +94,9 @@ impl Transcript {
         }
     }
 
-    fn want(&self, sources: &[u64], text: &str, recorded: Option<Recorded>) -> Option<Want> {
+    fn want(&self, text: &str, recorded: Option<Recorded>) -> Option<Want> {
         let bound = self.bound(SESSION);
-        Want::of(&identity(sources), &original(text, 200), recorded, &bound)
+        Want::of(&original(text, 200), recorded, &bound)
     }
 
     /// The nonce the head's paste, registered and recorded from the file's start, is proven taken
@@ -116,7 +108,7 @@ impl Transcript {
             human_frame::history::register(who, &self.path, 0, &paste).unwrap();
         }
         let recorded = Some(recorded(self, NONCE, 0));
-        Some(self.want(&[HEAD], "status?", recorded)?.search()?.nonce)
+        Some(self.want("status?", recorded)?.search()?.nonce)
     }
 }
 
@@ -325,23 +317,13 @@ fn a_recorded_head_is_proven_only_for_its_own_text_author_and_session() {
     let transcript = Transcript::new(&chain(NONCE, AFTER));
     assert_eq!(transcript.proven().as_deref(), Some(NONCE));
     let at_start = || Some(recorded(&transcript, NONCE, 0));
-    let other_text = transcript.want(&[HEAD], "status!", at_start()).unwrap();
+    let other_text = transcript.want("status!", at_start()).unwrap();
     assert!(other_text.search().is_none(), "another body");
     let bound = transcript.bound(SESSION);
-    let other_author = Want::of(
-        &identity(&[HEAD]),
-        &original("status?", 201),
-        at_start(),
-        &bound,
-    );
+    let other_author = Want::of(&original("status?", 201), at_start(), &bound);
     assert!(other_author.unwrap().search().is_none(), "another author");
     let named = transcript.bound(OTHER);
-    let wrong = Want::of(
-        &identity(&[HEAD]),
-        &original("status?", 200),
-        at_start(),
-        &named,
-    );
+    let wrong = Want::of(&original("status?", 200), at_start(), &named);
     assert!(
         wrong.is_none(),
         "the transcript is bound for another native session"
@@ -359,11 +341,7 @@ fn a_recorded_paste_is_proven_by_its_own_nonce_after_its_offset_in_its_own_file(
     for record in chain(NONCE, BEFORE) {
         transcript.write(&format!("{record}\n"));
     }
-    let proven = |recorded| {
-        transcript
-            .want(&[HEAD], "status?", Some(recorded))?
-            .search()
-    };
+    let proven = |recorded| transcript.want("status?", Some(recorded))?.search();
     let found = proven(recorded(&transcript, NONCE, offset)).map(|proof| proof.nonce);
     assert_eq!(found.as_deref(), Some(NONCE));
     assert!(
@@ -375,27 +353,22 @@ fn a_recorded_paste_is_proven_by_its_own_nonce_after_its_offset_in_its_own_file(
         proven(recorded(&transcript, NONCE, len)).is_none(),
         "records before the paste"
     );
+    assert_eq!(
+        proven(recorded(&transcript, NONCE, offset))
+            .map(|proof| proof.nonce)
+            .as_deref(),
+        Some(NONCE),
+        "a new read starts at its own recorded offset even after a later empty read"
+    );
     let mut elsewhere = recorded(&transcript, NONCE, offset);
     elsewhere.transcript = "/elsewhere.jsonl".into();
-    assert!(
-        transcript
-            .want(&[HEAD], "status?", Some(elsewhere))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(elsewhere)).is_none());
     let mut replaced = recorded(&transcript, NONCE, offset);
     replaced.file = (0, 0);
-    assert!(
-        transcript
-            .want(&[HEAD], "status?", Some(replaced))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(replaced)).is_none());
     let mut other_session = recorded(&transcript, NONCE, offset);
     other_session.session_id = OTHER.into();
-    assert!(
-        transcript
-            .want(&[HEAD], "status?", Some(other_session))
-            .is_none()
-    );
+    assert!(transcript.want("status?", Some(other_session)).is_none());
 }
 
 #[test]
@@ -419,8 +392,8 @@ fn a_record_still_being_written_or_a_replaced_file_proves_nothing_yet() {
     );
 
     let at_start = || Some(recorded(&transcript, NONCE, 0));
-    let replaced = transcript.want(&[HEAD], "status?", at_start()).unwrap();
-    let missing = transcript.want(&[HEAD], "status?", at_start()).unwrap();
+    let replaced = transcript.want("status?", at_start()).unwrap();
+    let missing = transcript.want("status?", at_start()).unwrap();
     let copy = transcript.path.with_extension("copy");
     std::fs::copy(&transcript.path, &copy).unwrap();
     std::fs::rename(&copy, &transcript.path).unwrap();
@@ -523,11 +496,7 @@ fn a_recorded_plain_frame_is_proven_only_with_its_durable_identity() {
             transcript.write(&format!("{record}\n"));
         }
         let proof = transcript
-            .want(
-                &[HEAD],
-                "status?",
-                Some(recorded(&transcript, NONCE, offset)),
-            )
+            .want("status?", Some(recorded(&transcript, NONCE, offset)))
             .unwrap()
             .search();
         // An attempt pastes its tagged frame; an untagged one is no attempt's paste.
@@ -537,11 +506,7 @@ fn a_recorded_plain_frame_is_proven_only_with_its_durable_identity() {
         );
         assert!(
             transcript
-                .want(
-                    &[HEAD],
-                    "status?",
-                    Some(recorded(&transcript, "0f0f0f0f", offset)),
-                )
+                .want("status?", Some(recorded(&transcript, "0f0f0f0f", offset)),)
                 .unwrap()
                 .search()
                 .is_none(),
@@ -571,7 +536,7 @@ fn a_recorded_proof_survives_the_history_moving_to_v2() {
     let transcript = Transcript::new(&chain(NONCE, AFTER));
     assert_eq!(transcript.proven().as_deref(), Some(NONCE));
     let proof = |t: &Transcript, text: &str| {
-        let want = t.want(&[HEAD], text, Some(recorded(t, NONCE, 0)))?;
+        let want = t.want(text, Some(recorded(t, NONCE, 0)))?;
         want.search().map(|proof| (proof.nonce, proof.offset))
     };
     // The V1 proof names the enqueue line, which the fixture writes after its opening user row.
