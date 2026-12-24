@@ -69,7 +69,6 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
     transport: &T,
     event: &TaskCardEvent,
     claimed: ClaimedCard,
-    metadata: Option<&super::super::completion_footer_metadata::CompletionFooterMetadata>,
 ) -> Result<CardEnsureOutcome, CardEnsureError> {
     if matches!(claimed.action, store::ClaimAction::Post)
         && inline_delivery::needs_reconciliation(event, clients, &claimed)
@@ -91,14 +90,7 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
         store::ClaimAction::Post if !claimed.rendered_content.is_empty() => {
             claimed.rendered_content.clone()
         }
-        _ => metadata.map_or_else(
-            || event.payload.render(claimed.update_count),
-            |metadata| {
-                event
-                    .payload
-                    .render_with_completion_metadata(claimed.update_count, metadata)
-            },
-        ),
+        _ => event.payload.render(claimed.update_count),
     };
     let hash = content_hash(&content);
 

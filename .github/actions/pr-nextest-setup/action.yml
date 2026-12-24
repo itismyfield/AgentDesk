@@ -14,7 +14,15 @@ runs:
         printf 'PGPORT=%s\nPOSTGRES_TEST_DATABASE_URL_BASE=postgresql://postgres:postgres@127.0.0.1:%s\n' "$port" "$port" >> "$GITHUB_ENV"
     - name: Start PostgreSQL service
       shell: bash
-      run: ./scripts/ci/postgres-service.sh start
+      run: |
+        state="$RUNNER_TEMP/postgres-service-start"
+        rm -f "$state.status"
+        {
+          code=0
+          ./scripts/ci/postgres-service.sh start || code=$?
+          echo "$code" > "$state.status"
+        } > "$state.log" 2>&1 < /dev/null &
+        echo "$!" > "$state.pid"
     - name: Ensure tmux for test fixtures
       if: runner.environment == 'github-hosted'
       shell: bash
@@ -67,3 +75,15 @@ runs:
         echo "$expected  $bin" | sha256sum --check
         chmod 700 "$bin"
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
+    - name: Wait for PostgreSQL service
+      if: always()
+      shell: bash
+      run: |
+        state="$RUNNER_TEMP/postgres-service-start"
+        read -r pid < "$state.pid"
+        until [ -s "$state.status" ] || ! kill -0 "$pid" 2>/dev/null; do
+          sleep 0.2
+        done
+        cat "$state.log"
+        read -r code < "$state.status"
+        exit "$code"

@@ -233,8 +233,7 @@ impl Registry {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)
                     && e.is_some_and(|e| {
-                        e.path == path
-                            && std::fs::metadata(path).is_ok_and(|m| file_id(&m) == e.file)
+                        e.path == path && stat::path(path).is_ok_and(|m| file_id(&m) == e.file)
                     })
             }))
         })
@@ -247,7 +246,7 @@ impl Registry {
         (path, offset, kind, row, frame): (&Path, u64, &str, Option<&str>, &str),
     ) -> Option<bool> {
         let key = &key.into();
-        let file = file_id(&std::fs::metadata(path).ok()?);
+        let file = file_id(&stat::path(path).ok()?);
         self.transaction(|state| {
             let Some((registration, Some(entry))) = state.locate(namespace, key) else {
                 return Ok(None);

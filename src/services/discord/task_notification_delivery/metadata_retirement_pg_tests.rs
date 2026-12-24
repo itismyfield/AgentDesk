@@ -9,10 +9,12 @@ async fn seed_bigint_receipt(
 ) -> (u64, i64, String, String) {
     let count = i64::from(u32::MAX) + 1;
     let count_u64 = u64::try_from(count).unwrap();
-    let rich = event
-        .payload
-        .render_with_completion_metadata(count_u64, &metadata());
     let clean = event.payload.render(count_u64);
+    let rich = format!(
+        "{}\n\n{}",
+        clean.trim_end(),
+        metadata().subtext_lines().join("\n")
+    );
     assert_ne!(rich, clean);
     let hash = content_hash(&rich);
     let claim = store::claim_card(Some(pool), &event.scope, "notify", &rich, &hash)
@@ -96,7 +98,7 @@ async fn known_receipt_metadata_cleanup_decodes_bigint_count_pg() {
     let clients = clients();
     let transport = Transport::default();
     let (id, count, rich, clean) = seed_bigint_receipt(&pool, &event, &clients, &transport).await;
-    let result = ensure_card_with_metadata(Some(&pool), &clients, &transport, &event, None)
+    let result = ensure_card(Some(&pool), &clients, &transport, &event)
         .await
         .expect("canonical metadata cleanup must decode the BIGINT count");
     assert_eq!(result.message_id, id);

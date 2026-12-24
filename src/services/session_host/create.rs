@@ -137,7 +137,7 @@ fn admit_recorded(relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String
     relay.admit(view)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Mutex;
 
@@ -245,7 +245,6 @@ mod tests {
         }
         assert!(!create_in_effect());
     }
-    #[cfg(unix)]
     mod recorded_relay {
         use std::path::Path;
         use std::sync::{Arc, Mutex};

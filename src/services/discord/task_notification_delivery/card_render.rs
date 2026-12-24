@@ -97,24 +97,4 @@ impl TaskCardPayload {
             }
         }
     }
-
-    pub(super) fn render_with_completion_metadata(
-        &self,
-        count: u64,
-        metadata: &super::super::completion_footer_metadata::CompletionFooterMetadata,
-    ) -> String {
-        let rendered = self.render(count);
-        if !self.is_completion_card() || !matches!(self, Self::Task(_)) {
-            return rendered;
-        }
-        let lines = metadata.subtext_lines();
-        if lines.is_empty() {
-            return rendered;
-        }
-        card::clamp_discord_message_content(&format!(
-            "{}\n\n{}",
-            rendered.trim_end(),
-            lines.join("\n")
-        ))
-    }
 }

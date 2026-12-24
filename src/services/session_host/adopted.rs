@@ -193,7 +193,7 @@ pub fn provider_root(record: &HostedExecution) -> Option<PathBuf> {
 pub fn pin_transcript(session_id: &str, path: &Path) -> std::io::Result<AdoptedSource> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
+    let meta = crate::services::tui_o::shadow::capture::stat::file(&file)?;
     let mut boundary = meta.len();
     let mut block = vec![0; 64 * 1024];
     while boundary > 0 {
