@@ -669,10 +669,6 @@ async fn launch_as(
     )
     .map_err(HerdrLaunchError::Prepare)?;
     let command = prepare(&incarnation, &observed.record).map_err(HerdrLaunchError::Prepare)?;
-    let command = match owner.provider.as_str() {
-        "claude" | "codex" => command.with_exit_status(&incarnation.path),
-        _ => command,
-    };
     launch_command_eligible(&command.cwd, &command.command)
         .map_err(HerdrLaunchError::Ineligible)?;
     if let Some(operator) = preparation
