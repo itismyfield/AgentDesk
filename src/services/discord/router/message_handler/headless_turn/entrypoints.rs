@@ -87,7 +87,7 @@ pub(super) async fn headless_session_key(
     build_adk_session_key(shared, channel, provider, None).await
 }
 
-pub(super) async fn planned_session_key(
+pub(in crate::services::discord::router::message_handler) async fn planned_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     provider: &ProviderKind,
