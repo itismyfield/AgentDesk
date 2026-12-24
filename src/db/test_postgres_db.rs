@@ -1,6 +1,23 @@
 use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
 
+pub async fn relation_scans<const N: usize>(pool: &PgPool, tables: [&str; N]) -> [i64; N] {
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut result = [0; N];
+    for (count, table) in result.iter_mut().zip(tables) {
+        *count = sqlx::query_scalar("SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = $1")
+            .bind(table)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    }
+    result
+}
+
 pub struct TestPostgresDb {
     _lock: Option<PostgresTestLifecycleGuard>,
     admin_url: String,
@@ -77,6 +94,20 @@ impl TestPostgresDb {
         )
         .await
         .expect("connect + migrate postgres auto_queue test db")
+    }
+
+    pub async fn assert_disconnected(&self) {
+        let admin = postgres::connect_test_pool(&self.admin_url, "fixture session census")
+            .await
+            .expect("connect to fixture admin database");
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+                .bind(&self.database_name)
+                .fetch_one(&admin)
+                .await
+                .expect("count remaining fixture sessions");
+        admin.close().await;
+        assert_eq!(count, 0, "open sessions before fixture DROP");
     }
 
     pub async fn drop(mut self) {

@@ -16,18 +16,19 @@ RULES = {
     "prompts/longterm-memory.md": ("longterm_memory_contract", ""),
     "prompts/tool-output-efficiency.md": ("tool_output_efficiency", ""),
 }
-SLOTS = {
-    "prompts/agentdesk-runtime-guide.md": "agentdesk_runtime_guide",
-    **{path: name for path, (name, _) in RULES.items()},
-}
 SHA = re.compile(r"[0-9a-f]{40}")
 SKILL_SCOPE = re.compile(r"skills/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/.+")
 SKILL = re.compile(r"skills/[A-Za-z0-9_-][A-Za-z0-9_.-]*/SKILL\.md")
+FRAMED = re.compile(r"(?s)(<adk:([a-z-]+)>\n).*(\n</adk:\2>)")
 MAX_TEXT_BYTES = 1024 * 1024
 
 
 class PullRequestError(EvalError):
     pass
+
+
+def is_prompt(path):
+    return path.startswith("prompts/") and path.endswith(".md")
 
 
 def changes(files):
@@ -40,7 +41,7 @@ def changes(files):
             return
         if status not in sides:
             raise PullRequestError("unsupported changed prompt or skill status")
-        if path not in SLOTS and not SKILL.fullmatch(path):
+        if not is_prompt(path) and not SKILL.fullmatch(path):
             match = SKILL_SCOPE.fullmatch(path)
             if not match:
                 raise PullRequestError("unsupported changed prompt or skill path")
@@ -163,36 +164,54 @@ def render_rule(path, text, captured, baseline):
     return leading + opening + left + binding + right + closing
 
 
+def find_section(sections, path, baseline):
+    stem = path.removeprefix("prompts/").removesuffix(".md")
+    name = RULES[path][0] if path in RULES else stem.replace("-", "_")
+    spans = [(index, 0, len(text)) for index, (section, text) in enumerate(sections) if section == name]
+    if not spans:
+        frame = re.escape(stem)
+        pattern = rf"^<adk:{frame}>\n.*?\n</adk:{frame}>$"
+        body = (baseline or "").rstrip("\r\n")
+        if body:
+            pattern += rf"|^<adk:([a-z-]+)>\n{re.escape(body)}\n</adk:\1>$"
+        spans = [(index, *match.span()) for index, (_, text) in enumerate(sections)
+                 for match in re.finditer(pattern, text, re.MULTILINE | re.DOTALL)]
+    if len(spans) > 1:
+        raise PullRequestError("duplicate changed section in captured prompt")
+    return spans[0] if spans else None
+
+
+def render_section(path, candidate, captured, baseline):
+    if path in RULES:
+        return render_rule(path, candidate, captured, baseline) or ""
+    if candidate is None:
+        return ""
+    if path == "prompts/agentdesk-runtime-guide.md":
+        return f"<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n{candidate.rstrip()}\n</adk:runtime-guide>"
+    framed = FRAMED.fullmatch(captured)
+    return f"{framed[1]}{candidate.rstrip()}{framed[3]}" if framed else candidate
+
+
 def assemble(audit, changes_by_path, baseline=None):
     if audit["origin"] not in {"current_session", "latest_saved"} or not audit["sections"]:
         raise PullRequestError("no captured prompt available for the evaluation agent")
-    replacements = {SLOTS[path]: path for path in changes_by_path if path in SLOTS}
-    parts, seen = [], set()
-    for item in audit["sections"]:
-        name, text = item["name"], item["text"]
-        if not isinstance(text, str) or not text.strip():
-            raise PullRequestError("invalid section in captured prompt")
-        if name in replacements:
-            if name in seen:
-                raise PullRequestError("duplicate changed section in captured prompt")
-            seen.add(name)
-            path = replacements[name]
-            candidate = changes_by_path[path]
-            if path in RULES:
-                text = render_rule(path, candidate, text, (baseline or {}).get(path))
-            elif name == "agentdesk_runtime_guide" and candidate is not None:
-                text = f"<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n{candidate.rstrip()}\n</adk:runtime-guide>"
-            else:
-                text = candidate
-        if text is not None:
-            parts.append(text)
-    if seen != replacements.keys():
-        raise PullRequestError("changed section missing from captured prompt")
-    for path, text in sorted(changes_by_path.items()):
-        if SKILL.fullmatch(path) and text is not None:
-            parts.append(f"[Skill: {path}]\n{text}")
+    sections = [(item["name"], item["text"]) for item in audit["sections"]]
+    if any(not isinstance(text, str) or not text.strip() for _, text in sections):
+        raise PullRequestError("invalid section in captured prompt")
+    appended = []
+    for path, candidate in sorted(changes_by_path.items()):
+        before = (baseline or {}).get(path)
+        span = find_section(sections, path, before) if is_prompt(path) else None
+        if span:
+            index, start, end = span
+            name, text = sections[index]
+            replacement = render_section(path, candidate, text[start:end], before)
+            sections[index] = name, text[:start] + replacement + text[end:]
+        elif candidate is not None:
+            label = "Prompt" if is_prompt(path) else "Skill"
+            appended.append(f"[{label}: {path}]\n{candidate}")
     output = ""
-    for part in parts:
+    for part in [text for _, text in sections if text.strip()] + appended:
         if output and not output[-1].isspace() and not part[0].isspace():
             output += "\n\n"
         output += part

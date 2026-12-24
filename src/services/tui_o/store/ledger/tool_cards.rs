@@ -16,6 +16,8 @@ pub struct ToolMeta {
     #[serde(default)]
     pub(crate) detail: Option<String>,
     pub(crate) claude_poll: bool,
+    #[serde(default)]
+    pub(crate) repl_parent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

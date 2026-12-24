@@ -40,3 +40,155 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_worker_dispatch_and_recursion_guard_pg() {
+    use crate::server::routes::{AppState, agents::agent_handoff};
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
+    use crate::services::discord::{mailbox_finish_turn, mailbox_try_start_turn};
+    use crate::services::provider::CancelToken;
+    use axum::Json;
+    use axum::extract::{Path, State};
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::sync::{Arc, atomic::Ordering};
+
+    if !api_child(concat!(
+        module_path!(),
+        "::thread_worker_dispatch_and_recursion_guard_pg"
+    )) {
+        return;
+    }
+    const AGENT: &str = "thread-start-agent";
+    let parent = ChannelId::new(7_336_001);
+    let thread = ChannelId::new(7_336_002);
+    let host = HeadlessHost::with_thread(parent, thread, ProviderKind::Claude).await;
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    let tui = admit_child_thread(parent, thread, kind);
+    let bound = parent.to_string();
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    let requester = 7_336_003_u64;
+    host.mock.add_thread_kind(requester, parent.get(), 12);
+    host.mock.add_thread_kind(thread.get(), parent.get(), 12);
+    let due = chrono::Utc::now() + chrono::Duration::minutes(10);
+    let delegate = async |to: &str, origin: &str, channel: Option<u64>, report: Option<&str>| {
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = AppState {
+            pg_pool: Some(host.pool.clone()),
+            config: Arc::new(crate::config::Config::default()),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: Some(host.registry.clone()),
+            cluster_instance_id: None,
+        };
+        let body = serde_json::from_value(serde_json::json!({
+            "from_agent_id":AGENT, "prompt":"환불 내역\n시험 표식", "delegation":true,
+            "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
+            "message_kind":"user_decision",
+            "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
+        }))
+        .unwrap();
+        let (status, Json(value)) =
+            Box::pin(agent_handoff(State(state), Path(to.into()), Json(body))).await;
+        (status.as_u16(), value)
+    };
+
+    let without_worker = delegate("expert", "G-0", Some(parent.get()), None).await;
+    host.mock.close_thread(thread.get(), false);
+    let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some("worker_direct")).await;
+    assert_eq!(status, 503, "{unstarted}");
+    host.mock.add_thread_kind(thread.get(), parent.get(), 12);
+
+    HeadlessHost::count_dispatches(thread);
+    let capture = host.capture_turn(thread, "worker");
+    host.mock.hold_accept.store(true, Ordering::SeqCst);
+    let ((status, first), (retry_status, retry), ()) = {
+        let first = delegate(AGENT, "G-1", Some(requester), Some("worker_direct"));
+        tokio::pin!(first);
+        tokio::select! {
+            result = &mut first => panic!("missing accept card: {result:?}"),
+            _ = host.mock.accept_started.notified() => {}
+        }
+        let retry = delegate(AGENT, "G-1", None, None);
+        let release = async {
+            host.mock.release_accept.notify_one();
+        };
+        tokio::join!(biased; first, retry, release)
+    };
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["channel_id"], thread.to_string());
+    assert_eq!(first["status"], "started");
+    assert_eq!(retry_status, 200, "{retry}");
+    let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
+    assert!(
+        mailbox_try_start_turn(
+            &host.shared,
+            parent,
+            Arc::new(CancelToken::new()),
+            UserId::new(1),
+            MessageId::new(7_336_100),
+        )
+        .await
+    );
+    let beside_worker = delegate("expert", "G-3", Some(parent.get()), None).await;
+    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, parent).await;
+    let (submitted, _) = capture.await;
+    assert_eq!(retry["turn_id"], first["turn_id"]);
+    assert!(first["accept_card"]["message_id"].is_string(), "{first}");
+    assert_eq!(retry["accept_card"], first["accept_card"]);
+    assert_eq!(HeadlessHost::dispatches(thread), 1);
+    assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
+    let created = host.mock.thread_creates.lock().unwrap()[0].clone();
+    assert_eq!(created["type"], 12);
+    assert!(!created["name"].as_str().unwrap().contains("환불"));
+    let header = format!("↪ {AGENT} → {AGENT} · 사용자 결정");
+    assert_eq!(submitted.matches(header.as_str()).count(), 1);
+    assert!(
+        submitted.contains(&format!("{header}\n\n> 환불 내역\n> 시험 표식")),
+        "{submitted}"
+    );
+    assert!(submitted.contains(&requester.to_string()), "{submitted}");
+    assert!(!submitted.contains(&format!("--to {AGENT}")), "{submitted}");
+    {
+        let posts = host.mock.channel_posts.lock().unwrap();
+        let mut cards = posts
+            .iter()
+            .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"));
+        let (_, card) = cards.next().unwrap();
+        assert!(card.contains(&format!("📤 **보냄** · <#{requester}> → `{AGENT}`")));
+        assert!(card.contains(&format!("📨 **위임 접수** · <#{}>", thread.get())));
+        assert!(card.contains("origin `G-1`"));
+        assert!(cards.next().is_none());
+    }
+    let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
+    let kept: Option<i64> = sqlx::query_scalar(
+        "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
+          WHERE entity_type = 'delegation_target'",
+    )
+    .fetch_one(&host.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (beside_worker, &ended_worker["error"], kept),
+        (
+            without_worker,
+            &serde_json::json!("delegation_worker_cannot_delegate"),
+            Some(due.timestamp_millis())
+        )
+    );
+    outbox.abort();
+    drop((tui, hosts));
+    host.close().await;
+}
