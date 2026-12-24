@@ -137,9 +137,15 @@ async fn run_skill_slash_command(
         skills.iter().any(|(name, _)| name == &skill)
     };
 
+    let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
+        Ok(prompt) => prompt,
+        Err(message) => {
+            text_reply::say(ctx, message).await?;
+            return Ok(());
+        }
+    };
+
     if !skill_exists {
-        // Treat unregistered skill as a regular user prompt forwarded to the AI provider.
-        let full_text = slash_input(&skill, args_str);
         let channel_id = ctx.channel_id();
         let serenity_ctx = ctx.serenity_context();
         ctx.defer_ephemeral().await?;
@@ -148,13 +154,13 @@ async fn run_skill_slash_command(
             &data.token,
             channel_id,
             format!(
-                "↪ Forwarding unknown skill `{}` to the AI provider as a regular prompt.",
-                full_text
+                "↪ Asking the AI provider to run unlisted skill `{}`.",
+                slash_input(&skill, args_str)
             ),
         )
         .await?;
         auto_restore_session(&ctx.data().shared, channel_id, serenity_ctx).await;
-        return dispatch_confirmed_skill(ctx, confirm_id, full_text).await;
+        return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
     }
 
     // Check session exists
@@ -176,15 +182,6 @@ async fn run_skill_slash_command(
         text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
-
-    // Build the prompt that tells the active provider to invoke the skill
-    let skill_prompt = match build_provider_skill_prompt(&ctx.data().provider, &skill, args_str) {
-        Ok(prompt) => prompt,
-        Err(message) => {
-            text_reply::say(ctx, message).await?;
-            return Ok(());
-        }
-    };
 
     // Send a confirmation message that we can use as the "user message" for reactions
     ctx.defer_ephemeral().await?;

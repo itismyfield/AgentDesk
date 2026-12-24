@@ -108,12 +108,26 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     let path = root.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
     fs::write(
         &path,
-        format!(
-            "{}\n",
+        [
             serde_json::json!({
                 "type": "session_meta", "payload": {"id": PRIOR, "cwd": f.current}
-            })
-        ),
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": "규칙 ".repeat(20_000)}]}
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text",
+                        "text": "<environment_context>\n  <cwd>/tmp</cwd>\n</environment_context>"}]}
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "[User: 예시 (ID: 42)] 빌드가 왜 느려?"}]}
+            }),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat(),
     )
     .unwrap();
     let observed = SystemTime::UNIX_EPOCH
@@ -139,23 +153,36 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     assert_eq!(check(), Err(CodexTargetFailure::Expired));
     backdate(Duration::from_secs(6 * 86400));
     assert!(check().is_ok());
-    let offered = || {
+    let offered = |partial: &str| {
         provider_choices(
             crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
             42,
             f.current.display().to_string(),
             None,
             HashSet::new(),
-            PRIOR.into(),
+            partial.into(),
             Instant::now() + Duration::from_secs(2),
         )
     };
     assert!(
-        offered().await.iter().any(|item| item.session_id == PRIOR),
+        offered(PRIOR)
+            .await
+            .iter()
+            .any(|item| item.session_id == PRIOR),
         "resumable Codex rollout missing from autocomplete"
     );
+    let labels: Vec<_> = offered("")
+        .await
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["빌드가 왜 느려? · 6일 전 · claude-adk-cc-20260101-000001"]
+    );
+    assert_eq!(offered("느려").await.len(), 1);
     backdate(Duration::from_secs(8 * 86400));
-    assert!(offered().await.is_empty());
+    assert!(offered("").await.is_empty());
     fs::remove_file(&path).unwrap();
     assert_eq!(check(), Err(CodexTargetFailure::TranscriptMissing));
 }
