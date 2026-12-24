@@ -1,4 +1,3 @@
-//! A committed source begin and a move-only owner guard for the first raw input.
 use super::{OwnerIdentity, custody};
 use crate::db::channel_custody_lock;
 use crate::db::replay_disposition::write::{self, BeginFrom, EffectProjection, ExactAttempt};
@@ -45,7 +44,6 @@ fn hash(frame: &str) -> String {
     hex::encode(Sha256::digest(frame.as_bytes()))
 }
 
-/// The frame and exact native binding must already be prepared; this commits begin before raw IO.
 pub async fn prepare(pool: &PgPool, request: StartRequest<'_>) -> Result<OwnerStartPermit, String> {
     let row: Ready = sqlx::query_as("SELECT d.provider,d.channel_id,d.owner_generation,d.routing_receipt_id,r.replay_episode_nonce FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL WHERE d.id=$1 AND d.routing_state='admitted' AND d.status='spawned' AND d.target_instance_id=$2 AND d.claim_owner=$3 AND r.replay_disposition='registered_not_started'")
         .bind(request.delivery_id).bind(request.executor).bind(request.claim_owner).fetch_one(pool).await.map_err(error)?;
@@ -101,7 +99,6 @@ impl OwnerStartPermit {
         }
     }
 
-    /// Move this entire future into the physical writer task; the guard lasts through its raw IO.
     pub async fn submit<R, F: Future<Output = R>>(
         self,
         frame: &str,
@@ -133,7 +130,6 @@ impl OwnerStartPermit {
         let result = tokio::time::timeout(std::time::Duration::from_secs(60), future)
             .await
             .map_err(error)?;
-        // Raw acknowledgement is independent of releasing the read-only serialization guard.
         tx.rollback().await.map_err(error)?;
         Ok(result)
     }

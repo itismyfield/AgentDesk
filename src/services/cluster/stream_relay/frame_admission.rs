@@ -1,10 +1,3 @@
-//! Admission of one producer frame into the relay queue: stamp the caller's
-//! request with the relay's monotonic `sequence` plus the routing snapshot,
-//! then push it into the bounded queue (dropping the oldest frame when full).
-//!
-//! Split out of `stream_relay.rs` so the request envelope and the single place
-//! that turns it into a [`StreamFrame`] read together.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -14,7 +7,6 @@ use super::{
     RelayTurnIdentity, SourceStamp, StreamFrame, TerminalCommitFence, encode_sequence_marker,
 };
 
-/// Owned input envelope before the relay assigns its queue sequence and routing snapshot.
 #[derive(Clone, Debug)]
 pub struct RelayFrameRequest {
     pub payload: String,
@@ -23,9 +15,7 @@ pub struct RelayFrameRequest {
     pub range: Option<(u64, u64)>,
     pub generation: Option<i64>,
     pub stamp: Option<SourceStamp>,
-    /// #5948 (I18): see [`StreamFrame::source_span`].
     pub span: Option<(u64, u64)>,
-    /// See [`StreamFrame::read_source`].
     pub read_source: Option<ReadSource>,
 }
 

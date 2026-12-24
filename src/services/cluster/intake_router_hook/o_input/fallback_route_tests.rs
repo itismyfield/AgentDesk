@@ -29,7 +29,6 @@ fn install(edit: impl FnOnce(&mut crate::config::ClusterIntakeRoutingConfig)) ->
         _root: root,
     }
 }
-/// Swaps the live config under the env lock `install` already holds.
 fn reinstall(edit: impl FnOnce(&mut crate::config::ClusterIntakeRoutingConfig)) {
     let mut config = crate::config::Config::default();
     config.cluster.intake_routing.enabled = true;
@@ -217,7 +216,6 @@ async fn input_fallback_switch_resumes_retired_pending_and_announces_once_pg() {
         let id = OwnerIdentity::new("claude", channel);
         let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
         ctx.leader_instance_id = "mac-a";
-        // R0 is unstarted on the old owner, either from existing placement or from fallback.
         let r0 = if placed {
             acquire(&f, &id, "mac-a").await;
             crate::db::intake_outbox::insert_pending(

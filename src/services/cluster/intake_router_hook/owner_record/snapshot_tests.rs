@@ -63,7 +63,6 @@ impl Fixture {
         .unwrap();
         tx.commit().await.unwrap();
     }
-    /// A stored bundle for one source message; routing must carry this exact reference.
     pub async fn bundle_ref(
         &self,
         channel: &str,

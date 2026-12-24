@@ -1,4 +1,3 @@
-//! A shared PG observation is a plan input, never execution permission.
 use super::{OwnerIdentity, OwnerRecordSnapshot, fallback};
 use crate::db::channel_custody_lock;
 use crate::services::cluster::{execution_requirements::ExecutionRequirements, readiness};
@@ -54,7 +53,6 @@ fn override_home(value: &Value) -> Option<String> {
         .flatten()
 }
 
-/// Raw override, parent override and agent defaults: the evidence a stored plan keeps.
 pub(super) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -70,7 +68,6 @@ pub(super) async fn home_rows(
     .fetch_one(&mut **tx).await
 }
 
-/// Each node publishes its own control/REST providers; the gateway never vouches for another Mac.
 fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     match node["capabilities"]["routing_owner"][kind].as_array() {
         None => Availability::Unknown,
@@ -79,7 +76,6 @@ fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     }
 }
 
-/// Control/REST observations come from each node's fresh heartbeat, not gateway ownership.
 pub(crate) async fn read_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,

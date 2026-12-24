@@ -10,7 +10,6 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// Ends the armed tick between the waiter's registration and its count check.
 pub(super) fn between_waiter_steps() {
     let tick = ENDS_BETWEEN_WAITER_STEPS.with(|slot| slot.borrow_mut().take());
     drop(tick);

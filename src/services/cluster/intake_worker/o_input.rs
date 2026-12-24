@@ -1,5 +1,3 @@
-//! Claimed input keeps its SQL identity while the writer observes fresh eligibility.
-
 use super::*;
 use crate::services::tui_o::cutover::intake_route::IntakeRoute;
 

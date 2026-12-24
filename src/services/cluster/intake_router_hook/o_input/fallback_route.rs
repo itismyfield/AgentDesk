@@ -1,4 +1,3 @@
-//! Enabled pilot/derived channels pick home or peer from shared PG; off never enters this path.
 use crate::db::channel_custody_lock;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState, external};
 use crate::services::cluster::intake_router_hook::owner_record::{
@@ -6,7 +5,6 @@ use crate::services::cluster::intake_router_hook::owner_record::{
 };
 use crate::services::{cluster::intake_router_hook::*, session_host};
 
-/// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
@@ -143,7 +141,6 @@ enum Adoption {
     Unadopted,
 }
 
-/// A live session without owner history is adopted only by its own Mac, from its own binding.
 async fn adopt_local(
     pool: &PgPool,
     id: &OwnerIdentity,
@@ -256,8 +253,6 @@ async fn switch(
             ))));
         }
     };
-    // A managed channel keeps its PG owner even for the same target; placement never re-picks it.
-    // A local file on its own owner (or unowned home) runs here as before, after earlier input.
     if ctx.has_nonportable_uploads
         && target == ctx.leader_instance_id
         && shared
@@ -271,7 +266,6 @@ async fn switch(
             .await
             .map(Some);
     }
-    // A local path cannot cross Macs; the queue's explicit rejection notice applies instead.
     let local_upload = ctx.has_nonportable_uploads;
     if local_upload {
         return Ok(Some(IntakeRouterDecision::Blocked {
@@ -297,7 +291,6 @@ async fn switch(
         },
     )
     .await?;
-    // Every held row gets a plan; only the head may move, otherwise it waits for advance_pending.
     let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {
         return Ok(Some(forwarded(target, pending)));
     };
@@ -310,14 +303,12 @@ async fn switch(
     Ok(Some(forwarded(target, pending)))
 }
 
-/// Earlier open or held input runs first; the queued item is restored, never consumed, meanwhile.
 async fn local_after_earlier_input(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
     id: &OwnerIdentity,
     target: String,
 ) -> Result<IntakeRouterDecision, sqlx::Error> {
-    // NoOwner keeps the stale-pending local exception from running past the earlier input.
     let resolved_owner = ResolvedSessionOwner::NoOwner;
     if let Some(route) = existing_open_route(pool, ctx.channel_id).await? {
         let decision = model::open_route_decision(route, ctx.user_msg_id, resolved_owner);
