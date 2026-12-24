@@ -63,6 +63,7 @@ pub enum DashboardNotice {
 #[derive(Default)]
 struct Signal {
     generation: AtomicU64,
+    latest_queue_observer: AtomicU64,
     notify: Notify,
 }
 
@@ -109,7 +110,12 @@ impl Hub {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
-            if key.is_none_or(|key| key == candidate) {
+            if key.is_none_or(|key| {
+                key == candidate
+                    || (key.0 == "queue-release"
+                        && candidate.0.starts_with("queue-release:")
+                        && (key.1.is_empty() || key.1 == candidate.1))
+            }) {
                 signal.pulse();
             }
             true
@@ -244,6 +250,59 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     let hub = hub(pool);
     let signal = hub.intake_signal(target, provider);
     Subscription::new(hub, SubscriptionSource::Intake(signal))
+}
+
+pub struct QueueReleaseSubscription {
+    subscription: Subscription,
+    ticket: u64,
+}
+
+impl QueueReleaseSubscription {
+    pub fn arm(&mut self) {
+        let signal = self.subscription.source.signal(&self.subscription.hub);
+        self.ticket = signal
+            .latest_queue_observer
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        signal.notify.notify_waiters();
+    }
+
+    pub fn current(&self) -> bool {
+        self.subscription
+            .source
+            .signal(&self.subscription.hub)
+            .latest_queue_observer
+            .load(Ordering::Acquire)
+            == self.ticket
+    }
+
+    pub async fn changed(&self) -> bool {
+        let signal = self.subscription.source.signal(&self.subscription.hub);
+        loop {
+            let notified = signal.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.current() {
+                return false;
+            }
+            if self.subscription.generation() != self.subscription.seen {
+                return true;
+            }
+            notified.await;
+        }
+    }
+}
+
+pub fn subscribe_queue_release(
+    pool: &PgPool,
+    provider: &str,
+    channel: &str,
+) -> QueueReleaseSubscription {
+    let subscription = subscribe_intake(pool, &format!("queue-release:{provider}"), channel);
+    QueueReleaseSubscription {
+        subscription,
+        ticket: 0,
+    }
 }
 
 pub fn subscribe_dashboard(

@@ -311,6 +311,8 @@ pub fn load_channel_pending_queue_for_tests(
 }
 
 pub use clear_fence::DispatchLease;
+type DispatchReleased = Box<dyn FnOnce(std::sync::Weak<DispatchLease>) + Send + Sync>;
+type QueueWake = Box<dyn FnOnce() + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct ChannelMailboxSnapshot {
@@ -700,6 +702,7 @@ impl ChannelMailboxHandle {
             persistence,
             primary_message_id,
             TakeHeadCondition::Unchecked,
+            || {},
         )
         .await
         .unwrap_or(TakeNextSoftResult {
@@ -1005,7 +1008,10 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<HasPendingSoftQueueResult>,
     },
+    DispatchDropped(std::sync::Weak<DispatchLease>),
     TakeNextSoft {
+        on_drop: DispatchReleased,
+        wake: QueueWake,
         persistence: QueuePersistenceContext,
         primary_message_id: Option<MessageId>,
         head_condition: TakeHeadCondition,
@@ -1022,7 +1028,6 @@ enum ChannelMailboxMsg {
         user_message_id: MessageId,
         dispatch_lease: Option<Arc<DispatchLease>>,
         persistence: QueuePersistenceContext,
-        consume_marker: bool,
         reply: oneshot::Sender<bool>,
     },
     CancelQueuedPrimaryMessage {
@@ -1170,15 +1175,6 @@ impl ActiveTurnKind {
     }
 }
 
-/// #3167 BLOCKER-2 safety valve — max consecutive `Background` starts refused
-/// SOLELY because a dequeued-but-not-yet-claimed user dispatch holds the
-/// `pending_user_dispatch` reservation (the queue is already empty). After this
-/// many refusals with no intervening user claim/requeue, the reservation is
-/// force-cleared so a lost/never-claimed dequeue cannot permanently lock out
-/// `Background` turns. Bounded + reset on every (re)set/claim/requeue ⇒
-/// provably non-permanent.
-const PENDING_USER_DISPATCH_MAX_YIELDS: u32 = 5;
-
 #[derive(Default)]
 struct ChannelMailboxState {
     cancel_token: Option<Arc<CancelToken>>,
@@ -1216,16 +1212,10 @@ struct ChannelMailboxState {
     /// #6035 — ids the active turn's merged head absorbed (set on claim, cleared on release).
     active_absorbed_source_ids: Vec<MessageId>,
     claim_log: claim_observation::ClaimLog,
-    pending_user_dispatch_lease: Option<Arc<DispatchLease>>,
-    /// #3167 BLOCKER-2 SAFETY VALVE — consecutive `Background` starts refused
-    /// SOLELY because of `pending_user_dispatch` (the queue is already empty).
-    /// If a dequeued user turn is lost and never claims nor requeues, the
-    /// reservation would otherwise lock `Background` out forever. After
-    /// `PENDING_USER_DISPATCH_MAX_YIELDS` such refusals with no intervening
-    /// user claim/requeue, the reservation is force-cleared. Reset to 0 whenever
-    /// the reservation is (re)set or a user claim/requeue clears it ⇒ the valve
-    /// is bounded and provably non-permanent.
-    pending_user_dispatch_yield_count: u32,
+    pending_user_dispatch_lease: Option<std::sync::Weak<DispatchLease>>,
+    pending_user_dispatch_persistence: Option<QueuePersistenceContext>,
+    pending_user_dispatch_consumed: bool,
+    pending_user_dispatch_wake: Option<QueueWake>,
     pending_user_dispatch_since: Option<Instant>,
     /// #5937 — since when the drain has had a free slot it did not use. Only
     /// idle time accrues, and no claim with work still ahead of it resets it, so
@@ -1757,7 +1747,20 @@ fn input_mailbox_step(
             }
             let _ = reply.send(pending_result);
         }
+        ChannelMailboxMsg::DispatchDropped(lease) => {
+            if state
+                .pending_user_dispatch_lease
+                .as_ref()
+                .is_some_and(|saved| saved.ptr_eq(&lease))
+            {
+                state.wake_after_release(|state| {
+                    dispatch_reservation::release_unclaimed(state, channel_id)
+                });
+            }
+        }
         ChannelMailboxMsg::TakeNextSoft {
+            on_drop,
+            wake,
             persistence,
             primary_message_id,
             head_condition,
@@ -1865,8 +1868,13 @@ fn input_mailbox_step(
                 // the slot is not claimed until `intake_turn` runs. Reserve
                 // the window so a Background start cannot slip in ahead.
                 if let Some(head) = dispatched_head {
-                    let dispatch_lease =
-                        set_pending_user_dispatch(&mut state, head, &dispatched_head_sources);
+                    let dispatch_lease = set_pending_user_dispatch(
+                        &mut state,
+                        head,
+                        &dispatched_head_sources,
+                        on_drop,
+                        wake,
+                    );
                     TakeNextSoftResult {
                         selection_stale: false,
                         intervention: next_result.intervention,
@@ -1911,7 +1919,6 @@ fn input_mailbox_step(
             user_message_id,
             dispatch_lease,
             persistence,
-            consume_marker,
             reply,
         } => {
             state.last_persistence = Some(persistence);
@@ -1920,24 +1927,18 @@ fn input_mailbox_step(
                     && state
                         .pending_user_dispatch_lease
                         .as_ref()
-                        .is_some_and(|stored| Arc::ptr_eq(lease, stored))
+                        .is_some_and(|stored| std::ptr::eq(Arc::as_ptr(lease), stored.as_ptr()))
             });
-            if authorized {
-                abandon_pending_dispatch_reservation(
-                    &mut state,
-                    channel_id,
-                    user_message_id,
-                    consume_marker,
-                    if dispatch_lease.is_some() {
-                        "abandon_pending_dispatch_if_lease_matches"
-                    } else if consume_marker {
-                        "abandon_pending_dispatch"
-                    } else {
-                        "clear_pending_dispatch_reservation"
-                    },
-                );
-            }
-            let _ = reply.send(authorized);
+            let released = authorized
+                && state.wake_after_release(|state| {
+                    abandon_pending_dispatch_reservation(
+                        state,
+                        channel_id,
+                        user_message_id,
+                        "abandon_pending_dispatch",
+                    )
+                });
+            let _ = reply.send(released);
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
             target,
@@ -2129,6 +2130,7 @@ fn input_mailbox_step(
                 effective_persistence,
                 restored_override,
                 "merge_restored_dispatch_marker",
+                true,
             );
             let _ = reply.send(result);
         }
@@ -4096,73 +4098,6 @@ mod active_turn_kind_tests {
         );
     }
 
-    // #3167 BLOCKER-2 SAFETY VALVE — if the dequeued user turn is lost (the
-    // caller lease is dropped before it claims or requeues), the reservation must
-    // not lock Background out forever. After the ownership lease is orphaned and
-    // PENDING_USER_DISPATCH_MAX_YIELDS consecutive reservation-only refusals, the
-    // reservation is force-cleared.
-    //
-    // SAFETY (await_holding_lock): see `background_start_yields_to_queued_backlog`.
-    #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn safety_valve_clears_stuck_reservation_after_n_refusals() {
-        let _lock = lock_test_env();
-        let _env_guard = EnvGuard;
-        let tmp = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-
-        let registry = ChannelMailboxRegistry::default();
-        let handle = registry.handle(ChannelId::new(3_167_402));
-
-        // Set a reservation, then NEVER claim/requeue it (simulate a lost turn).
-        assert!(
-            handle
-                .enqueue(test_intervention(201), test_persistence())
-                .await
-                .enqueued
-        );
-        let taken = handle.take_next_soft(test_persistence()).await;
-        assert!(taken.intervention.is_some());
-        assert_eq!(taken.queue_len_after, 0);
-        drop(taken);
-        handle
-            .age_inbound_waits_for_test(
-                PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
-            )
-            .await;
-
-        // The first N refusals all yield (queue empty, reservation held).
-        for attempt in 1..=PENDING_USER_DISPATCH_MAX_YIELDS {
-            assert!(
-                !handle
-                    .try_start_turn_kinded(
-                        Arc::new(CancelToken::new()),
-                        UserId::new(9),
-                        MessageId::new(900 + attempt as u64),
-                        ActiveTurnKind::Background,
-                    )
-                    .await,
-                "refusal {attempt}/{PENDING_USER_DISPATCH_MAX_YIELDS} must still yield"
-            );
-            assert!(!handle.has_active_turn().await.unwrap());
-        }
-
-        // The Nth refusal force-cleared the (stuck) reservation. The NEXT
-        // Background start succeeds — proving the valve is non-permanent.
-        assert!(
-            handle
-                .try_start_turn_kinded(
-                    Arc::new(CancelToken::new()),
-                    UserId::new(9),
-                    MessageId::new(999),
-                    ActiveTurnKind::Background,
-                )
-                .await,
-            "after N reservation-only refusals the safety valve clears the reservation"
-        );
-        assert!(handle.has_active_turn().await.unwrap());
-    }
-
     // #3167 BLOCKER-2 — a failed dispatch requeues the reserved head; that
     // clears the reservation (the now non-empty queue covers the Background
     // gate) and resets the valve counter.
@@ -4804,7 +4739,6 @@ mod persistence_tests {
                 .take()
                 .expect("dequeued head should carry a dispatch lease");
             let intervention = taken.intervention.take().expect("head should be dequeued");
-            assert_eq!(Arc::strong_count(&dispatch_lease), 2);
             let marker_path = marker_file_path(tmp.path(), &provider, token_hash, channel_id);
             assert!(marker_path.exists());
 
@@ -4813,11 +4747,6 @@ mod persistence_tests {
                 .await;
 
             assert!(requeue.persistence_error.is_none());
-            assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "successful requeue releases the actor-held dispatch lease"
-            );
             assert!(
                 !marker_path.exists(),
                 "successful requeue-front consumes the pending dispatch marker"
@@ -4904,12 +4833,8 @@ mod persistence_tests {
             handle
                 .replace_queue(vec![reserved.clone()], persistence.clone())
                 .await;
-            let mut taken = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = taken
-                .dispatch_lease
-                .take()
-                .expect("reserved dispatch should carry a lease");
-            assert_eq!(Arc::strong_count(&dispatch_lease), 2);
+            let taken = handle.take_next_soft(persistence.clone()).await;
+            assert!(taken.dispatch_lease.is_some());
             assert!(
                 handle
                     .try_start_turn(
@@ -4919,11 +4844,6 @@ mod persistence_tests {
                     )
                     .await,
                 "matching reserved turn should claim the idle slot"
-            );
-            assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "successful claim releases the actor-held dispatch lease"
             );
             let _ = handle.finish_turn(persistence.clone()).await;
 
@@ -5583,10 +5503,7 @@ mod persistence_tests {
                 .replace_queue(vec![head.clone()], persistence.clone())
                 .await;
             let taken = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = taken
-                .dispatch_lease
-                .as_ref()
-                .expect("live dispatch should hold a caller lease");
+            assert!(taken.dispatch_lease.is_some());
             handle
                 .age_inbound_waits_for_test(
                     PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(60),
@@ -5596,11 +5513,6 @@ mod persistence_tests {
             let second = handle.take_next_soft(persistence).await;
 
             assert!(second.intervention.is_none());
-            assert_eq!(
-                Arc::strong_count(dispatch_lease),
-                2,
-                "actor and caller leases must both remain held"
-            );
             assert_eq!(
                 handle.snapshot().await.pending_user_dispatch,
                 Some(head.message_id)
@@ -5631,11 +5543,8 @@ mod persistence_tests {
                 .replace_queue(vec![dropped.clone(), next.clone()], persistence.clone())
                 .await;
 
-            let mut first = handle.take_next_soft(persistence.clone()).await;
-            let dispatch_lease = first
-                .dispatch_lease
-                .take()
-                .expect("abandoned dispatch should carry a lease");
+            let first = handle.take_next_soft(persistence.clone()).await;
+            assert!(first.dispatch_lease.is_some());
             assert_eq!(
                 first.intervention.as_ref().map(|item| item.message_id),
                 Some(dropped.message_id)
@@ -5643,11 +5552,6 @@ mod persistence_tests {
             handle
                 .abandon_pending_dispatch(dropped.message_id, persistence.clone())
                 .await;
-            assert_eq!(
-                Arc::strong_count(&dispatch_lease),
-                1,
-                "abandon releases the actor-held dispatch lease"
-            );
             let second = handle.take_next_soft(persistence).await;
 
             assert_eq!(
@@ -5727,24 +5631,36 @@ mod persistence_tests {
                 taken.intervention.as_ref().map(|item| item.message_id),
                 Some(head.message_id)
             );
-            drop(taken);
-            handle
-                .age_inbound_waits_for_test(
-                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
+            let token = Arc::new(CancelToken::new());
+            let claim = MessageId::new(9_000);
+            let yielding = handle
+                .try_start_turn_kinded_with_persistence(
+                    token.clone(),
+                    UserId::new(1),
+                    claim,
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::BehindQueue,
+                    persistence.clone(),
                 )
                 .await;
-            for attempt in 0..PENDING_USER_DISPATCH_MAX_YIELDS {
-                assert!(
-                    !handle
-                        .try_start_turn_kinded(
-                            Arc::new(CancelToken::new()),
-                            UserId::new(1),
-                            MessageId::new(9_000 + u64::from(attempt)),
-                            ActiveTurnKind::Background,
-                        )
-                        .await
-                );
-            }
+            assert!(!yielding.started);
+            handle
+                .age_inbound_waits_for_test(
+                    inbound_order::INBOUND_ORDER_FAIL_OPEN_AFTER + Duration::from_secs(1),
+                )
+                .await;
+            let fail_open = handle
+                .try_start_turn_kinded_with_persistence(
+                    token,
+                    UserId::new(1),
+                    claim,
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::BehindQueue,
+                    persistence.clone(),
+                )
+                .await;
+            assert!(fail_open.started);
+            drop(taken);
             assert_eq!(handle.snapshot().await.pending_user_dispatch, None);
 
             let within_grace = handle

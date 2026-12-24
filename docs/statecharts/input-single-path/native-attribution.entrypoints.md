@@ -590,14 +590,6 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/auto_queue_eligibility.rs:37` | `held` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/auto_queue_eligibility.rs:38` | `held` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/auto_queue_eligibility.rs` | `run_queued_lane` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:214` | `schedule_deferred_idle_queue_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:220` | `schedule_deferred_idle_queue_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:232` | `schedule_deferred_idle_queue_kickoff_immediate` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:238` | `schedule_deferred_idle_queue_kickoff_immediate` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:371` | `arm_slow_idle_queue_backstop_if_queue_nonempty` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:428` | `wake_coalesced` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs:669` | `reconcile_all_ready_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/backstop.rs` | `schedule_deferred_idle_queue_kickoff_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/claude_handoff.rs` | `schedule` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/closed.rs:28` | `closed` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/ingress.rs:453` | `admit_raw` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -950,3 +942,43 @@ prefixLease∈{0,1}은 caller의 기존 scoped actor 소유 유무다. 영속 fl
 RouteBefore는 삭제 전 반례이며 RouteFixed가 mac-0659에서 승인한 production 순서다.
 
 <!-- doc-path-refs: removed src/services/discord/queue_io/auto_queue_eligibility.rs -->
+
+## #8997 K05 · InputDriveLifecycle Booleans과 제품 진입점
+
+이 표는 60초 보정을 제거한 뒤의 경계다. 모델의 `host`는 실행·writer·전이 보류를, `route`는 원격 소유권·경로·적격 보류를 추상화한다. `ReleaseWake`는 마지막 보류 해제의 등록 여부다. `Timer`는 기존 단발 병합 지연을 나타내며 보류가 남았다는 이유만으로 재등록하지 않는다. 증거 없는 종료, retry-capped 원본, 외부 epoch는 진행으로 보지 않는다.
+
+| 모델 전이 | 제품 코드 좌표 | 실제 해제·보존 경계 |
+| --- | --- | --- |
+| Offer / Wake | `src/services/discord/queue_io.rs:514` | 디스크 enqueue가 성공한 뒤 실제 head를 재판정한다. 턴 종료와 enqueue 순서는 subscribe-before-snapshot/저장 뒤 조회 두 경계에서 닫힌다. |
+| Reserve | `src/services/turn_orchestrator/dispatch_reservation.rs:38` | dequeue marker를 먼저 저장한다. 소유 namespace와 원본·흡수 ID를 고정하고 actor는 호출자 lease의 Weak만 가진다. |
+| LeaseClears | `src/services/turn_orchestrator.rs:1750` | 마지막 호출자 drop만 해당 actor에 전달된다. exact lease이고 아직 미소비면 원본을 복원한 뒤 marker 삭제 확인, 메모리 예약 해제, backlog wake 순서다. |
+| LeaseClears | `src/services/turn_orchestrator/dispatch_reservation.rs:222` | Post-success abandon과 claim은 복원하지 않는다. 읽기/삭제 거절은 marker를 보존하고 성공을 반송하지 않는다. |
+| LeaseClears / Timer | `src/services/turn_orchestrator/inbound_order.rs:89` | 기존 별도 inbound fail-open이 보호하는 marker의 600초 유예만 단발 deadline으로 깨운다. |
+| Restart / Adopt | `src/services/discord/queue_io/backstop.rs:227` | K14의 파일 복구가 끝날 때 들어온 복구 wake를 직접 넘긴다. 파일 읽기 거절의 복구 경로는 그대로다. |
+| TakeOwner / OwnerRecheck / Look | `src/services/discord/queue_dispatch/kickoff.rs:25` | 진입, fresh snapshot, dequeue 거절 뒤 V2 소유권을 재확인한다. V2에는 기존 owner wake만 넘긴다. eligible/composer/parked/활성 턴을 우회하지 않는다. |
+| Start / Observe / Look | `src/services/discord/queue_io/backstop.rs:340` | 같은 채널 pending bit를 먼저 수집한 뒤 owner와 적격성을 재판정한다. 2초 초기 병합 지연만 남고 실제 release는 즉시 등록된다. |
+| BeginExit / Exit / Late | `src/services/discord/queue_io/backstop.rs:129` | DashMap 슬롯 검사와 제거는 같은 entry lock에서 실행한다. pending이 있으면 그 task가 다시 보고, 제거 뒤 도착하면 새 task가 등록된다. |
+| CancelRequest | `src/services/discord/commands/stop.rs:58` | 취소는 원래 토큰만 표시한다. 실행 종료 증거 전에는 대기 원본을 풀지 않는다. |
+| HostClears / Wake | `src/services/discord/zombie_foreground_release.rs:111` | 같은 토큰·child generation의 실제 reap 또는 확정된 유휴만 해제한다. hosted는 별도 canonical 종료 증거를 유지한다. |
+| HostClears / Wake | `src/services/provider.rs:285` | child의 실제 종료 기록으로 watch를 깨운다. 다른 세대의 reap은 현재 취소 앵커를 해제하지 않는다. |
+| HostClears / Wake | `src/services/discord/host_liveness/herdr_turn_end.rs:11` | Herdr의 같은 실행 증거로만 종료한다. 실행 중/다른 epoch/증거 불명은 보존한다. |
+| HostClears / Wake | `src/services/discord/queue_io/backstop.rs:273` | queue-eligible terminal만 연다. 누락 가능한 bus 등록·lag는 기존 부팅/lag snapshot에서 회복한다. |
+| HostClears / Wake | `src/services/discord/queue_io.rs:557` | 착지한 채널쌍 guard 경계를 재사용한다. lock 획득 뒤 내려놓고 같은 경로를 한 번 깨운다. |
+| HostClears / Wake | `src/services/discord/queue_io.rs:492` | writer가 수락을 시작할 때 V2 소유자 또는 legacy 원본 큐를 깨운다. 보류 복원 끝에 readiness를 재확인한다. |
+| HostClears / Wake | `src/services/discord/recovery_engine/herdr_reader.rs:779` | Herdr ready/reconnect의 기존 wake. 서버 교체 request/release의 수명주기는 바꾸지 않는다. |
+| RouteClears / Wake | `src/services/discord/router/intake_dispatch/admission.rs:319` | pending stale route만 기존 CAS/timeout 대상으로 삼고 claimed/accepted/spawned는 보존한다. 이 경계까지 남은 시간은 단발이다. |
+| RouteClears / Wake | `src/services/discord/router/intake_dispatch/queued.rs:171` | 해제 관찰은 routing 입구에서 채집하고 실제 영속 handback 뒤에만 대기한다. 알려진 read 장애는 기존 transient watch를 사용한다. |
+| RouteClears / Wake | `src/services/discord/queue_io/backstop.rs:196` | 설정·PG commit/reconnect·기존 deadline 중 첫 신호에서만 재판정한다. 최신 armed 티켓만 깨우고 단순한 관찰은 대기자를 교체하지 않는다. |
+| RouteClears / Wake | `migrations/postgres/20261225072700_queue_release_wakeup.sql:1` | 채널의 outbox terminal/proof와 소유권/세션 전환만 기존 PG 알림으로 전달한다. worker 적격성 변경은 관련 대기자에게 전달한다. |
+| RouteClears / Wake | `src/services/discord/queue_dispatch/canary_workspace.rs:27` | 기존 설정 reload와 core 세션 첫 attach에서 실제 park가 적격으로 바뀔 때만 즉시 kick한다. |
+| Clear / Retire / Successor | `src/services/turn_orchestrator/registry_purge.rs:90` | close 또는 V2 인수 뒤 옛 actor의 release 요청이 후속 epoch/record를 바꾸지 않는다. |
+
+| 환경·실패 조건 | 기대 | 검증 |
+| --- | --- | --- |
+| 환경 상속·CLI 링크 | 상속/실행 파일 선택은 변경하지 않는다 | landing의 기존 fake Discord/Herdr smoke |
+| 임시 디렉터리와 queue marker | 읽기/쓰기/삭제 실패는 원본과 marker를 보존하며 임의 소비하지 않는다 | 기존 persistence/fence 시험과 마지막 lease drop 회귀 |
+| PG·endpoint 부재 | 새 쓰기나 원격 우회 없이 보류한다. 알려진 transient read 또는 재연결 때 재판정한다. 사용자 개입이 필요한 만료 첨부는 임의로 복원하지 않는다 | 격리 PG 알림/rollback, 기존 transient/HTTP 경계 시험 |
+| 실행 수명과 다른 epoch | 취소 요청만 또는 확인 불능으로는 해제하지 않는다 | 취소 앵커 token CAS 및 TLC `NoCancelledLiveRelease`, `NoForeignEffect` |
+| 대상이 아닌 종류 | agy recorded producer와 기존 owner turn 프로토콜을 바꾸지 않는다. capped 입력은 parked다 | agy 기존 capped preservation, V2 owner 재확인 |
+
+`WAKE_EVERY`와 `placeholder_cleanup.rs`는 기준 main에 이미 없다. 되살리지 않았다. K04·K14·K13, Herdr 서버 교체와 transition lock 본체는 이 조각에서 재구현하지 않는다.

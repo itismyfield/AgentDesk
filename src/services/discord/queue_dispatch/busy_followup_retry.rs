@@ -76,6 +76,7 @@ pub async fn defer_unstarted_turn(
     cancel: &std::sync::Arc<CancelToken>,
     requeue: bool,
     reason: &'static str,
+    release: super::super::queue_io::QueueReleaseWatch,
 ) -> bool {
     let channel = ChannelId::new(turn.channel_id);
     let requeue = requeue && !turn.silent_turn && turn.delivery_bot.is_none();
@@ -95,6 +96,7 @@ pub async fn defer_unstarted_turn(
             Some(cancel.clone()),
         )
         .await;
+    let released = finish.removed_token.is_some();
     if let Some(removed) = finish.removed_token {
         removed.mark_completion_cleanup();
         removed
@@ -103,6 +105,14 @@ pub async fn defer_unstarted_turn(
         super::super::saturating_decrement_global_active(shared);
     }
     if !requeue {
+        if released && finish.has_pending {
+            super::super::schedule_deferred_idle_queue_kickoff_immediate(
+                shared.clone(),
+                provider.clone(),
+                channel,
+                reason,
+            );
+        }
         tracing::warn!(
             channel_id = turn.channel_id,
             provider = provider.as_str(),
@@ -137,10 +147,7 @@ pub async fn defer_unstarted_turn(
                 )
             ));
     if accepted {
-        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared, provider, channel, reason,
-        )
-        .await;
+        release.arm(None, reason);
     }
     accepted
 }

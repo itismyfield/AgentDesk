@@ -103,12 +103,61 @@ pub async fn release_zombie_foreground_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    surface: &str,
+    surface: &'static str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(shared, provider, channel_id, surface, |snapshot| {
-        collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref())
+    release_cancelled_child_turn(shared, provider, channel_id, surface, None).await
+}
+
+pub async fn release_cancelled_child_turn(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    surface: &'static str,
+    expected: Option<&Arc<CancelToken>>,
+) -> ZombieForegroundReleaseOutcome {
+    let mut waiting = None;
+    let result = release_with_evidence(shared, provider, channel_id, surface, |snapshot| {
+        let token = snapshot
+            .cancel_token
+            .as_ref()
+            .filter(|current| expected.is_none_or(|expected| Arc::ptr_eq(current, expected)));
+        let evidence = collect_zombie_foreground_evidence(provider, token);
+        if evidence.active_turn_cancelled && evidence.tui_structurally_idle == Some(false) {
+            waiting = token.cloned();
+        }
+        evidence
     })
-    .await
+    .await;
+    if let Some(token) = waiting
+        && let Some((generation, mut exited)) = token.child_exit_watch()
+    {
+        let done = shared.mailboxes.turn_finished(channel_id);
+        let (shared, provider) = (shared.clone(), provider.clone());
+        super::task_supervisor::spawn_observed("cancelled_child_exit", async move {
+            tokio::select! {
+                end = exited.wait_for(|seen| *seen >= generation) => {
+                    if end.is_err() {
+                        return;
+                    }
+                }
+                () = done.wait() => return,
+            }
+            release_with_evidence(&shared, &provider, channel_id, surface, |snapshot| {
+                ZombieForegroundEvidence {
+                    mailbox_holds_active_turn: snapshot
+                        .cancel_token
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &token)),
+                    active_turn_cancelled: token
+                        .cancelled
+                        .load(std::sync::atomic::Ordering::Acquire),
+                    tui_structurally_idle: token.child_exit_matches(generation).then_some(true),
+                }
+            })
+            .await;
+        });
+    }
+    result
 }
 
 #[cfg(unix)]
@@ -173,7 +222,7 @@ async fn release_with_evidence(
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::pause_after_evidence(channel_id).await;
-    let finish = super::mailbox_finish::mailbox_finish_judged_turn(
+    let finish = super::mailbox_finish::mailbox_finish_stopped_turn(
         shared,
         provider,
         channel_id,
@@ -205,7 +254,7 @@ async fn release_with_evidence(
     let queue_kickoff_scheduled =
         finished.is_some_and(|result| result.mailbox_online && result.has_pending);
     if queue_kickoff_scheduled {
-        super::schedule_deferred_idle_queue_kickoff(
+        super::schedule_deferred_idle_queue_kickoff_immediate(
             shared.clone(),
             provider.clone(),
             channel_id,

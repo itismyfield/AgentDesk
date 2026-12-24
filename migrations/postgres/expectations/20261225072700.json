@@ -1,0 +1,7 @@
+[
+  "function:adk_queue_release_changed",
+  "trigger:intake_outbox:adk_queue_release_outbox",
+  "trigger:sessions:adk_queue_release_sessions",
+  "trigger:intake_session_owners:adk_queue_release_owners",
+  "trigger:worker_nodes:adk_queue_release_worker"
+]

@@ -68,6 +68,7 @@ pub(in crate::services::turn_orchestrator) fn route(
             let role = persistence.dispatch_role_override;
             let _ = reply.send(enqueue(owner, &intervention, channel_id, role));
         }
+        M::DispatchDropped(_) => {}
         M::HasPendingSoftQueue { reply, .. } => {
             let _ = reply.send(HasPendingSoftQueueResult {
                 has_pending: !owner.snapshot.items.is_empty(),

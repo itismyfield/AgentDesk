@@ -1851,40 +1851,18 @@ mod tests {
                 && !notice.contains("유실되지 않습니다"),
             "{notice}"
         );
-        let logs = QueueLogs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_writer(move || writer.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        {
-            let _capture = tracing::subscriber::set_default(subscriber);
-            crate::services::discord::queue_dispatch::kickoff::leave_queue_idle(
-                &shared, &provider, channel, &snapshot,
-            )
-            .await;
-        }
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let selected = crate::services::discord::mailbox_ops::idle_queue_take_next_soft_if_ready(
+            &shared, &provider, channel,
+        )
+        .await;
+        assert!(selected.intervention.is_none());
         assert!(
-            logs.contains("KICKOFF:") && !logs.contains("recovery remains armed"),
-            "{logs}"
+            mailbox_snapshot(&shared, channel)
+                .await
+                .intervention_queue
+                .iter()
+                .any(|item| item.message_id == input.message_id)
         );
-    }
-
-    #[derive(Clone, Default)]
-    struct QueueLogs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for QueueLogs {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 
     #[tokio::test(flavor = "current_thread")]

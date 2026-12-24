@@ -67,7 +67,6 @@ fn admit_and_finish_queued<'a>(
             request_owner_name,
             defer_watcher_resume,
             wait_for_completion,
-            backstop_reason,
             dispatch_lease,
         } = admission;
         let admitted = match super::admit_queued_intake(
@@ -79,7 +78,6 @@ fn admit_and_finish_queued<'a>(
             request_owner_name,
             defer_watcher_resume,
             wait_for_completion,
-            backstop_reason,
             dispatch_lease,
         )
         .await

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::queue_dispatch::busy_followup_retry::defer_unstarted_turn;
+use crate::services::discord::queue_io::QueueReleaseWatch;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
@@ -29,9 +30,10 @@ pub(super) fn check<'a>(
             turn.source_message_ids.iter().copied(),
             &turn.user_text,
         );
+        let release = QueueReleaseWatch::observe(shared, provider, ChannelId::new(turn.channel_id));
         match admission::legacy_start(pool, &input).await {
             Ok(()) => Ok(()),
-            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused).await),
+            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused, release).await),
         }
     })
 }
@@ -44,6 +46,7 @@ async fn stop(
     turn: &ExecutionContext,
     cancel_token: &Arc<CancelToken>,
     stop: StartStop,
+    release: QueueReleaseWatch,
 ) -> Result<IntakeExecution, Error> {
     let (requeue, reason) = match &stop {
         StartStop::Consumed => (false, "replay_start_consumed"),
@@ -62,7 +65,16 @@ async fn stop(
         IntakeExecution::ConsumedProtected
     };
     let requeue_here = requeue && turn.intake_outbox_id.is_none();
-    if defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await
+    if defer_unstarted_turn(
+        shared,
+        provider,
+        turn,
+        cancel_token,
+        requeue_here,
+        reason,
+        release,
+    )
+    .await
         || !requeue_here
     {
         return Ok(outcome);
@@ -202,6 +214,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         cancel,
         true,
         "agy_setup_unsettled",
+        QueueReleaseWatch::observe(shared, &provider, ChannelId::new(channel)),
     )
     .await
     {

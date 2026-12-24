@@ -66,9 +66,7 @@ pub(super) fn run_bot_build_shared_data(
     let mut prepared_bot_state = None;
     let engine_runtime =
         EngineRuntime::new(provider.clone(), api_port, pg_pool, initial_skills, || {
-            let core = Mutex::new(CoreState {
-                sessions: HashMap::new(),
-            });
+            let core = Mutex::new(CoreState::default());
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
             let api_timestamps = dashmap::DashMap::new();
