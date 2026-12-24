@@ -4,15 +4,24 @@ use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
 use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
+use crate::test_support::synthetic_channel_id;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn activate(shared: &Shared, root: &std::path::Path) {
-    use crate::services::discord::shared_state::ChannelOwners;
-    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     let root = root.canonicalize().unwrap();
     let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    activate_owned(shared, &root, &singleton);
+}
+
+fn activate_owned(
+    shared: &Shared,
+    root: &std::path::Path,
+    singleton: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+) {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     let namespace = format!("claude/{}", shared.token_hash);
-    let active = ActivationRoot::activate(&singleton, &root, &namespace, || Ok(())).unwrap();
+    let active = ActivationRoot::activate(singleton, root, &namespace, || Ok(())).unwrap();
     assert!(
         shared
             .restart
@@ -402,19 +411,22 @@ async fn a_refused_native_intent_reserves_nothing_and_ends_its_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Closed {
         BeforeEffect,
         BeforeApproval,
+        DuringApproval,
         BeforePayload,
     }
-    for (channel, closed) in [
-        (8148965, Closed::BeforeEffect),
-        (8148966, Closed::BeforeApproval),
-        (8148967, Closed::BeforePayload),
+    for closed in [
+        Closed::BeforeEffect,
+        Closed::BeforeApproval,
+        Closed::DuringApproval,
+        Closed::BeforePayload,
     ] {
-        let (effects, keys) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (ran, sent) = (effects.clone(), keys.clone());
+        let channel = synthetic_channel_id();
+        let [effects, approvals, keys] = [(); 3].map(|()| Arc::new(AtomicUsize::new(0)));
+        let (ran, approved, sent) = (effects.clone(), approvals.clone(), keys.clone());
         let result = no_key_round_with(channel, 0, move |shared| {
             let shared = shared.clone();
             if closed == Closed::BeforeEffect {
@@ -425,7 +437,20 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
                 if closed == Closed::BeforeApproval {
                     shared.restart.legacy_sigterm();
                 }
+                if closed == Closed::DuringApproval {
+                    let (locked, wait) = std::sync::mpsc::channel();
+                    let shared = shared.clone();
+                    tokio::spawn(async move {
+                        let owner = native_owner(&shared, ChannelId::new(channel)).await;
+                        let _store = owner.lock().await;
+                        locked.send(()).unwrap();
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        shared.restart.legacy_sigterm();
+                    });
+                    wait.recv().unwrap();
+                }
                 let mut refused = scope::ready_payload().is_err();
+                approved.fetch_add(usize::from(!refused), Ordering::SeqCst);
                 if closed == Closed::BeforePayload {
                     shared.restart.legacy_sigterm();
                 }
@@ -448,7 +473,65 @@ async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
             effects.load(Ordering::SeqCst),
             usize::from(closed != Closed::BeforeEffect)
         );
+        assert_eq!(
+            approvals.load(Ordering::SeqCst),
+            usize::from(closed == Closed::BeforePayload),
+            "{closed:?}"
+        );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
+    use crate::services::turn_orchestrator::queued_head::v2::Fault;
+    let mut settled = Vec::new();
+    for shutdown in [true, false] {
+        let guard = crate::config::TestRuntimeRootGuard::new();
+        let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
+        let root = guard.path().canonicalize().unwrap();
+        let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let channel = ChannelId::new(synthetic_channel_id());
+        let round = no_key_front(&root, &singleton, channel, 0).await;
+        let (runtime, mailbox) = (round.shared.clone(), round.mailbox.clone());
+        let leaf: effect::Leaf = Box::new(move |_| {
+            let queue = mailbox.v2_request(|slot| {
+                slot.as_mut().ok_or("no owner")?.fault = Fault::Before;
+                Ok(())
+            });
+            if !shutdown {
+                scope::vetoed("fixture refusal");
+                tokio::runtime::Handle::current().block_on(queue)?;
+                return Ok(Completion::Held(NoKey::new(
+                    Cause::Other,
+                    "fixture refusal",
+                )));
+            }
+            runtime.restart.legacy_sigterm();
+            assert!(scope::ready_payload().is_err());
+            tokio::runtime::Handle::current().block_on(queue)?;
+            Ok(Completion::NotSent(NoKey::new(
+                Cause::OwnerRefused,
+                "owner_refused",
+            )))
+        });
+        let crashed = round.submit(leaf).await;
+        assert!(crashed.is_err(), "{crashed:?}");
+
+        let successor = no_key_runtime(&root, &singleton, 2);
+        successor.restart.legacy_sigterm();
+        assert!(super::recover(&successor, channel).await);
+        let mailbox = successor.mailbox(channel);
+        let queue = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+        let queue = queue.await.unwrap();
+        settled.push((
+            shutdown,
+            queue["items"][0]["text"].clone(),
+            queue["head_injection"].clone(),
+            queue["retained_inputs"].as_array().map_or(0, Vec::len),
+        ));
+    }
+    let queued = |shutdown| (shutdown, json!("our input"), serde_json::Value::Null, 0);
+    assert_eq!(settled, [queued(true), queued(false)]);
 }
 
 async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Failure> {
@@ -465,23 +548,48 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
     .await
 }
 
-async fn no_key_round_with(
-    channel: u64,
-    front_offset: u64,
-    leaf: impl FnOnce(&Shared) -> effect::Leaf,
-) -> Result<Completion, Failure> {
-    let guard = crate::config::TestRuntimeRootGuard::new();
-    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
-    let root = guard.path().join("runtime");
-    std::fs::create_dir_all(&root).unwrap();
-    let id = 8_000_000_000_000_000_000 + channel;
-    let channel = ChannelId::new(channel);
+struct NoKeyFront {
+    shared: Shared,
+    mailbox: ChannelMailboxHandle,
+    token: Arc<CancelToken>,
+    producer: Producer,
+    prepared: PreparedPayload,
+    id: u64,
+}
+
+impl NoKeyFront {
+    async fn submit(self, leaf: effect::Leaf) -> Result<Completion, Failure> {
+        let clock = Arc::new(|| 10_000);
+        let submitted =
+            (self.producer).submit_front(&self.mailbox, None, self.prepared, clock, leaf);
+        await_within(submitted, WAIT_CAP).await
+    }
+}
+
+fn no_key_runtime(
+    root: &std::path::Path,
+    singleton: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    generation: u64,
+) -> Shared {
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
     std::sync::Arc::get_mut(&mut shared)
         .unwrap()
         .restart
-        .current_generation = 1;
-    activate(&shared, guard.path());
+        .current_generation = generation;
+    activate_owned(&shared, root, singleton);
+    shared
+}
+
+async fn no_key_front(
+    base: &std::path::Path,
+    singleton: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    channel: ChannelId,
+    front_offset: u64,
+) -> NoKeyFront {
+    let root = base.join("runtime");
+    std::fs::create_dir_all(&root).unwrap();
+    let id = 8_000_000_000_000_000_000 + channel.get();
+    let shared = no_key_runtime(base, singleton, 1);
     let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         "no-key".into(),
     )));
@@ -517,12 +625,31 @@ async fn no_key_round_with(
         sources: vec![front.to_string()],
         attempt,
     };
+    NoKeyFront {
+        shared,
+        mailbox,
+        token,
+        producer,
+        prepared,
+        id,
+    }
+}
+
+async fn no_key_round_with(
+    channel: u64,
+    front_offset: u64,
+    leaf: impl FnOnce(&Shared) -> effect::Leaf,
+) -> Result<Completion, Failure> {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
+    let base = guard.path().canonicalize().unwrap();
+    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let channel = ChannelId::new(channel);
+    let round = no_key_front(&base, &singleton, channel, front_offset).await;
+    let (shared, mailbox) = (round.shared.clone(), round.mailbox.clone());
+    let (token, id) = (round.token.clone(), round.id);
     let leaf = leaf(&shared);
-    let result = await_within(
-        producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
-        WAIT_CAP,
-    )
-    .await;
+    let result = round.submit(leaf).await;
     assert!(
         !matches!(result, Ok(Completion::WriteUncertain(_))),
         "{result:?}"

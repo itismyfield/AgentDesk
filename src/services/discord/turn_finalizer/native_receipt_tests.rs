@@ -770,7 +770,8 @@ async fn a_restart_after_the_answer_clears_the_hourglass_without_another_input_p
     let mut live = r3_boot(&root, &authority, &pool, 1);
     Arc::get_mut(&mut live).unwrap().turn_view_reconciler =
         TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed; 16]);
-    let (channel, origin) = (940_000_000_008_487, "dlg:8487:restart");
+    let channel = crate::test_support::synthetic_channel_id();
+    let origin = "dlg:8487:restart";
     let (f, id, owner, turn, _) = receipt_primary(&live, &root, channel, origin).await;
     primary_rows(&f, true);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
