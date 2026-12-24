@@ -91,7 +91,10 @@ if args.filter in {"E-50", "E-51"} and status == "pass":
     row["post_scenario_idle"] = idle
     def observation(pane, nonce):
         return {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-                "validated": True, "current_input_holds": 0, "herdr": {"input_holds": 0},
+                "http_status": 200, "validated": True, "current_input_holds": 0,
+                "herdr": {"admission": "open", "configured_channels": [args.channel_id],
+                          "channel_endpoints": {args.channel_id: args.herdr_endpoint},
+                          "endpoints": {args.herdr_endpoint: {"local": True}}},
                 "row": {"channel": args.channel_id, "provider": args.cell.split("-")[0], "state": "bound",
                         "nonce": nonce, "pane": "provider_running", "pane_id": pane,
                         "launch_evidence": "recorded", "input_hold": None}}

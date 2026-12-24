@@ -76,6 +76,20 @@ def codex_turn(turn, marker, calls, drop=None, done=True):
     return rows + ([{"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn}}] if done else [])
 
 
+class ReleaseDetail(unittest.TestCase):
+    def test_non_200_detail_is_not_observable(self):
+        for status in (200, 202):
+            with self.subTest(status=status):
+                response = io.BytesIO(json.dumps(DETAIL).encode())
+                response.status = status
+                with mock.patch.object(release_host.urllib.request, "urlopen", return_value=response):
+                    if status == 200:
+                        self.assertEqual(release_host.detail("http://offline.invalid"), DETAIL)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "HTTP 202"):
+                            release_host.detail("http://offline.invalid")
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="continuous-release-")
@@ -284,12 +298,13 @@ class Driver(Fixture):
         return report, [text for text in posted.sent if not text.startswith("!")], calls
 
     def test_preflight_refusal_furnishes_bounded_attributed_evidence(self):
-        report, prompts, _ = self.drive(detail_fields=degraded_detail(
-            TARGET_RETENTION, "relay_verdict_unknown_antigravity_30", "opaque:_private_fixture"))
+        report, prompts, _ = self.drive(detail_fields={**degraded_detail(
+            TARGET_RETENTION, "relay_verdict_unknown_antigravity_30", "opaque:_private_fixture"),
+            "tui_o_writer_readiness": []})
         self.assertEqual((report["status"], prompts, report["native_turns"]), ("UNEVALUABLE", [], 0))
         witness = report.get("preflight_failure", {})
         self.assertEqual({k: witness.get(k) for k in ("stage", "http_status", "status", "fully_recovered")},
-                         {"stage": "detail_readiness", "http_status": 200, "status": "degraded", "fully_recovered": True})
+                         {"stage": "writer_not_ready", "http_status": 200, "status": "degraded", "fully_recovered": True})
         self.assertCountEqual(witness["reasons"], [
             {"code": "tui_o:reader_retention_stalled", "scope": "target"},
             {"code": "relay_verdict_unknown", "scope": "foreign"},
@@ -297,7 +312,7 @@ class Driver(Fixture):
         ])
         self.assertNotIn("_private_fixture", json.dumps(report))
 
-    def test_release_herdr_policy_allows_proven_foreign_reasons_through_both_entrypoints(self):
+    def test_release_herdr_scoped_evidence_ignores_aggregate_reasons_through_both_entrypoints(self):
         unknown = "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"
         detail = {
             **degraded_detail(FOREIGN_RETENTION, "relay_verdict_unknown_antigravity_30", unknown),
@@ -312,20 +327,15 @@ class Driver(Fixture):
         row = read_json(Path(report["evidence_paths"][0]), {})["scenarios"][0]
         self.assertEqual(len(row["herdr_observations"]), 2)
         for observation in row["herdr_observations"]:
-            self.assertEqual(observation["readiness"]["ignored_degraded_reasons_unattributed"], [])
+            self.assertNotIn("readiness", observation)
 
-    def test_presence_cell_alarm_only_blocks_its_own_release_cell(self):
-        kind = "turn_presence_unknown_hosted_active_or_unknown"
+    def test_aggregate_cell_alarms_do_not_replace_structured_target_evidence(self):
         for channel in (30, 20):
             with self.subTest(channel=channel):
-                detail = {"e2e_cells": {"alarms": [{"kind": kind, "channel_id": channel}]}}
+                detail = {"e2e_cells": {"alarms": [{"kind": "turn_presence_unknown_hosted_active_or_unknown",
+                                                    "channel_id": channel}]}}
                 report, prompts, _ = self.drive(detail_fields=detail)
-                if channel == 30:
-                    self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
-                else:
-                    self.assertEqual((report["status"], prompts), ("UNEVALUABLE", []))
-                    self.assertEqual(report["preflight_failure"]["reasons"],
-                                     [{"code": "e2e_cell_alarm", "scope": "target"}])
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_release_cells_keep_running_with_foreign_alarms_and_queued_input(self):
         foreign = ["tui_o:content_transform:30", "tui_o:waiting_too_long:30", FOREIGN_RETENTION,
@@ -363,41 +373,45 @@ class Driver(Fixture):
         self.assertIn("deliveries T1=1 T2=1 AFTER_CLEAR=1", report["verdict"])
         self.assertEqual(report["status"], "PASS", report["verdict"])
 
-    def test_release_herdr_policy_refuses_target_and_unattributed_reasons(self):
+    def test_release_herdr_aggregate_reasons_never_replace_target_proof(self):
         for reason in (TARGET_RETENTION, UNATTRIBUTED_RETENTION, "relay_verdict_unknown_codex_20",
                        "tui_o:content_transform:20", "tui_o:waiting_too_long",
                        "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"):
             with self.subTest(reason=reason):
                 report, prompts, _ = self.drive(detail_fields=degraded_detail(reason))
-                self.assertEqual((report["status"], prompts, report["real_provider_contacted"]), ("UNEVALUABLE", [], False))
+                self.assertEqual((report["status"], len(prompts), report["real_provider_contacted"]), ("PASS", 3, True))
 
-    def test_foreign_degradation_cannot_hide_target_work_or_a_target_cell_alarm(self):
+    def test_aggregate_degradation_cannot_hide_target_work(self):
         for fields, stage in (
             ({"mailboxes": [{"provider": "claude", "channel_id": 20, "queue_depth": 0,
-                             "agent_turn_status": "active"}]}, "busy"),
-            ({"e2e_cells": {"alarms": [{"kind": "waiting_too_long", "channel_id": 20}]}}, "detail_readiness"),
-            (degraded_detail("provider:claude:pending_queue_depth:1"), "detail_readiness"),
-            ({**degraded_detail("provider:claude:pending_queue_depth:2"), "mailboxes": [
-                {"provider": "claude", "channel_id": channel, "queue_depth": 1} for channel in (20, 30)
-            ]}, "detail_readiness"),
+                             "agent_turn_status": "active", "queue_holds_input": False}]}, "busy"),
+            ({"mailboxes": [{"provider": "claude", "channel_id": 20, "queue_depth": 1,
+                             "agent_turn_status": "idle", "queue_holds_input": True}]}, "busy"),
+            ({"persisted_queues": {"claude": {"20": True}, "codex": {}}}, "busy"),
+            ({"tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": False}]},
+             "writer_not_ready"),
         ):
             with self.subTest(stage=stage):
                 report, prompts, _ = self.drive(detail_fields={**degraded_detail(FOREIGN_RETENTION), **fields})
                 self.assertEqual((report["status"], prompts, report.get("preflight_failure", {}).get("stage")),
                                  ("UNEVALUABLE", [], stage))
 
-    def test_release_herdr_policy_revalidates_after_initial_foreign_reason(self):
+    def test_release_herdr_revalidates_target_endpoint_after_initial_success(self):
         def target_appears(detail):
-            detail["degraded_reasons"] = [TARGET_RETENTION]
+            detail["herdr"] = {**HERDR, "channel_endpoints": {"20": "other"}}
 
         report, prompts, _ = self.drive(detail_fields=degraded_detail(FOREIGN_RETENTION),
                                         before_final_observe=target_appears)
         self.assertEqual(len(prompts), 3)
         self.assertNotEqual(report["status"], "PASS")
 
-    def test_herdr_profile_without_opt_in_requires_healthy_detail(self):
-        report, prompts, _ = self.drive(detail_fields=degraded_detail(FOREIGN_RETENTION), profile="other")
-        self.assertEqual((report["status"], prompts, report["native_turns"]), ("UNEVALUABLE", [], 0))
+    def test_herdr_all_profiles_use_same_target_proof_without_waiver_flags(self):
+        report, prompts, calls = self.drive(detail_fields={**degraded_detail(FOREIGN_RETENTION),
+            "fully_recovered": False, "global_active": 5, "global_finalizing": 9}, profile="other",
+            herdr={"restart_required": True, "input_holds": 12,
+                   "reconnect": {"channels": 9, "published": 1, "unknown": 2, "withheld": 3, "pending": 3}})
+        self.assertEqual((report["status"], len(prompts), report["native_turns"]), ("PASS", 3, 3))
+        self.assertFalse(any("degraded" in flag for flag in calls[0]))
 
     def test_passing_scenario_reports_turns_tokens_identity_and_the_host_the_server_admits(self):
         stdout = os.fstat(1)
