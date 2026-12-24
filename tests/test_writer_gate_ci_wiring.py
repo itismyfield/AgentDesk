@@ -63,7 +63,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         def outside_registry():
             plumbing = re.compile(
                 r"^(?:bash scripts/ci/(?:runner-memory|preinstalled-tool|nextest-base-diff|nextest-pr-worker)\.sh "
-                r"|(?:timeout 45s )?python3 scripts/ci/(?:comment_only_gate|reuse_pr_sweep|nextest_ci|lib-test-artifact)\.py\b"
+                r"|(?:timeout 45s )?python3 scripts/ci/(?:comment_only_gate|pr_comparison_history|reuse_pr_sweep|nextest_ci|lib-test-artifact)\.py\b"
                 r"|python3? scripts/ci/rust_test_sources\.py compare |python3 scripts/check_relay_authority_contract\.py --nextest-list "
                 r"|python3 scripts/run_test_lane\.py |python3 scripts/relay_mutation_wiring_digest\.py$"
                 r"|python3 -c 'import yaml' |python3 -m pip install |bash scripts/run_relay_authority_mutations\.sh$"
