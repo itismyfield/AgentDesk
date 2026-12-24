@@ -7,8 +7,6 @@ use std::collections::{HashMap, HashSet};
 mod native_input;
 pub(super) use native_input::prepare_native_boot;
 
-mod agy_shadow;
-
 #[cfg(test)]
 #[path = "queued_recovery_s2a_tests.rs"]
 mod s2a_tests;
@@ -204,7 +202,6 @@ pub(super) async fn restore_queued_work(
     provider: &ProviderKind,
 ) -> Vec<(ChannelId, MessageId, MessageId)> {
     register_candidates(shared, provider, Default::default());
-    agy_shadow::observe(http, provider).await;
     let (stale_cards, held) = restore_and_hold(http, shared, provider, None).await;
     for work in [RestartWork::Queue, RestartWork::Dispatch] {
         for channel in shared.remaining_restart_work(work) {

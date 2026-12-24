@@ -1,5 +1,3 @@
-use std::num::NonZeroU64;
-use std::path::PathBuf;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
@@ -15,28 +13,15 @@ use crate::services::provider::{CancelToken, ProviderKind, StreamJsonDialectId};
 use crate::services::stream_json_cli::{
     ConfiguredToolPolicy, ProviderTurnRequest, dialects::agy, execute_streaming,
 };
-use crate::services::tui_o::store::agy_spool::{AgyReservation, AgySpool, ImessageSource};
+use crate::services::tui_o::store::agy_spool::ImessageSource;
 
 use super::super::provider_isolation::ROUTINE_EXECUTION_MODE;
 use super::StreamingTurn;
 
 #[derive(Clone)]
 pub(in crate::services::discord::router::message_handler) struct AgyForeground {
-    destination: u64,
     logical_channel: u64,
-    message: u64,
-    nonce: Uuid,
-    session_key: String,
-    ready: Option<ReadyWriter>,
     imessage: Result<Option<ImessageSource>, &'static str>,
-}
-
-#[derive(Clone)]
-struct ReadyWriter {
-    runtime_root: PathBuf,
-    destination: u64,
-    logical_channel: u64,
-    generation: NonZeroU64,
 }
 
 impl AgyForeground {
@@ -66,17 +51,13 @@ impl AgyForeground {
             || !crate::services::tui_input::input_key::is_discord_key(message)
             || state.user_msg_id != message
             || Some(nonce) != state.turn_nonce.as_deref()
+            || Uuid::parse_str(nonce).is_err()
+            || state.session_key.as_deref().is_none_or(str::is_empty)
         {
             return None;
         }
         Some(Self {
-            destination: state.channel_id,
             logical_channel: state.logical_channel_id?,
-            message,
-            nonce: Uuid::parse_str(nonce).ok()?,
-            session_key: state.session_key.clone().filter(|key| !key.is_empty())?,
-            // Writer selection supplies this permit once the agy reader is wired.
-            ready: None,
             imessage: Ok(None),
         })
     }
@@ -110,17 +91,7 @@ impl AgyForeground {
             && !nonce.is_nil()
             && !session_key.is_empty();
         Some(Self {
-            destination: state.channel_id,
             logical_channel: ready.logical_channel,
-            message: state.user_msg_id,
-            nonce,
-            session_key,
-            ready: Some(ReadyWriter {
-                runtime_root: ready.root,
-                destination: ready.destination,
-                logical_channel: ready.logical_channel,
-                generation: ready.generation,
-            }),
             imessage: exact
                 .then_some(Some(claim.source))
                 .ok_or("agy iMessage claim is not durable or exact"),
@@ -129,50 +100,6 @@ impl AgyForeground {
 
     pub(super) fn requires_agy(&self) -> bool {
         !matches!(self.imessage, Ok(None))
-    }
-
-    fn reserve(
-        &self,
-        turn: &StreamingTurn<'_>,
-        request: &ProviderTurnRequest,
-    ) -> Result<Option<AgySpool>, String> {
-        let imessage = self.imessage.as_ref().map_err(|reason| *reason)?;
-        let Some(ready) = &self.ready else {
-            return Ok(None);
-        };
-        if ready.destination != self.destination
-            || turn.channel_id != self.destination
-            || ready.logical_channel != self.logical_channel
-            || turn
-                .cancel
-                .turn_nonce()
-                .and_then(|nonce| Uuid::parse_str(nonce).ok())
-                != Some(self.nonce)
-        {
-            return Err("agy recording permit does not match the channel claim".into());
-        }
-        let resume = request
-            .session
-            .as_ref()
-            .map(|token| {
-                Uuid::parse_str(token.as_str()).map_err(|_| "agy recording resume id is not a UUID")
-            })
-            .transpose()?;
-        let input = AgyReservation {
-            destination: self.destination,
-            logical_channel: self.logical_channel,
-            message: self.message,
-            nonce: self.nonce,
-            session_key: &self.session_key,
-            writer_generation: ready.generation,
-            resume,
-        };
-        match imessage {
-            Some(source) => AgySpool::reserve_imessage(&ready.runtime_root, input, source),
-            None => AgySpool::reserve(&ready.runtime_root, input),
-        }
-        .map(Some)
-        .map_err(|error| format!("could not reserve the agy recording: {error}"))
     }
 }
 
@@ -192,12 +119,6 @@ fn execute_request(
 ) -> Result<(), String> {
     if execution_plan(dialect, turn).driver == Driver::Acp {
         return Err("agy recorded admission did not reach its writer".into());
-    }
-    if matches!(dialect, StreamJsonDialectId::Agy)
-        && let Some(input) = &turn.agy_foreground
-        && let Some(mut spool) = input.reserve(turn, &request)?
-    {
-        return agy::execute_recorded(request, sender, &mut spool);
     }
     if matches!(dialect, StreamJsonDialectId::Agy)
         && crate::services::platform::active_provider_context(turn.provider.as_str()).is_some_and(

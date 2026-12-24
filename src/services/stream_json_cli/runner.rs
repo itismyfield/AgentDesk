@@ -14,15 +14,10 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::platform::{BinaryResolution, apply_binary_resolution};
 use crate::services::provider::{cancel_requested, register_child_pid, spawn_cancel_watchdog};
 
-use crate::services::tui_o::store::agy_spool::{AgySpool, Failure};
-
 use super::{
     child_ownership::{OwnedGroup, Turn},
     codec::StreamJsonCodec,
 };
-use agy_recording::Recording;
-
-mod agy_recording;
 
 /// Stable marker for a stream that never became live (or stopped producing
 /// output) before its CLI process exited.  Callers use this to discard a
@@ -54,58 +49,14 @@ pub fn run_prepared(
     mut cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
 ) -> Result<(), String> {
     let _turn = Turn::admit(prepared.is_agy_print(), &mut cancel).map_err(start_error)?;
-    run_prepared_with_clock(
-        prepared,
-        sender,
-        no_output_timeout,
-        cancel,
-        None,
-        Instant::now,
-    )
+    run_prepared_with_clock(prepared, sender, no_output_timeout, cancel, Instant::now)
 }
-
-pub(crate) fn run_prepared_recorded(
-    mut prepared: PreparedCommand,
-    sender: Sender<StreamMessage>,
-    timeout: Duration,
-    mut cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
-    spool: &mut AgySpool,
-) -> Result<(), String> {
-    let mut turn = Turn::admit(prepared.is_agy_print(), &mut cancel)
-        .inspect_err(|_| drop(Recording::new(spool)))
-        .map_err(start_error)?;
-    turn.recording_settled(false);
-    prepared.codec.start_capture(spool.resume());
-    let mut recording = Recording::new(spool);
-    let result = if cancel_requested(cancel.as_deref()) {
-        Ok(())
-    } else {
-        run_prepared_with_clock(
-            prepared,
-            sender,
-            timeout,
-            cancel.clone(),
-            Some(&mut recording),
-            Instant::now,
-        )
-    };
-    if cancel_requested(cancel.as_deref()) {
-        recording.failure = Failure::Cancelled;
-    }
-    drop(recording);
-    turn.recording_settled(spool.is_terminal());
-    result
-}
-
-#[cfg(all(test, unix))]
-mod agy_recording_tests;
 
 fn run_prepared_with_clock(
     prepared: PreparedCommand,
     sender: Sender<StreamMessage>,
     no_output_timeout: Duration,
     cancel: Option<std::sync::Arc<crate::services::provider::CancelToken>>,
-    mut recording: Option<&mut Recording<'_>>,
     mut now: impl FnMut() -> Instant,
 ) -> Result<(), String> {
     tracing::info!(
@@ -135,9 +86,6 @@ fn run_prepared_with_clock(
         OwnedGroup::spawn(&mut command, prepared.is_agy_print(), cancel.as_deref())
             .map_err(start_error)?;
 
-    if let Some(recording) = &mut recording {
-        recording.failure = Failure::Child;
-    }
     let watchdog = if group.is_managed() {
         // The guardian owns cancellation for this group. Registering a numeric PID
         // would let the generic watchdog bypass the group's custody protocol.
@@ -222,9 +170,6 @@ fn run_prepared_with_clock(
                 let messages = match codec.push_stdout_line(&line) {
                     Ok(messages) => messages,
                     Err(error) => {
-                        if let Some(recording) = &mut recording {
-                            recording.failure = Failure::Protocol;
-                        }
                         terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
                         let _ = child.wait();
                         let _ = finish_reader(&stderr_handle);
@@ -239,10 +184,7 @@ fn run_prepared_with_clock(
                     saw_progress = true;
                 }
                 for message in messages {
-                    if let Some(recording) = &mut recording {
-                        recording.message(&message);
-                    }
-                    if sender.send(message).is_err() && recording.is_none() {
+                    if sender.send(message).is_err() {
                         terminate(&mut lifecycle, &mut child).map_err(stop_error)?;
                         let _ = child.wait();
                         let _ = finish_reader(&stderr_handle);
@@ -250,13 +192,7 @@ fn run_prepared_with_clock(
                     }
                 }
             }
-            Ok(Some(Err(_))) => {
-                if let Some(recording) = &mut recording {
-                    recording.failure = Failure::Protocol;
-                }
-                break;
-            }
-            Ok(None) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Some(Err(_)) | None) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
@@ -284,13 +220,6 @@ fn run_prepared_with_clock(
             stderr_len = stderr.len(),
             "stream_json_cli child exited successfully with stderr"
         );
-    }
-    if let Some(recording) = &mut recording
-        && status.success()
-        && !matches!(recording.failure, Failure::Protocol)
-    {
-        recording.failure = Failure::Protocol;
-        recording.done(codec.as_mut());
     }
     let mut messages = codec
         .finish(status.code(), &stderr)
@@ -420,7 +349,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let start = Instant::now();
         let mut ticks = 0;
-        let result = run_prepared_with_clock(prepared, tx, Duration::ZERO, None, None, || {
+        let result = run_prepared_with_clock(prepared, tx, Duration::ZERO, None, || {
             ticks += 1;
             start + Duration::from_secs(if ticks > 2 { 24 * 3600 } else { 0 })
         });

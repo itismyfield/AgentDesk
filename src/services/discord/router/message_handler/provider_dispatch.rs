@@ -256,9 +256,6 @@ fn execute_inner(
         .agy_foreground
         .as_ref()
         .is_some_and(AgyForeground::requires_agy)
-        && (*turn.provider != ProviderKind::Antigravity
-            || !matches!(turn.host, TurnHost::NonTerminal | TurnHost::StreamJson)
-            || owner.is_some())
     {
         return Err("agy iMessage turn cannot use another execution path".into());
     }
