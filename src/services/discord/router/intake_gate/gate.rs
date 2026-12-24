@@ -174,6 +174,38 @@ pub(in crate::services::discord) struct TurnBotIds<'a> {
     pub notify: Option<u64>,
 }
 
+pub(super) struct LiveBotRoles {
+    command: Option<u64>,
+    pub(super) notify: health::UtilityBotUserIdResolution,
+}
+
+impl LiveBotRoles {
+    pub(super) async fn resolve(shared: &SharedData) -> Self {
+        use crate::domain::bot_role::UtilityBotRole;
+
+        let Some(registry) = health::registry_for(shared) else {
+            return Self {
+                command: None,
+                notify: health::UtilityBotUserIdResolution::Unavailable,
+            };
+        };
+        Self {
+            command: registry.utility_bot_user_id(UtilityBotRole::Command).await,
+            notify: registry
+                .utility_bot_user_id_resolution(UtilityBotRole::Notify)
+                .await,
+        }
+    }
+
+    pub(super) fn with_allowed<'a>(&self, allowed: &'a [u64]) -> TurnBotIds<'a> {
+        TurnBotIds {
+            allowed,
+            command: self.command,
+            notify: self.notify.user_id(),
+        }
+    }
+}
+
 impl TurnBotIds<'_> {
     pub(in crate::services::discord) fn is_known_sender(self, id: u64) -> bool {
         self.allowed.contains(&id) || self.command == Some(id)
@@ -259,17 +291,15 @@ pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_cou
 /// nor reaches producers that never attach one. See the module-level
 /// non-guarantee list.
 pub(super) fn should_admit_turn_message(
-    allowed_bot_ids: &[u64],
-    command_bot_id: Option<u64>,
-    author_id: u64,
-    author_is_bot: bool,
-    text: &str,
+    bot_ids: TurnBotIds<'_>,
+    message: &serenity::Message,
 ) -> bool {
+    let text = message.content.trim();
     crate::services::discord::turn_admission::is_allowed_turn_sender(
-        allowed_bot_ids,
-        command_bot_id,
-        author_id,
-        author_is_bot,
+        bot_ids.allowed,
+        bot_ids.command,
+        message.author.id.get(),
+        message.author.bot,
         text,
     ) && !crate::services::discord::turn_admission::has_non_turn_provenance(text)
 }
