@@ -24,17 +24,15 @@ Protocol references are [Streamable HTTP](https://modelcontextprotocol.io/specif
 | Registration and deadlines | The home worker scans every three seconds. The POST budget is at most eight seconds or the remaining time. The ten-minute clock starts before the driver sees the request. | Accept exactly request_id, service and text. Reject a disabled or unverified service with 403 before acceptance, never 408 or 503. Atomically persist the request and pending wake before 2xx. Never automatically resend /requests, including after a lost response, 408, 5xx or restart. AgentDesk owns delivery_unknown and expiry. No deadline is on the wire. Use receipt plus ten minutes only as an outer cleanup bound, stop earlier on closure and never extend it on reconnect. |
 | Duplicate requests | Delivery and tool calls can race or repeat after a crash. | Key the durable record by private request_id. Compare service and a keyed text digest. A matching repeat returns the prior acknowledgement without another wake. Reject mismatches. Persist one final intent atomically before sending it. Keep minimal deduplication records beyond the retry window. |
 | Reply uncertainty | A timeout can hide a committed answer. A second final can contradict the first. | Serialize callbacks per request. Treat 204 as committed or already accepted. Retry only the identical /replies body after transport loss or 503 with bounded backoff within the local budget. Stop on 400, 403, 404, 409 or 410. Surface conflicts and unknown outcomes separately. Suppress identical progress and stop progress after final. Never claim Discord display from a 204. |
-| Data retention | Payloads, request IDs, callback URLs and authorization headers can leak through errors, traces and tunnel logs. | Log only service, operation, result class and timing. Disable body capture and redact URLs and headers throughout. Store signing and routine secrets in an OS secret store, encrypt pending bodies with a separate key, restrict file access and purge bodies on settlement or expiry. |
+| Data retention | Payloads, request IDs, callback URLs and authorization headers can leak through errors, traces and tunnel logs. | Log only service, operation, result class and timing. Disable body capture and redact URLs and headers throughout. Store signing secrets in an OS secret store, encrypt pending bodies with a separate key, restrict file access and purge bodies on settlement or expiry. |
 
 ## Wake paths
 
-Dot and GrokBot receive an opaque reference scoped to the account and retrieve text through MCP. A successful wake acknowledges transport only. Never choose another service or a second wake path after uncertainty.
+Dot receives an opaque reference scoped to the account and retrieves text through MCP. A successful wake acknowledges transport only. Never choose another service or a second wake path after uncertainty.
 
 | Service | Configuration and verification | Why the wake can fail | Driver response and acceptance test |
 | --- | --- | --- | --- |
 | Dot | Code present, off by default. See the [live exchange record](../remote-agent-mailbox.md#verification-level-by-service). Requires a verified event subscription. | ChatGPT must discover the event and subscribe. An open HTTP connection does not create a subscription. Callback verification, expiry, rotation or workspace policy can interrupt delivery. | Advertise Events and support list, subscribe and unsubscribe. Verify the callback challenge before enabling delivery. Persist account, filter, callback, secret reference, expiry and cursor. Sign deliveries using Standard Webhooks. Refresh before expiry through client renewal. Test rotation, duplicate event IDs, expired grants and unsubscribe. Stop stale deliveries. For 5xx or timeout, retry the same event ID at most twice (1s, 4s), only before closure, lease expiry and the local deadline. After 401, 429 or timeout send one deduplicated progress notice, never a synthetic final. |
-| GrokBot | Code present, off by default, live behavior unverified. Set all of `ADK_MAILBOX_GROK_URL`, `ADK_MAILBOX_GROK_KEY`, `ADK_MAILBOX_GROK_OWNER` and `ADK_MAILBOX_GROK_CLIENT_ID`. | A configured routine webhook can be disabled, rotated, rate limited or accepted without starting work. A timeout leaves execution uncertain. | Without its configuration return 403 before accepting a request. Pin one routine and credential per account. Record the attempt durably before a single outbound POST. Test 401, 429, timeout and success without a tool read. A 401 or 403 blocks the key across URL changes. Require a distinct MCP client and check `client_id` with the subject on every call. Test cross-service reads, writes and event subscriptions. |
-| Pickle | No driver. | Unsupported. | Reject registration without contacting another service. |
 | Muse | No driver, disabled, live behavior unverified. | Routine and tool access are unverified. | Keep disabled. Test that an unlinked account cannot read another service's request or trigger its routine. |
 
 ## Clean-room implementation brief
@@ -42,9 +40,9 @@ Dot and GrokBot receive an opaque reference scoped to the account and retrieve t
 Recommend a separate directory inside this repository with its own package, lockfile, tests and deployment. This keeps contract review together while isolating dependencies and credentials from the application. Use TypeScript on a supported Node.js LTS release with a maintained MCP SDK. Verify Events support separately. Keep the sidecar out of the application build and process.
 
 1. Load a fixed service-to-account map and secret references. Validate both local sockets and enabled wake mechanisms before accepting traffic.
-2. Implement the private registration listener and a transactional local store for pending bodies, ownership, wake attempts, subscription leases and reply receipts. Recover pending work after restart without repeating uncertain routine attempts. Use no AgentDesk database access.
+2. Implement the private registration listener and a transactional local store for pending bodies, ownership, wake attempts, subscription leases and reply receipts. Recover pending work after restart. Use no AgentDesk database access.
 3. Implement a separate HTTPS-facing MCP resource with authorization middleware and the three tools below. Resolve every reference against the authenticated account before revealing existence. Reject extra arguments and treat user text as untrusted data.
-4. Add the Dot subscription sender first, then the GrokBot routine sender. Keep the reply sender independent of wake delivery. Exercise both with mock HTTPS receivers and a fake loopback mailbox before connecting accounts.
+4. Add the Dot subscription sender. Keep the reply sender independent of wake delivery. Exercise both with a mock HTTPS receiver and a fake loopback mailbox before connecting accounts.
 
 | Proposed tool | Inputs | Result and local effect |
 | --- | --- | --- |
@@ -63,7 +61,7 @@ Both writes require nonblank text of at most 1,600 UTF-16 units. Test boundary l
 | Register endpoint | AgentDesk handles refusal or uncertainty once. | Remove the listener, then separately drop the acknowledgement after commit. Observe no second registration. |
 | Reply endpoint | Preserve pending identical replies within budget. | Disconnect after commit, restore and verify a single final. |
 | CLI links | No application CLI or terminal dependency. | Remove CLI links from PATH and exercise HTTP. |
-| Process lifetime | Restart preserves ownership and fences ambiguous sends. | Kill the driver during a routine POST. Verify one notice and no repeated wake on restart. |
+| Process lifetime | Restart preserves ownership and fences ambiguous sends. | Kill the driver after a reply commits but before its acknowledgement. Verify the identical final is replayed and commits once. |
 | Non-target turns | Only allowed ordinary human text in a bound guild text channel enters the mailbox. | Try bot, webhook, thread, attachment, referenced message, wrong ingress bot and unbound channel. Expect no registration. |
 | Authorization and tunnel | Deny access on verification failures. | Try a wrong audience, expired token, loopback callback and public requests to both private paths. Verify no text disclosure or local forwarding. |
 
@@ -71,4 +69,4 @@ Both writes require nonblank text of at most 1,600 UTF-16 units. Test boundary l
 
 - Confirm Tailscale Funnel or Cloudflare Tunnel, public hostname, TLS termination, route restrictions and logging policy.
 - Confirm the OAuth IdP, resource URI, client registration method, grants, lifetimes, redirect URIs and revocation procedure.
-- Approve each external account link, service mapping, secret storage and wake permission. Verify one Dot channel first, then GrokBot with Dot still bound. Confirm an actual read and final in each pilot before enabling wider use.
+- Approve each external account link, service mapping, secret storage and wake permission. Verify one Dot channel first. Confirm an actual read and final before enabling wider use.

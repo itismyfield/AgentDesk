@@ -37,23 +37,7 @@ async function mailboxAddresses() {
     if (mcp) await stop(mcp)
   }
 }
-async function until(check, message) {
-  for (let i = 0; i < 400; i++) {
-    const value = await check()
-    if (value) return value
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  assert.fail(message)
-}
-function grokEnv() {
-  return {
-    ADK_MAILBOX_GROK_URL: 'https://routine.example.invalid/hooks/private-route',
-    ADK_MAILBOX_GROK_KEY: 'routine-' + randomUUID(),
-    ADK_MAILBOX_GROK_OWNER: 'test-subject',
-    ADK_MAILBOX_GROK_CLIENT_ID: 'grok-client',
-  }
-}
-async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv = {} } = {}) {
+async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'adk-sidecar-'))
   let now = Date.now(),
     wire = [],
@@ -96,7 +80,6 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv
     ADK_MAILBOX_CLIENT_SECRET: randomUUID(),
     ADK_MAILBOX_OWNER: 'test-subject',
     ADK_MAILBOX_CALLBACK_ORIGIN: 'https://events.example.invalid',
-    ...extraEnv,
   }
   const cfg = config(env)
   const secrets = new Map()
@@ -108,26 +91,13 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv
     exp: Math.floor(now / 1000) + 3600,
     scope: 'mailbox:read mailbox:write mailbox:events',
   }
-  const grokToken = randomBytes(24).toString('hex'),
-    routines = []
-  let routineStatus = 200
   let wakeStatus = 204,
     currentSecret = secret,
     challenges = 0,
     goodEcho = true
   const hooks = {
     now: () => now,
-    introspect: async (tok) =>
-      tok === token
-        ? claims
-        : tok === grokToken
-          ? { ...claims, client_id: extraEnv.ADK_MAILBOX_GROK_CLIENT_ID }
-          : { active: false },
-    routine: async (url, body, headers) => {
-      routines.push({ url, body, headers })
-      if (routineStatus === 0) throw new Error('timeout')
-      return { status: routineStatus, body: '' }
-    },
+    introspect: async (tok) => (tok === token ? claims : { active: false }),
     secrets: {
       get: async (id) => secrets.get(id),
       set: async (id, v) => secrets.set(id, v),
@@ -194,8 +164,6 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv
     delivered,
     firstCommit: firstCommit.promise,
     token,
-    grokToken,
-    routines,
     secret,
     secrets,
     now: hooks.now,
@@ -221,9 +189,6 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv
     },
     setReply: (status) => {
       mode = status
-    },
-    setRoutine: (status) => {
-      routineStatus = status
     },
     setWake: (status) => {
       wakeStatus = status
@@ -322,7 +287,7 @@ test('disabled services and absent or unverified subscription refuse registratio
   assert.equal((await f.register(id)).status, 403)
   f.badEcho()
   assert.equal((await f.subscribe()).error.code, -32015)
-  for (const service of ['dot', 'grokbot', 'pickle', 'muse'])
+  for (const service of ['dot', 'muse'])
     assert.equal((await f.register(id, 'input', service)).status, 403)
   assert.equal(f.events.length, 0)
   assert.equal(f.secrets.size, 0)
@@ -552,7 +517,7 @@ test('lost committed final replays identical bytes across restart; body and chal
   await f.register(id, q)
   await f.flush()
   const db = () => readFile(join(f.dir, 'mailbox.sqlite'))
-  for (const text of [q, f.secret, 'https://events.example.invalid/callback'])
+  for (const text of [q, f.token, f.secret, 'https://events.example.invalid/callback'])
     assert.equal((await db()).includes(text), false)
   f.setReply(0)
   const first = await f.call('reply', { request_id: id, text: a })
@@ -896,7 +861,7 @@ test('changing the service label or the OAuth issuer cannot inherit a former acc
   }
   assert.equal(f.events.length, 1)
   assert.equal(f.wire.length, 0)
-  assert.throws(() => config({ ...f.env, ADK_MAILBOX_SERVICE: 'grokbot' }))
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_SERVICE: 'muse' }))
 })
 
 test('real loopback replies bypass an explicitly enabled ambient proxy and never forward credentials', async (t) => {
@@ -1059,134 +1024,3 @@ test(
     assert.deepEqual([...accepted], [id])
   },
 )
-
-test('Dot and GrokBot each wake once and can answer only their own requests across restart', { timeout: 60000 }, async (t) => {
-  const extraEnv = grokEnv(),
-    f = await fixture(t, { extraEnv }),
-    dot = randomUUID(),
-    grok = randomUUID()
-  f.claims.client_id = 'dot-client'
-  await f.subscribe()
-  f.setRoutine(0)
-  assert.equal((await f.register(dot, 'dot question')).status, 202)
-  assert.equal((await f.register(grok, 'grok question', 'grokbot')).status, 202)
-  assert.equal((await f.register(randomUUID(), 'unsupported', 'pickle')).status, 403)
-  await f.flush()
-  delete f.claims.client_id
-  assert.equal((await f.rpc('tools/list')).status, 403)
-  f.claims.client_id = 'dot-client'
-  await f.restart()
-  f.advance(10_000)
-  await f.flush()
-  assert.deepEqual(f.routines, [
-    {
-      url: extraEnv.ADK_MAILBOX_GROK_URL,
-      body: JSON.stringify({ request_id: grok }),
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + extraEnv.ADK_MAILBOX_GROK_KEY },
-    },
-  ])
-  assert.equal(f.wire.filter((m) => m.request_id === grok && m.kind === 'progress').length, 1)
-  assert.deepEqual(f.events.map((e) => e.data.data), [{ request_id: dot }])
-
-  for (const [id, bearer] of [
-    [dot, f.grokToken],
-    [grok, f.token],
-  ]) {
-    assert.equal((await f.call('read_request', { request_id: id }, bearer)).content[0].text, 'not open')
-    assert.match((await f.call('reply', { request_id: id, text: 'stolen' }, bearer)).content[0].text, /404/)
-  }
-  const subscription = {
-    name: 'mailbox.requested',
-    arguments: {},
-    delivery: { mode: 'webhook', url: 'https://events.example.invalid/callback', secret: f.secret },
-  }
-  for (const method of ['events/list', 'events/subscribe', 'events/unsubscribe'])
-    assert.ok((await (await f.rpc(method, subscription, f.grokToken)).json()).error)
-  assert.match((await f.call('read_request', { request_id: grok }, f.grokToken)).content[0].text, /grok question/)
-  assert.equal((await f.call('reply', { request_id: grok, text: 'grok answer' }, f.grokToken)).isError, false)
-  assert.equal((await f.call('reply', { request_id: dot, text: 'dot answer' })).isError, false)
-
-  assert.deepEqual([...f.committed.keys()].sort(), [dot, grok].sort())
-
-  f.setRoutine(401)
-  assert.equal((await f.register(randomUUID(), 'refused', 'grokbot')).status, 202)
-  await f.flush()
-  assert.equal((await f.register(randomUUID(), 'disabled', 'grokbot')).status, 403)
-  assert.equal(f.routines.length, 2)
-  const stored = await readFile(join(f.dir, 'mailbox.sqlite'))
-  for (const secret of [extraEnv.ADK_MAILBOX_GROK_KEY, extraEnv.ADK_MAILBOX_GROK_URL, f.grokToken, f.token])
-    assert.equal(stored.includes(secret), false)
-  await f.restart({ grok: { ...f.cfg.grok, key: 'rotated-' + randomUUID() } })
-  assert.equal((await f.register(randomUUID(), 'rotated', 'grokbot')).status, 202)
-  for (const name of Object.keys(extraEnv)) assert.throws(() => config({ ...f.env, [name]: undefined }))
-})
-
-test('a killed process never repeats an uncertain routine POST', { timeout: 30000 }, async (t) => {
-  const f = await fixture(t, { extraEnv: grokEnv() }),
-    grok = randomUUID()
-  const env = {
-    ...f.env,
-    ...await mailboxAddresses(),
-    ADK_MAILBOX_STATE: await mkdtemp(join(tmpdir(), 'adk-crash-')),
-  }
-  const source = `
-    import {config} from './dist/config.js'
-    import {launch} from './dist/server.js'
-    await launch(config(process.env),{now:()=>Number(process.env.TEST_NOW),introspect:async()=>({active:false}),
-      secrets:{get:async()=>null,set:async()=>{},remove:async()=>{}},callback:async()=>({status:500,body:''}),
-      routine:()=>{process.send('routine');return new Promise(()=>{})}})
-    process.send('ready')
-  `
-  let child,
-    routines = 0
-  const start = async (now) => {
-    child = spawn(process.execPath, ['--input-type=module', '-e', source], {
-      env: { ...env, TEST_NOW: String(now) },
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    })
-    let ready = false
-    child.on('message', (m) => {
-      if (m === 'routine') routines++
-      else ready = true
-    })
-    await until(() => ready, 'driver must start')
-  }
-  const kill = async () => {
-    const exit = once(child, 'exit')
-    child.kill('SIGKILL')
-    await exit
-  }
-  t.after(async () => {
-    if (child && child.exitCode === null && child.signalCode === null) await kill()
-  })
-  const now = Date.now()
-  await start(now)
-  assert.equal(
-    (await f.post(env.ADK_MAILBOX_REGISTER, '/requests', { request_id: grok, service: 'grokbot', text: 'once' })).status,
-    202,
-  )
-  await until(() => routines === 1, 'the routine wake must be in flight')
-  await kill()
-  await start(now + 60_000)
-  await until(() => f.wire.length, 'the uncertain wake must be reported')
-  assert.equal(routines, 1)
-  assert.deepEqual(f.wire.map((m) => [m.kind, m.request_id]), [['progress', grok]])
-})
-
-test('a refused routine key stays disabled across URL changes and transient failures never replay', async (t) => {
-  const f = await fixture(t, { extraEnv: grokEnv() }),
-    ids = []
-  for (const status of [200, 429, 503, 403]) {
-    const id = randomUUID()
-    ids.push(id)
-    f.setRoutine(status)
-    assert.equal((await f.register(id, 'private', 'grokbot')).status, 202)
-    await f.flush()
-    f.advance(10_000)
-    await f.flush()
-  }
-  assert.deepEqual(f.routines.map(({ body }) => JSON.parse(body).request_id), ids)
-  assert.deepEqual(f.wire.map(({ request_id, kind }) => [request_id, kind]), ids.slice(1).map((id) => [id, 'progress']))
-  await f.restart({ grok: { ...f.cfg.grok, url: 'https://routine.example.invalid/another' } })
-  assert.equal((await f.register(randomUUID(), 'disabled', 'grokbot')).status, 403)
-})

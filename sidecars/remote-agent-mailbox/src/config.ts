@@ -28,17 +28,6 @@ export function httpsUrl(value: string) {
   return u
 }
 
-function grokConfig(env: NodeJS.ProcessEnv) {
-  const values = ['GROK_URL', 'GROK_KEY', 'GROK_OWNER', 'GROK_CLIENT_ID'].map((name) => env['ADK_MAILBOX_' + name])
-  if (values.every((v) => v === undefined)) return
-  const [url, key, owner, client] = values.map((v) => {
-    demand(v && v.trim() === v)
-    return v
-  })
-  demand(!isIP(httpsUrl(url).hostname.replace(/^\[|\]$/g, '')) && /^[\x21-\x7e]+$/.test(key))
-  return { url, key, owner, client }
-}
-
 export function config(env: NodeJS.ProcessEnv) {
   const get = (k: string) => {
     const v = env['ADK_MAILBOX_' + k]
@@ -61,10 +50,7 @@ export function config(env: NodeJS.ProcessEnv) {
     state = get('STATE')
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
-  demand(
-    /^[a-z][a-z0-9_-]{0,63}$/.test(service) &&
-      !['grok', 'grokbot', 'pickle', 'muse'].includes(service.replace(/[-_]/g, '')),
-  )
+  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && service.replace(/[-_]/g, '') !== 'muse')
   return {
     register,
     replies,
@@ -79,7 +65,6 @@ export function config(env: NodeJS.ProcessEnv) {
     service,
     client: get('CLIENT'),
     clientSecret: get('CLIENT_SECRET'),
-    grok: grokConfig(env),
   }
 }
 
