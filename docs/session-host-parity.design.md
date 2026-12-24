@@ -1023,7 +1023,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/tui_turn_state.rs:328` | `runtime_binding_ready_for_input` | `ProcessBackend` | 제품 · P |
 | `src/services/tui_turn_state.rs:348` | `runtime_binding_turn_state` | `ProcessBackend` | 제품 · P |
 
-이 중 삭제하면 안 되는 운영 종료 경로는 `src/services/provider/cancel_token_cleanup/executor.rs`의 `kill_pid_tree_guarded`다. 익명 턴의 보조 SIGINT·대기 경로인 `src/services/discord/turn_stop/process_backend_cancel.rs`(삭제됨), `src/services/discord/turn_stop/process_table.rs`(삭제됨), `src/services/discord/turn_stop/pid_exit.rs`(삭제됨)는 실제 PID 정리를 맡지 않았다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`(삭제됨), `src/services/agy_acp/child.rs:43–49,72` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
+이 중 삭제하면 안 되는 운영 종료 경로는 `src/services/provider/cancel_token_cleanup/executor.rs`의 `kill_pid_tree_guarded`다. 익명 턴의 보조 SIGINT·대기 경로인 `src/services/discord/turn_stop/process_backend_cancel.rs`(삭제됨), `src/services/discord/turn_stop/process_table.rs`(삭제됨), `src/services/discord/turn_stop/pid_exit.rs`(삭제됨)는 실제 PID 정리를 맡지 않았다. `src/services/stream_json_cli/runner.rs:118`, `src/services/codex_tmux_wrapper.rs:245`(삭제됨), `src/services/agy_acp/session_files.rs,72` 및 `src/services/agy_acp/relay/mod.rs:251–255`는 각 provider 자식 프로세스의 실행/관리다. 단어 process나 신호 이름만 보고 운영 우회에 더하지 않는다.
 
 ### 재현·판정의 경계
 
