@@ -264,9 +264,17 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         .turn_view_reconciler
         .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
 
-    for (channel, expected) in [
-        (940_000_000_008_310, ResultKind::Executed),
-        (940_000_000_008_320, ResultKind::Cancelled),
+    for (channel, expected, settled) in [
+        (
+            940_000_000_008_310,
+            ResultKind::Executed,
+            (BTreeSet::from(['✅']), 1),
+        ),
+        (
+            940_000_000_008_320,
+            ResultKind::Cancelled,
+            (BTreeSet::from(['🛑']), 0),
+        ),
     ] {
         let message = channel + 1;
         let observed = || {
@@ -285,7 +293,6 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
             (reactions, confirmations)
         };
         let joined = (BTreeSet::from(['➕']), 0);
-        let consumed = (BTreeSet::from(['✅']), 1);
         let (f, id, owner) = effect_fixture(
             &shared,
             &root.join(format!("runtime/ownerless-{channel}.json")),
@@ -312,29 +319,20 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         }
         native_poll(&mut capture, &shared).await;
         retired(&owner, &id, expected).await;
-        if expected == ResultKind::Executed {
-            poll_within(
-                async || {
-                    let reactions = observed();
-                    (reactions == consumed)
-                        .then_some(())
-                        .ok_or_else(|| format!("ownerless join reactions: {reactions:?}"))
-                },
-                WAIT_CAP,
-                "terminal effect drains reactions for ownerless Discord join",
-            )
-            .await
-            .unwrap();
-        }
+        poll_within(
+            async || {
+                let reactions = observed();
+                (reactions == settled)
+                    .then_some(())
+                    .ok_or_else(|| format!("ownerless join reactions: {reactions:?}"))
+            },
+            WAIT_CAP,
+            "terminal effect drains reactions for ownerless Discord join",
+        )
+        .await
+        .unwrap();
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
-        assert_eq!(
-            observed(),
-            if expected == ResultKind::Executed {
-                consumed
-            } else {
-                joined
-            }
-        );
+        assert_eq!(observed(), settled);
     }
 
     pool.close().await;
