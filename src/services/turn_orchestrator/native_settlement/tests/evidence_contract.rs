@@ -705,7 +705,10 @@ async fn a_proven_unsent_input_is_delivered_once_after_compaction() {
         );
         drop(permit);
         let proof = proof.unwrap();
-        store.confirm_no_first_key(&id, &proof, false).await.unwrap();
+        store
+            .confirm_no_first_key(&id, &proof, false)
+            .await
+            .unwrap();
         store.ack_no_first_key(&id).await.unwrap();
         assert!(store.settlement().attempt(&id).is_none());
 
