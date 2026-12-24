@@ -677,7 +677,10 @@ pub(super) fn observe(
     if let Some(token) = cancel.as_ref()
         && herdr_provider_terminal_only(Some(token)).is_some()
     {
-        let ended = |at| terminal_replay::ended_tail(&transcript, at, started_at, &attached.target);
+        let ended = |at: (u64, SourceFileIdentity)| {
+            terminal_replay::ended_tail(&transcript, at, started_at, &attached.target)
+                .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
+        };
         let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
         terminal = read?.map(|terminal| (terminal, token.clone()));
         unconfirmed = terminal.is_none();
