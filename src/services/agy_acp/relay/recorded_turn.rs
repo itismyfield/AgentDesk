@@ -634,9 +634,10 @@ async fn reattach_prompt(
         cancel: cancel.map(Arc::as_ref),
         authority,
     };
-    let stop = Arc::new(CancelToken::new());
-    if cancel.is_none()
-        && let Some((_, gate)) = registered
+    let stop = cancel
+        .cloned()
+        .unwrap_or_else(|| Arc::new(CancelToken::new()));
+    if let Some((_, gate)) = registered
         && let Some(seat) = driver.seat(relay, Some(stop.clone()))
     {
         driver.reply_pending(pending).await?;

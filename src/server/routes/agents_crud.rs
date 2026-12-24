@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
-use super::respond::require_db_pool;
+use super::respond::{POOL_UNAVAILABLE, require_db_pool};
 use super::{AppState, agents_setup};
 use crate::db::agent_read::{AgentChannelColumns, AgentColumnValue, NewAgentRow};
 use crate::db::session_status::presence_status;
@@ -82,15 +82,11 @@ pub(super) struct UpdateAgentBody {
 pub(super) struct DuplicateAgentBody {
     #[serde(alias = "newRoleId", alias = "new_agent_id")]
     new_agent_id: String,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     name_ko: Option<String>,
-    #[serde(default)]
     avatar_emoji: Option<String>,
-    #[serde(default)]
     provider: Option<String>,
-    #[serde(default, alias = "channelId")]
+    #[serde(alias = "channelId")]
     channel_id: Option<String>,
     #[serde(default)]
     skills: Vec<String>,
@@ -111,28 +107,31 @@ fn clean_optional_text(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn load_agent_management_fields(agent_id: &str, provider: Option<&str>) -> AgentManagementFields {
-    let prompt_path = resolve_agent_prompt_path(agent_id, provider);
-    let prompt_content = prompt_path
-        .as_ref()
-        .and_then(|path| std::fs::read_to_string(path).ok());
-
-    AgentManagementFields {
-        prompt_path: prompt_path.map(|path| path.display().to_string()),
-        prompt_content,
-    }
+fn database_error(error: impl ToString) -> AppError {
+    AppError::database(error.to_string())
 }
 
-async fn list_agents_pg(pool: &sqlx::PgPool) -> Result<Vec<AgentListItem>, String> {
-    let rows = crate::db::agent_read::list_agent_rows(pool).await?;
-    Ok(rows.iter().map(|row| agent_row(row, None)).collect())
+fn config_error(error: impl Into<String>) -> AppError {
+    AppError::internal(error).with_code(ErrorCode::Config)
 }
 
-async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> Result<Option<ManagedAgent>, String> {
-    let row = crate::db::agent_read::load_agent_row(pool, id).await?;
-    Ok(row.as_ref().map(|row| {
-        let item = agent_row(row, Some(id));
-        let fields = load_agent_management_fields(id, item.provider.as_deref());
+fn agent_not_found() -> AppError {
+    AppError::not_found("agent not found")
+}
+
+async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> AppResult<Option<ManagedAgent>> {
+    let row = crate::db::agent_read::load_agent_row(pool, id)
+        .await
+        .map_err(AppError::database)?;
+    Ok(row.map(|row| {
+        let item = agent_row(&row, Some(id));
+        let path = resolve_agent_prompt_path(id, item.provider.as_deref());
+        let fields = AgentManagementFields {
+            prompt_content: path
+                .as_ref()
+                .and_then(|path| std::fs::read_to_string(path).ok()),
+            prompt_path: path.map(|path| path.display().to_string()),
+        };
         ManagedAgent { item, fields }
     }))
 }
@@ -193,7 +192,10 @@ pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let agents = list_agents_pg(pool).await.map_err(AppError::database)?;
+    let rows = crate::db::agent_read::list_agent_rows(pool)
+        .await
+        .map_err(AppError::database)?;
+    let agents = rows.iter().map(|row| agent_row(row, None)).collect();
     Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
@@ -244,9 +246,8 @@ pub(super) async fn get_agent(
 ) -> AppResult<(StatusCode, Json<AgentResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let agent = load_agent_pg(pool, &id)
-        .await
-        .map_err(AppError::database)?
-        .ok_or_else(|| AppError::not_found("agent not found"))?;
+        .await?
+        .ok_or_else(agent_not_found)?;
     Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
@@ -254,48 +255,43 @@ pub(super) async fn create_agent(
     State(state): State<AppState>,
     Json(body): Json<CreateAgentBody>,
 ) -> AppResult<(StatusCode, Json<AgentResponse>)> {
-    let mut body = body;
-    body.id = body.id.trim().to_string();
-    validate_agent_id(&body.id).map_err(AppError::bad_request)?;
+    let id = body.id.trim();
+    validate_agent_id(id).map_err(AppError::bad_request)?;
     let pool = require_db_pool(state.pg_pool_ref())?;
     let row = NewAgentRow {
-        id: &body.id,
+        id,
         name: &body.name,
         name_ko: body.name_ko.as_deref(),
         provider: body.provider.as_deref(),
         avatar_emoji: body.avatar_emoji.as_deref(),
         channels: AgentChannelColumns::mirrored(
-            body.discord_channel_id.clone(),
-            body.discord_channel_alt.clone(),
-            body.discord_channel_cc.clone(),
-            body.discord_channel_cdx.clone(),
+            body.discord_channel_id,
+            body.discord_channel_alt,
+            body.discord_channel_cc,
+            body.discord_channel_cdx,
         ),
     };
-    match crate::db::agent_read::insert_agent_row(pool, &row).await {
-        Err(error) if crate::db::agent_read::is_duplicate_agent(&error) => {
-            return Err(
+    crate::db::agent_read::insert_agent_row(pool, &row)
+        .await
+        .map_err(|error| {
+            if crate::db::agent_read::is_duplicate_agent(&error) {
                 AppError::conflict("agent already_exists; use PATCH to update")
                     .with_context("reason", "already_exists")
-                    .with_context("id", &body.id),
-            );
-        }
-        inserted => inserted.map_err(|error| AppError::database(error.to_string()))?,
-    }
+                    .with_context("id", id)
+            } else {
+                database_error(error)
+            }
+        })?;
 
-    match load_agent_pg(pool, &body.id).await {
-        Ok(Some(agent)) => {
-            crate::eventbus::emit_event(
-                &state.broadcast_tx,
-                "agent_created",
-                json!({ "id": body.id, "agent": agent }),
-            );
-            Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
-        }
-        Ok(None) => Err(AppError::database(
-            "agent insert succeeded but readback failed",
-        )),
-        Err(error) => Err(AppError::database(error)),
-    }
+    let agent = load_agent_pg(pool, id)
+        .await?
+        .ok_or_else(|| AppError::database("agent insert succeeded but readback failed"))?;
+    crate::eventbus::emit_event(
+        &state.broadcast_tx,
+        "agent_created",
+        json!({ "id": id, "agent": agent }),
+    );
+    Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
 }
 
 pub(super) async fn update_agent(
@@ -304,25 +300,20 @@ pub(super) async fn update_agent(
     Json(body): Json<UpdateAgentBody>,
 ) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let text = |column: &'static str, value: Option<&String>| {
-        value.map(|value| (column, AgentColumnValue::Text(Some(value.clone()))))
+    let provider = body.provider.or(body.cli_provider);
+    let text = |column: &'static str, value: Option<String>| {
+        value.map(|value| (column, AgentColumnValue::Text(Some(value))))
     };
     let mut columns: Vec<_> = [
-        text("name", body.name.as_ref()),
-        text("name_ko", body.name_ko.as_ref()),
-        text(
-            "provider",
-            body.provider.as_ref().or(body.cli_provider.as_ref()),
-        ),
-        text("avatar_emoji", body.avatar_emoji.as_ref()),
+        text("name", body.name),
+        text("name_ko", body.name_ko),
+        text("provider", provider.clone()),
+        text("avatar_emoji", body.avatar_emoji),
         body.sprite_number
             .map(|value| ("sprite_number", AgentColumnValue::Integer(value))),
-        text("status", body.status.as_ref()),
-        text("description", body.description.as_ref()),
-        text(
-            "system_prompt",
-            body.system_prompt.as_ref().or(body.personality.as_ref()),
-        ),
+        text("status", body.status),
+        text("description", body.description),
+        text("system_prompt", body.system_prompt.or(body.personality)),
     ]
     .into_iter()
     .flatten()
@@ -334,26 +325,15 @@ pub(super) async fn update_agent(
         &body.discord_channel_cdx,
     ];
     if channel_patch.iter().any(|value| value.is_some()) {
-        let existing = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
-            Ok(Some(existing)) => existing,
-            Ok(None) => return Err(AppError::not_found("agent not found")),
-            Err(error) => {
-                return Err(AppError::database(format!("{error}")));
-            }
-        };
+        let existing = crate::db::agents::load_agent_channel_bindings_pg(pool, &id)
+            .await
+            .map_err(database_error)?
+            .ok_or_else(agent_not_found)?;
         let channels = AgentChannelColumns::mirrored(
-            body.discord_channel_id
-                .clone()
-                .or(existing.discord_channel_id),
-            body.discord_channel_alt
-                .clone()
-                .or(existing.discord_channel_alt),
-            body.discord_channel_cc
-                .clone()
-                .or(existing.discord_channel_cc),
-            body.discord_channel_cdx
-                .clone()
-                .or(existing.discord_channel_cdx),
+            body.discord_channel_id.or(existing.discord_channel_id),
+            body.discord_channel_alt.or(existing.discord_channel_alt),
+            body.discord_channel_cc.or(existing.discord_channel_cc),
+            body.discord_channel_cdx.or(existing.discord_channel_cdx),
         );
         columns.extend([
             ("discord_channel_id", AgentColumnValue::Text(channels.id)),
@@ -362,73 +342,48 @@ pub(super) async fn update_agent(
             ("discord_channel_cdx", AgentColumnValue::Text(channels.cdx)),
         ]);
     }
-    let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
-        let exists = agent_exists_pg(pool, &id)
-            .await
-            .map_err(|error| format!("{error}"));
-        match exists {
-            Ok(false) => return Err(AppError::not_found("agent not found")),
-            Ok(true) => match write_prompt_if_changed(
+    let mut prompt = None;
+    if let Some(content) = &body.prompt_content {
+        if !agent_exists_pg(pool, &id).await.map_err(database_error)? {
+            return Err(agent_not_found());
+        }
+        let commit_message = body.commit_message.as_deref();
+        prompt = Some(
+            write_prompt_if_changed(
                 &id,
-                body.provider.as_deref().or(body.cli_provider.as_deref()),
-                prompt_content,
+                provider.as_deref(),
+                content,
                 body.auto_commit,
-                body.commit_message.as_deref(),
+                commit_message,
             )
             .await
-            {
-                Ok(result) => Some(result),
-                Err(error) => {
-                    return Err(AppError::internal(error).with_code(ErrorCode::Config));
-                }
-            },
-            Err(error) => {
-                return Err(AppError::database(error));
-            }
-        }
-    } else {
-        None
-    };
+            .map_err(config_error)?,
+        );
+    }
 
-    let updated_any = !columns.is_empty();
-    if !updated_any && prompt_result.is_none() && body.auth_profile.is_none() {
+    if columns.is_empty() && prompt.is_none() && body.auth_profile.is_none() {
         return Err(AppError::bad_request("no fields to update"));
     }
-
-    if updated_any {
-        match crate::db::agent_read::update_agent_columns(pool, &id, columns).await {
-            Ok(false) => {
-                return Err(AppError::not_found("agent not found"));
-            }
-            Ok(true) => {}
-            Err(error) => {
-                return Err(AppError::database(format!("{error}")));
-            }
-        }
+    if !columns.is_empty()
+        && !crate::db::agent_read::update_agent_columns(pool, &id, columns)
+            .await
+            .map_err(database_error)?
+    {
+        return Err(agent_not_found());
     }
-
-    if let Some(ref auth_profile) = body.auth_profile {
+    if let Some(auth_profile) = &body.auth_profile {
         super::provider_auth_profiles::apply_agent_auth_profile_patch(&id, auth_profile)?;
     }
 
-    match load_agent_pg(pool, &id).await {
-        Ok(Some(agent)) => Ok((
-            StatusCode::OK,
-            Json(AgentUpdateResponse {
-                agent,
-                prompt: prompt_result,
-            }),
-        )),
-        Ok(None) => Err(AppError::database(
-            "agent update succeeded but readback failed",
-        )),
-        Err(error) => Err(AppError::database(error)),
-    }
+    let agent = load_agent_pg(pool, &id)
+        .await?
+        .ok_or_else(|| AppError::database("agent update succeeded but readback failed"))?;
+    Ok((StatusCode::OK, Json(AgentUpdateResponse { agent, prompt })))
 }
 
 fn update_duplicate_config_metadata(
     new_agent_id: &str,
-    name: Option<&str>,
+    name: &str,
     name_ko: Option<&str>,
     avatar_emoji: Option<&str>,
 ) -> Result<(), String> {
@@ -444,9 +399,7 @@ fn update_duplicate_config_metadata(
     else {
         return Ok(());
     };
-    if let Some(name) = name {
-        agent.name = name.to_string();
-    }
+    agent.name = name.to_string();
     agent.name_ko = name_ko.map(str::to_string);
     agent.avatar_emoji = avatar_emoji.map(str::to_string);
     crate::config::save_to_path(&path, &config)
@@ -460,90 +413,66 @@ pub(super) async fn duplicate_agent(
 ) -> AppResult<(StatusCode, Json<AgentDuplicateResponse>)> {
     let new_agent_id = body.new_agent_id.trim().to_string();
     validate_agent_id(&new_agent_id).map_err(AppError::bad_request)?;
-    let Some(channel_id) = clean_optional_text(body.channel_id.clone()) else {
-        return Err(AppError::bad_request("channel_id is required"));
-    };
+    let channel_id = clean_optional_text(body.channel_id)
+        .ok_or_else(|| AppError::bad_request("channel_id is required"))?;
 
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let source = match load_agent_pg(pool, &id).await {
-        Ok(Some(agent)) => agent,
-        Ok(None) => return Err(AppError::not_found("agent not found")),
-        Err(error) => return Err(AppError::database(error)),
-    };
+    let source = load_agent_pg(pool, &id)
+        .await?
+        .ok_or_else(agent_not_found)?;
 
-    let provider = clean_optional_text(body.provider.clone())
+    let provider = clean_optional_text(body.provider)
         .or(source.item.provider)
         .unwrap_or_else(|| "claude".to_string());
-    let prompt_path = source.fields.prompt_path.or_else(|| {
-        resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
-    });
-    let Some(prompt_template_path) = prompt_path else {
-        return Err(
-            AppError::internal("source prompt path could not be resolved")
-                .with_code(ErrorCode::Config),
-        );
-    };
+    let prompt_template_path = source
+        .fields
+        .prompt_path
+        .or_else(|| {
+            resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
+        })
+        .ok_or_else(|| config_error("source prompt path could not be resolved"))?;
 
     let setup_body = agents_setup::AgentSetupBody {
         agent_id: new_agent_id.clone(),
         channel_id,
-        provider: provider.clone(),
+        provider,
         prompt_template_path,
-        skills: body.skills.clone(),
+        skills: body.skills,
         dry_run: body.dry_run,
     };
     let (setup_status, Json(setup)) =
         agents_setup::setup_agent(State(state.clone()), Json(setup_body)).await;
-    if body.dry_run || !setup_status.is_success() {
-        return Ok((
-            setup_status,
-            Json(AgentDuplicateResponse {
-                ok: setup_status.is_success(),
-                duplicate: true,
-                source_agent_id: id,
-                new_agent_id,
-                setup,
-                agent: None,
-            }),
-        ));
+    let mut response = AgentDuplicateResponse {
+        ok: setup_status.is_success(),
+        duplicate: true,
+        source_agent_id: id,
+        new_agent_id,
+        setup,
+        agent: None,
+    };
+    if body.dry_run || !response.ok {
+        return Ok((setup_status, Json(response)));
     }
 
-    let name = clean_optional_text(body.name.clone()).unwrap_or(source.item.name);
-    let name_ko = clean_optional_text(body.name_ko.clone()).or(source.item.name_ko);
-    let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or(source.item.avatar_emoji);
-
+    let new_agent_id = &response.new_agent_id;
+    let name = clean_optional_text(body.name).unwrap_or(source.item.name);
+    let name_ko = clean_optional_text(body.name_ko).or(source.item.name_ko);
+    let avatar_emoji = clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji);
+    let (name_ko, avatar_emoji) = (name_ko.as_deref(), avatar_emoji.as_deref());
     crate::db::agent_read::update_duplicate_agent_metadata(
         pool,
-        &new_agent_id,
+        new_agent_id,
         &name,
-        name_ko.as_deref(),
-        avatar_emoji.as_deref(),
+        name_ko,
+        avatar_emoji,
     )
     .await
     .map_err(AppError::database)?;
+    update_duplicate_config_metadata(new_agent_id, &name, name_ko, avatar_emoji)
+        .map_err(config_error)?;
 
-    if let Err(error) = update_duplicate_config_metadata(
-        &new_agent_id,
-        Some(&name),
-        name_ko.as_deref(),
-        avatar_emoji.as_deref(),
-    ) {
-        return Err(AppError::internal(error).with_code(ErrorCode::Config));
-    }
-
-    let agent = load_agent_pg(pool, &new_agent_id).await.ok().flatten();
-
-    Ok((
-        StatusCode::CREATED,
-        Json(AgentDuplicateResponse {
-            ok: true,
-            duplicate: true,
-            source_agent_id: id,
-            new_agent_id,
-            setup,
-            agent,
-        }),
-    ))
+    response.agent = load_agent_pg(pool, new_agent_id).await.ok().flatten();
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 pub(super) async fn delete_agent(
@@ -551,49 +480,35 @@ pub(super) async fn delete_agent(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<AgentDeleteResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    match crate::db::agent_read::delete_agent_row(pool, &id).await {
-        Ok(false) => Err(AppError::not_found("agent not found")),
-        Ok(true) => {
-            // #2050 P1 finding 1 — broadcast agent_deleted to other dashboards.
-            crate::eventbus::emit_event(&state.broadcast_tx, "agent_deleted", json!({ "id": id }));
-            Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })))
-        }
-        Err(error) => Err(AppError::database(format!("{error}"))),
+    if !crate::db::agent_read::delete_agent_row(pool, &id)
+        .await
+        .map_err(database_error)?
+    {
+        return Err(agent_not_found());
     }
+    crate::eventbus::emit_event(&state.broadcast_tx, "agent_deleted", json!({ "id": id }));
+    Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })))
 }
 
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<SessionListResponse>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(AppError::new(
-            StatusCode::OK,
-            ErrorCode::Database,
-            "postgres pool unavailable",
-        ));
-    };
-    let rows = match crate::db::agent_read::list_open_session_rows(pool).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            return Err(AppError::new(
-                StatusCode::OK,
-                ErrorCode::Database,
-                format!("query failed: {error}"),
-            ));
-        }
-    };
-    let worker_nodes =
-        match node_registry::list_worker_nodes(pool, state.config.cluster.lease_ttl_secs.max(1))
-            .await
-        {
-            Ok(nodes) => nodes,
-            Err(error) => {
-                tracing::warn!("failed to list worker nodes for session owner routing: {error}");
-                Vec::new()
-            }
-        };
+    let refused = |message: String| AppError::new(StatusCode::OK, ErrorCode::Database, message);
+    let pool = state
+        .pg_pool_ref()
+        .ok_or_else(|| refused(POOL_UNAVAILABLE.into()))?;
+    let rows = crate::db::agent_read::list_open_session_rows(pool)
+        .await
+        .map_err(|error| refused(format!("query failed: {error}")))?;
+    let lease_ttl_secs = state.config.cluster.lease_ttl_secs.max(1);
+    let worker_nodes = node_registry::list_worker_nodes(pool, lease_ttl_secs)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("failed to list worker nodes for session owner routing: {error}");
+            Vec::new()
+        });
     let local_instance_id = state.cluster_instance_id.as_deref();
-    let mut sessions: Vec<_> = rows
+    let sessions = rows
         .iter()
         .map(|row| {
             let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
@@ -603,6 +518,8 @@ pub(super) async fn list_sessions(
                 local_instance_id,
                 &worker_nodes,
             );
+            let status = text("status");
+            let busy = turn_busy(text("runtime_channel_id").as_deref());
             SessionListItem {
                 id: row.try_get::<i64, _>("id").unwrap_or(0),
                 session_key: text("session_key"),
@@ -610,7 +527,9 @@ pub(super) async fn list_sessions(
                 agent_id: text("agent_id"),
                 channel_id: text("channel_id"),
                 provider: text("provider"),
-                status: text("status"),
+                status: presence_status(status.as_deref(), busy)
+                    .map(Into::into)
+                    .or(status),
                 active_dispatch_id: text("active_dispatch_id"),
                 model: text("model"),
                 tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
@@ -620,13 +539,6 @@ pub(super) async fn list_sessions(
             }
         })
         .collect();
-
-    for (session, row) in sessions.iter_mut().zip(&rows) {
-        let channel = row.try_get::<&str, _>("runtime_channel_id").ok();
-        if let Some(status) = presence_status(session.status.as_deref(), turn_busy(channel)) {
-            session.status = Some(status.into());
-        }
-    }
     Ok((StatusCode::OK, Json(SessionListResponse { sessions })))
 }
 
@@ -641,7 +553,7 @@ mod config_secret_tests {
         let path = crate::runtime_layout::config_file_path(root.path());
         write_secret_config(&path, "agents:\n  - id: dup-agent\n    name: Dup\n");
 
-        super::update_duplicate_config_metadata("dup-agent", Some("Renamed"), None, None).unwrap();
+        super::update_duplicate_config_metadata("dup-agent", "Renamed", None, None).unwrap();
 
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();
