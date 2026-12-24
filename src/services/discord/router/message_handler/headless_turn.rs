@@ -361,6 +361,9 @@ async fn start_reserved_headless_turn_admitted(
             .get_mut(&channel_id)
             .map(|session| {
                 let was_cleared = session.cleared;
+                if reservation.agy_compact {
+                    return (Vec::new(), was_cleared);
+                }
                 session.cleared = false;
                 (std::mem::take(&mut session.pending_uploads), was_cleared)
             })
@@ -546,17 +549,27 @@ async fn start_reserved_headless_turn_admitted(
     };
     #[cfg(not(unix))]
     let agy_resume: Option<String> = None;
-    let channel_recent_context = load_channel_recent_context(
-        shared.pg_pool.as_ref(),
-        channel_id,
-        agy_resume.as_deref().or(session_id.as_deref()),
-        expired_provider_session,
-        session_was_cleared,
-        false,
-        dispatch_profile,
-        codex_fallback || agy_resume.is_some(),
-    )
-    .await;
+    if reservation.agy_compact && agy_resume.is_none() {
+        unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "agy has no conversation to compact".into(),
+        ));
+    }
+    let channel_recent_context = if reservation.agy_compact {
+        None
+    } else {
+        load_channel_recent_context(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            agy_resume.as_deref().or(session_id.as_deref()),
+            expired_provider_session,
+            session_was_cleared,
+            false,
+            dispatch_profile,
+            codex_fallback || agy_resume.is_some(),
+        )
+        .await
+    };
     let selected_strategy = super::turn_context::panel_strategy(
         session_id.clone(),
         session_strategy_reason,
@@ -575,77 +588,82 @@ async fn start_reserved_headless_turn_admitted(
                 return Err(HeadlessTurnStartError::Internal(error));
             }
         };
-    let context_prompt = TurnContext {
-        provider: &provider,
-        session_id: session_id.as_deref(),
-        uploads: &materialized_uploads.records,
-        trigger: build_headless_trigger_context(source, metadata.as_ref()),
-        reply: reply_context.as_deref(),
-        recent: channel_recent_context.as_ref(),
-        knowledge: memory_injection_plan
-            .shared_knowledge_for_context
-            .as_deref(),
-        author_name: request_owner_name,
-        author_id: request_owner,
-        user_input: decision_drain::turn_input(prompt),
-    }
-    .build();
-
-    let discord_context = build_system_discord_context(
-        channel_name.as_deref(),
-        category_name.as_deref(),
-        &provider,
-        is_dm,
-        early_thread_parent.is_some(),
-    );
-
-    let sak_for_system = memory_injection_plan.sak_for_system_prompt();
-    let memento_mcp_available = crate::services::mcp_config::provider_has_memento_mcp(&provider);
-    let channel_participants = shared.channel_roster(channel_id, request_owner, request_owner_name);
-    let built_system_prompt = build_system_prompt_with_manifest(
-        discord_context,
-        &channel_participants,
-        &current_path,
-        channel_id,
-        memory_scope_channel_id,
-        token,
-        role_binding.as_ref(),
-        PromptProfiles::headless(dispatch_profile)
-            .with_delegation_origin(metadata.as_ref())
-            .in_thread(
-                shared.pg_pool.as_ref(),
-                early_thread_parent.as_ref().map(|_| channel_id),
-            )
-            .await,
-        sak_for_system,
-        None,
-        Some(&memory_settings),
-        memento_mcp_available,
-        matches!(&provider, ProviderKind::Claude),
-        channel_recent_context.as_ref(),
-        Some(&turn_id),
-    );
-    let built_system_prompt = built_system_prompt
-        .with_session_anchors(crate::services::memory::SessionAnchorRequest {
-            settings: &memory_settings,
+    let (context_prompt, system_prompt_owned) = if reservation.agy_compact {
+        ("/compact".to_owned(), String::new())
+    } else {
+        let context_prompt = TurnContext {
             provider: &provider,
-            current_path: &current_path,
-            channel_id: channel_id.get(),
-            memory_scope_channel_id: memory_scope_channel_id.get(),
-            role_id: role_binding
-                .as_ref()
-                .map(|binding| binding.role_id.as_str()),
             session_id: session_id.as_deref(),
-            fresh: expired_provider_session || session_was_cleared,
-        })
-        .await;
-    let (context_prompt, system_prompt_owned) = reservation.recorded_input(context_prompt, || {
-        built_system_prompt.for_launch(
+            uploads: &materialized_uploads.records,
+            trigger: build_headless_trigger_context(source, metadata.as_ref()),
+            reply: reply_context.as_deref(),
+            recent: channel_recent_context.as_ref(),
+            knowledge: memory_injection_plan
+                .shared_knowledge_for_context
+                .as_deref(),
+            author_name: request_owner_name,
+            author_id: request_owner,
+            user_input: decision_drain::turn_input(prompt),
+        }
+        .build();
+
+        let discord_context = build_system_discord_context(
+            channel_name.as_deref(),
+            category_name.as_deref(),
+            &provider,
+            is_dm,
+            early_thread_parent.is_some(),
+        );
+
+        let sak_for_system = memory_injection_plan.sak_for_system_prompt();
+        let memento_mcp_available =
+            crate::services::mcp_config::provider_has_memento_mcp(&provider);
+        let channel_participants =
+            shared.channel_roster(channel_id, request_owner, request_owner_name);
+        let built_system_prompt = build_system_prompt_with_manifest(
+            discord_context,
+            &channel_participants,
+            &current_path,
+            channel_id,
+            memory_scope_channel_id,
+            token,
+            role_binding.as_ref(),
+            PromptProfiles::headless(dispatch_profile)
+                .with_delegation_origin(metadata.as_ref())
+                .in_thread(
+                    shared.pg_pool.as_ref(),
+                    early_thread_parent.as_ref().map(|_| channel_id),
+                )
+                .await,
+            sak_for_system,
+            None,
+            Some(&memory_settings),
+            memento_mcp_available,
+            matches!(&provider, ProviderKind::Claude),
+            channel_recent_context.as_ref(),
+            Some(&turn_id),
+        );
+        let built_system_prompt = built_system_prompt
+            .with_session_anchors(crate::services::memory::SessionAnchorRequest {
+                settings: &memory_settings,
+                provider: &provider,
+                current_path: &current_path,
+                channel_id: channel_id.get(),
+                memory_scope_channel_id: memory_scope_channel_id.get(),
+                role_id: role_binding
+                    .as_ref()
+                    .map(|binding| binding.role_id.as_str()),
+                session_id: session_id.as_deref(),
+                fresh: expired_provider_session || session_was_cleared,
+            })
+            .await;
+        let system_prompt = built_system_prompt.for_launch(
             (shared, &provider, channel_id, &turn_id),
             Some((cancel_token.as_ref(), None)),
             channel_recent_context,
-        )
-    });
+        );
+        (context_prompt, system_prompt)
+    };
     let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
     let memory_backend_label = memory_settings.backend.as_str();
     let provider_label = provider.as_str();
@@ -778,7 +796,7 @@ async fn start_reserved_headless_turn_admitted(
                     reservation.turn_id(channel_id),
                 ));
             }
-            return Err(HeadlessTurnStartError::Conflict(error.to_string()));
+            return Err(error.into());
         }
     };
     #[cfg(unix)]

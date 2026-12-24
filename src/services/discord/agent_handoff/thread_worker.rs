@@ -97,6 +97,7 @@ impl ThreadWorkerHandoff<'_> {
             None => {
                 let outcome = start.start(content).await.map_err(|error| match error {
                     HeadlessTurnStartError::Conflict(error)
+                    | HeadlessTurnStartError::SetupFailed(error)
                     | HeadlessTurnStartError::InvalidTarget(error) => {
                         AgentHandoffError::conflict(error)
                     }

@@ -39,18 +39,6 @@ impl HeadlessTurnReservation {
         })
     }
 
-    pub(in crate::services::discord) fn recorded_input(
-        &self,
-        framed: String,
-        system: impl FnOnce() -> String,
-    ) -> (String, String) {
-        if self.agy_compact {
-            ("/compact".into(), String::new())
-        } else {
-            (framed, system())
-        }
-    }
-
     pub(in crate::services::discord) fn http_start(self) -> Self {
         Self {
             http_input: true,

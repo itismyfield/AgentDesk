@@ -72,6 +72,7 @@ impl HeadlessTurnStartStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadlessTurnStartError {
     Conflict(String),
+    SetupFailed(String),
     Internal(String),
     InvalidTarget(String),
 }
@@ -79,9 +80,10 @@ pub enum HeadlessTurnStartError {
 impl std::fmt::Display for HeadlessTurnStartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Conflict(message) | Self::Internal(message) | Self::InvalidTarget(message) => {
-                f.write_str(message)
-            }
+            Self::Conflict(message)
+            | Self::SetupFailed(message)
+            | Self::Internal(message)
+            | Self::InvalidTarget(message) => f.write_str(message),
         }
     }
 }

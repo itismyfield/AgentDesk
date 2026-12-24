@@ -570,8 +570,9 @@ impl<'a> LiveReplay<'a> {
         }
         if !dialect.streams()
             && prompt.compact
+            && !prompt.context_lost
             && *stop == StopReason::EndTurn
-            && full.trim().is_empty()
+            && body.trim().is_empty()
         {
             body = "대화를 줄였어요".into();
             posted = 0;
