@@ -87,6 +87,25 @@ it("uses the same normalized tokens for validation, channel lookup and completio
   });
 });
 
+it("carries explicit secretary and general choices for each channel but omits legacy choices", async () => {
+  const agents: Args["agents"] = [
+    { id: "assistant", name: "Assistant", description: "", prompt: "Prompt", kind: "secretary" },
+    { id: "clear", name: "Clear", description: "", prompt: "Prompt", kind: "general" },
+    { id: "legacy", name: "Legacy", description: "", prompt: "Prompt" },
+  ];
+  const channelAssignments = [...agents, agents[0]].map((agent, index) => ({
+    agentId: agent.id, agentName: agent.name, recommendedName: agent.id,
+    channelId: String(index + 1), channelName: `${agent.id}-${index}`,
+  }));
+  await render({ agents, channelAssignments });
+  await act(async () => { await actions.handleComplete(); });
+  const channels = payloads("/api/onboarding/complete")[0].channels;
+  expect(channels.map((channel: { kind?: string }) => channel.kind)).toEqual([
+    "secretary", "general", undefined, "secretary",
+  ]);
+  expect(channels[2]).not.toHaveProperty("kind");
+});
+
 it("rejects whitespace-only required provider tokens without sending a request", async () => {
   const args = await render({ providerBots: [{ provider: "claude", token: " \n\t", botInfo: null }] });
   await act(async () => { await actions.validateStep1(); });
