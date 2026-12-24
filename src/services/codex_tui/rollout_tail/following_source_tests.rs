@@ -1,16 +1,24 @@
+use super::super::parser::herdr_terminal_tests::{event, herdr_token, reply, running_turn};
 use super::*;
 
 #[test]
 fn completion_keeps_read_offset_ahead_of_accepted_records() {
-    let path = Path::new("rollout.jsonl");
-    let mut state = RolloutParseState {
-        session_id: Some("session".into()),
-        ..Default::default()
-    };
-    state.record(5);
-    let (result, outcome) = completed(15, &state, 7, path);
-    assert_eq!(result, ReadOutputResult::Completed { offset: 15 });
-    assert_eq!(outcome.final_offset, 12);
-    assert_eq!(outcome.rollout_path, path);
-    assert_eq!(outcome.session_id.as_deref(), Some("session"));
+    let earlier = event("task_complete", Some("t0"));
+    let accepted = earlier.clone() + &running_turn() + &event("task_complete", Some("t1"));
+    let later = event("task_started", Some("t2")) + &reply("next turn");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), accepted.clone() + &later).unwrap();
+    let (tx, _frames) = std::sync::mpsc::channel();
+    let read = tail_rollout_file_from_offset(
+        file.path(),
+        earlier.len() as u64,
+        None,
+        tx,
+        Some(herdr_token(false)),
+        || true,
+        None,
+    )
+    .unwrap();
+    let offset = accepted.len() as u64;
+    assert_eq!(read, ReadOutputResult::Completed { offset });
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::session_host::adopted;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use std::collections::btree_map::Entry;
 
 const CHILD_SCAN: Duration = Duration::from_secs(2);
@@ -20,7 +20,7 @@ impl<B: BindingEvents> Sources<B> {
         let sid = &adoption.provider_session_id;
         let mut missing = 0;
         for (session_id, path) in adopted::child_transcripts(provider, sid, &parent.path).ok()? {
-            let (dev, ino) = file_identity(&std::fs::metadata(&path).ok()?);
+            let (dev, ino) = file_identity(&stat::path(&path).ok()?);
             let seen = SourceId {
                 session_id,
                 path,
@@ -66,7 +66,7 @@ impl<B: BindingEvents> Sources<B> {
             }
         };
         for (session_id, path) in children {
-            let Ok(meta) = std::fs::metadata(&path) else {
+            let Ok(meta) = stat::path(&path) else {
                 continue;
             };
             let (dev, ino) = file_identity(&meta);

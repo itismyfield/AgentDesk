@@ -11,7 +11,9 @@ use super::rotation::bound_source;
 use crate::services::tui_o::cutover::claude_thread::{
     empty_pending, matches_prelaunch_source, matches_startup, superseded_before_binding,
 };
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, Fingerprint, file_identity, file_match, stat,
+};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId, UnitKind};
 use crate::services::tui_o::store::InitSource;
@@ -129,7 +131,7 @@ impl Pinned {
     /// A stat only: the same file, the same length and the same modification time.
     pub(super) fn unchanged(&self) -> Result<(), String> {
         let path = self.source.path.display();
-        let meta = std::fs::metadata(&self.source.path);
+        let meta = stat::path(&self.source.path);
         let meta = meta.map_err(|error| format!("source {path}: {error}"))?;
         if file_identity(&meta) != self.live {
             return Err(format!("source {path} was replaced"));
@@ -204,7 +206,7 @@ enum Unread {
 pub(super) fn codex_end(source: &SourceId) -> Result<Pinned, String> {
     use super::codex_adoption::{Closed, Parse, scan::scan};
 
-    let meta = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
+    let meta = stat::path(&source.path).map_err(|error| error.to_string())?;
     let live = file_identity(&meta);
     let scanned = scan(&source.path, meta.len())?;
     if scanned.file != live
@@ -235,7 +237,7 @@ fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned
     let path = source.path.display();
     let io = |error: std::io::Error| Unread::Other(format!("source {path}: {error}"));
     let file = File::open(&source.path).map_err(io)?;
-    let meta = file.metadata().map_err(io)?;
+    let meta = stat::file(&file).map_err(io)?;
     let live = file_identity(&meta);
     if file_match(source, live) == FileMatch::Other {
         return Err(Unread::Other(format!("source {path} was replaced")));
