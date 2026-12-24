@@ -206,9 +206,7 @@ adapter다. `src/server/web_surface.rs:36`이 router를 장착하므로 assembly
 
 `services::tui_prompt_dedupe`는 prompt 상관 cache·binding log·runtime binding과
 source custody를 소유하는 adapter다. `synthetic_prompt`는 foundation,
-`binding_events::log_record`와 `runtime_binding::codex_verified::provenance`의 값 계약은
-vocabulary다. provenance 아래 admission·permission·live_grant와
-`dormant::construction`의 registry·파일·capability 실행은 adapter override로 함께 둔다.
+`binding_events::log_record`의 값 계약은 vocabulary다.
 값 계약이 상위 실행 모듈의 타입을 참조하는 부분도 정확한 역방향 한도로 기록한다.
 
 `services::tui_input`의 pane 관측·tmux·submission 실행은 adapter다.

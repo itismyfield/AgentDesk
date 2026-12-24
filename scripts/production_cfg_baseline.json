@@ -47,5 +47,5 @@
   "src/services/tui_o/writer/mod.rs": [{"symbol": "replay", "signature": "not(test|test-support) private ↔ pub mod replay ;", "kind": "visibility", "count": 1}],
   "src/services/tui_o/writer/rotation.rs": [{"symbol": "Sources", "signature": "not(test|test-support) pub ( crate ) ↔ pub replayed : super : : ReplaySummary ,", "kind": "visibility", "count": 1}],
   "src/services/tui_prompt_dedupe.rs": [{"symbol": "std", "signature": "not(test|test-support) use std : : time : : Instant ;", "kind": "behavior", "count": 1}],
-  "src/services/tui_prompt_dedupe/binding_events/environment.rs": [{"symbol": "<file>", "signature": "cfg!(test|test-support) const ENVIRONMENT : Environment = if cfg ! ( test | test - support ) { Environment { root : | | match test_roo… sha256:771c2279419e110b97d405cea0e8895c832f10fb54336e181b1961b3468ec95c", "kind": "behavior", "count": 1}],
+  "src/services/tui_prompt_dedupe/binding_events/environment.rs": [{"symbol": "<file>", "signature": "cfg!(test|test-support) const ENVIRONMENT : Environment = if cfg ! ( test | test - support ) { Environment { root : | | match test_roo… sha256:771c2279419e110b97d405cea0e8895c832f10fb54336e181b1961b3468ec95c", "kind": "behavior", "count": 1}]
 }
