@@ -152,7 +152,7 @@ pub async fn audit_and_reconcile_config_with_pool(
 
 fn prepare_audit(
     root: &Path,
-    mut config: Config,
+    config: Config,
     yaml_path: PathBuf,
     yaml_present: bool,
     dry_run: bool,
@@ -169,10 +169,6 @@ fn prepare_audit(
         },
         ..ConfigAuditReport::default()
     };
-
-    if !dry_run {
-        runtime_layout::migrate_discord_bots(root, &yaml_path, &mut config.discord);
-    }
 
     AuditRunOutcome { config, report }
 }
@@ -689,30 +685,6 @@ mod config_secret_write_tests {
             let error = load(default, explicit, tmux).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
-    }
-
-    #[test]
-    fn only_a_writable_audit_promotes_an_existing_provider_bot() {
-        let guard = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let root = guard.path();
-        let path = runtime_layout::config_file_path(root);
-        crate::config::test_env::assert_test_config_write_within_root(root, &path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let original = "server: {}\ndiscord: {bots: {command: {provider: claude}}}\n";
-        fs::write(&path, original).unwrap();
-        let run = |dry_run| {
-            let loaded = load_runtime_config(root).unwrap();
-            prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)
-                .config
-                .discord
-                .bots
-        };
-        assert!(run(true).contains_key("command"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        assert!(run(false).contains_key("provider"));
-        let saved = load_runtime_config(root).unwrap().config.discord.bots;
-        assert!(!saved.contains_key("command"));
-        assert_eq!(saved["provider"].provider.as_deref(), Some("claude"));
     }
 }
 

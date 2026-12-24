@@ -469,12 +469,14 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
     let providers = BotProviders {
         provider: config
             .discord
-            .provider_bot(false)
-            .and_then(|(_, bot)| bot.provider.clone()),
+            .bots
+            .get("provider")
+            .and_then(|bot| bot.provider.clone()),
         provider2: config
             .discord
-            .provider_bot(true)
-            .and_then(|(_, bot)| bot.provider.clone()),
+            .bots
+            .get("provider_2")
+            .and_then(|bot| bot.provider.clone()),
     };
     Ok(connection_status(
         completed,
@@ -1195,27 +1197,12 @@ fn write_credential_token(
     token: Option<&str>,
 ) -> Result<(), String> {
     crate::runtime_layout::ensure_credential_layout(runtime_root)?;
-    let credential_dir = crate::runtime_layout::credential_dir(runtime_root);
-    std::fs::create_dir_all(&credential_dir).map_err(|e| e.to_string())?;
     let path = crate::runtime_layout::credential_token_path(runtime_root, bot_name);
-    let legacy_path = UtilityBotRole::from_alias(bot_name)
-        .and_then(UtilityBotRole::legacy_alias)
-        .map(|legacy| crate::runtime_layout::credential_token_path(runtime_root, legacy));
-
-    let cleared = match token.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => {
-            crate::utils::secret_file::write_secret_file(&path, format!("{value}\n"))
-                .map_err(|e| e.to_string())?;
-            None
-        }
-        None => Some(path),
-    };
-    for stale in cleared.into_iter().chain(legacy_path) {
-        if stale.exists() {
-            std::fs::remove_file(stale).map_err(|e| e.to_string())?;
-        }
+    match token.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => crate::utils::secret_file::write_secret_file(&path, format!("{value}\n")),
+        None => crate::runtime_layout::remove_file_if_present(&path).map(|_| ()),
     }
-    Ok(())
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1228,6 +1215,9 @@ mod credential_token_permission_tests {
         let root = temp.path();
         std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
 
+        crate::runtime_layout::ensure_credential_layout(root).unwrap();
+        let untouched = crate::runtime_layout::credential_token_path(root, "announce");
+        std::fs::write(&untouched, "untouched").unwrap();
         write_credential_token(root, "command", Some("command-token")).unwrap();
 
         let token_path = crate::runtime_layout::credential_token_path(root, "command");
@@ -1251,6 +1241,9 @@ mod credential_token_permission_tests {
             assert_eq!(credential_dir_mode, 0o700);
             assert_eq!(token_mode, 0o600);
         }
+        write_credential_token(root, "command", None).unwrap();
+        assert!(!token_path.exists());
+        assert_eq!(std::fs::read_to_string(untouched).unwrap(), "untouched");
     }
 }
 
@@ -1304,7 +1297,6 @@ fn apply_discord_config(
         }
         None => {
             config.discord.bots.remove("provider_2");
-            config.discord.bots.remove("command_2");
         }
     }
     Ok(())

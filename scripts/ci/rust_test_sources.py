@@ -30,6 +30,7 @@ TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", 
 PLATFORMS = {"linux": "linux", "macos": "macos", "windows": "windows"}
 RAW_STRING = re.compile(r'b?r(#{0,255})"')
 CHAR_LITERAL = re.compile(r"'(?:\\u\{[0-9A-Fa-f_]{1,6}\}|\\x[0-9A-Fa-f]{2}|\\.|[^\\'\n])'")
+QUOTED_END = re.compile(r'\\.|"', re.S)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 PLAIN_TOKEN = re.compile(r'(?!b?r#{0,255}"|b"|r#)[A-Za-z_][A-Za-z0-9_]*|[#!\[\]{}();=:]')
 TRIVIA = re.compile(r"(?:\s+|//[^\n]*|[0-9&|+\-?@%^~`\\,*$<>.]+)+")
@@ -56,13 +57,17 @@ BLOCK_WORDS = {"fn", "mod", "impl", "struct", "enum", "union", "trait", "type", 
 INERT_MACROS = {"stringify"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RustToken:
     value: str
     line: int
     kind: str = "punct"
     # Source offset of the token; metadata only, so it takes no part in equality.
     start: int = field(default=-1, compare=False)
+
+
+def quoted_end(text, start):
+    return next((m.start() for m in QUOTED_END.finditer(text, start) if m[0] == '"'), len(text))
 
 
 def rust_tokens(text, *, extended=False):
@@ -101,16 +106,11 @@ def rust_tokens(text, *, extended=False):
             index = min(len(text), end + len(marker))
             continue
         if char == '"' or text.startswith('b"', index):
-            opening = index
-            start_line, index = line, index + (2 if char == "b" else 1)
-            value = []
-            while index < len(text) and text[index] != '"':
-                step = 2 if text[index] == "\\" else 1
-                value.append(text[index:index + step])
-                line += text[index:index + step].count("\n")
-                index += step
-            tokens.append(RustToken("".join(value), start_line, "string", opening))
-            index += 1
+            start = index + (2 if char == "b" else 1)
+            end = quoted_end(text, start)
+            tokens.append(RustToken(text[start:end], line, "string", index))
+            line += text.count("\n", start, end)
+            index = end + 1
             continue
         if char == "'":
             literal = CHAR_LITERAL.match(text, index)

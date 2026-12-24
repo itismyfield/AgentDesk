@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::session_host;
+use crate::services::tui_o::writer::ReaderConfig;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
 /// and reads every source to its end.
@@ -58,16 +59,20 @@ fn restarted<B: BindingEvents>(
     harness: &Harness,
     bindings: Arc<B>,
 ) -> (Sources<B>, HealthyWriter, UnitDeriver) {
-    restarted_as(harness, bindings, ShadowProvider::Claude)
+    restarted_as(harness, bindings, ShadowProvider::Claude, None)
 }
 
 fn restarted_as<B: BindingEvents>(
     harness: &Harness,
     bindings: Arc<B>,
     provider: ShadowProvider,
+    readers: Option<ReaderConfig>,
 ) -> (Sources<B>, HealthyWriter, UnitDeriver) {
     let (mut writer, health, counts) = health_writer(harness);
     let mut sources = Sources::new(harness.channel_id, provider, bindings);
+    if let Some(readers) = readers {
+        sources = sources.with_readers(readers);
+    }
     let mut deriver = UnitDeriver::new(harness.channel_id, provider);
     sources
         .resume(&mut writer, &mut deriver, &mut VecDeque::new())
@@ -195,6 +200,83 @@ async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
             );
             assert!(!active(&health).contains(&reason), "{pane}, {age} days");
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_superseded_codex_sources_retire_after_one_hour_and_clear_degraded() {
+    use super::super::retire_tests::reader_tend;
+    use std::time::{Duration, SystemTime};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")]);
+    for readers in [None, Some(ReaderConfig { dormant: true })] {
+        let (harness, ids, bindings) = fixture(MAX_READERS + 2);
+        for (seq, pair) in (2..).zip(ids.windows(2)) {
+            bindings.commit(hop(seq, &pair[0], &pair[1]));
+        }
+        for event in bindings.events.lock().unwrap().iter_mut() {
+            event.provider = ShadowProvider::Codex;
+            event.execution_nonce = format!("execution-{}", event.seq);
+        }
+        let mut lengths = Vec::new();
+        for source in &ids {
+            let record = body(&source.session_id, "captured");
+            append(&source.path, &record);
+            lengths.push(record.len() as u64);
+        }
+        {
+            let (mut sources, mut writer, mut deriver, mut owed) =
+                resume_codex(&harness, bindings.clone());
+            for _ in &ids {
+                sources
+                    .capture(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+            }
+            for (source, len) in ids.iter().zip(lengths) {
+                assert_eq!(writer.store().cursor(source).unwrap().captured_through, len);
+            }
+        }
+        let written = SystemTime::now();
+        for source in &ids {
+            std::fs::File::options()
+                .write(true)
+                .open(&source.path)
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+        }
+        let written = std::fs::metadata(&ids[0].path).unwrap().modified().unwrap();
+        let (mut sources, (mut writer, health, counts), _) =
+            restarted_as(&harness, bindings, ShadowProvider::Codex, readers);
+        let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+        let (current, superseded) = ids.split_last().unwrap();
+        for (silence, retires) in [(3_599, false), (3_600, true)] {
+            for _ in &ids {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                let wall = written + Duration::from_secs(silence);
+                reader_tend(&mut sources, &mut writer, wall).await.unwrap();
+            }
+            let retired: Vec<_> = superseded
+                .iter()
+                .map(|source| writer.store().cursor(source).unwrap().retired)
+                .collect();
+            assert_eq!(
+                retired,
+                vec![retires; superseded.len()],
+                "{readers:?}, {silence}s"
+            );
+            assert!(!writer.store().cursor(current).unwrap().retired);
+            let degraded = !retires && readers.is_none();
+            assert_eq!(
+                active(&health).contains(&reason),
+                degraded,
+                "{readers:?}, {silence}s"
+            );
+        }
+        assert_eq!(counts.lock().unwrap().last(), Some(&1));
+        let remaining = active(&health);
+        assert!(remaining.is_empty(), "{readers:?}: {remaining:?}");
     }
 }
 
@@ -475,7 +557,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
     let mut store = harness.channel();
     store.write_rotation(&rotation).unwrap();
     store.set_binding_checkpoint(ids.len() as u64).unwrap();
-    let (_, (_, health, counts), _) = restarted_as(&harness, log, ShadowProvider::Codex);
+    let (_, (_, health, counts), _) = restarted_as(&harness, log, ShadowProvider::Codex, None);
     assert_eq!(counts.lock().unwrap().last(), Some(&1));
     let reason = format!("tui_o:too_many_readers:{VERIFIED}");
     assert!(!active(&health).contains(&reason));

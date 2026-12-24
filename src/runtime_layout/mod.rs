@@ -1,11 +1,9 @@
-mod config_merge;
 mod paths;
 pub mod skill_sync;
 #[cfg(windows)]
 mod windows_links;
 
 use crate::config::{FileMemoryConfig, MemoryConfig};
-use crate::domain::bot_role::UtilityBotRole;
 use skill_sync::{ensure_managed_skills_manifest, migrate_legacy_skill_links};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -95,61 +93,6 @@ pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     ensure_credential_layout(root)?;
     ensure_managed_skills_manifest(root)?;
     migrate_legacy_skill_links(root)
-}
-
-pub fn migrate_discord_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
-    for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
-        let migrated = if discord.has_unmigrated_provider_slot(legacy) {
-            migrate_bot_slot(root, path, discord, name, legacy)
-        } else {
-            config_merge::remove_promoted_credential(root, name, legacy)
-        };
-        if migrated.is_err() {
-            tracing::warn!(
-                name,
-                legacy,
-                "provider bot migration deferred; keeping existing slots"
-            );
-        }
-    }
-    for role in UtilityBotRole::ALL {
-        let (name, Some(legacy)) = (role.alias(), role.legacy_alias()) else {
-            continue;
-        };
-        let legacy_runs_provider = discord
-            .bots
-            .get(legacy)
-            .is_some_and(crate::config::BotConfig::runs_provider);
-        if legacy_runs_provider
-            || discord.has_unmigrated_provider_slot(name)
-            || migrate_bot_slot(root, path, discord, name, legacy).is_err()
-        {
-            tracing::warn!(
-                name,
-                legacy,
-                "utility bot migration deferred; keeping the legacy slot"
-            );
-        }
-    }
-}
-
-fn migrate_bot_slot(
-    root: &Path,
-    path: &Path,
-    discord: &mut crate::config::DiscordConfig,
-    name: &str,
-    legacy: &str,
-) -> anyhow::Result<()> {
-    let rename = discord.bots.contains_key(legacy);
-    anyhow::ensure!(
-        !rename || !discord.bots.contains_key(name),
-        "slot collision"
-    );
-    config_merge::promote_bot(root, path, name, legacy, rename)?;
-    if let Some(bot) = discord.bots.remove(legacy) {
-        discord.bots.insert(name.to_owned(), bot);
-    }
-    Ok(())
 }
 
 pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
@@ -423,6 +366,22 @@ mod warn_once_tests {
 #[cfg(test)]
 mod credential_layout_tests {
     use super::*;
+
+    #[test]
+    fn layout_does_not_create_role_map_and_ignores_leftover_json() {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        ensure_runtime_layout(root.path()).unwrap();
+        let legacy = root.path().join("config/role_map.json");
+        assert!(!legacy.exists());
+        std::fs::write(&legacy, "malformed legacy JSON must not be parsed").unwrap();
+        ensure_runtime_layout(root.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&legacy).unwrap(),
+            "malformed legacy JSON must not be parsed"
+        );
+        assert!(!legacy.with_extension("json.migrated").exists());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -30,14 +30,14 @@ INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': '3c27cb60285194435e6af7784576aabbc2b0faf02d2dba18b51787f23a4d283c'},
+    'src/cli/dcserver.rs': {'handle_dcserver': '0a0cf8203389cea939840d864e442469aae56f68dca72fd008a24c29d3e421be'},
     'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'ed6ef17045f82f0e20bcb59f45b6fdc2a1a190985c7de3f24ebb86b0bd619cd5',
         'start_standby_runtime': '780795f297daaf144c5c76aedaf3a0e0032949cdee6f859088950f6a7c101b78'},
     'src/services/discord/runtime_bootstrap/native_input.rs': {
         'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},
     'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
     'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0c53d048fbe7eb3bcb28f029373daf4c94f3fd3b5189748af6d3d77f186b214b'},
-    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '080fe8f0244ce41417bf0d6eb5a96d8d56d538dec0b310f7ccc2aa5ac331d9b2'}}
+    'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '6d06145a5bcbfbf6b5799c42b22cfe3bcfcb772a9f46b7f87d3cbc0fd707de81'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
 RETIRED_GATE = re.compile(r"\b(?:legacy_supervision|legacy_retired|retired_in|RetiredForTest)\b")

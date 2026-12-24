@@ -75,14 +75,6 @@ impl E2eCells {
         false
     }
 
-    #[cfg(unix)]
-    pub(super) fn record_relay_alarm(&mut self, channel: ChannelId, verdict: &str) {
-        self.alarms.push(CellAlarm {
-            kind: format!("relay_verdict_{verdict}"),
-            channel_id: channel.get(),
-        });
-    }
-
     pub(super) fn collect_alarms(
         &mut self,
         stalls: Vec<String>,

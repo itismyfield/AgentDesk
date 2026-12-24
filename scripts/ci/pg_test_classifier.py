@@ -38,97 +38,39 @@ UNANALYZABLE = frozenset({
 })
 
 
-_RAW_STRING_OPEN = re.compile(r'(?:r|br)(#*)"')
-
-
-_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
-
-
-class StripState:
-    """Cross-line state for Rust comments and string literals."""
-
-    __slots__ = ("block_depth", "in_string", "raw_hashes")
-
-    def __init__(self) -> None:
-        self.block_depth = 0
-        self.in_string = False
-        self.raw_hashes: int | None = None
+_OPEN = re.compile(r'//[^\n]*|/\*|b?r(#*)"|b?"|\'(?:\\.|[^\'\\])\'')
+_BLOCK_MARK = re.compile(r"/\*|\*/")
 
 
 @lru_cache(maxsize=None)
 def strip_rust(source: str) -> str:
     """Blank Rust strings/comments while preserving offsets and newlines."""
-    state = StripState()
-    out: list[str] = []
-    i = 0
-    while i < len(source):
-        if state.block_depth:
-            if source.startswith("/*", i):
-                state.block_depth += 1
-                out.extend("  ")
-                i += 2
-            elif source.startswith("*/", i):
-                state.block_depth -= 1
-                out.extend("  ")
-                i += 2
+    out = []
+    end = 0
+    while match := _OPEN.search(source, end):
+        start = match.start()
+        out.append(source[end:start])
+        end = match.end()
+        if match[0] == "/*":
+            depth = 1
+            for mark in _BLOCK_MARK.finditer(source, end):
+                depth += 1 if mark[0] == "/*" else -1
+                if not depth:
+                    end = mark.end()
+                    break
             else:
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            continue
-        if state.raw_hashes is not None:
-            closer = '"' + "#" * state.raw_hashes
-            if source.startswith(closer, i):
-                state.raw_hashes = None
-                out.extend(" " * len(closer))
-                i += len(closer)
-            else:
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            continue
-        if state.in_string:
-            if source[i] == "\\" and i + 1 < len(source):
-                out.extend(" \n" if source[i + 1] == "\n" else "  ")
-                i += 2
-            else:
-                if source[i] == '"':
-                    state.in_string = False
-                out.append("\n" if source[i] == "\n" else " ")
-                i += 1
-            continue
-
-        if source.startswith("//", i):
-            end = source.find("\n", i)
-            if end < 0:
-                out.extend(" " * (len(source) - i))
-                break
-            out.extend(" " * (end - i))
-            i = end
-            continue
-        if source.startswith("/*", i):
-            state.block_depth = 1
-            out.extend("  ")
-            i += 2
-            continue
-        raw = _RAW_STRING_OPEN.match(source, i)
-        if raw:
-            state.raw_hashes = len(raw.group(1))
-            out.extend(" " * (raw.end() - i))
-            i = raw.end()
-            continue
-        if source[i] == '"' or source.startswith('b"', i):
-            width = 2 if source[i] == "b" else 1
-            state.in_string = True
-            out.extend(" " * width)
-            i += width
-            continue
-        if source[i] == "'":
-            char = _CHAR_LITERAL.match(source, i)
-            if char:
-                out.extend(" " * (char.end() - i))
-                i = char.end()
-                continue
-        out.append(source[i])
-        i += 1
+                end = len(source)
+        elif match[1] is not None:
+            closer = '"' + match[1]
+            pos = source.find(closer, end)
+            end = len(source) if pos < 0 else pos + len(closer)
+        elif match[0] in ('"', 'b"'):
+            end = min(len(source), rust_test_sources.quoted_end(source, end) + 1)
+        if match[0].startswith("'") or source.find("\n", start, end) < 0:
+            out.append(" " * (end - start))
+        else:
+            out.append("\n".join(" " * len(line) for line in source[start:end].split("\n")))
+    out.append(source[end:])
     return "".join(out)
 
 

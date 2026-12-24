@@ -264,14 +264,11 @@ deadline = "2026-10-31"
 decompose_issue = "#4712"
 
 [[entry]]
-# Crossed the threshold when #5071 T4-B6 wired the composed relay verdict
-# (RelayVerdictSource polarity switch) into the per-channel snapshot composer.
-
 # 2026-09-04 giant retirement track ended (decision recorded on #5447): shrink -> keep, with size recorded as an advisory reference.
 file = "src/services/discord/health/snapshot.rs"
 decision = "keep"
 owner = "discord-relay"
-keep_reason = "Retain per-channel health snapshot composition and relay-verdict reporting as one maintained diagnostic surface after the decomposition campaign was retired; future additions are reviewed for cohesive responsibility and reported as size warnings."
+keep_reason = "Retain per-channel health snapshot composition as one maintained diagnostic surface after the decomposition campaign was retired; future additions are reviewed for cohesive responsibility and reported as size warnings."
 
 # RETIRED 2026-07-24 (#4712): watchers/lifecycle.rs dropped below the production
 # giant threshold after the restore scan, liveness, dispatch failure,

@@ -141,7 +141,7 @@ provider별 일일 turn/token/time 한도도 `null`이다. 미지정 한도는 �
 2. 입력 post·provider native turn start·busy input 합류·내부 API 요청 수를 별개 계수로 저장한다.
    tool/API 요청이 여러 번인 턴을 1 token 단위처럼 취급하지 않는다. session/source identity 및 offset으로
    Claude usage message ID 중복을 제거하고 Codex 누적 token count는 baseline delta로 계산한다.
-   참고 parser는 `src/services/codex_tui/rollout_tail/parser.rs:752`,
+   참고 parser는 `src/services/codex_tui/rollout_tail/parser.rs`의 `token_count_status`,
    `src/services/claude_tui/transcript_tail.rs`의 usage 형식이다. 일반 작업 계정 전체의 usage를 긁지 않는다.
 3. 각 묶음에 실제 elapsed·native turn count·input/output/cache usage의 n/min/median/max를 기록한다.
    적은 표본에 p95를 붙이지 않는다. 종료되지 않은 턴은 시간/usage의 하한과 incomplete를 보존한다.
