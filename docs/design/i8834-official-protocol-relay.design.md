@@ -435,13 +435,13 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | 화면 모드가 주는 값 | 공식 모드에서 | 지금 |
 |---|---|---|
 | 모델 | `session/set_config_option`의 `model` | 있음 |
-| effort | 설정 `effort`(Claude), `reasoning_effort`(Codex). `/effort ultracode`면 Claude의 `ultracode` 설정도 켠다 | **없음. 더한다** |
+| effort | 설정 `effort`(Claude), `reasoning_effort`(Codex). `/effort ultra`면 화면 모드처럼 Claude의 `ultracode` 설정을 켜고, 다른 값이면 끈다 | **없음. 더한다** |
 | fast | 설정 `fast`(Claude), `fast-mode`(Codex) | **없음. 더한다** |
 | 자동 압축 한도 | Claude는 화면 모드와 같은 환경 변수, Codex는 `CODEX_CONFIG`의 `model_auto_compact_token_limit` | **없음. 더한다** |
 | 중단된 턴 자동 이어가기 끄기(`CLAUDE_CODE_RESUME_PROMPT`, `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`) | 같은 값을 자식 환경에 준다 | **없음. 더한다** |
 | Claude 코드 모드(에이전트 설정 `code_mode`) | 화면 모드와 같은 환경 변수. 재개할 때는 그 대화에 기록된 값을 쓴다 | **없음. 더한다** |
 | 생각 글 | 어댑터에 `CLAUDE_CODE_THINKING_DISPLAY=summarized`를 준다. 최근 모델은 이 값이 없으면 생각 블록의 글을 비워 보내는데, Claude가 도구 사이에 쓰는 설명도 이 블록으로 온다 | **없음. 더한다** |
-| Codex의 `CODEX_HOME`, `AGENTDESK_ROOT_DIR`, 재시작 보고 변수 두 개 | 같은 값을 자식 환경에 준다. 홈이 다르면 같은 대화 파일을 찾지 못하고, 보고 변수가 없으면 이 채널에서 시작한 배포의 결과가 채널로 오지 않는다 | **없음. 더한다** |
+| Codex의 `CODEX_HOME`, `AGENTDESK_ROOT_DIR`, 재시작 보고 변수(`AGENTDESK_REPORT_CHANNEL_ID`, `AGENTDESK_REPORT_PROVIDER`) | 같은 값을 자식 환경에 준다. 홈이 다르면 같은 대화 파일을 찾지 못하고, 보고 변수가 없으면 이 채널에서 시작한 배포의 결과가 채널로 오지 않는다 | **없음. 더한다** |
 | 시스템 프롬프트 | 대화를 열거나 재개할 때 덧붙인다. 같은 세션에서는 내용이 바뀐 때만 다시 보낸다 | 있음 |
 | 전체 허용 | 설정 `mode` | 있음 |
 | AgentDesk 훅(`--settings`)과 상태 플러그인(`--plugin-dir`) | 주지 않는다. 주면 화면 쪽 코드가 자기 세션으로 등록한다. 상태는 중계 기록에서 읽는다 | 그대로 |
@@ -697,7 +697,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 | 10 | ⑤ | 고정한 두 어댑터에서 녹화한 메시지를 재생한다. 초기화, 재개, 끼어들기, 취소, 권한, 백그라운드 작업, 생각 글, 한도와 로그인 오류. 시스템 프롬프트는 한 번만 나가고 Codex의 추론 요약은 게시되지 않는다 | 중계 기록 판독 |
 | 11 | ⑤ | hc와 rex의 `create`, `find_by_idempotency_key`, `terminate`에 중계 명령을 넣는다. 응답 유실, 없는 실행 파일, 지운 키를 본다 | 후보에 있는 두 호스트 공용 계약 시험 |
 | 12 | ⑥ | 11절의 모델과 고장 주입 설정이 TLC를 통과한다 | `docs/statecharts/` |
-| 13 | ⑥ | 전환, 답변 중 재시작, 끼어들기, `/stop`, 되돌리기를 잇는다. 게시 영수증이 하나씩이고 남은 ⏳와 중복 안내가 0이다 | 실제 dcserver와 가짜 Discord |
+| 13 | ⑥ | 답변 중 전환, 답변 중 재시작, 끼어들기, `/stop`, 되돌리기를 잇는다. 게시 영수증이 하나씩이고, 전환 전에 나온 글이 남아 있고, 남은 ⏳와 중복 안내가 0이다 | 실제 dcserver와 가짜 Discord |
 | 14 | ⑥ | 12.2와 12.3을 켠 상태로 한 번에 통과한다 | 실제 provider, 호스트, Discord |
 
 저장 코드와 함께 되살리는 시험 셋(범주 ②, 부록 A.3)은 이 표에 넣지 않았다. agy가 그대로인지는 새 시험을 더하지 않고 있는 agy 시험(중계, 저널, E2E의 agy 셀) 전부로 본다.
