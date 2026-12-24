@@ -649,7 +649,7 @@ class HerdrCells(unittest.TestCase):
         health = {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'mailboxes': [{'provider': 'claude', 'channel_id': '41', 'agent_turn_status': 'idle',
                   'has_cancel_token': False, 'queue_depth': 0, 'queue_holds_input': False}],
                   'herdr': {'admission': 'open', 'restart_required': False,
-                  'configured_channels': ['41'], 'endpoints': {'test': {'local': True}}, 'input_holds': 0,
+                  'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}}, 'input_holds': 0,
                   'reconnect': dict(channels=1, published=1, withheld=0, unknown=0, pending=0)}}
         args = Namespace(cell='claude-herdr', channel_id='41', base_url='http://127.0.0.1:8797', dry_run=False,
                          reset_before_each=False, allow_destructive=True,
