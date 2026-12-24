@@ -21,6 +21,8 @@ from .store import read_json
 
 def detail(base_url):
     with urllib.request.urlopen(base_url.rstrip("/") + "/api/health/detail", timeout=5) as response:
+        if response.status != 200:
+            raise ValueError(f"health detail HTTP {response.status}")
         value = json.load(response)
     if not isinstance(value, dict):
         raise ValueError("health detail is not an object")

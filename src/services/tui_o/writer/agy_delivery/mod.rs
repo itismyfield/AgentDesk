@@ -166,7 +166,7 @@ pub trait Projection {
         _: crate::db::turns::TerminalOutcome,
         _: Option<&str>,
         _: (&[u64], [u8; 32]),
-        _: Option<crate::db::turns::TurnTokenUsage>,
+        _: (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -349,7 +349,7 @@ impl<'a> Replay<'a> {
                                     plan.outcome(),
                                     plan.done_body(),
                                     (&recorded.steered, plan.fingerprint),
-                                    recorded.usage,
+                                    (recorded.usage, recorded.model.as_deref()),
                                 )
                                 .await?;
                         }

@@ -172,6 +172,32 @@ fn a_store_error_answers_with_its_own_reason_and_context() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    world.project("code", world::headless()).await;
+    for (id, closes_issue) in [("keep", false), ("close", true)] {
+        let body = json!({
+            "id": id, "title": "초안", "priority": "1",
+            "acceptance": [{"id": "done", "text": "된다"}],
+            "repo": "Owner/Repo", "issue_number": 7, "closes_issue": closes_issue,
+        });
+        let created = world.site.done("POST", "/projects/code/items", body).await;
+        let uid = created["item"]["uid"].as_str().unwrap();
+        assert_eq!(world.steps("code", id).await, world::PASSED);
+        let lane = world.called(&format!("lane-{id}"), 1).await;
+        let land = world.called(&format!("land-{id}"), 1).await;
+        let assigned = &lane[0]["assignment"]["branch"];
+        let item = &land[0]["runs"][0]["item"];
+        assert_eq!(assigned, &json!(format!("project/{id}-{}", &uid[..8])));
+        assert_eq!(&item["branch"], assigned);
+        assert_eq!(item["closes_issue"].as_bool(), Some(closes_issue));
+    }
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     let site = Site::open().await;

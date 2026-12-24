@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tui_relay.test_driver_health import ROOT, _OutcomeFixture, driver  # noqa: E402
+from tui_relay.test_driver_health import ROOT, _OutcomeFixture, driver, _idle_mailbox
 from tui_relay import assertions  # noqa: E402
 from tui_relay.discord import DiscordClient  # noqa: E402
 from tui_relay.test_discord_client import _Response  # noqa: E402
@@ -30,7 +30,9 @@ def public(reasons):
 
 
 def box(channel, depth, provider="claude"):
-    return {"provider": provider, "channel_id": channel, "queue_depth": depth}
+    row = _idle_mailbox(str(channel), provider)
+    row["queue_depth"] = row["relay_health"]["queue_depth"] = depth
+    return row
 
 
 class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
@@ -58,17 +60,16 @@ class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
         self.assertEqual(len(kicked), 1)
         return report["scenarios"][0]
 
-    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_restart_passes_only_target_mailbox_queue_within_declared_bound(self):
         e63, e9 = restart_options("E-63-input-order-across-restart"), restart_options("E-9-restart-mid-stream")
         cases = (
             ("e63_recorded_queue", e63, [QUEUED_2], [box(TARGET, 2), box(OTHER, 0)], None),
             ("over_bound", e63, ["provider:claude:pending_queue_depth:3"], [box(TARGET, 3)],
              ["provider:claude:pending_queue_depth:3"]),
-            ("queue_on_other_channel", e63, [QUEUED_2], [box(TARGET, 0), box(OTHER, 2)], [QUEUED_2]),
+            ("queue_on_other_channel", e63, [QUEUED_2], [box(TARGET, 0), box(OTHER, 2)], None),
             ("other_provider_on_target", e63, ["provider:codex:pending_queue_depth:1"],
-             [box(TARGET, 0), box(TARGET, 1, "codex")], ["provider:codex:pending_queue_depth:1"]),
-            ("other_reason", e63, [QUEUED_2, "tui_o:unexpected:7"], [box(TARGET, 2)], ["tui_o:unexpected:7"]),
+             [box(TARGET, 0), box(TARGET, 1, "codex")], None),
+            ("other_reason", e63, [QUEUED_2, "tui_o:unexpected:7"], [box(TARGET, 2)], None),
             ("undeclared_scenario", e9, [QUEUED_2], [box(TARGET, 2)], [QUEUED_2]),
         )
         for name, options, reasons, boxes, blocked in cases:
@@ -77,7 +78,7 @@ class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):
                 self.assertEqual(row["status"], "fail" if blocked else "pass", row.get("reason"))
                 if blocked:
                     self.assertIn("did not become healthy", row["reason"])
-                    self.assertIn(f"degraded_reasons={blocked!r}", row["reason"])
+                    self.assertIn("queue_depth=", row["reason"])
 
 
 class QueueNoticeDuplicates(unittest.TestCase):

@@ -1325,6 +1325,14 @@ mod tests {
                 let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
                 let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
                 assert_eq!(parts, Some(expected));
+                let model: Option<String> = sqlx::query_scalar(
+                    "SELECT events_json->0->>'model' FROM session_transcripts WHERE turn_id=$1",
+                )
+                .bind(&turn_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(model.as_deref(), Some("agy-fixture"));
             }
         };
         if completion_key.is_some() {
@@ -1372,7 +1380,7 @@ mod tests {
             if source.is_some() {
                 crate::services::turn_summary_line::assert_completed_footer(footer);
             } else {
-                assert_eq!(footer, "-# ✅ 완료");
+                assert_eq!(footer, "-# ✅ · agy-fixture");
             }
         } else {
             assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
