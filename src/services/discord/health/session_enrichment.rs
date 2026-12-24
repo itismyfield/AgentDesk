@@ -43,7 +43,6 @@ pub(super) struct SessionEnrichment {
     pub reconnect_count: u64,
     pub last_capture_offset: Option<u64>,
     pub unread_bytes: Option<u64>,
-    pub tail_observation: super::TailObservation,
     pub desynced: bool,
     pub coord_observation: CoordFrontierObservation,
 }
@@ -111,7 +110,6 @@ impl SessionEnrichment {
             reconnect_count,
             last_capture_offset,
             unread_bytes,
-            tail_observation: Default::default(),
             desynced,
             coord_observation,
         }
