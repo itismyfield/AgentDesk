@@ -870,18 +870,20 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                 });
             }
             let mut busy = turn.occupy_relay(relay_busy).await;
+            let translating = Cell::new(false);
             let first_window = async {
-                let settled = turn.recover().await;
-                drop(busy.take());
-                settled
+                while !translating.get() {
+                    assert!(!turn.recover().await);
+                    drop(busy.take());
+                }
             };
-            let (settled, ()) = tokio::join!(first_window, async {
+            tokio::join!(first_window, async {
                 while !await_within(requests.recv(), WAIT_CAP).await.unwrap() {}
+                translating.set(true);
                 tokio::time::pause();
                 tokio::time::advance(std::time::Duration::from_secs(11)).await;
                 tokio::time::resume();
             });
-            assert!(!settled);
             assert!(!turn.thoughts().iter().any(|text| text == translated));
             answer.send(()).unwrap();
             let mut others = Translations::default();
