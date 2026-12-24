@@ -40,3 +40,109 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_worker_dispatch_and_recursion_guard_pg() {
+    use crate::server::routes::{AppState, agents::agent_handoff};
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
+    use axum::Json;
+    use axum::extract::{Path, State};
+    use poise::serenity_prelude::ChannelId;
+    use std::sync::{Arc, atomic::Ordering};
+
+    if !api_child(concat!(
+        module_path!(),
+        "::thread_worker_dispatch_and_recursion_guard_pg"
+    )) {
+        return;
+    }
+    const AGENT: &str = "thread-start-agent";
+    let parent = ChannelId::new(7_336_001);
+    let thread = ChannelId::new(7_336_002);
+    let host = HeadlessHost::with_thread(parent, thread, ProviderKind::Claude).await;
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    let tui = admit_child_thread(parent, thread, kind);
+    let bound = parent.to_string();
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    let requester = 7_336_003_u64;
+    host.mock.add_thread_kind(requester, parent.get(), 12);
+    host.mock.add_thread_kind(thread.get(), parent.get(), 12);
+    let delegate = async |origin: &str, channel: Option<u64>, report: Option<&str>| {
+        let broadcast_tx = crate::eventbus::new_broadcast();
+        let state = AppState {
+            pg_pool: Some(host.pool.clone()),
+            config: Arc::new(crate::config::Config::default()),
+            batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+            broadcast_tx,
+            health_registry: Some(host.registry.clone()),
+            cluster_instance_id: None,
+        };
+        let body = serde_json::from_value(serde_json::json!({
+            "from_agent_id":AGENT, "prompt":"고객 홍길동 환불 조사", "delegation":true,
+            "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
+            "report_by":report
+        }))
+        .unwrap();
+        let (status, Json(value)) =
+            Box::pin(agent_handoff(State(state), Path(AGENT.into()), Json(body))).await;
+        (status.as_u16(), value)
+    };
+
+    HeadlessHost::count_dispatches(thread);
+    let capture = host.capture_turn(thread, "worker");
+    host.mock.hold_accept.store(true, Ordering::SeqCst);
+    let ((status, first), (retry_status, retry), ()) = {
+        let first = delegate("G-1", Some(requester), Some("worker_direct"));
+        tokio::pin!(first);
+        tokio::select! {
+            result = &mut first => panic!("missing accept card: {result:?}"),
+            _ = host.mock.accept_started.notified() => {}
+        }
+        let retry = delegate("G-1", None, None);
+        let release = async {
+            host.mock.release_accept.notify_one();
+        };
+        tokio::join!(biased; first, retry, release)
+    };
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["channel_id"], thread.to_string());
+    assert_eq!(first["status"], "started");
+    assert_eq!(retry_status, 200, "{retry}");
+    let (status, refused) = delegate("G-2", Some(parent.get()), None).await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
+    let (submitted, _) = capture.await;
+    assert!(submitted.contains("고객 홍길동 환불 조사"), "{submitted}");
+    assert_eq!(retry["turn_id"], first["turn_id"]);
+    assert!(first["accept_card"]["message_id"].is_string(), "{first}");
+    assert_eq!(retry["accept_card"], first["accept_card"]);
+    assert_eq!(HeadlessHost::dispatches(thread), 1);
+    assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
+    let created = host.mock.thread_creates.lock().unwrap()[0].clone();
+    assert_eq!(created["type"], 12);
+    assert!(!created["name"].as_str().unwrap().contains("홍길동"));
+    assert!(submitted.contains(&requester.to_string()), "{submitted}");
+    assert!(!submitted.contains(&format!("--to {AGENT}")), "{submitted}");
+    let cards = host
+        .mock
+        .channel_posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"))
+        .count();
+    assert_eq!(cards, 1);
+    outbox.abort();
+    drop((tui, hosts));
+    host.close().await;
+}

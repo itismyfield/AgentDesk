@@ -1590,6 +1590,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
 
+    write_row("claude", bound, &running_row(55, &[&origin]));
     write_row("antigravity", thread, &running_row(77, &[&origin]));
     let execution = format!("discord:{thread}:77");
     let (status, body) = local_get(&app, &uri).await;
@@ -1652,7 +1653,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         ),
         (
             bound,
-            fence("requester", &execution),
+            fence("requester", &format!("discord:{bound}:55")),
             (409, "delegation_execution_changed"),
         ),
     ] {
