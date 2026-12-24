@@ -3,18 +3,6 @@
 use super::super::{TaskCardPayload, content_hash};
 use super::*;
 
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone)]
-struct Snapshot {
-    scope: TaskCardScope,
-    message_id: u64,
-    bot_key: String,
-    revision: i32,
-    hash: String,
-    content: String,
-    visible: String,
-}
-
 pub(in crate::services::discord::task_notification_delivery) async fn claim_retired_metadata(
     pool: Option<&PgPool>,
     scope: &TaskCardScope,
@@ -22,11 +10,7 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_reti
     bot_key: &str,
     message_id: u64,
 ) -> Result<Option<(ClaimedCard, String)>, String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => claim_pg(pool, scope, payload, bot_key, message_id).await,
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => claim_memory(scope, payload, bot_key, message_id),
-    }
+    claim_pg(required_store(pool)?, scope, payload, bot_key, message_id).await
 }
 
 async fn claim_pg(
@@ -104,87 +88,4 @@ async fn claim_pg(
             .map(|claim| (claim, visible))
     })
     .transpose()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn claim_memory(
-    scope: &TaskCardScope,
-    payload: &TaskCardPayload,
-    bot_key: &str,
-    message_id: u64,
-) -> Result<Option<(ClaimedCard, String)>, String> {
-    let snapshot = {
-        let rows = MEMORY_STORE
-            .lock()
-            .map_err(|_| "task card memory store poisoned".to_string())?;
-        let Some((key, row)) = rows.iter().find(|(key, row)| {
-            key.channel_id == scope.channel_id
-                && key.provider == scope.provider
-                && (**key == *scope
-                    || (scope.terminal_delivery_fingerprint.is_some()
-                        && row.terminal_delivery_fingerprint
-                            == scope.terminal_delivery_fingerprint))
-                && row.message_id == Some(message_id)
-                && row.bot_key == bot_key
-        }) else {
-            return Ok(None);
-        };
-        let Some(visible) = super::super::retired_metadata::without_metadata(
-            &row.rendered_content,
-            payload,
-            row.update_count,
-        ) else {
-            return Ok(None);
-        };
-        Snapshot {
-            scope: key.clone(),
-            message_id,
-            bot_key: bot_key.to_string(),
-            revision: row.revision,
-            hash: row.content_hash.clone(),
-            content: row.rendered_content.clone(),
-            visible,
-        }
-    };
-    claim_memory_snapshot(snapshot)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn claim_memory_snapshot(snapshot: Snapshot) -> Result<Option<(ClaimedCard, String)>, String> {
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    let Some(row) = rows.get_mut(&snapshot.scope) else {
-        return Ok(None);
-    };
-    let active = row.lease_owner.is_some()
-        && row
-            .lease_expires_at
-            .is_some_and(|until| until > Instant::now());
-    if row.state != MemoryState::CardPosted
-        || active
-        || row.message_id != Some(snapshot.message_id)
-        || row.bot_key != snapshot.bot_key
-        || row.revision != snapshot.revision
-        || row.content_hash != snapshot.hash
-        || row.rendered_content != snapshot.content
-        || snapshot.hash != content_hash(&snapshot.content)
-    {
-        return Ok(None);
-    }
-    let owner = uuid::Uuid::new_v4().to_string();
-    row.lease_owner = Some(owner.clone());
-    row.lease_expires_at = Some(Instant::now() + Duration::from_secs(LEASE_SECONDS as u64));
-    row.last_error = None;
-    Ok(Some((
-        memory_claim(
-            &snapshot.scope,
-            &owner,
-            row,
-            ClaimAction::Edit {
-                message_id: snapshot.message_id,
-            },
-        ),
-        snapshot.visible,
-    )))
 }
