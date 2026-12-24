@@ -976,6 +976,7 @@ async fn tool_only_turn_is_not_sealed_as_failed() {
 async fn agy_does_not_complete_empty_or_refused_tool_turns() {
     for (updates, ending) in [
         (&[][..], json!({"stopReason": "end_turn"})),
+        (&[tool()], json!({"stopReason": "max_turn_requests"})),
         (&[tool()], json!({"stopReason": "refusal"})),
         (&[tool()], Value::Null),
     ] {

@@ -644,7 +644,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn acp_completed_transcript_has_one_terminal_result() {
-        use crate::db::session_transcripts::headless_final_message;
+        use crate::db::session_transcripts::{AnswerAbsenceReason, headless_final_message};
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::db::turns::{TerminalOutcome, discord_turn_id};
         use crate::services::discord::shared_state::ChannelOwners;
@@ -682,6 +682,7 @@ mod tests {
         };
         let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
         let whole = Some(whole.as_str());
+        let no_reply = Some("NO_REPLY");
         let partial = Some("partial answer");
         for (id, outcome, body, saved) in [
             (101, TerminalOutcome::Completed, whole, whole),
@@ -690,7 +691,7 @@ mod tests {
             (104, TerminalOutcome::Completed, None, None),
             (105, TerminalOutcome::Completed, Some("  \n"), None),
             (106, TerminalOutcome::Completed, Some(" \0\t"), None),
-            (107, TerminalOutcome::Completed, Some("NO_REPLY"), None),
+            (107, TerminalOutcome::Completed, no_reply, no_reply),
         ] {
             let lease = TurnLease {
                 key: TurnKey {
@@ -744,10 +745,12 @@ mod tests {
                 assert_eq!(event["kind"], "result");
                 assert_eq!(event["content"], text);
                 assert_eq!(event["is_error"], false);
-                assert_eq!(
-                    headless_final_message("antigravity", &events).unwrap().text,
-                    text
-                );
+                let answer = headless_final_message("antigravity", &events);
+                let expected = match text {
+                    "NO_REPLY" => Err(AnswerAbsenceReason::NoReply),
+                    _ => Ok(text),
+                };
+                assert_eq!(answer.map(|answer| answer.text), expected);
             }
         }
         pool.close().await;
