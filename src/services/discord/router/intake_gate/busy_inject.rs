@@ -8,6 +8,7 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
+use crate::services::discord::health::turn_deliver::inject::record_observed;
 use crate::services::discord::health::{InjectAttempt, SOURCE_OWNED};
 use crate::services::discord::inject_disposition;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
@@ -214,7 +215,10 @@ async fn settle(
             );
             return veto == SOURCE_OWNED;
         }
-        InjectAttempt::Injected { .. } => INJECTED_REACTION,
+        InjectAttempt::Injected { .. } => {
+            record_observed(&data.provider, channel, message).await;
+            INJECTED_REACTION
+        }
         InjectAttempt::Unconfirmed { .. } => UNCONFIRMED_REACTION,
         // The message waits at the queue front, marked as queued input is, and the checkpoint moves
         // past it as a queue commit's does, so catch-up never replays it once the queue ran it.
