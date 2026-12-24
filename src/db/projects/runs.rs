@@ -79,7 +79,9 @@ macro_rules! runs {
 macro_rules! due {
     () => {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
-         AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch)"
+         AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
+              OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
+                 AND r.evidence->'cancel' = 'true')"
     };
 }
 
@@ -621,6 +623,20 @@ pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<Stri
     Ok(rows.bind(project).fetch_all(conn).await?)
 }
 
+pub async fn name_models(pool: &PgPool) -> Result<()> {
+    sqlx::query(
+        "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)
+         FROM (SELECT turn_id, jsonb_path_query_array(
+                   events_json, '$[*].model ? (@ != \"<synthetic>\")')->-1 AS model
+               FROM session_transcripts) said
+         WHERE r.settled_at > NOW() - INTERVAL '1 day' AND NOT r.evidence ? 'model'
+           AND said.turn_id = r.evidence->>'turn_id' AND said.model IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn close_down(pool: &PgPool, id: &str) -> Result<()> {
     let project = find(&mut *pool.acquire().await?, id).await?;
     if project.control != Control::Stopping {
@@ -813,7 +829,11 @@ pub async fn consume(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    if !lead.resource_held {
+    let cancelling_lane = lead.state != State::Reserved
+        && lead.node_id.as_deref() == Some(node)
+        && lead.agent().is_some_and(|by| by.lane.is_some())
+        && lead.evidence["cancel"] == true;
+    if !lead.resource_held && !cancelling_lane {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
         let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));

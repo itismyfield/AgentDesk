@@ -7,7 +7,7 @@ use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
 use crate::config::{AgentChannel, AgentChannelConfig, AgentChannels, AgentDef, Config};
 use crate::services::agent_identity::{identity_from_parts, identity_label};
-use crate::services::channel_roles::config_projection::{default_workspace, find_channel_binding};
+use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
@@ -372,30 +372,6 @@ pub(super) fn peer_agents_from_config(config: &Config) -> Vec<PeerAgentInfo> {
         .collect::<Vec<_>>();
     peers.sort_by(|left, right| left.role_id.cmp(&right.role_id));
     peers
-}
-
-pub fn configured_workspaces() -> Vec<String> {
-    let Some(config) = load_agentdesk_config() else {
-        return Vec::new();
-    };
-
-    let mut seen = HashSet::new();
-    let mut workspaces = Vec::new();
-    for agent in &config.agents {
-        for (_provider_key, channel) in agent.channels.iter() {
-            let Some(workspace) = channel
-                .workspace()
-                .map(|value| expand_tilde(&value))
-                .or_else(|| default_workspace(&agent.id))
-            else {
-                continue;
-            };
-            if seen.insert(workspace.clone()) {
-                workspaces.push(workspace);
-            }
-        }
-    }
-    workspaces
 }
 
 #[cfg(any(test, feature = "test-support"))]

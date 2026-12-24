@@ -114,7 +114,7 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/message_outbox.rs:788` (`enqueue_outbox_pg_on_tx_with_attachment`)|`src/services/message_outbox.rs:784`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/message_outbox.rs:797` (`enqueue_plain_on_tx`)|`src/services/message_outbox.rs:792`|V·D tx 안; C 새 INSERT 뒤 같은 tx|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/message_outbox.rs:838` (`enqueue_lifecycle_notification_pg`)|pool tx 시작 message_outbox.rs:905|V tx 전; 경로에 따라 tx 안 V 재검증; D/C는 INSERT 표|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
-|`src/services/message_outbox/session_notice.rs:167` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:793` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox.rs` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
+|`src/services/message_outbox/session_notice.rs:140` (`enqueue_session_notice_pg_on_tx`)|`src/services/message_outbox.rs:793` (`enqueue_plain_on_tx`, V·D) → `src/services/message_outbox.rs` (`insert_on_tx`, 정규화·INSERT·C)|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|자동큐 explicit-completion opt-in; 상위 raw DTO를 같은 tx plain helper로 전달|
 |`src/services/message_outbox_recovery.rs:67` (`redrive_failed_rows`)|`src/services/message_outbox_recovery.rs:61`|tx 안 :61→:67; INSERT 없음|운영자 redrive 명령; 기존 DB row source를 tx 안에서 다시 검증|
 |`src/services/observability/turn_lifecycle.rs:410` (`emit_turn_lifecycle`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TurnEvent lifecycle 시스템; lifecycle_notifier|
 |`src/services/routines/discord_log.rs:731` (`log_to_target`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
@@ -296,8 +296,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/db/status_check_migration_tests.rs:148`|i7353-d1314-calls.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:150`|dto.git-grep.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|i7353-d1314-calls.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:717`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:719`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/mod.rs`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/outbox_worker.rs:133`|i7353-d1314-calls.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|

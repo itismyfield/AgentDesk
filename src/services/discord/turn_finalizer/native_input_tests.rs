@@ -431,6 +431,7 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                 crate::services::discord::turn_finalizer::FinalizeOutcome::AlreadyFinalized
             ));
             crate::services::discord::turn_finalizer::reconcile::reconcile(
+                channel,
                 &mut ledger,
                 &mut pending,
                 &shared,

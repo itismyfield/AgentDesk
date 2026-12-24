@@ -528,7 +528,7 @@ impl Owner {
     }
 
     #[cfg(unix)]
-    pub(crate) fn front_state(&self) -> Option<FrontState> {
+    pub fn front_state(&self) -> Option<FrontState> {
         let original = (self.snapshot.head_injection.as_ref())
             .map(|head| &head.original)
             .or_else(|| self.snapshot.items.first())?;

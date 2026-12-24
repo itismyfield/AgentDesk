@@ -29,7 +29,11 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     use crate::services::turn_host::HerdrTurnPlan;
     use crate::services::turn_orchestrator::pending_queue_file_path;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root =
+        crate::services::discord::turn_finalizer::native_prepare::BindingRoot::enter(Some(
+            root.path(),
+        ));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -51,7 +55,8 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     }));
 
     for (channel, reserved) in [(7_272_651, false), (7_272_652, true)] {
-        let name = format!("owned-cold-{channel}");
+        let (attempt, _, _) = native_input::tests::cold_attempt(root.path(), channel);
+        let name = attempt["target"]["owner"].as_str().unwrap().to_owned();
         let id = ChannelId::new(channel);
         let mailbox = shared.mailbox(id);
         let message_id = synthetic_id(channel);
@@ -63,7 +68,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         let (front, claim) = runtime.block_on(async {
             let path = pending_queue_file_path(&provider, &shared.token_hash, id).unwrap();
             mailbox
-                .v2_adopt(path, shared.token_hash.clone())
+                .v2_adopt(path, format!("claude/{}", shared.token_hash))
                 .await
                 .unwrap();
             mailbox
@@ -85,7 +90,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                 .unwrap();
             (front, claim)
         });
-        let owner = Registration::observed(
+        let mut owner = Registration::observed(
             mailbox.clone(),
             ("claude", InputOrigin::Discord, false),
             (&host, &name, None),
@@ -93,6 +98,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
             None,
         )
         .unwrap();
+        owner.native = Some(native_input::tests::owned_for_test(&shared, &claim));
         let turn =
             StreamingTurn::test_fixture(None, &provider, &host, channel, Some(&name), PROMPT);
         let state = turn.cancel.prepare_herdr_interrupt(
@@ -118,10 +124,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                 if !reserved {
                     return Err("opaque launch error before reserve".into());
                 }
-                let target = json!({"host": "herdr", "owner": name, "root": "/fixture",
-                                "execution_nonce": format!("{channel:032x}")});
-                let source = json!({"kind": "pre_source", "expected_session_id": null,
-                                "expected_transcript": null, "binding_watermark": null});
+                let (target, source) = (attempt["target"].clone(), attempt["source"].clone());
                 let logical = name.clone();
                 let submit = Box::new(move |frame: String| {
                     assert_eq!(frame, PROMPT);

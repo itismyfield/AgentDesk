@@ -18,11 +18,6 @@
       "count": 1
     },
     {
-      "path": "src/cli/init.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/claude.rs",
       "lint": "too_many_arguments",
       "count": 1
@@ -318,17 +313,7 @@
       "count": 2
     },
     {
-      "path": "src/services/onboarding/mod.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/provider/output_reader.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/routines/discord_log.rs",
       "lint": "too_many_arguments",
       "count": 1
     },

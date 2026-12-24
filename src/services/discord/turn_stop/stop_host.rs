@@ -1,4 +1,4 @@
-use super::{CancelToken, ProviderTurnInterruptOutcome, TmuxCleanupPolicy};
+use super::{CancelToken, ProviderKind, TmuxCleanupPolicy};
 use crate::services::provider::cancel_token_cleanup::executor::ExpectedBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +10,7 @@ pub enum StopRefusal {
 #[derive(Clone)]
 pub enum StopTarget {
     Process,
+    Recorded,
     Refused { name: String, refusal: StopRefusal },
 }
 
@@ -32,13 +33,21 @@ impl StopOutcome {
 }
 
 impl StopTarget {
-    pub fn for_token(token: &CancelToken) -> Self {
-        Self::judge(token.tmux_session_name(), None)
+    pub fn for_token(provider: &ProviderKind, token: &CancelToken) -> Self {
+        Self::judge(provider, token, token.tmux_session_name(), None)
     }
 
-    pub(super) fn judge(name: Option<String>, approved: Option<Option<&str>>) -> Self {
+    pub(super) fn judge(
+        provider: &ProviderKind,
+        token: &CancelToken,
+        name: Option<String>,
+        approved: Option<Option<&str>>,
+    ) -> Self {
         let Some(name) = name else {
-            return Self::Process;
+            return match (provider, token.child_pid_value()) {
+                (ProviderKind::Antigravity, None) => Self::Recorded,
+                _ => Self::Process,
+            };
         };
         let refusal = match approved {
             Some(approved) if Some(name.as_str()) != approved => StopRefusal::NotApproved,
@@ -48,19 +57,19 @@ impl StopTarget {
     }
 
     pub fn reaches_legacy_host(&self) -> bool {
-        matches!(self, Self::Process)
+        !matches!(self, Self::Refused { .. })
     }
 
     pub(super) fn expected_binding(&self) -> ExpectedBinding<'_> {
         match self {
-            Self::Process => ExpectedBinding::Decided(None),
+            Self::Process | Self::Recorded => ExpectedBinding::Decided(None),
             Self::Refused { name, .. } => ExpectedBinding::Decided(Some(name)),
         }
     }
 
     pub(super) fn settlement(&self, host_refused: bool) -> StopSettlement {
         match self {
-            Self::Process if !host_refused => StopSettlement::Legacy,
+            Self::Process | Self::Recorded if !host_refused => StopSettlement::Legacy,
             _ => StopSettlement::Refused,
         }
     }
@@ -75,16 +84,6 @@ impl StopTarget {
             }
             policy => policy,
         }
-    }
-}
-
-pub(super) fn not_sent() -> ProviderTurnInterruptOutcome {
-    ProviderTurnInterruptOutcome {
-        tmux_session: None,
-        sent_keys: false,
-        fallback_sigint_pid: None,
-        missing_tmux_session: false,
-        sigint_target_missing: false,
     }
 }
 

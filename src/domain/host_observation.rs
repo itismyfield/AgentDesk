@@ -1,5 +1,3 @@
-//! Host kinds and marker observations; filesystem reads stay with their adapters.
-
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum HostKind {
@@ -8,12 +6,10 @@ enum_labels!(
         HerdrCore => "herdr_core",
         Rex => "rex",
     }
-    /// Name written to disk (inflight locator, `.host_kind` marker).
     pub fn as_str(self) -> &'static str
 );
 
 impl HostKind {
-    /// Exact inverse of `as_str`; any other text is `None`, never a tmux default.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value {
             "process" => Some(Self::Process),
@@ -52,9 +48,7 @@ pub fn hosts_sessions(persisted: &str) -> bool {
 pub enum HostKindMarker {
     Absent,
     Known(HostKind),
-    /// Present but empty, truncated or naming a host this binary does not know.
     Unrecognized(String),
-    /// Present but unreadable; never reported as absent.
     ReadFailed(String),
 }
 

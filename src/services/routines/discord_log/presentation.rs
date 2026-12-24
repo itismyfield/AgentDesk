@@ -2,7 +2,7 @@
 use super::super::store::ROUTINE_HISTORY_GUIDANCE;
 use super::*;
 
-pub(super) const RUN_ATTENTION_REASON: &str = "routine_run_attention";
+const RUN_ATTENTION_REASON: &str = "routine_run_attention";
 
 pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> String {
     format!(
@@ -11,100 +11,73 @@ pub(super) fn attention_message(routine: &RoutineRecord, summary: &str) -> Strin
     )
 }
 
-/// Where a run's notices may find the routine thread: the store that may create a missing one,
-/// and the saved thread id.
-pub(super) type ThreadTarget<'a> = (Option<&'a RoutineStore>, Option<&'a str>);
-
 impl RoutineDiscordLogger {
     /// A run that ended for want of its thread gets neither a saved thread nor a new one, so
     /// every notice about it reaches the agent's primary channel.
-    pub(super) async fn run_thread_target<'a>(
+    pub(super) async fn run_log_subject<'a>(
         &self,
         store: &'a RoutineStore,
         routine: &'a RoutineRecord,
         run_id: &str,
-    ) -> Result<ThreadTarget<'a>, String> {
-        let thread_failed: Result<bool, _> = sqlx::query_scalar(
+    ) -> Result<RoutineLogSubject<'a>, String> {
+        let thread_failed: bool = sqlx::query_scalar(
             "SELECT result_json ->> 'thread_failure' IS NOT NULL
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(run_id)
         .bind(&routine.id)
         .fetch_one(&*self.pool)
-        .await;
-        match thread_failed {
-            Ok(true) => Ok((None, None)),
-            Ok(false) => Ok((Some(store), routine.discord_thread_id.as_deref())),
-            Err(error) => Err(error.to_string()),
+        .await
+        .map_err(|error| error.to_string())?;
+        let mut subject = RoutineLogSubject::new(store, routine);
+        if thread_failed {
+            subject.store = None;
+            subject.thread_id = None;
         }
+        Ok(subject)
     }
 
     pub(super) async fn log_public_run_outcome(
         &self,
         store: &RoutineStore,
-        routine: &RoutineRecord,
         outcome: &RoutineRunOutcome,
-    ) -> RoutineDiscordLogStatus {
-        let snapshot: Result<(String, Option<String>), _> = sqlx::query_as(
+    ) -> LogResult {
+        let run_id = &outcome.run_id;
+        let routine =
+            &load_logged_routine(store, &outcome.routine_id, &format!("run {run_id}")).await?;
+        let (status, mode): (String, Option<String>) = sqlx::query_as(
             "SELECT status, run_spec ->> 'execution_mode'
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
-        .bind(&outcome.run_id)
+        .bind(run_id)
         .bind(&routine.id)
         .fetch_one(&*self.pool)
-        .await;
-        let (status, mode) = match snapshot {
-            Ok(snapshot) => snapshot,
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        };
+        .await
+        .map_err(|error| error.to_string())?;
         if !run_attention_in_routine_thread(mode.as_deref()) {
-            return RoutineDiscordLogStatus::skipped();
+            return Ok(false);
         }
         let summary = match status.as_str() {
             "failed" if routine.status == "paused" => "실행 실패 · 일시정지됨",
             "failed" => "실행 실패 · 점검이 필요합니다",
             "paused" => "일시정지됨 · 실행 이력을 확인해 주세요",
-            _ => return RoutineDiscordLogStatus::skipped(),
+            _ => return Ok(false),
         };
-        let thread = self.run_thread_target(store, routine, &outcome.run_id);
-        let thread = match thread.await {
-            Ok(thread) => thread,
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        };
-        let target = match self
-            .resolve_routine_log_target(
-                thread.0,
-                &routine.id,
-                &routine.name,
-                routine.agent_id.as_deref(),
-                thread.1,
-            )
-            .await
-        {
-            Ok(Some(target)) => target,
-            Ok(None) => return RoutineDiscordLogStatus::skipped(),
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        };
-        match crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-            &self.pool,
-            crate::services::message_outbox::OutboxMessage {
-                target: &target.target, content: &attention_message(routine, summary), bot: &target.bot,
-                source: "routine-runtime", reason_code: Some(RUN_ATTENTION_REASON),
-                session_key: Some(&format!("routine:{}:run:{}:attention", routine.id, outcome.run_id)),
-            },
-        ).await {
-            Ok(_) => RoutineDiscordLogStatus::ok(),
-            Err(error) => RoutineDiscordLogStatus::failed(format!("failed to enqueue routine discord log: {error}")),
-        }
+        self.log_to_routine_target(
+            self.run_log_subject(store, routine, run_id).await?,
+            RUN_ATTENTION_REASON,
+            &format!("routine:{}:run:{run_id}:attention", routine.id),
+            &attention_message(routine, summary),
+            LogDedupe::Persistent,
+        )
+        .await
     }
-}
 
-impl RoutineDiscordLogger {
     pub(super) async fn routine_attention_in_thread(
         &self,
         store: &RoutineStore,
         routine: &RoutineRecord,
-    ) -> Result<bool, String> {
+    ) -> LogResult {
         let definitions = store
             .load_execution_definitions(std::slice::from_ref(&routine.id))
             .await

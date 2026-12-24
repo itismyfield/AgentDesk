@@ -1370,7 +1370,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         std::fs::write(&context, serde_json::to_vec(&binding_context::BindingContext {
             schema: 1, provider: "claude".into(), created_at: now, execution_nonce: herdr::EXECUTION.into(),
             tmux_session: logical.clone(), channel_id: Some(CHANNEL), owner_runtime_root: record.owner.runtime_root.clone(),
-            host: Some("herdr".into()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
+            host: Some(record.owner.owner_node.clone()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
             provider_root: Some(projects.clone()), first_prompt_digest: None, source_policy: None, resume_start: None,
         }).unwrap()).unwrap();
         let spool = root.path().join("o_store").join(CHANNEL.to_string()).join("cursor");

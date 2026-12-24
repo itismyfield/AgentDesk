@@ -466,7 +466,7 @@ pub(super) async fn stop_released_turn(
     let Some(token) = token else {
         return true;
     };
-    let target = StopTarget::for_token(&token);
+    let target = StopTarget::for_token(provider, &token);
     // Herdr markers exist only on unix hosts; elsewhere no Herdr turn can be refused.
     #[cfg(unix)]
     let herdr = {

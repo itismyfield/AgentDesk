@@ -434,15 +434,17 @@ async fn expired_pending_card_stops_recovery_pg() {
 #[tokio::test]
 async fn a2ui_chart_png_multipart_publication() {
     let f = fixture().await;
-    let kinds = ["bar", "stackedBar", "line", "scatter"];
+    let kinds = ["bar", "stackedBar", "line", "scatter", "pie", "area"];
     let mut charts = vec![json!({"id":"root","component":"Card","children":kinds})];
     for kind in kinds {
-        charts.push(
-            json!({"id":kind,"component":"Chart","kind":kind,"title":"주간 요청","unit":"ms",
+        let mut chart = json!({"id":kind,"component":"Chart","kind":kind,"title":"주간 요청","unit":"ms",
             "labels":["MON","TUE","WED","THU","FRI","SAT","SUN"],
             "series":[{"name":"평균","values":[20,40,30,60,45,50,35]},
-                      {"name":"최대","values":[35,65,50,null,70,80,60]}]}),
-        );
+                      {"name":"최대","values":[35,65,50,null,70,80,60]}]});
+        if kind == "pie" {
+            chart["series"].as_array_mut().unwrap().truncate(1);
+        }
+        charts.push(chart);
     }
     let card = json!({"version":"1.0","createSurface":{"surfaceId":"charts","catalogId":OPENUI,"components":charts}});
     let receipt = publish(
@@ -496,6 +498,12 @@ async fn a2ui_chart_png_multipart_publication() {
             1,
             "kind",
             json!("pie"),
+            "Pie needs one series of nonnegative slices and a positive total",
+        ),
+        (
+            1,
+            "kind",
+            json!("unknown"),
             "invalid Chart kind, dimensions or series",
         ),
     ] {
@@ -539,7 +547,7 @@ async fn modal_roundtrip() {
     crate::config_live_reload::install(config);
     let card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
-            "fields":[{"id":"comment","label":"내용"}]}]}});
+            "fields":[{"id":"comment","label":"내용","value":"초안"},{"id":"amount","label":"수량","type":"number","value":7}]}]}});
     let f = fixture_for(card).await;
     let body = f.mock.lock().unwrap().sent[0].clone();
     assert_eq!(
@@ -572,10 +580,17 @@ async fn modal_roundtrip() {
         callback["data"]["components"][0]["components"][0]["type"],
         4
     );
-    let submission = |user: u64, id: u64| {
+    for (row, initial) in [(0, "초안"), (1, "7")] {
+        assert_eq!(
+            callback["data"]["components"][row]["components"][0]["value"],
+            initial
+        );
+    }
+    let submission = |user: u64, id: u64, amount: &str| {
         let modal=serde_json::from_value(json!({
             "id":id.to_string(),"application_id":"99","type":5,"guild_id":"12",
-            "data":{"custom_id":callback["data"]["custom_id"],"components":[{"type":1,"components":[{"type":4,"custom_id":"comment","value":"확인"}]}]},
+            "data":{"custom_id":callback["data"]["custom_id"],"components":[{"type":1,"components":[{"type":4,"custom_id":"comment","value":"확인"}]},
+                {"type":1,"components":[{"type":4,"custom_id":"amount","value":amount}]}]},
             "channel_id":"42","user":{"id":user.to_string(),"username":"u","discriminator":null},
             "token":"t","version":1,"locale":"ko","entitlements":[],
             "attachment_size_limit":1,"message":message()
@@ -585,11 +600,24 @@ async fn modal_roundtrip() {
         }
     };
     super::super::internal_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
-        Box::pin(router::handle_event(&ctx, &submission(10, 9002), &data))
-            .await
-            .unwrap();
+        Box::pin(router::handle_event(
+            &ctx,
+            &submission(10, 9002, "1"),
+            &data,
+        ))
+        .await
+        .unwrap();
         assert!(f.mock.lock().unwrap().inputs.is_empty());
-        let (a, b) = (submission(9, 9003), submission(9, 9004));
+        for (id, bad) in [(9005, "1,2"), (9006, "")] {
+            Box::pin(router::handle_event(&ctx, &submission(9, id, bad), &data))
+                .await
+                .unwrap();
+            assert!(f.mock.lock().unwrap().inputs.is_empty());
+        }
+        let (a, b) = (
+            submission(9, 9003, "-1,245.25"),
+            submission(9, 9004, "-1,245.25"),
+        );
         tokio::try_join!(
             Box::pin(router::handle_event(&ctx, &a, &data)),
             Box::pin(router::handle_event(&ctx, &b, &data))
@@ -599,7 +627,7 @@ async fn modal_roundtrip() {
     .await;
     {
         let m = f.mock.lock().unwrap();
-        assert_eq!(m.callbacks.len(), 4);
+        assert_eq!(m.callbacks.len(), 6);
         assert!(
             m.callbacks[1..]
                 .iter()
@@ -610,7 +638,10 @@ async fn modal_roundtrip() {
             m.inputs[0]["origin_id"],
             format!("a2ui-modal:{}:r1:0", f.token)
         );
-        assert_eq!(m.inputs[0]["text"], json!({"comment":"확인"}).to_string());
+        assert_eq!(
+            m.inputs[0]["text"],
+            json!({"comment":"확인","amount":-1245.25}).to_string()
+        );
     }
     gateway.abort();
     drop(data);

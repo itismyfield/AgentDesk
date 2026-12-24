@@ -986,7 +986,7 @@ fn find_resume_target(
             return Err(resume_refusal());
         }
         let context = execution_context(provider.as_str(), nonce).map_err(|_| resume_refusal())?;
-        if context.host.as_deref() != Some("herdr")
+        if context.host.as_deref() != Some(record.owner.owner_node.as_str())
             || context.channel_id != Some(channel)
             || context.tmux_session != record.owner.logical_key
             || context.owner_runtime_root != record.owner.runtime_root

@@ -1,5 +1,3 @@
-//! Provider session naming under the immutable process namespace.
-
 use super::ProviderKind;
 use crate::utils::format::safe_prefix;
 use std::sync::OnceLock;

@@ -115,7 +115,12 @@ impl Room {
                 .tools
                 .get(lane)
                 .and_then(|tool| tool.resource.as_ref());
-            let taken = self.open.iter().filter(|run| run.resource.as_ref() == name);
+            let taken = self.open.iter().filter(|run| {
+                run.resource.as_ref() == name
+                    && (run.resource_held
+                        || run.state == State::Reserved
+                        || run.check_after.is_none())
+            });
             let seats = name.and_then(|name| limits.resources.get(name));
             if seats.is_some_and(|seats| taken.count() >= *seats as usize) {
                 return Err("lane_full");
@@ -129,12 +134,19 @@ impl Room {
             .open
             .iter()
             .filter(|run| run.agent() == Some(by))
+            .filter(|run| {
+                by.lane.is_none()
+                    || run.resource_held
+                    || run.state == State::Reserved
+                    || run.check_after.is_none()
+            })
             .count())
     }
 }
 
 impl Engine {
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
         let offline = self.offline(config).await?;
         decision::close_ended(&self.pool).await?;

@@ -253,7 +253,7 @@ pub(crate) fn claimed_root_recovery_launch(
 ) -> scope::LaunchHook {
     let OwnerTurn {
         mailbox,
-        runtime: _,
+        runtime,
         claim,
         settled,
         origin,
@@ -268,8 +268,10 @@ pub(crate) fn claimed_root_recovery_launch(
         [] => vec![original.message_id.to_string()],
         ids => ids.iter().map(u64::to_string).collect(),
     };
+    let shared = runtime.expect("the real idle claim carries its runtime");
+    let native = native_input::tests::owned_for_test(&shared, &claim);
     let registration = Registration {
-        native: None,
+        native: Some(native),
         mailbox,
         execution: Execution::LocalTui,
         origin,

@@ -1,8 +1,6 @@
-/// Admission and restart recovery compare the same process owner incarnation.
 static INCARNATION: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
-/// Returns the random UUID minted once, on first use, for this process.
 pub fn incarnation() -> &'static str {
     &INCARNATION
 }
