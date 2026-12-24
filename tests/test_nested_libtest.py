@@ -112,6 +112,32 @@ fn child() {}
         source.write_text(source.read_text().replace('"--exact", "tests::child"', '"--exact", "tests::other"'))
         self.assertTrue(any("not named by its spawn function" in error for error in N.check(self.root)))
 
+    def test_undeclared_sources_are_read_only_for_the_module_edges_to_declared_ones(self):
+        source = self.root / "src/lib.rs"
+        nested = self.root / "src/outer/tests.rs"
+        nested.parent.mkdir()
+        nested.write_text(source.read_text().split("mod tests {\n", 1)[1].rsplit("}\n", 1)[0]
+                          .replace('"tests::child"', '"outer::tests::child"'))
+        source.write_text("mod plain;\nmod outer;\n")
+        (self.root / "src/plain.rs").write_text("fn plain() {}\n")
+        (self.root / "src/body.rs").write_text('#[path = "outer/tests.rs"] mod tests;\n')
+        call = N.source_calls(self.root)[("src/outer/tests.rs", "parent")]
+        self.table["children"][0].update(id="outer::tests::child", source="src/outer/tests.rs",
+                                         parents=["outer::tests::parent"], calls=[{
+                                             "source": "src/outer/tests.rs", "function": "parent", **call}])
+        self.save()
+        for edge in ("mod tests;", "mod first {}\nmod tests\n;", "mod /* mod x; */ tests;",
+                     "mod tests // mod x;\n;", 'include!("body.rs");', 'include /* mod x; */ !("body.rs");'):
+            with self.subTest(edge=edge):
+                (self.root / "src/outer.rs").write_text(f"fn before() {{}}\n{edge}\nfn after() {{}}\n")
+                with mock.patch.object(N.sources, "rust_tokens", wraps=N.sources.rust_tokens) as tokenized:
+                    self.assertEqual(N.check(self.root), [])
+                self.assertFalse(any("fn plain" in call.args[0] for call in tokenized.call_args_list))
+        (self.root / "src/outer.rs").write_text("#[cfg(windows)]\nmod tests;\nfn after() {}\n")
+        self.assertIn("child absent from inventory: outer::tests::child", N.check(self.root))
+        (self.root / "src/outer.rs").write_text("fn before() {}\n// mod tests;\n")
+        self.assertTrue(any("child inventory source differs" in error for error in N.check(self.root)))
+
     def test_comments_and_raw_prose_are_not_new_spawn_sites(self):
         source = self.root / "src/lib.rs"
         source.write_text(source.read_text() + '\n// "--ignored"\nfn prose() { let s = r#"\"--ignored\""#; }\n')
