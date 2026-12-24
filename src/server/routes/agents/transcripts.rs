@@ -1,6 +1,4 @@
-use adk_discord::services::discord::{
-    health::HealthRegistry, session_runtime::known_thread_parent,
-};
+use adk_discord::services::discord::session_runtime::known_thread_parent;
 use adk_runtime::services::transcript_view::{
     TranscriptChannelSummary, TranscriptCursor, TranscriptEventsMode, TranscriptListOptions,
     get_transcript_pg, list_transcript_channels_pg, list_transcripts_page_pg,
@@ -20,6 +18,7 @@ use super::super::{etag, respond::require_db_pool};
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 use crate::services::agents::{query::agent_exists_pg, serialization::AgentTranscriptsResponse};
+use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{
     self, ForwardCallerContext, ForwardResolution, encode_path_segment, forward_json_response,
