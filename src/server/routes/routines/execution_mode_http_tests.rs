@@ -1520,6 +1520,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     .await;
     let (routine_a, hook) = register(json!({
         "agent_id": "agent-a", "hook": true, "requester_channel_id": "8540001",
+        "check_input": {"repo": "private-js-8540"},
     }))
     .await;
     let (watch_b, _) = register(watch("agent-b", "8540002")).await;
@@ -1630,4 +1631,236 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     assert_eq!(claimed, set(&[watch_b.as_str(), &unknown]));
     pool.close().await;
     db.drop().await;
+}
+
+struct StopFixture {
+    state: AppState,
+    pool: sqlx::PgPool,
+    db: TestPostgresDb,
+    _env: crate::config::TestEnvVarGuard,
+    _root: tempfile::TempDir,
+}
+
+impl StopFixture {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES
+             ('agent-a', 'a', 'claude', '8540001'), ('agent-b', 'b', 'claude', '8540002')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        Self {
+            state: conditional_state(pool.clone(), root.path()),
+            pool,
+            db,
+            _env: env,
+            _root: root,
+        }
+    }
+
+    async fn stop(&self, inputs: &Arc<OneInput>, id: &str) -> Option<Value> {
+        use crate::services::automation::{list, stop};
+        let mut service = list::Automations::new(&self.state).unwrap();
+        service.registry = Some(inputs.clone());
+        let scope = stop::Scope::Item(id.into());
+        let stopped = service.stop(scope, &list::Viewer::Operator, None, inputs.as_ref());
+        let results = Box::pin(stopped).await.unwrap()?;
+        let own = results.into_iter().find(|result| result.id == id);
+        Some(serde_json::to_value(own).unwrap())
+    }
+
+    async fn finish(self) {
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+}
+
+struct OneInput(std::sync::Mutex<Option<crate::services::automation::list::LiveInput>>);
+
+impl OneInput {
+    fn new(live: Option<(crate::services::automation::list::LiveInputKind, &str)>) -> Arc<Self> {
+        let live = live.map(
+            |(kind, origin)| crate::services::automation::list::LiveInput {
+                kind,
+                provider: "claude".into(),
+                channel_id: 8_540_002,
+                message_id: 31,
+                user_id: Some("854000000000000001".into()),
+                origins: vec![origin.into()],
+            },
+        );
+        Arc::new(Self(std::sync::Mutex::new(live)))
+    }
+
+    fn live(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::services::automation::list::LiveInputs for OneInput {
+    async fn live_inputs(
+        &self,
+        _only: Option<u64>,
+    ) -> Result<Vec<crate::services::automation::list::LiveInput>, String> {
+        Ok(self.0.lock().unwrap().iter().cloned().collect())
+    }
+
+    async fn bot_owners(&self) -> Vec<u64> {
+        Vec::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::services::automation::stop::InputStop for OneInput {
+    async fn stop(
+        &self,
+        _node: &str,
+        asked: &crate::services::automation::list::LiveInput,
+    ) -> Result<&'static str, String> {
+        use crate::services::automation::list::LiveInputKind::{QueuedInput, Turn};
+        let mut live = self.0.lock().unwrap();
+        if asked.kind == QueuedInput {
+            live.as_mut().unwrap().kind = Turn;
+            return Err("not_waiting".into());
+        }
+        *live = None;
+        Ok("stopped")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_starts_during_its_stop_is_stopped_as_a_turn_pg() {
+    use crate::services::automation::list::LiveInputKind::QueuedInput;
+    let f = StopFixture::new().await;
+    let input = OneInput::new(Some((QueuedInput, "G-1")));
+    let result = f.stop(&input, "input:8540002:31").await.unwrap();
+    assert_eq!(result["result"], "stopped", "{result}");
+    assert!(!input.live());
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegation_stop_leaves_an_ordinary_turn_with_the_same_origin_running_pg() {
+    use crate::services::automation::list::LiveInputKind::Turn;
+    let f = StopFixture::new().await;
+    let input = OneInput::new(Some((Turn, "G-1")));
+    let result = f.stop(&input, "delegation:G-1").await;
+    assert!(input.live(), "{result:?}");
+    assert_eq!(result, None);
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_delegation_without_a_receipt_is_unconfirmed_and_never_wakes_pg() {
+    use crate::services::agents::delegation::{
+        DelegationTerms, record_target, wake_overdue_delegations,
+    };
+    let f = StopFixture::new().await;
+    let origin = "dlg:8540001:0123456789abcdef:agent-b";
+    let metadata = json!({"human_input": {"origin_id": origin}});
+    let terms = DelegationTerms {
+        requester_agent: Some("agent-a".into()),
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() - 1_000),
+        ..Default::default()
+    };
+    record_target(&f.pool, Some(&metadata), 8_540_002, &terms, None)
+        .await
+        .unwrap();
+    let item = format!("delegation:{origin}");
+    let result = f.stop(&OneInput::new(None), &item).await.unwrap();
+    assert_eq!(wake_overdue_delegations(&f.pool, None).await, Ok(0));
+    assert_eq!(result["result"], "unconfirmed", "{result}");
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
+    use crate::db::postgres::PooledAdvisoryLock;
+    use crate::services::routines::store::INPUT_LOCK;
+    let f = StopFixture::new().await;
+    let app = conditional_router(f.state.clone());
+    let body = json!({
+        "script_ref": "daily.js", "schedule": "@every 5m", "agent_id": "agent-a",
+        "one_shot": true, "execution_mode": "channel",
+    });
+    let peer = "127.0.0.1:1";
+    let (status, _, created) =
+        conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["routine"]["id"].as_str().unwrap();
+    let store = super::helpers::routine_store(&f.state).unwrap();
+    store.claim_run_now(id).await.unwrap().unwrap();
+    let admission = format!("routine:{id}:once");
+    let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
+        .await
+        .unwrap();
+    let item = format!("routine:{id}");
+    let none = OneInput::new(None);
+    for _ in 0..2 {
+        let result = f.stop(&none, &item).await.unwrap();
+        assert_eq!(result["result"], "unconfirmed", "{result}");
+    }
+    admission.unlock().await.unwrap();
+    let result = f.stop(&none, &item).await.unwrap();
+    assert_eq!(result["result"], "already_ended", "{result}");
+    f.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
+    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::{
+        Intervention, InterventionMode, load_channel_pending_queue_checked, save_channel_queue,
+    };
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let mut f = StopFixture::new().await;
+    let shared = make_shared_data_for_tests();
+    let registry = HealthRegistry::new();
+    registry.register("claude".into(), shared.clone()).await;
+    f.state.health_registry = Some(Arc::new(registry));
+    let app = conditional_router(f.state.clone());
+    let (user, channel) = (854_000_000_000_000_001, ChannelId::new(8_540_001));
+    let waiting = Intervention {
+        author_id: UserId::new(user),
+        author_is_bot: false,
+        message_id: MessageId::new(33),
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        source_message_ids: vec![MessageId::new(33)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "kept across a restart".into(),
+        mode: InterventionMode::Soft,
+        created_at: std::time::Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
+    let (_, token) = shared.queue_fixture_parts();
+    let claude = ProviderKind::Claude;
+    save_channel_queue(&claude, token, channel, &[waiting], None).unwrap();
+    let kept = || load_channel_pending_queue_checked(&claude, token, channel);
+    assert_eq!(kept().unwrap().0.len(), 1);
+
+    let body = json!({
+        "action": "stop", "scope": "requester", "requester_user_id": user.to_string(),
+    });
+    let path = "/api/automations/control";
+    let (status, _, stopped) =
+        conditional_request(&app, "POST", path, "127.0.0.1:1", &body.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert!(kept().unwrap().0.is_empty(), "{stopped}");
+    assert_eq!(
+        stopped["results"],
+        json!([{"id": "input:8540001:33", "result": "cancelled_before_start"}])
+    );
+    f.finish().await;
 }
