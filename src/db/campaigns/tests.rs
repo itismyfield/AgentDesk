@@ -473,6 +473,63 @@ async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_p
     fixture.drop().await;
 }
 
+#[tokio::test]
+async fn postgres_live_status_scans_empty_dispatch_and_queue_once_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(1).await;
+    for statement in [
+        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
+         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7),
+                ('card-8', 'Eight', 'in_progress', 'Owner/Repo', 8)",
+        "ANALYZE task_dispatches, sessions, kanban_cards, auto_queue_entries",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let mut document = input();
+    document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
+    document.nodes[1].issue_url = Some("https://github.com/owner/repo/issues/8".into());
+    let campaign = create(&pool, "live".into(), document).await.unwrap();
+
+    let tables = ["task_dispatches", "auto_queue_entries"];
+    let before = relation_scans(&pool, tables).await;
+    let live = live_status(&pool, std::slice::from_ref(&campaign))
+        .await
+        .unwrap();
+    let after = relation_scans(&pool, tables).await;
+    for ((table, old), new) in tables.into_iter().zip(before).zip(after) {
+        assert!(new - old <= 1, "{table}: more than one empty-table probe");
+    }
+    let nodes = &live["live"];
+    assert_eq!(nodes.len(), 2);
+    for node in nodes.values() {
+        assert_eq!(node.dispatch_id, None);
+        assert!(!node.running);
+        assert_eq!(node.working_dispatch_id, None);
+        assert_eq!(node.queue_status, None);
+    }
+
+    for statement in [
+        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
+         VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
+        "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
+         VALUES ('entry-1', 'run-1', 'card-7', 'pending')",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let live = live_status(&pool, std::slice::from_ref(&campaign))
+        .await
+        .unwrap();
+    assert_eq!(
+        live["live"]["implement"].queue_status.as_deref(),
+        Some("pending")
+    );
+    assert_eq!(live["live"]["implement"].dispatch_id, None);
+    assert_eq!(live["live"]["review"].queue_status, None);
+    pool.close().await;
+    fixture.drop().await;
+}
+
 async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_session_status: &str) {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;

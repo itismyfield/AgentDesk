@@ -553,7 +553,10 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
 
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
-        messages.iter().map(|m| m.id.get()).collect(),
+        messages
+            .iter()
+            .filter_map(adk_runtime::services::remote_agent_mailbox::candidate_message_id)
+            .collect(),
     )
     .await;
     for msg in messages {
