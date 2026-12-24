@@ -405,8 +405,7 @@ one of E-18's Herdr text-stop subcases, the report row still carries those rows
 and the contact fact.
 
 Post-deploy relay continuity uses a narrower operational wrapper around the
-same driver. Export `AGENTDESK_E2E_RELAY_POLICY` from the private deployment
-configuration before the live invocation.
+same driver with target-channel readiness.
 [Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
 
 ```bash
@@ -435,38 +434,22 @@ Before a destructive restart, the driver now fails closed if
 mailbox state, cancel token, inflight state, queue depth, recovery/finalizing
 state, pending Discord callback, stale thread proof, or relay stall state.
 
-Health waits parse the JSON payload, not just HTTP 2xx. By default a run is
-considered ready only when the health body is healthy (`status: healthy`, `ok`
-not false, `fully_recovered` not false, and no unallowed degraded reasons). A
-`restart_dcserver` step may declare `require_status` and
-`allowed_degraded_reasons` with the same meaning as `assert_health`; they relax
-only the status and the `ok`/`degraded` flags, never `fully_recovered` or an
-unlisted degraded reason. `allowed_target_queue_depth: N` additionally passes a
-`provider:<p>:pending_queue_depth:<d>` reason with `d <= N` only when the
-`/api/health/detail` body shows the whole count on the target channel's single
-mailbox (every other mailbox of that provider at 0). A failed `launchctl
-kickstart` fails the step. Other bodies keep polling until timeout and then fail
-with the last health summary.
+Health waits require HTTP 200 and typed evidence from the resolved channel and
+provider mailbox in `/api/health/detail`. Final health assertions require idle
+proof; post-restart readiness also allows a progressing target turn. Global
+status, degraded reasons, and counters do not decide a single-channel result.
+E-63 may declare `allowed_target_queue_depth: N` to tolerate the target's own
+queue depths up to N after restart. Foreign mailbox queue depths do not
+contribute to this bound. A failed `launchctl kickstart` fails the step.
+Other target observations keep polling until timeout and then fail with the
+last error.
 
 `/api/health/detail.boot_incarnation` is a random id generated once per dcserver
 process (the public body does not carry it). A restart step reads it before the
 kickstart and passes only when health returns with a different value; an
 unchanged value fails the step as `restart not observed`, and a missing value is
 unevaluable before any kickstart. Herdr restarts and the observe-only `verify`
-use the same comparison; `verify` falls back to the uptime inference only when
-either side lacks the field.
-
-Unknown channels, including other cells, still fail default strict readiness.
-Public health probes request `/api/health/detail` for an Unknown waiver only
-when a `turn_presence_unknown` reason actually matches an explicit allowlist.
-That one detail body supplies the entire readiness decision; public and detail
-facts are never combined. Waiving Unknown requires complete, matching group and
-channel evidence proving every Unknown channel is outside the tested target.
-The target channel is never waived, regardless of provider, and missing,
-malformed, ambiguous, or inconsistent evidence is never waived. Herdr applies
-the same attribution check to its existing detail probe. For public probes,
-other explicit reason waivers retain public-only readiness; counter and idle
-checks can independently require detail.
+require the same comparison.
 
 After every executed scenario, the driver also asserts the tested cell's
 mailbox is idle via `/api/health/detail`: `agent_turn_status=idle`,
@@ -474,15 +457,6 @@ mailbox is idle via `/api/health/detail`: `agent_turn_status=idle`,
 pending Discord callback, and no stale/relay-stall proof. It also checks the
 tested provider/channel's on-disk pending queue and queued placeholder files
 under the runtime root are empty.
-
-Scenario steps can also run an explicit `assert_health` probe. The probe reads
-`/api/health` and, for counter caps or a matching explicit Unknown waiver,
-`/api/health/detail`; it can
-require `status: healthy`, forbid degraded reason substrings such as
-`global_active_counter_out_of_bounds`, and cap `global_active` /
-`global_finalizing`. Destructive scenarios use this after the tested turn has
-settled so counter underflow and stuck-finalizing regressions are visible in the
-E2E report.
 
 `assert_turn_active` is the opposite probe: the target mailbox in
 `/api/health/detail` must still be busy with `active_user_message_id` equal to

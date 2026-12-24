@@ -1,37 +1,26 @@
-use super::{Check, CheckGroup};
+use super::{Check, CheckGroup, CheckTemplate};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use crate::cli::dcserver;
 
 #[cfg(target_os = "macos")]
 pub(super) fn check_service_manager() -> Check {
+    let tmpl = CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager");
     let label = dcserver::current_dcserver_launchd_label();
     if dcserver::is_launchd_job_loaded(&label) {
-        Check::ok(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
-            format!("launchd — {label} loaded"),
-        )
-        .with_expected_actual("launchd job loaded", format!("{label} loaded"))
+        tmpl.ok(format!("launchd — {label} loaded"))
+            .with_expected_actual("launchd job loaded", format!("{label} loaded"))
     } else {
         let fallback_session = dcserver::current_dcserver_tmux_fallback_session();
         if dcserver::is_tmux_fallback_session_loaded(&fallback_session) {
-            return Check::ok(
-                "service_manager",
-                CheckGroup::Core,
-                "Service Manager",
-                format!("tmux fallback — {fallback_session} active"),
-            )
-            .with_expected_actual(
-                "launchd job loaded or tmux fallback active",
-                format!("{fallback_session} active"),
-            );
+            return tmpl
+                .ok(format!("tmux fallback — {fallback_session} active"))
+                .with_expected_actual(
+                    "launchd job loaded or tmux fallback active",
+                    format!("{fallback_session} active"),
+                );
         }
 
-        Check::warn(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
+        tmpl.warn(
             format!("launchd — {label} not loaded"),
             "launchd로 운영 중이면 plist 로드 상태를 확인하세요. 수동 실행 환경이면 무시해도 됩니다.",
         )
@@ -52,21 +41,14 @@ pub(super) fn check_service_manager() -> Check {
 
 #[cfg(target_os = "linux")]
 pub(super) fn check_service_manager() -> Check {
+    let tmpl = CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager");
     let active = dcserver::is_systemd_service_active();
     let enabled = dcserver::is_systemd_service_enabled();
     if active {
-        Check::ok(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
-            "systemd --user — agentdesk-dcserver active",
-        )
-        .with_expected_actual("systemd user service active", "systemd user service active")
+        tmpl.ok("systemd --user — agentdesk-dcserver active")
+            .with_expected_actual("systemd user service active", "systemd user service active")
     } else if enabled {
-        Check::warn(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
+        tmpl.warn(
             "systemd --user — agentdesk-dcserver enabled but inactive",
             "check the status with `systemctl --user status agentdesk-dcserver` or try restarting with `agentdesk doctor --fix`.",
         )
@@ -76,10 +58,7 @@ pub(super) fn check_service_manager() -> Check {
             "agentdesk doctor --fix".to_string(),
         ])
     } else {
-        Check::warn(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
+        tmpl.warn(
             "systemd --user — agentdesk-dcserver not enabled",
             "서비스로 운영할 계획이면 systemd user service 등록 여부를 확인하세요.",
         )
@@ -95,21 +74,14 @@ pub(super) fn check_service_manager() -> Check {
 
 #[cfg(target_os = "windows")]
 pub(super) fn check_service_manager() -> Check {
+    let tmpl = CheckTemplate::new("service_manager", CheckGroup::Core, "Service Manager");
     let installed = dcserver::is_windows_service_installed();
     let running = dcserver::is_windows_service_running();
     if running {
-        Check::ok(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
-            "Windows service — AgentDeskDcserver running",
-        )
-        .with_expected_actual("Windows service running", "Windows service running")
+        tmpl.ok("Windows service — AgentDeskDcserver running")
+            .with_expected_actual("Windows service running", "Windows service running")
     } else if installed {
-        Check::warn(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
+        tmpl.warn(
             "Windows service — AgentDeskDcserver installed but not running",
             "check the status with `sc query AgentDeskDcserver` or try restarting with `agentdesk doctor --fix`.",
         )
@@ -119,10 +91,7 @@ pub(super) fn check_service_manager() -> Check {
             "agentdesk doctor --fix".to_string(),
         ])
     } else {
-        Check::warn(
-            "service_manager",
-            CheckGroup::Core,
-            "Service Manager",
+        tmpl.warn(
             "Windows service — AgentDeskDcserver not installed",
             "check whether the deployment is a Windows service or a manual execution.",
         )

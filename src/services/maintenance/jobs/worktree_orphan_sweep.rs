@@ -220,17 +220,13 @@ async fn sweep_with_owners(
             continue;
         }
 
-        match remove_orphan_worktree(&dir_path).await {
-            Ok(Ok(())) => report.removed_dirs += 1,
-            Ok(Err(reason)) => {
-                *report.preserved.entry(reason).or_default() += 1;
-                report.errors += u64::from(reason.ends_with("_remove_failed"));
-            }
-            Err(_) => {
-                record_preserved(&mut report.preserved, &dir_path, "worker_failed");
-                report.errors += 1;
-            }
-        }
+        remove_and_record_orphan_worktree(
+            &dir_path,
+            &mut report.removed_dirs,
+            &mut report.errors,
+            &mut report.preserved,
+        )
+        .await;
     }
 
     Ok(report)
@@ -505,6 +501,25 @@ pub(super) async fn collect_live_host_paths(
     };
     let rows = live_owners::hosted_cwds(pool).await?;
     run_blocking_filesystem(move || live_owners::with_sessions(live_owners::probe()?, rows)).await
+}
+
+pub(super) async fn remove_and_record_orphan_worktree(
+    path: &Path,
+    removed: &mut u64,
+    errors: &mut u64,
+    preserved: &mut PreservedCounts,
+) {
+    match remove_orphan_worktree(path).await {
+        Ok(Ok(())) => *removed += 1,
+        Ok(Err(reason)) => {
+            *preserved.entry(reason).or_default() += 1;
+            *errors += u64::from(reason.ends_with("_remove_failed"));
+        }
+        Err(_) => {
+            record_preserved(preserved, path, "worker_failed");
+            *errors += 1;
+        }
+    }
 }
 
 pub(crate) async fn remove_orphan_worktree(path: &Path) -> Result<RemovalResult> {

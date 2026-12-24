@@ -185,7 +185,10 @@ class HerdrInterrupt(HerdrCase):
         cold_run = interrupted_run.Run(driver, args, scenario, self.client, "case", {})
         cold_run.ctx = SimpleNamespace(channel_id="41")
         cold_run.idle(cold_idle)
-        for changes in ({"persisted_queues": {}}, {"global_finalizing": 1}, {"fully_recovered": False}):
+        cold_run.idle({**cold_idle, "global_finalizing": 2, "fully_recovered": False,
+                       "mailbox_observation_failures": [{"provider": "claude", "channel_id": 42}]})
+        for changes in ({"persisted_queues": {}}, {"persisted_queues": {"claude": {"41": True}}},
+                        {"mailbox_observation_failures": [{"provider": "claude", "channel_id": 41}]}):
             with self.assertRaises(driver.assertions.AssertionError):
                 cold_run.idle({**cold_idle, **changes})
         for label, verdict in (("mock live end-to-end", "PASS"),
@@ -253,7 +256,7 @@ class HerdrInterrupt(HerdrCase):
                      patch.object(herdr_interrupt, "_collect",
                                   return_value={**proof, "transcript_path": str(transcript)}), \
                      patch.object(herdr_interrupt, "_bound_signal", return_value=nullcontext(provider_ends)):
-                    result = herdr._run_checked(driver, declared, args, send, "case", record)
+                    result = herdr._run(driver, declared, args, send, "case", record)
                 self.assertEqual(result["status"], "pass" if verdict == "PASS" else "fail", result)
                 if verdict is None:
                     self.assertEqual(log.read_text(), "")
