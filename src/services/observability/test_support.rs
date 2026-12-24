@@ -8,14 +8,11 @@ pub fn test_runtime_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The runtime lock held by a helper thread, for async tests that await while holding it:
-/// no executor thread blocks on the guard, and dropping this releases it.
 pub struct AsyncRuntimeLock {
     _release: std::sync::mpsc::Sender<()>,
 }
 
 pub fn async_test_runtime_lock() -> AsyncRuntimeLock {
-    // PostgreSQL tests can hold the lock across several consecutive waits.
     const LOCK_WAIT_CAP: Duration = Duration::from_secs(120);
 
     let (locked, wait_locked) = std::sync::mpsc::channel();
@@ -36,7 +33,6 @@ pub struct EnvRuntimeGuard {
     _env: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
 
-// Dual-lock fixtures acquire environment first and release runtime first.
 pub fn lock_env_then_runtime() -> EnvRuntimeGuard {
     let env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let runtime = test_runtime_lock();

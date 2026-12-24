@@ -224,8 +224,6 @@ fn non_empty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
 }
 
 fn normalize_label(value: &str, fallback: &str) -> String {
-    // Most callers pass static labels; keep this defensive so future ad-hoc
-    // surfaces do not fragment analytics with whitespace/case variants.
     let normalized: String = non_empty_or(value, fallback)
         .chars()
         .map(|ch| {
@@ -538,7 +536,6 @@ mod tests {
         );
     }
 
-    // PG-backed tests; the three pure siblings stay in this parent module.
     #[cfg(test)]
     mod turn_lifecycle_pg_tests {
         use super::*;

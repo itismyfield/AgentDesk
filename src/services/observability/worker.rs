@@ -1,8 +1,3 @@
-//! #2049: background worker loop + counter snapshot flush split out of
-//! `mod.rs`. Owns batching, dead-letter JSONL fallback, and the snapshot
-//! collection path. The Postgres write primitives live in `pg_io`; the
-//! retention sweep lives in `retention`.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -76,13 +71,11 @@ async fn worker_loop(
     let mut last_flushed = Vec::new();
     let mut flush_tick = tokio::time::interval(EVENT_FLUSH_INTERVAL);
     let mut snapshot_tick = tokio::time::interval(SNAPSHOT_FLUSH_INTERVAL);
-    // #2049 Finding 9: hourly retention sweep.
     let mut retention_tick = tokio::time::interval(RETENTION_SWEEP_INTERVAL);
     flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     retention_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    // #3651: throttle for the deferrable-flush backpressure yield log.
     let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
 
     loop {
@@ -104,10 +97,6 @@ async fn worker_loop(
                     None => break,
                 }
             }
-            // #3651: event/quality flushes are NEVER gated — they back ingest
-            // visibility and have JSONL dead-letter resilience, so dropping a
-            // tick risks losing samples. Only the deferrable snapshot/retention
-            // ticks yield under pool pressure (they re-run on the next tick).
             _ = flush_tick.tick() => {
                 flush_event_batch(&runtime, &mut batch).await;
                 flush_quality_event_batch(&runtime, &mut quality_batch).await;
@@ -132,11 +121,6 @@ async fn worker_loop(
     flush_counter_snapshots(&runtime, &mut last_flushed).await;
 }
 
-/// #3651: returns `true` when a deferrable observability flush (counter
-/// snapshot / retention sweep) should yield its tick because the Postgres pool
-/// is under foreground pressure. When no PG pool is configured (standalone
-/// mode) it returns `false` so behaviour is unchanged. Throttled debug log is
-/// emitted at most once per `BACKPRESSURE_LOG_THROTTLE`.
 fn deferrable_flush_should_yield(
     runtime: &Arc<ObservabilityRuntime>,
     last_pressure_log: &mut Instant,
@@ -156,12 +140,6 @@ fn deferrable_flush_should_yield(
     true
 }
 
-/// #2049 Finding 1: Flush observability events with multi-tier fallback.
-/// (1) Try bulk insert in one tx. (2) On bulk failure, retry each row in its
-/// own tx so a single broken row does not lose its 63 healthy neighbors.
-/// (3) Rows that still fail are appended to a dead-letter JSONL on disk so
-/// the sample is recoverable. (4) If JSONL fallback also fails, push the
-/// events back to the front of the worker batch so the next tick retries.
 async fn flush_event_batch(runtime: &Arc<ObservabilityRuntime>, batch: &mut Vec<QueuedEvent>) {
     if batch.is_empty() {
         return;
@@ -170,8 +148,6 @@ async fn flush_event_batch(runtime: &Arc<ObservabilityRuntime>, batch: &mut Vec<
     let handles = storage_handles(runtime);
 
     let Some(pool) = handles.pg_pool.as_ref() else {
-        // No PG configured (standalone mode) — preserve pre-#2049 behaviour;
-        // standalone mode never persisted these events.
         return;
     };
 
@@ -187,7 +163,6 @@ async fn flush_event_batch(runtime: &Arc<ObservabilityRuntime>, batch: &mut Vec<
     }
 }
 
-/// #2049 Finding 1 — same multi-tier fallback for `agent_quality_event`.
 async fn flush_quality_event_batch(
     runtime: &Arc<ObservabilityRuntime>,
     batch: &mut Vec<QueuedQualityEvent>,
@@ -214,8 +189,6 @@ async fn flush_quality_event_batch(
     }
 }
 
-/// #2049 Finding 1: Dump failed event rows to JSONL; if disk fallback fails,
-/// push them back to the front of `batch` so the next worker tick retries.
 fn handle_event_flush_fallback(
     batch: &mut Vec<QueuedEvent>,
     failed: Vec<QueuedEvent>,
