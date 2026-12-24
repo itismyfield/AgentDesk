@@ -29,6 +29,8 @@ const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
+const RECORD_GRACE: chrono::Duration = chrono::Duration::seconds(120);
+const RECHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
 const TARGET_PREFIX: &str = "channel=";
@@ -36,6 +38,7 @@ const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
 const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
 const ANSWER_PREVIEW_CHARS: usize = 1500;
 const ATTEMPTED_METHODS_SHOWN: usize = 3;
+const TITLE_CHARS: usize = 40;
 const CHECK_DEDUPE_PREFIX: &str = "delegation-check:";
 const SUPERSEDE_DEDUPE_PREFIX: &str = "delegation-supersede-refused:";
 const WAKE_AUDIT_TYPE: &str = "delegation_wake";
@@ -960,6 +963,13 @@ fn clip(text: &str, limit: usize) -> (String, bool) {
     (cut, clipped)
 }
 
+pub(crate) fn request_title(prompt: &str) -> String {
+    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(prompt);
+    let masked = without_secrets(&masked);
+    let first_line = masked.trim().lines().next().unwrap_or_default();
+    format!("위임 · {}", clip(first_line.trim_end(), TITLE_CHARS).0)
+}
+
 fn without_secrets(text: &str) -> String {
     let masked = crate::utils::redact::redact_known_secrets(text);
     crate::domain::tool_summary::redact_token_prefixes(&masked)
@@ -1218,7 +1228,19 @@ pub async fn publish_result_cards(
 ) -> Result<usize, String> {
     publish_result_card_batch(pool, waker)
         .await
-        .map(|(staged, _)| staged)
+        .map(|batch| batch.staged)
+}
+
+#[derive(Default)]
+struct PublishedBatch {
+    staged: usize,
+    withheld: usize,
+    awaiting_record: usize,
+}
+
+fn awaits_record(receipt: &OriginReceipt, details: &TerminalDetails) -> bool {
+    details.answer_absence == Some(AnswerAbsenceReason::RecordMissing)
+        && chrono::Utc::now() - receipt.terminal_confirmed_at < RECORD_GRACE
 }
 
 type DueCard = (
@@ -1238,7 +1260,7 @@ type DueCard = (
 async fn publish_result_card_batch(
     pool: &PgPool,
     waker: Option<&dyn RequesterWaker>,
-) -> Result<(usize, usize), String> {
+) -> Result<PublishedBatch, String> {
     let due: Vec<DueCard> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
@@ -1275,8 +1297,7 @@ async fn publish_result_card_batch(
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;
-    let mut staged = 0;
-    let mut withheld = 0;
+    let mut batch = PublishedBatch::default();
     for (
         turn_id,
         channel_id,
@@ -1301,7 +1322,7 @@ async fn publish_result_card_batch(
         let target = target.as_deref().and_then(recorded_target);
         if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target) {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
-            withheld += 1;
+            batch.withheld += 1;
             continue;
         }
         let receipt = OriginReceipt {
@@ -1313,6 +1334,10 @@ async fn publish_result_card_batch(
             retained_reason,
         };
         let details = terminal_details(pool, &receipt, &origin.worker_agent).await?;
+        if awaits_record(&receipt, &details) {
+            batch.awaiting_record += 1;
+            continue;
+        }
         let report_by = terms.map(|terms| terms.0.report_by).unwrap_or_default();
         let mut owner = report_by.body_owner(&details);
         if owner == ReportBy::Secretary {
@@ -1324,9 +1349,9 @@ async fn publish_result_card_batch(
         let content = result_card(&origin, &receipt, &details, owner);
         let reason = "delegation.result";
         stage_notice(pool, &origin, RESULT_DEDUPE_PREFIX, reason, &content).await?;
-        staged += 1;
+        batch.staged += 1;
     }
-    Ok((staged, withheld))
+    Ok(batch)
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
@@ -1382,11 +1407,12 @@ pub async fn result_card_loop_with_wakeup(
             tracing::warn!(%error, "overdue delegations not checked");
         }
         let delay = match publish_result_card_batch(&pool, waker.as_deref()).await {
-            Ok((staged, withheld)) if staged + withheld >= PUBLISH_BATCH as usize => continue,
+            Ok(batch) if batch.staged + batch.withheld >= PUBLISH_BATCH as usize => continue,
+            Ok(batch) if batch.awaiting_record > 0 => fallback.min(RECHECK_DELAY),
             Ok(_) => fallback,
             Err(error) => {
                 tracing::warn!(%error, "delegation result cards not staged");
-                fallback.min(std::time::Duration::from_secs(5))
+                fallback.min(RECHECK_DELAY)
             }
         };
         tokio::select! {
