@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import shutil
@@ -77,7 +78,7 @@ def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
         canonical, f"CANONICAL_TOKEN_PATH = {str(root / 'token')!r}"))
     stub = (Path(__file__).with_name("release_token_dry_stub.py")).read_text()
     executable = root / "bin" / STUBS[0]
-    executable.write_text(f"#!{sys.executable} -I\n" + stub)
+    executable.write_text(f"#!{sys.executable} -IS\n" + stub)
     executable.chmod(0o700)
     for name in STUBS[1:]:
         (root / "bin" / name).hardlink_to(executable)
@@ -156,21 +157,29 @@ def observe(repo: Path, script: str, profile: str, *, evidence: Path | None = No
         return report
 
 
+NATIVE_MATRIX = [(script, profile) for script in ("build-release.sh", "deploy-release.sh")
+                 for profile in ("release", "release-fast")]
+
+
+def native_reports(repo, observer, **options):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pending = {key: pool.submit(observer, repo, *key, **options) for key in NATIVE_MATRIX}
+        return {key: future.result() for key, future in pending.items()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=REPO)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     failed = False
-    for script in ("build-release.sh", "deploy-release.sh"):
-        for profile in ("release", "release-fast"):
-            report = observe(args.repo_root, script, profile, evidence=args.evidence)
-            for error in report["errors"]:
-                print(f"{script} {profile}: {error}", file=sys.stderr)
-            failed |= bool(report["errors"])
-            print(f"{script} {profile}: {report['builds']} Cargo build call(s), "
-                  f"{len(report['cargo'])} total Cargo invocations, "
-                  f"{'FAIL' if report['errors'] else 'PASS'}")
+    for (script, profile), report in native_reports(args.repo_root, observe, evidence=args.evidence).items():
+        for error in report["errors"]:
+            print(f"{script} {profile}: {error}", file=sys.stderr)
+        failed |= bool(report["errors"])
+        print(f"{script} {profile}: {report['builds']} Cargo build call(s), "
+              f"{len(report['cargo'])} total Cargo invocations, "
+              f"{'FAIL' if report['errors'] else 'PASS'}")
     return int(failed)
 
 
