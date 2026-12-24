@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -323,6 +323,7 @@ impl Projection for Settled {
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
     delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
+    delivered_events: RefCell<Vec<crate::db::session_transcripts::SessionTranscriptEvent>>,
     transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
@@ -354,9 +355,13 @@ impl Projection for Effects {
         _: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
         _: (&[u64], [u8; 32]),
-        (usage, _): (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
+        (usage, events): (
+            Option<crate::db::turns::TurnTokenUsage>,
+            &[crate::db::session_transcripts::SessionTranscriptEvent],
+        ),
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
+        *self.delivered_events.borrow_mut() = events.to_vec();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
@@ -1783,79 +1788,406 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg() {
+    use crate::db::session_transcripts::{
+        NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
+        SessionTranscriptEventKind::{Result, ToolUse},
+        capture_native_transcript_revision, persist_native_completion_cas_db,
+    };
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id};
+    use crate::services::agy_acp::relay::Header;
+    use serde_json::json;
+
+    let start = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+    let at = |offset| start.timestamp_millis() + offset;
+    let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    let source = TranscriptSource {
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        channel_context: true,
+        started_at: start.to_rfc3339(),
+        default_usage_profile: false,
+    };
+    let usage = crate::db::turns::TurnTokenUsage {
+        input_tokens: 15,
+        cache_read_tokens: 3,
+        cache_create_tokens: 2,
+        output_tokens: 7,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let agent = "span-fixture";
+    sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+        .bind(agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut normal = None;
+    for recover in [false, true] {
+        let lease = TurnLease {
+            key: TurnKey {
+                id: id(100 + u64::from(recover)),
+                ..lease.key
+            },
+            ..lease
+        };
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let open = |call_id| {
+            json!({"sessionUpdate":"tool_call","toolCallId":call_id,
+            "name":if call_id == "a" { "read_file" } else { " functions.Update_Steps " },"title":"read file","kind":"read","status":"in_progress",
+            "rawInput":{"api_key":"fixture-credential-secret"}})
+        };
+        let completed = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed",
+            "rawOutput":{"text":"private output"}});
+        recorded_fixture_log(
+            root,
+            &header,
+            lease.key,
+            Some("gemini-test"),
+            &[
+                (open("a"), Some(at(1000))),
+                (open("b"), None),
+                (open("a"), Some(at(2000))),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed",
+                "rawOutput":{"text":"private output"}}),
+                    Some(at(3000)),
+                ),
+                (completed.clone(), Some(at(4000))),
+                (completed, Some(at(5000))),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}),
+                    Some(at(6000)),
+                ),
+            ],
+            (
+                Some(start + chrono::Duration::seconds(8)),
+                json!({"stopReason":"end_turn","usage":{
+            "inputTokens":20,"outputTokens":7,"totalTokens":27,"cachedReadTokens":3,"cachedWriteTokens":2}}),
+            ),
+        );
+        let effects = Effects::default();
+        settle_recorded_fixture(root, &header, lease, &source, recover, &effects).await;
+        let states = crate::services::tui_o::store::agy_delivery::survey(root, 7).unwrap();
+        let [state] = states.as_slice() else {
+            panic!("expected one persisted turn")
+        };
+        let plan = state.restore_plan().unwrap();
+        assert_eq!(state.ended, Some(Stage::Complete));
+        let recorded = plan.stamp().recorded;
+        assert_eq!(recorded.usage, Some(usage));
+        assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
+        assert_eq!(effects.delivered_usage.get(), Some(usage));
+        assert_eq!(recorded.tool_spans.len(), 2);
+        let mut corrupted = serde_json::to_value(state).unwrap();
+        assert_eq!(corrupted["version"], 7);
+        let spans_json = corrupted["recorded"]["tool_spans"].to_string();
+        assert!(
+            !spans_json.contains("private output")
+                && !spans_json.contains("fixture-credential-secret")
+        );
+        corrupted["recorded"]["tool_spans"][0]["offset_ms"] = 99.into();
+        assert!(
+            serde_json::from_value::<State>(corrupted)
+                .unwrap()
+                .restore_plan()
+                .is_err()
+        );
+        let body = effects.transcript.borrow().clone().unwrap();
+        let events = effects.delivered_events.borrow().clone();
+        assert_eq!(events.len(), 3);
+        let turn_id = discord_turn_id(lease.key.destination.get(), lease.key.id.get());
+        let entry = PersistSessionTranscript {
+            turn_id: &turn_id,
+            session_key: Some(&source.session_key),
+            channel_id: Some("7"),
+            agent_id: Some(agent),
+            provider: Some("antigravity"),
+            dispatch_id: None,
+            user_message: &source.user_text,
+            assistant_message: &body,
+            events: &events,
+            duration_ms: Some(8000),
+            turn_started_at_millis: Some(at(0)),
+        };
+        for _ in 0..2 {
+            let expected = capture_native_transcript_revision(&pool, &turn_id, "7")
+                .await
+                .unwrap();
+            assert_eq!(
+                persist_native_completion_cas_db(Some(&pool), entry.clone(), &[], true, &expected)
+                    .await
+                    .unwrap(),
+                NativeTranscriptWrite::Committed
+            );
+        }
+        crate::services::agy_acp::steering::delivered(
+            &pool,
+            lease.key,
+            header.execution_nonce,
+            &TurnReceipt {
+                turn_id: &turn_id,
+                channel_id: "7",
+                agent_id: None,
+                provider: "antigravity",
+                session_key: Some(&source.session_key),
+                started_at: Some(&source.started_at),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: start + chrono::Duration::seconds(8),
+            },
+            effects.delivered_usage.get(),
+        )
+        .await
+        .unwrap();
+        let (stored_body, stored_events): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(&turn_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_body, "answer");
+        let events: Vec<SessionTranscriptEvent> = serde_json::from_value(stored_events).unwrap();
+        let tokens: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT input_tokens, cache_read_tokens, cache_create_tokens, output_tokens FROM turns WHERE turn_id = $1",
+        ).bind(&turn_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(tokens, (15, 3, 2, 7));
+        let detail = crate::services::transcript_view::get_transcript_pg(&pool, agent, &turn_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = crate::services::transcript_view::list_transcripts_pg(&pool, agent, 10, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|view| view.turn_id == turn_id)
+            .unwrap();
+        assert_eq!(detail.events, listed.events);
+        assert_eq!(detail.events[0]["span_id"], "a");
+        assert_eq!(detail.events[0]["offset_ms"], 1000);
+        assert_eq!(detail.events[1]["span_id"], "b");
+        assert!(detail.events[1].get("exec_ms").is_none());
+        assert!(detail.events[0].get("parent_span_id").is_none());
+        assert_eq!(detail.model, listed.model);
+        assert_eq!(detail.model.as_deref(), Some("gemini-test"));
+        assert_eq!(
+            (detail.input_tokens, listed.output_tokens),
+            (Some(15), Some(7))
+        );
+        assert_eq!(events.len(), 3);
+        let [a, b, result] = events.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!((a.kind, b.kind, result.kind), (ToolUse, ToolUse, Result));
+        assert_eq!(a.span_id.as_deref(), Some("a"));
+        assert_eq!(b.span_id.as_deref(), Some("b"));
+        assert_eq!(a.tool_name.as_deref(), Some("Read"));
+        assert_eq!(b.tool_name.as_deref(), Some("Update_Steps"));
+        assert_eq!(a.offset_ms, Some(1000));
+        assert_eq!(b.offset_ms, None);
+        assert_eq!((a.exec_ms, b.exec_ms), (None, None));
+        assert!(!a.is_error && b.is_error);
+        assert_eq!(a.status.as_deref(), Some("completed"));
+        assert_eq!(b.status.as_deref(), Some("failed"));
+        assert_eq!(result.content, "answer");
+        assert_eq!(result.model.as_deref(), Some("gemini-test"));
+        let events_json = serde_json::to_string(&events).unwrap();
+        assert!(
+            !events_json.contains("private output")
+                && !events_json.contains("fixture-credential-secret")
+        );
+        if let Some(normal) = normal.as_ref() {
+            assert_eq!(&events, normal);
+        } else {
+            normal = Some(events);
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn recorded_fixture_log(
+    root: &Path,
+    header: &crate::services::agy_acp::relay::Header,
+    key: TurnKey,
+    model: Option<&str>,
+    updates: &[(serde_json::Value, Option<i64>)],
+    (terminal_at, result): (Option<chrono::DateTime<chrono::Utc>>, serde_json::Value),
+) {
+    use crate::services::agy_acp::relay::{
+        Action, Direction, Record, output, steering_tests::fixture_log_observed,
+    };
+    use serde_json::json;
+    let conversation = Uuid::new_v4().to_string();
+    let raw = |value| format!("{value}\n").into_bytes();
+    fixture_log_observed(&root.join("relay"), header, |append| {
+        let cause = append(
+            Record::Intent {
+                epoch: 1,
+                body: output::prompt_intent(key),
+            },
+            None,
+        );
+        let prompt = append(
+            Record::Accepted {
+                epoch: 1,
+                action: Action {
+                    key: output::prompt_action(key),
+                    cause: cause.start,
+                    members: Vec::new(),
+                    direction: Direction::Request,
+                    rpc_id: Some(1.into()),
+                    raw: raw(
+                        json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+                    "sessionId":conversation,"prompt":[{"type":"text","text":"original"}]}}),
+                    ),
+                },
+            },
+            None,
+        );
+        append(
+            Record::WriteResult {
+                accepted_start: prompt.start,
+                complete: true,
+            },
+            None,
+        );
+        let mut update = |update, observed_ms| {
+            append(
+                Record::Inbound {
+                    terminal_at: None,
+                    raw: raw(json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":conversation,"update":update}})),
+                },
+                observed_ms,
+            );
+        };
+        if let Some(model) = model {
+            update(
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","type":"select","currentValue":model,
+                "options":[{"value":model,"name":"Gemini"}]}]}),
+                None,
+            );
+        }
+        for (value, observed_ms) in updates {
+            update(value.clone(), *observed_ms);
+        }
+        update(
+            json!({"sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"answer"}}),
+            None,
+        );
+        append(
+            Record::Inbound {
+                terminal_at,
+                raw: raw(json!({"jsonrpc":"2.0","id":1,"result":result})),
+            },
+            None,
+        );
+        append(Record::Seal, None);
+    });
+}
+
+async fn settle_recorded_fixture(
+    root: &Path,
+    header: &crate::services::agy_acp::relay::Header,
+    lease: TurnLease,
+    transcript: &TranscriptSource,
+    recover: bool,
+    effects: &Effects,
+) -> Wire {
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let dir = root.join("relay");
+    let mut live = LiveReplay::reserve_recorded(
+        root,
+        &gate,
+        epoch,
+        lease,
+        (header.execution_nonce, &[], Some(transcript)),
+        None,
+    )
+    .unwrap();
+    let wire = Wire::default();
+    if recover {
+        drop(live);
+        record_custody_scan(root, [7]);
+        for _ in 0..2 {
+            assert!(
+                recover_custody(
+                    root,
+                    7,
+                    (&dir, header, None, None),
+                    &gate,
+                    &wire,
+                    &Delivery,
+                    effects
+                )
+                .await
+                .unwrap()
+            );
+        }
+    } else {
+        let prompt =
+            crate::services::agy_acp::relay::output::recorded_prompt(&dir, header, lease.key)
+                .unwrap()
+                .unwrap();
+        live.capture(root, &prompt.output, prompt.terminal.as_ref())
+            .unwrap();
+        let times = transcript.started_at.parse().ok().zip(prompt.terminal_at);
+        let plan = live.seal(&prompt, times, &[], None).unwrap();
+        drop(live);
+        assert!(
+            finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, effects)
+                .await
+                .unwrap()
+        );
+    }
+    wire
+}
+
 async fn recover_recorded_turn(
     started: chrono::DateTime<chrono::Utc>,
     terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     usage_model: Option<&str>,
     effects: &Effects,
 ) -> String {
-    use crate::services::agy_acp::relay::{
-        Action, Direction, Header, Record, output, steering_tests::fixture_log,
-    };
-    use serde_json::json;
+    use crate::services::agy_acp::relay::Header;
 
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
     let lease = TurnLease {
-        key,
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
         revision: id(1),
     };
-    let gate = OwnershipGate::default();
-    let epoch = gate.acquired();
-    let dir = root.join("relay");
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
-    let conversation = Uuid::new_v4().to_string();
-    let raw = |value| format!("{value}\n").into_bytes();
-    fixture_log(&dir, &header, |append| {
-        let cause = append(Record::Intent {
-            epoch: 1,
-            body: output::prompt_intent(key),
-        });
-        let prompt = append(Record::Accepted {
-            epoch: 1,
-            action: Action {
-                key: output::prompt_action(key),
-                cause: cause.start,
-                members: Vec::new(),
-                direction: Direction::Request,
-                rpc_id: Some(1.into()),
-                raw: raw(
-                    json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
-                    "sessionId":conversation,"prompt":[{"type":"text","text":"original"}]}}),
-                ),
-            },
-        });
-        append(Record::WriteResult {
-            accepted_start: prompt.start,
-            complete: true,
-        });
-        let mut update = |update| {
-            append(Record::Inbound {
-                terminal_at: None,
-                raw: raw(json!({"jsonrpc":"2.0","method":"session/update",
-                    "params":{"sessionId":conversation,"update":update}})),
-            });
-        };
-        if let Some(model) = usage_model {
-            update(
-                json!({"sessionUpdate":"config_option_update","configOptions":[
-                {"id":"model","type":"select","currentValue":model,
-                 "options":[{"value":model,"name":"Gemini"}]}]}),
-            );
-        }
-        update(json!({"sessionUpdate":"agent_message_chunk",
-            "content":{"type":"text","text":"answer"}}));
-        append(Record::Inbound {
-            terminal_at,
-            raw: raw(json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})),
-        });
-        append(Record::Seal);
-    });
+    recorded_fixture_log(
+        root,
+        &header,
+        lease.key,
+        usage_model,
+        &[],
+        (terminal_at, serde_json::json!({"stopReason":"end_turn"})),
+    );
     let transcript = TranscriptSource {
         session_key: "fixture".into(),
         logical_channel: 7,
@@ -1866,34 +2198,7 @@ async fn recover_recorded_turn(
         started_at: started.to_rfc3339(),
         default_usage_profile: usage_model.is_some(),
     };
-    drop(
-        LiveReplay::reserve_recorded(
-            root,
-            &gate,
-            epoch,
-            lease,
-            (header.execution_nonce, &[], Some(&transcript)),
-            None,
-        )
-        .unwrap(),
-    );
-    record_custody_scan(root, [7]);
-    let port = Wire::default();
-    for _ in 0..2 {
-        assert!(
-            recover_custody(
-                root,
-                7,
-                (&dir, &header, None, None),
-                &gate,
-                &port,
-                &Delivery,
-                effects
-            )
-            .await
-            .unwrap()
-        );
-    }
+    let port = settle_recorded_fixture(root, &header, lease, &transcript, true, effects).await;
     let messages = port.messages.lock().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].content, "answer");
@@ -3166,6 +3471,13 @@ async fn posted_offset_is_sealed_with_the_body_and_left_out_of_its_pieces() {
     }
     let whole = serde_json::to_value(plan(0).unwrap().stamp().recorded).unwrap();
     assert_eq!(whole["terminal"]["Done"].get("posted"), None);
+    assert_eq!(whole.get("tool_spans"), None);
+    assert!(
+        serde_json::from_value::<plan::Recorded>(whole)
+            .unwrap()
+            .tool_spans
+            .is_empty()
+    );
 
     let split = plan(spoken.len()).unwrap();
     assert!(split.body.len() > 1);
