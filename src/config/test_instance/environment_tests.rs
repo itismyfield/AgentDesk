@@ -1515,7 +1515,7 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
         initialize().unwrap();
         if mode == "verify" {
             assert!(current().unwrap().is_some());
-            assert_eq!(std::env::var("ADK_BUSY_INJECT").as_deref(), Ok("1"));
+            assert_eq!(std::env::var("ADK_TURN_PRESENCE_TAIL").as_deref(), Ok("1"));
             assert_eq!(
                 std::env::var("AGENTDESK_BINDING_CONTEXT").as_deref(),
                 Ok("fixture binding")
@@ -1556,7 +1556,7 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
                 child
                     .env_remove("CODEX_HOME")
                     .env_remove("AGENTDESK_ROOT_DIR")
-                    .env_remove("ADK_BUSY_INJECT");
+                    .env_remove("ADK_TURN_PRESENCE_TAIL");
             }
             tests::assert_single_test_passed(&child.output().unwrap(), NAME);
         }
@@ -1574,7 +1574,7 @@ fn codex_hook_relay_restores_scoped_environment_after_provider_path_change() {
             for name in ["manifest.json", "receipt.json"] {
                 let path = root.join(name);
                 let mut doc = read_json(&path).unwrap();
-                doc["applied_env"]["ADK_BUSY_INJECT"] = serde_json::json!("1");
+                doc["applied_env"]["ADK_TURN_PRESENCE_TAIL"] = serde_json::json!("1");
                 std::fs::write(path, doc.to_string()).unwrap();
             }
         }

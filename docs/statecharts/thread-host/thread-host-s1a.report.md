@@ -81,3 +81,5 @@ TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 11 configs, none skipped.
 - `covers` (`busy_inject.rs`), which S1a leaves on the caller's parent.
 - The asynchronous row-based execution read, which the command slice introduces.
 - Codex threads, launch, placement, the first input and tmux probe failure.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

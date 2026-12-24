@@ -151,8 +151,10 @@ mod actorless_purge {
     use crate::services::turn_lifecycle::TurnLifecycleTarget;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::services::turn_orchestrator::queued_head::{
-        QueueIdentity,
-        root_test_support::{TOKEN, bytes, ctx, human, path, queue, reserve_unknown, root, run},
+        HeadPhase, QueueIdentity,
+        root_test_support::{
+            TOKEN, bytes, ctx, human, hydrate, path, plant_head, queue, root, run,
+        },
     };
 
     #[test]
@@ -209,9 +211,9 @@ mod actorless_purge {
                 .restore_active_turn(token.clone(), UserId::new(9), MessageId::new(901))
                 .await;
             let head = human(281, 7, "H");
-            assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-            reserve_unknown(&handle, &head).await;
-            assert!(handle.enqueue(human(282, 8, "B"), ctx()).await.enqueued);
+            let items = [head, human(282, 8, "B")];
+            plant_head(&ctx(), channel, &items, HeadPhase::Unknown, &[]);
+            hydrate(&handle, ctx()).await;
             token.cancelled.store(true, Ordering::Relaxed);
             let before = bytes(channel);
             let target = TurnLifecycleTarget {
@@ -242,8 +244,9 @@ mod actorless_purge {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel);
             let head = human(291, 7, "H");
-            assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-            reserve_unknown(&handle, &head).await;
+            let items = std::slice::from_ref(&head);
+            plant_head(&ctx(), channel, items, HeadPhase::Unknown, &[]);
+            hydrate(&handle, ctx()).await;
             let unknown = bytes(channel);
             let terminal = serde_json::to_vec(&serde_json::json!({
                 "version": 1, "items": [], "terminal_identities": [QueueIdentity::of(&head)],

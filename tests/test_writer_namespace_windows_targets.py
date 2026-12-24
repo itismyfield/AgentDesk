@@ -293,11 +293,9 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             self.assertEqual(len(values), len(outcome.calls))
             self.assertEqual(set(values), {"0"})
 
-    def test_runner_requires_the_windows_transcript_refusal(self) -> None:
+    def test_runner_requires_the_named_windows_tests(self) -> None:
         expected = (
             "nextest run --workspace --lib --profile ci --no-tests fail -E "
-            "test(=services::discord::health::turn_deliver::inject::queued_reconcile::"
-            "mismatched_file_identity_refuses_transcript_proof) | "
             "test(=services::tui_input::human_frame::history::v2::keyless::platform_tests::"
             "keyless_first_register_succeeds_unless_a_directory_fsync_fails) | "
             "test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | "
@@ -344,7 +342,7 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             compiled |= sources.platform_split(inventory, "windows", sources.default_features(manifest.parent))[0]
         names = re.findall(r"test\(=([^)]+)\)", lines[1])
         self.assertTrue(lines[1].startswith("nextest run --workspace --lib "), lines[1])
-        self.assertEqual((len(names), [name for name in names if name not in compiled]), (4, []))
+        self.assertEqual((len(names), [name for name in names if name not in compiled]), (3, []))
 
     def test_wrapper_selects_only_supported_path_interpreter(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

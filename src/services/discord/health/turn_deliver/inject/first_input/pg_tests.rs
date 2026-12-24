@@ -1,8 +1,5 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::health::turn_deliver::inject::queued_owner::{
-    v2_effect, v2_effect_clock,
-};
 use crate::services::discord::health::turn_deliver::inject_codex_tests::QueuedCodex;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use serde_json::json;
@@ -17,7 +14,7 @@ async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() 
     let f = QueuedCodex::new(7_272_415).await;
     let mailbox = f
         .shared
-        .mailbox(poise::serenity_prelude::ChannelId::new(f.pane.channel));
+        .mailbox(poise::serenity_prelude::ChannelId::new(f.channel));
     mailbox
         .v2_adopt(f.disk_path(), "completion-clock".into())
         .await
@@ -99,9 +96,7 @@ async fn live_payload_refusal_proof_preserves_raw_without_becoming_restart_autho
     let fixture = QueuedCodex::new(7_272_425).await;
     let mailbox = fixture
         .shared
-        .mailbox(poise::serenity_prelude::ChannelId::new(
-            fixture.pane.channel,
-        ));
+        .mailbox(poise::serenity_prelude::ChannelId::new(fixture.channel));
     let path = fixture.disk_path().with_file_name("payload-refusal.json");
     let attempt = json!({"nonce":"payload-refusal","provider":"codex","target":{"host":"herdr","owner":"payload-refusal","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
     v2_cold_fixture(
