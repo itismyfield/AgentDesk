@@ -59,7 +59,16 @@ mod tests {
 
     #[test]
     fn launch_options_mismatch_names_missing_and_each_changed_field() {
-        let (_lock, _dir, _restore) = isolated_launch_evidence_env();
+        let (_lock, dir, _restore) = isolated_launch_evidence_env();
+        let _codex_home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "CODEX_HOME",
+            dir.path(),
+        );
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-6.3-astra"}]}"#,
+        )
+        .unwrap();
         let key = "AgentDesk-codex-warm-evidence";
         let nonce = "herdr-launch";
 
@@ -81,7 +90,7 @@ mod tests {
         assert_eq!(judge(&next, "other"), Err(LaunchOptionsMismatch::Foreign));
         let changed = next
             .clone()
-            .with_model(Some("gpt-6-sol"))
+            .with_model(Some("gpt-6.3-astra"))
             .with_reasoning_effort(Some("high"))
             .with_compact_token_limit(Some(272_000))
             .with_readonly_mode(true)
@@ -107,7 +116,7 @@ mod tests {
             "add_dir: <redacted> -> <redacted>",
             "compact_token_limit: 217600 -> 272000",
             "cwd: <redacted> -> <redacted>",
-            "model: gpt-6-luna -> gpt-6-sol",
+            "model: gpt-6-luna -> gpt-6.3-astra",
             "reasoning_effort: <none> -> high",
             "readonly_mode: false -> true",
         ] {
