@@ -5,6 +5,10 @@
 범위: Claude tmux(claude-tui)와 Herdr 두 경로의 준비 대기 종료 판정. 설계 레그에서는 코드를 바꾸지 않았다.
 상태 차트: [readiness-requiet.report.md](../statecharts/input-single-path/readiness-requiet.report.md).
 
+## #8081 적용 기준 (2026-12-24)
+
+화면 조건 P(§4.2)와 그 함수를 두려던 `readiness/idle.rs`(삭제됨)는 없다. 창 끝의 판정(`Watched::expired`)은 transcript 상태와 Stamp만 보며 pane을 받지 않는다. transcript에 아직 적히지 않은 턴이 도는 pane을 화면으로 가려내던 보호도 함께 없어졌고, 그 자리는 모델의 알려진 한계(`SettleSeesUnrecordedTurn`)로 남긴다. 아래 표의 모델 규칙 `NoRequietSettleOverBusyPane`과 뮤턴트 `PersonIgnoreScreen`도 이때 뺐다.
+
 ## 0. 요약
 
 준비 대기는 시작할 때 본 transcript의 Stamp(파일 정체·길이·수정 시각)를 간직했다가, 예산이 끝나면 "그대로면 미전송 정산, 달라졌으면 보류"로 가른다.
@@ -24,9 +28,9 @@ Rust 시험은 이 레그에서 돌리지 않았다. 아래는 코드를 읽어 
 | 대기 시작, Stamp 보관 | `src/services/claude_tui/input.rs` (T3 이전 375행) → `readiness/mod.rs:359-369` | `src/services/claude/herdr_turn/composer.rs:145` |
 | 대기 | [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7-L48) (`observe`, 100ms) | `composer.rs:146-173` (`observe_restored`, 200ms, 예산 10초 `:13`) |
 | 대기 중 `ai-title` 한 줄 | 턴 상태는 Idle 그대로다: `src/services/tui_turn_state.rs:629`가 `None`을 돌려 walk가 직전 `turn_duration`(`:626`)까지 내려간다. 증거 읽기도 중립이다(`readiness/evidence.rs:184-194`) | 같음 |
-| 예산 끝 | `input.rs` (T3 이전 391행) `watched.unproven()` | `composer.rs:192` |
+| 예산 끝 | `input.rs` (T3 이전 391행) `watched.unproven()` | [당시 composer L192](https://github.com/itismyfield/AgentDesk/blob/fdd44b59c72ef92bc83ccae81e8890a66eda9d30/src/services/claude/herdr_turn/composer.rs#L192) |
 | Stamp 불일치로 false | `readiness/mod.rs:385-389` | 같음 |
-| 보류로 반환 | `input.rs` (T3 이전 392–399행)(warm),  → `Held(idle_evidence_pending, unproven=false)` | `composer.rs:193` `Refused(Unknown)` → `herdr_turn/first_input.rs:232-240`, `:308-318` |
+| 보류로 반환 | `input.rs` (T3 이전 392–399행)(warm),  → `Held(idle_evidence_pending, unproven=false)` | [당시 composer L193](https://github.com/itismyfield/AgentDesk/blob/fdd44b59c72ef92bc83ccae81e8890a66eda9d30/src/services/claude/herdr_turn/composer.rs#L193) `Refused(Unknown)` → `herdr_turn/first_input.rs:232-240`, `:308-318` |
 | owner 정산 선택 | `src/services/discord/queue_io/input_owner/effect.rs:184-189` `held()`가 `Completion::Held` → `:116-117` `hold_not_sent` (`unproven=true`였다면 `:118` `retain_not_sent`) | `effect.rs:233` 같은 `held()` |
 | 보류 감시 | `input_owner/drive.rs:113-115` → `held_watch.rs:88-149`. probe는 `readiness/mod.rs`의 `watch()`: `observe()`가 `Some`이어야 Ready | probe `first_input.rs:204-231`: `observe_restored()`가 `Some`이어야 Ready |
 | 깨움 없음 | `held_watch.rs:62-68`에서 Unknown은 Keep. owner가 있는 채널에는 시간 기반 깨움이 없다(`src/services/discord/turn_presence/supervisor.rs:688-695`: `due`는 `!owned`일 때만) | 같음 |
@@ -48,9 +52,9 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 | 기록 호출(Herdr) | `claude/herdr_turn/composer.rs:145` | 그대로 |
 | 비교: `Watched::unproven()` | `readiness/mod.rs:373-420` (Stamp 비교 `:385-389`) | 3분류 판정으로 교체(§4.1) |
 | 대기 루프(tmux) | [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs#L7-L48) (timeout `:34-36`) | 창 연장 지점 |
-| 대기 루프(Herdr) | `composer.rs:137-195` (`wait_for` `:46-71`은 공용, 그대로) | 창 연장 지점 |
+| 대기 루프(Herdr) | [당시 composer L137–L195](https://github.com/itismyfield/AgentDesk/blob/fdd44b59c72ef92bc83ccae81e8890a66eda9d30/src/services/claude/herdr_turn/composer.rs#L137-L195) (`wait_for` `:46-71`은 공용, 그대로) | 창 연장 지점 |
 | 소비(tmux) | `input.rs` (T3 이전 391행), T3 이전 392–399행 | 호출 교체 |
-| 소비(Herdr) | `composer.rs:192-193`, `first_input.rs:232-240` | 호출 교체 / 그대로 |
+| 소비(Herdr) | [당시 composer L192–L193](https://github.com/itismyfield/AgentDesk/blob/fdd44b59c72ef92bc83ccae81e8890a66eda9d30/src/services/claude/herdr_turn/composer.rs#L192-L193), `first_input.rs:232-240` | 호출 교체 / 그대로 |
 | 판정 운반 | `claude_tui/input/preparation_hold.rs:19`, T3 이전 54–59행, `claude_tui/host_input.rs:43` (`InputRefusal::Unproven`) | 주석만 |
 | owner 분기 | `input_owner/effect.rs:184-189`, `:215`, `:233` | 그대로 |
 | held probe 기록 | `readiness/mod.rs`의 `watch_draft`·`watch_modal`·`watch_current`, `first_input.rs:182-183`, `:204-231`, [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L158-L180) | 그대로 |
@@ -245,7 +249,7 @@ Herdr에서 재시작 증명(`readiness/mod.rs:315-333`)이 서는 pane은 `ai-t
 | `src/services/claude_tui/readiness/watched.rs` (신규) | `mod.rs:353-421`의 `Watched`·`watched()`·판정을 옮기고 `Expiry { Unproven, Requiet, Waits }`, `Watched::expired(pane)`, 창 상수를 둔다 | +45 (이동 약 65는 별도) |
 | `readiness/mod.rs` | 옮긴 블록 제거, `mod`·`use` 줄 | −65 +3 |
 | [T3 이전 wait](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/readiness/wait.rs) | `prepare()`가 `Watched`를 만들고, 예산 끝에 `expired()`를 물어 Requiet면 기한만 늘린다. 반환 오류에 `unproven`을 싣는다 | +25 |
-| `readiness/idle.rs` | 화면 조건 P 한 함수 | +10 |
+| `readiness/idle.rs` (삭제됨) | 화면 조건 P 한 함수 | +10 |
 | `claude_tui/input.rs` | `:375`, `:391`의 호출을 새 반환값 읽기로 교체(1,362줄 파일이라 로직을 더하지 않는다) | ±0 |
 | `claude/herdr_turn/composer.rs` | `when_idle`의 대기를 창 루프로 감싼다 | +15 |
 | `claude_tui/input/preparation_hold.rs` | `:18`, `:53` 주석을 새 의미로 고친다 | ±0 |
