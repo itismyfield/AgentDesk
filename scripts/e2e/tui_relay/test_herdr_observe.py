@@ -306,7 +306,8 @@ class HerdrDegradedWaiver(unittest.TestCase):
         # (label, argument change, detail, HTTP code, CLI status, reconnected, waiver at refusal, reason)
         cases = (("endpoint not selected", {"herdr_endpoint": "other"}, changed(), 200, status(), True, "applied", "explicitly selected and local"),
                  ("endpoint remote", {}, changed({"endpoints": {"test": {"local": False}}}), 200, status(), True, "applied", "explicitly selected and local"),
-                 ("mixed endpoints", {}, changed({"endpoints": {"test": {"local": True}, "far": {"local": False}}}), 200, status(), True, "applied", "mixed/remote"),
+                 ("remote binding with local selection", {}, changed({"endpoints": {"test": {"local": True}, "far": {"local": False}},
+                    "channel_endpoints": {"41": "far"}}), 200, status(), True, "applied", "explicitly selected and local"),
                  ("reconnect missing", {}, changed({"reconnect": None}), 200, status(), False, "applied", "reconnect counts missing"),
                  ("reconnect negative", {}, changed(reconnect={"pending": -1}), 200, status(), False, "applied", "reconnect counts missing"),
                  ("reconnect not int", {}, changed(reconnect={"published": "1"}), 200, status(), False, "applied", "reconnect counts missing"),
