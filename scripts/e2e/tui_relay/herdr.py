@@ -127,20 +127,25 @@ def report_waiver(args, result):
         print(f"[e2e]   herdr readiness waiver: {json.dumps(summary, ensure_ascii=False)}")
 
 
+def local_channel_endpoint(block, channel):
+    if not isinstance(block, dict) or health_readiness.channel_id(channel) is None:
+        return None
+    bindings, endpoints = block.get("channel_endpoints"), block.get("endpoints")
+    key = bindings.get(str(channel)) if isinstance(bindings, dict) else None
+    if not isinstance(key, str) or not key.strip() or not isinstance(endpoints, dict):
+        return None
+    entry = endpoints.get(key)
+    return key if isinstance(entry, dict) and entry.get("local") is True else None
+
+
 def ready(payload, *, endpoint, channel):
     block = payload.get("herdr") if isinstance(payload, dict) else None
     if not isinstance(block, dict):
         raise assertions.AssertionError("health missing herdr block")
     if block.get("admission") != "open" or block.get("restart_required") is not False:
         raise assertions.AssertionError("Herdr admission closed or restart required/unknown")
-    endpoints = block.get("endpoints")
-    local = endpoints.get(endpoint) if isinstance(endpoints, dict) else None
-    if not endpoint or not isinstance(local, dict) or local.get("local") is not True:
+    if not endpoint or local_channel_endpoint(block, channel) != endpoint:
         raise assertions.AssertionError("Herdr channel endpoint must be explicitly selected and local")
-    # Health does not expose the channel -> endpoint join. Fail closed unless every
-    # configured endpoint is local; an arbitrary local key must not bless a remote channel.
-    if any(not isinstance(e, dict) or e.get("local") is not True for e in endpoints.values()):
-        raise assertions.AssertionError("mixed/remote Herdr endpoints cannot prove channel locality")
     channels = block.get("configured_channels")
     if not isinstance(channels, list) or str(channel) not in channels:
         raise assertions.AssertionError("Herdr channel absent from boot configuration")
@@ -316,7 +321,8 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True, targe
         stage = "herdr_readiness"
         block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
         evidence["herdr"] = {k: block[k] for k in
-                             ("admission", "restart_required", "configured_channels", "endpoints", "input_holds", "reconnect") if k in block}
+                             ("admission", "restart_required", "configured_channels", "channel_endpoints",
+                              "endpoints", "input_holds", "reconnect") if k in block}
         clean_turn(block)
         reconnect_counts(block)
         stage = "herdr_status"

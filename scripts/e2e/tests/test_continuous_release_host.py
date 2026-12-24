@@ -23,7 +23,8 @@ from scripts.e2e.continuous.store import read_json, write_json  # noqa: E402
 from scripts.e2e.tui_relay import discord  # noqa: E402
 
 HEAD = "c" * 40
-HERDR = {"admission": "open", "restart_required": False, "endpoints": {"ep": {"local": True}}, "configured_channels": ["20"],
+HERDR = {"admission": "open", "restart_required": False, "endpoints": {"other": {"local": False}, "ep": {"local": True}},
+         "configured_channels": ["20"], "channel_endpoints": {"20": "ep"},
          "input_holds": 0, "reconnect": {"channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
           "persisted_queues": {"claude": {"20": False}, "codex": {}},
@@ -487,6 +488,7 @@ class Driver(Fixture):
                  ({"herdr": {"input_holds": 1}}, "CELL_NOT_IDLE"), ({"cli": False}, "CELL_NOT_IDLE"),
                  ({"herdr": {"configured_channels": []}}, "HOST_MISMATCH: planned=herdr observed=unconfigured"),
                  ({"herdr": {"endpoints": {"a": {"local": True}, "b": {"local": True}}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
+                 ({"herdr": {"channel_endpoints": {"20": "other"}}}, "HERDR_ENDPOINT_AMBIGUOUS"),
                  ({"scenario": "E-63"}, "SCENARIO_NOT_GATED"), ({"scenario": "E-64"}, "SCENARIO_NOT_GATED")]
         for options, reason in cases:
             with self.subTest(reason=reason, options=options):
