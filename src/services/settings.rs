@@ -1087,13 +1087,10 @@ pub mod tests {
     }
 }
 
-/// Kept outside the PostgreSQL-backed `tests` module so the non-PG lanes run it.
 #[cfg(test)]
 mod retired_key_tests {
     use super::*;
 
-    /// The retired human-alert key is deleted at boot and never seeded or
-    /// listed as a config entry, so a leftover reader only ever sees no value.
     #[test]
     fn retired_human_alert_channel_key_is_deleted_and_unread() {
         let key = "kanban_human_alert_channel_id";
@@ -1103,8 +1100,6 @@ mod retired_key_tests {
         assert!(CONFIG_KEYS.iter().all(|item| item.key != key));
     }
 
-    /// A YAML that still carries the retired human-alert channel field parses to
-    /// the same config as one without it, and the field does not survive a round-trip.
     #[test]
     fn retired_human_alert_channel_config_field_is_gone() {
         let field = "human_alert_channel_id";
