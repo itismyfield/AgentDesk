@@ -930,7 +930,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | codex_census.rs(removed #10394), [pre-T3 live owners L99](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs#L99), `src/services/session_host/idle_workspaces.rs:85` | host_inventory / fold_pane_paths / sweep_channel → 전체 inventory/cwd/idle workspace 정리 | endpoint 전체 관리는 세션 trait 밖, 각 pane cwd는 trait. 일반 사용자 세션 종료와 구분 |
 | `src/services/discord/recovery_engine/herdr_server_replaced.rs:41,48,111,244,250`, `src/services/discord/herdr_terminate/root_replaced.rs:480`, `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:78` | 서버 demand/ensure, grant 관찰, observe_policy, prepare_existing_policy | 서버 수명/권한 준비. 세션 create와 구별 · H |
 | `src/services/session_host/herdr_gate.rs:425,459,515`, `src/services/claude_tui/host_input.rs:157` | verified_by_pane / termination_fence / writes_sent → 로컬 표식·잠금·카운터 | 세션 I/O 아님 |
-| `src/services/session_host/herdr_registry.rs:143–178`, `src/domain/host_observation.rs:5–20`, `src/services/tui_prompt_dedupe/pending_tests.rs:665–666` | off-Unix 등록 없음; host 종류 Tmux/Process/Herdr; 정확한 hc 어휘는 시험 지역 변수 | hc 세션 인수/Windows 가동을 보장하지 않음. #7438 실측·Windows 전환 선행 |
+| `src/services/session_host/herdr_registry.rs:143–178`, `src/domain/host_observation.rs:5–20`, `src/services/tui_prompt_dedupe/pending_tests.rs` | off-Unix 등록 없음; host 종류 Tmux/Process/Herdr; 정확한 hc 어휘는 시험 지역 변수 | hc 세션 인수/Windows 가동을 보장하지 않음. #7438 실측·Windows 전환 선행 |
 
 ### 4. Process의 이름·레지스트리·실제 PID를 분리
 
