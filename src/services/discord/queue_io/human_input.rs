@@ -1,5 +1,3 @@
-//! Request and dedupe ledger shared by the human-input paths.
-
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::codex_tui::busy_inject as codex_inject;

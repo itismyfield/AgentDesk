@@ -149,7 +149,6 @@ trait DeliveryPorts: Send + Sync {
     fn try_start(&self) -> BoxFuture<'_, StartAttempt>;
     fn mailbox_holder(&self) -> BoxFuture<'_, MailboxHolder>;
     fn enqueue(&self) -> BoxFuture<'_, Result<String, String>>;
-    /// Whether the channel's input owner takes this input.
     fn owner_takes(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move { false })
     }

@@ -188,7 +188,6 @@ fn body(live: &LiveText<'_>, uploads: &[String]) -> String {
     )
 }
 
-/// True when the open agy turn took the message or may have.
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
     #[cfg(unix)]
     if let Some(offer) = acp_steer::offer(data, live).await {

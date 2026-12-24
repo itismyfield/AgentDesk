@@ -382,8 +382,6 @@ pub(super) fn refuse_destructive(
     Ok(())
 }
 
-/// An explicit clear drops the head without reading disk; the submitted sources this
-/// owner recorded stay recorded, so none of them can replay. The clear's writer sets what disk holds.
 pub(super) fn release_for_clear(
     state: &mut ChannelMailboxState,
     persistence: &QueuePersistenceContext,

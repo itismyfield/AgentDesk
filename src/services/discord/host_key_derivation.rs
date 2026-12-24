@@ -9,8 +9,6 @@ pub use crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_
 pub(super) use crate::db::dispatched_sessions::hosted_execution::derive::merge_lookups;
 use crate::services::provider::ProviderKind;
 
-/// The key the one `(provider, hash, channel)` row behind `hashes` holds, for a caller with no
-/// channel name; no row, a failed read or two rows answer instead.
 pub(super) async fn derive_channel_session_key(
     pool: &PgPool,
     hashes: &[String],

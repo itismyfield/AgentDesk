@@ -29,7 +29,6 @@ pub(super) fn step(state: &mut ChannelMailboxState, channel_id: ChannelId, msg: 
     }
 }
 
-/// `TakeNextSoft`'s answer while a head is withheld: none leaves the queue.
 pub(super) fn head_withheld(state: &ChannelMailboxState) -> TakeNextSoftResult {
     let queue = &state.intervention_queue;
     TakeNextSoftResult {

@@ -1,5 +1,3 @@
-//! Fixtures the turn and queue tests share: a Herdr-ready channel, bot runtimes and a busy channel.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};

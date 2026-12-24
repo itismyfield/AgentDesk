@@ -3,8 +3,6 @@ use super::root_test_support::{
 };
 use super::*;
 
-/// Purge refuses an unresolved head before any mutation; an explicit clear discards it with the
-/// queue and the active turn, and later input starts normally.
 #[test]
 fn s2a_purge_refuses_an_unresolved_head_and_a_clear_discards_it() {
     let _root = root();

@@ -360,7 +360,6 @@ fn delivery_response(
     result: Result<HumanInputDelivery, HumanInputError>,
 ) -> RouteResponse {
     let channel = channel_id.to_string();
-    // `inject_veto` and `detail` are omitted when unset.
     let ok = |delivery: &str, turn_id: Option<String>, reason: Option<&str>, extra: Value| {
         let mut body = json!({
             "ok": true,

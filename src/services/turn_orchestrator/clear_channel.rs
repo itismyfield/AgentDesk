@@ -232,8 +232,6 @@ fn reserved_ids(
 }
 
 impl super::ChannelMailboxSnapshot {
-    /// Whether a `Preserve` clear of this mailbox discards anything from memory: a queued input
-    /// or a dispatch reservation with an ID the running turn does not hold.
     pub fn preserve_clear_takes_anything(&self) -> bool {
         let protected = running_turn_ids(
             self.active_user_message_id,
