@@ -105,3 +105,5 @@ does not call that delivery route.
 
 The targeted two-model runner matched every expected result: 26/26 configs,
 0 incomplete, 53.9 seconds, final `STEP_RC=0`.
+
+<!-- doc-path-refs: removed H/mod.rs H/store.rs R/action.rs R/check_window.rs R/runtime.rs R/runtime/claimed.rs R/store.rs R/store/decision_wait.rs R/store/definition_writes.rs R/store/hook.rs R/store/pause_resume.rs R/store/recovery.rs R/store/retirement.rs R/store/scheduled_claim.rs R/store/screen_wait.rs S/routes/routines/handlers.rs S/routes/routines/hook.rs S/routine_runtime.rs S/worker_registry/registry.rs -->
