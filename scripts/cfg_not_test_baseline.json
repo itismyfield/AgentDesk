@@ -20,7 +20,6 @@
   "src/services/discord/queue_io/input_owner/ingress.rs": 1,
   "src/services/discord/runtime_store.rs": 5,
   "src/services/discord/runtime_store/durable_publish.rs": 1,
-  "src/services/discord/turn_finalizer/cleanup.rs": 1,
   "src/services/discord/turn_presence/activity.rs": 1,
   "src/services/discord/turn_presence/activity/binding_scope.rs": 1,
   "src/services/discord/turn_presence/supervisor.rs": 1,
