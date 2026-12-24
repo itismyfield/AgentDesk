@@ -283,6 +283,8 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
                 "exception": by.evidence["exception"], "reserved_at": by.reserved_at})
         });
         brief["history"] = history.collect();
+    }
+    if run.kind == Kind::Triage || run.executor == Executor::Decision {
         brief["why"] = json!(reasons(case, run));
     }
     brief

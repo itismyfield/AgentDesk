@@ -113,18 +113,26 @@ impl Case {
                 if self.runs.iter().any(open) || self.judging(stage, key) {
                     continue;
                 }
-                best.extend(match slot.appeal {
+                let found = match slot.appeal {
                     Some(_) => {
                         let made = self.chosen(board, stage, key);
                         made.map(|(made, draft)| (made.id, draft.name.clone()))
                     }
                     None => self.best_round(stage, key, slot),
-                });
+                };
+                let judges = self.definition.judges_of(stage);
+                let missed = judges.filter_map(|judge| board.slot(&judge.id, key)?.failing);
+                let missed = missed.flat_map(|judge| self.runs[judge].failures.iter().flatten());
+                let missed: Vec<_> = missed.cloned().collect();
+                best.extend(found.map(|(id, draft)| (id, draft, missed)));
             }
         }
         for run in &mut self.runs {
-            if let Some((id, draft)) = best.iter().find(|(id, _)| *id == run.id) {
+            if let Some((id, draft, missed)) = best.iter().find(|(id, ..)| *id == run.id) {
                 run.accept(*id, draft.clone());
+                run.failures
+                    .get_or_insert_default()
+                    .extend_from_slice(missed);
             }
         }
         !best.is_empty()
@@ -143,9 +151,14 @@ impl Case {
             runs.any(|by| by.id == id && by.executor == Executor::Decision)
         };
         let refused = |failure: &Failure| failure.from.is_none_or(decided);
+        let sent_back = |run: &Run| {
+            let twins = self.runs.iter().filter(|old| old.beside(run));
+            let mut twins = twins.filter(|old| old.products().eq(run.products()));
+            twins.any(|old| old.failures.iter().flatten().any(refused))
+        };
         let rejected = history.iter().filter(|run| {
             let judged = run.attempt > reset && run.ended(Outcome::Rejected);
-            judged && !run.failures.iter().flatten().any(refused)
+            judged && !sent_back(run)
         });
         let scored = rejected.filter_map(|run| {
             let (name, score) = self.best_draft(run)?;
@@ -175,22 +188,57 @@ impl Case {
         stages.filter(|(_, runs)| !runs.is_empty()).collect()
     }
 
-    fn approval(&self, question: &str, input: Option<&Input>) -> String {
-        let taken = input.map(|input| self.taken_as_best(input));
-        let taken = taken.unwrap_or_default().into_iter();
-        let listed = taken.map(|(stage, runs)| {
-            let runs = runs.into_iter().map(|run| {
-                let place = format!("{} {}회차", run.instance_key, self.round(run));
-                place.trim_start().to_owned()
+    pub fn posted(
+        &self,
+        run: &Run,
+        mut reasons: Vec<String>,
+        link: &str,
+        fits: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let asked = &run.input.ask.as_ref()?.question;
+        let decides = run.kind == Kind::Work;
+        let taken = decides.then(|| self.taken_as_best(&run.input));
+        let taken = taken.unwrap_or_default();
+        let listed = |whole: bool| {
+            let stages = taken.iter().map(|(stage, runs)| {
+                let places = runs.iter().map(|run| {
+                    let place = format!("{} {}회차", run.instance_key, self.round(run));
+                    place.trim_start().to_owned()
+                });
+                let shown = match whole {
+                    true => places.collect::<Vec<_>>().join(", "),
+                    false => format!("{}곳", runs.len()),
+                };
+                format!("\n- {}: {shown}", stage.name)
             });
-            let places = runs.collect::<Vec<_>>().join(", ");
-            format!("\n- {}: {places}", stage.name)
-        });
-        let listed: String = listed.collect();
-        if listed.is_empty() {
-            return question.to_owned();
+            stages.collect::<String>()
+        };
+        let (mut question, every, mut whole) = (asked.clone(), reasons.len(), true);
+        loop {
+            let mut text = question.clone();
+            if !taken.is_empty() {
+                text += "\n\n기준에 못 미쳤지만 가장 나은 결과로 채운 곳:";
+                text += &listed(whole);
+            }
+            text += "\n\n";
+            text.extend(reasons.iter().map(|by| format!("- {by}\n")));
+            if !whole || reasons.len() < every || question.len() < asked.len() {
+                let id = run.id;
+                text += &format!("줄인 내용 전체: `agentdesk project run show {id}`\n");
+            }
+            text += link;
+            if fits(&text) {
+                return Some(text);
+            }
+            if reasons.pop().is_some() {
+                continue;
+            }
+            if whole && !taken.is_empty() {
+                whole = false;
+                continue;
+            }
+            question.pop()?;
         }
-        format!("{question}\n\n한도까지 기준에 못 미쳐 가장 나은 결과로 채운 곳:{listed}")
     }
 
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
@@ -339,8 +387,7 @@ impl Case {
                 let several = self.definition.by_draft(stage);
                 let names = slot.input.iter().flat_map(|input| &input.candidates);
                 let options = decision.options(names.filter(|_| several));
-                let question = self.approval(&decision.ask, slot.input.as_ref());
-                Some(Ask::new(question, options))
+                Some(Ask::new(decision.ask.clone(), options))
             }
             _ => None,
         };

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::decision_options;
 
 type Script = fn(&mut Flow, Uuid) -> Option<Value>;
 
@@ -436,18 +437,24 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     );
 }
 
-fn asked_to_approve(flow: &Flow) -> Vec<String> {
-    let asked = flow.at("approve", "").into_iter();
-    asked
-        .map(|run| run.input.ask.clone().unwrap().question)
-        .collect()
+fn approval(flow: &Flow, id: Uuid) -> Option<String> {
+    let run = flow.run(id);
+    let ask = run
+        .input
+        .ask
+        .as_ref()
+        .filter(|_| run.stage_id == "approve")?;
+    let fits = |text: &str| decision_options::fits([text, "", "", ""], &ask.options);
+    Some(flow.case.posted(run, Vec::new(), "", fits).unwrap())
 }
 
 #[test]
 fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() {
     for seed in 0..ORDERS {
         let mut flow = Flow::new("youtube_video", seed);
+        let mut asked = Vec::new();
         let status = flow.drive(|flow, id| {
+            asked.extend(approval(flow, id));
             let run = flow.run(id);
             let again = run.at("frame_check", "s03") && flow.case.round(run) > 1;
             if nth(flow, id, "clip_review[s03]", 1) {
@@ -468,7 +475,6 @@ fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() 
         assert_eq!(used("clip", "s03"), [true], "{trace:#?}");
         let mut missed = flow.at("clip", "s03")[0].failures.iter().flatten();
         assert!(missed.any(|by| by.reasons == ["틀렸다"]), "{trace:#?}");
-        let asked = asked_to_approve(&flow);
         assert_eq!(asked.len(), 1);
         for place in ["장면 정지 그림: s03 1회차", "영상 생성: s02 2회차"] {
             assert!(asked[0].contains(place), "{}", asked[0]);
@@ -483,22 +489,20 @@ fn the_final_approval_never_cuts_a_long_list_of_scenes() {
     flow.case.cap_usd = Some(1000.0);
     let scenes = (0..32).map(|index| scene(&format!("s{index:039}"), "a"));
     flow.scenes = scenes.collect();
+    let mut asked = Vec::new();
     let status = flow.drive(|flow, id| {
+        asked.extend(approval(flow, id));
         let fails = flow.run(id).stage_id == "clip_review";
         fails.then(|| flow.bad(id, "default", &[]))
     });
     assert_eq!(status, ItemStatus::Done);
-    let asked = asked_to_approve(&flow);
-    let options = &flow.at("approve", "")[0]
-        .input
-        .ask
-        .as_ref()
-        .unwrap()
-        .options;
-    assert!(crate::domain::decision_options::fits(
-        [&asked[0], "", "", ""],
-        options
-    ));
+    let whole = format!(
+        "agentdesk project run show {}",
+        flow.at("approve", "")[0].id
+    );
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("영상 생성: 32곳"), "{}", asked[0]);
+    assert!(asked[0].contains(&whole), "{}", asked[0]);
 }
 
 #[test]
@@ -506,7 +510,9 @@ fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
     for seed in 0..ORDERS {
         let mut flow = Flow::new("youtube_video", seed);
         let mut sent = false;
+        let mut asked = Vec::new();
         let status = flow.drive(|flow, id| {
+            asked.extend(approval(flow, id));
             if nth(flow, id, "approve", 1) {
                 let note = Some("s02 장면을 다시");
                 flow.case.choose(id, "rework", note).unwrap();
@@ -524,7 +530,6 @@ fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
         let again = ["compose", "edit", "edit_review", "approve"].map(|stage| flow.works(stage));
         assert_eq!(again, [2, 3, 2, 2], "{trace:#?}");
         assert_eq!((flow.works("frame[s02]"), flow.asks("clip")), (1, 0));
-        let asked = asked_to_approve(&flow);
         let listed = asked.iter().map(|question| question.contains("s02"));
         assert_eq!(listed.collect::<Vec<_>>(), [true, false]);
         finished(&flow);
