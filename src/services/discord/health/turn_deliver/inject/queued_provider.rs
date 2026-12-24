@@ -8,14 +8,16 @@ use crate::services::turn_orchestrator::PendingQueueItem;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueuedProvider {
     Claude,
+    #[cfg(test)]
     Codex,
 }
 
 impl QueuedProvider {
-    pub(super) fn select(provider: &ProviderKind, channel: u64) -> Option<Self> {
+    pub(super) fn select(provider: &ProviderKind, _channel: u64) -> Option<Self> {
         match provider {
             ProviderKind::Claude => Some(Self::Claude),
-            ProviderKind::Codex if codex_enabled(channel) => Some(Self::Codex),
+            #[cfg(test)]
+            ProviderKind::Codex if codex_enabled(_channel) => Some(Self::Codex),
             _ => None,
         }
     }
@@ -23,6 +25,7 @@ impl QueuedProvider {
     pub(super) fn runtime(self) -> RuntimeHandoffKind {
         match self {
             Self::Claude => RuntimeHandoffKind::ClaudeTui,
+            #[cfg(test)]
             Self::Codex => RuntimeHandoffKind::CodexTui,
         }
     }
@@ -30,6 +33,7 @@ impl QueuedProvider {
     pub(super) fn session(self, path: &Path, bound: Option<&str>) -> Option<String> {
         match self {
             Self::Claude => queued_reconcile::transcript_session(path, bound),
+            #[cfg(test)]
             Self::Codex => {
                 let meta =
                     crate::services::codex_tui::rollout_index::read_rollout_session_meta(path)?;
@@ -42,19 +46,21 @@ impl QueuedProvider {
     pub(super) fn run(
         self,
         pane: &HerdrTarget,
-        (session, transcript, native_turn): (&str, &Path, Option<&str>),
+        target: (&str, &Path, Option<&str>),
         turn_id: Option<String>,
-        message: MessageId,
+        _message: MessageId,
         input: &Input,
     ) -> InjectAttempt {
+        let (session, transcript, _) = target;
         match self {
             Self::Claude => herdr::run(pane, session, transcript, turn_id, input),
-            Self::Codex => match native_turn {
+            #[cfg(test)]
+            Self::Codex => match target.2 {
                 Some(turn) => run_codex(
                     pane,
                     (session, transcript, turn),
                     turn_id,
-                    Some(message),
+                    Some(_message),
                     input,
                 ),
                 None => InjectAttempt::NotSent("turn_unknown"),
@@ -64,13 +70,13 @@ impl QueuedProvider {
 
     pub(super) fn proof(
         self,
-        identity: &QueueIdentity,
         original: &PendingQueueItem,
         recorded: Option<Recorded>,
         bound: &Bound,
     ) -> Option<Proof> {
         match self {
-            Self::Claude => queued_reconcile::claude_proof(identity, original, recorded, bound),
+            Self::Claude => queued_reconcile::claude_proof(original, recorded, bound),
+            #[cfg(test)]
             Self::Codex => {
                 let recorded = recorded.filter(|attempt| attempt.matches(bound))?;
                 codex_inject::submitted(&bound.path, recorded.offset, &recorded.nonce)?;

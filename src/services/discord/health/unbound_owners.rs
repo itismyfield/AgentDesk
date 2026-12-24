@@ -2,19 +2,8 @@
 use std::sync::Arc;
 
 use super::{HealthRegistry, UnboundRuntimeSnapshot};
-use crate::services::discord::SharedData;
 
 impl HealthRegistry {
-    /// Every registered runtime, including multiple instances of the same provider.
-    pub(in crate::services::discord) async fn all_registered_shared(&self) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect()
-    }
-
     pub(in crate::services::discord) async fn unbound_runtime_snapshot(
         &self,
     ) -> UnboundRuntimeSnapshot {
