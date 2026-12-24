@@ -79,7 +79,7 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 
 | file:line | 현재 판정·46열/resize 실패 | 제안 모델/행동 |
 |---|---|---|
-| claude_tui/input.rs:315 | snapshot이 marker/draft/alive/capture/tail을 합침 | R을 별도 evidence로 분리; snapshot은 D/진단 |
+| [당시 Claude 준비 상태 판독](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/claude_tui/input.rs#L312-L340) | snapshot이 marker/draft/alive/capture/tail을 합침 | R을 별도 evidence로 분리; snapshot은 D/진단 |
 | input.rs, :621, :643 | fresh/followup 공통 wait | 공통 current R resolver/wait |
 | input.rs | cold MCP 배너를 재캡처해 영구형 오류 | 배너를 R/재생성 근거에서 제거. 실제 input focus 안전 veto 유지 |
 | input.rs | buffered Stop 뒤 marker가 있어야 ready | W 뒤 현재 R 재관측 |
@@ -108,8 +108,8 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 | discord/router/message_handler/intake_turn.rs → :1763 into_busy_pane | native Running이면 readiness wait를 건너뛰고 busy queue | **불변(busy 주입 유지)**. 새 Idle R wait나 hold_front를 이 분기 앞에 넣지 않음 |
 | provider_dispatch/owner_input.rs:1065 → :1076 Registration::observed → input_owner/effect.rs:212 | native Running 발견 뒤 Busy leaf → busy_inject::inject_owned | **불변(busy 주입 유지)**. [T3 이전 stash](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/busy_inject/stash.rs#L62)/:97/:103의 gate/paste/Enter, existing receipt/observer 불변 |
 | `provider_dispatch/owner_input_busy_gate_tests.rs` (removed) | Running 입력의 native root와 paste,Enter를 기대 | 기존 기대 유지. 이 설계에서 제품 시험을 실행했다고 주장하지 않음 |
-| tui_input/actor/gate.rs:31, :38, :61, :74 | generic gate도 marker/busy/MCP | Claude **Idle prompt branch만** R proof; Busy context/명시 UI control/Codex 분기는 기존 동작 |
-| tui_input/submission.rs:59, :77, :80 | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
+| [당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/[당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/gate.rs)#L31-L74) | generic gate도 marker/busy/MCP | Claude **Idle prompt branch만** R proof; Busy context/명시 UI control/Codex 분기는 기존 동작 |
+| [당시 제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/[제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/submission.rs)#L59-L80) | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
 | input.rs (T3 이전 352행), :372, :382, :410, :452 | busy compact literal/Enter 및 화면 확인 | pending compact를 terminal 이후 Idle에만 한 번. D 유지 |
 | claude_compact_trigger.rs:278, :430, :440, :447 | usage crossing 직후 busy worker | crossing은 pending만, 이후 source/latch/turn 재검증 |
 | tmux_common.rs:323, :434 | marker와 그 함수를 쓰는 actively_streaming; wrapped chrome false busy | 일반 input R 용도 제거. 남는 production caller 때문에 전역 삭제 금지 |
@@ -363,7 +363,7 @@ provider_dispatch/owner_input.rs 1583줄이다. 새 ledger/wait/scheduler를 여
 | claude/herdr_turn/composer.rs, first_input.rs, discord/recovery_engine/herdr_row_end.rs (3) | first/recovery R, custody 동일 ≤40 |
 | claude_compact_trigger.rs (1) | busy worker→pending ≤25 추가 및 삭제 |
 | discord/router/message_handler/intake_turn.rs, tui_followup.rs (2) | Idle 재거절/marker-only 제거만 ≤20. provider_dispatch/owner_input.rs는 prod 수정 목록에서 제외 |
-| tui_input/actor/gate.rs, actor/pane.rs, tui_input/submission.rs (3) | proof 전달/기존 D·late uncertainty ≤25 |
+| [당시 공통 게이트](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/gate.rs), [화면 판독](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/actor/pane.rs), [제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/submission.rs) (3) | proof 전달/기존 D·late uncertainty ≤25 |
 | discord/commands/tui_passthrough/herdr_settings.rs, claude.rs, claude_tui/hook_registry.rs (3) | UI helper 경계/죽은 auth caller/필요시 scoped buffer 접근 ≤5 추가 및 삭제 |
 
 r1에서 active hold 제거로 prod 1파일과 약40줄 순증을 줄여 26/+1080이다.
