@@ -50,7 +50,7 @@ fn event(seq: u64) -> BindingEvent {
 }
 
 fn append(writer: &mut Writer, path: &Path, seq: u64) {
-    writer.append(path, &event(seq), false, None, None).unwrap();
+    writer.append(path, &event(seq), false, None).unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -155,7 +155,7 @@ fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
     read_log::<Counted>(&path).unwrap();
     let before = fs::metadata(&path).unwrap();
     APPEND_FAULT.with(|fault| fault.set(Some("sync")));
-    let result = writer.append(&path, &event(2), false, None, None);
+    let result = writer.append(&path, &event(2), false, None);
     APPEND_FAULT.with(|fault| fault.set(None));
     assert!(result.is_err());
     assert_eq!(fs::metadata(&path).unwrap().len(), before.len());
@@ -247,7 +247,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     prompt.evidence.hook_event = Some("user_prompt_submit".into());
     for row in [&pin, &claude(2), &prompt] {
         let published = DateTime::from_timestamp(row.seq as i64, 0);
-        writer.append(&path, row, true, published, None).unwrap();
+        writer.append(&path, row, true, published).unwrap();
     }
     let refolded = Cell::new(false);
     let judge = |after| claude_fold::judged_since_at(&path, after, || refolded.set(true));
@@ -260,7 +260,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     assert_eq!(judge(0).unwrap().len(), 3);
     assert!(!refolded.get(), "warm cache must not fold the log again");
     let next = claude(4);
-    writer.append(&path, &next, false, None, None).unwrap();
+    writer.append(&path, &next, false, None).unwrap();
     assert_eq!(judge(3).unwrap(), [(next, false)]);
     assert!(refolded.replace(false), "append must refresh the judgment");
 
@@ -293,7 +293,7 @@ fn judgments_fold_once_per_log_and_replay_the_prefix_before_filtering() {
     );
 
     APPEND_FAULT.set(Some("sync"));
-    let result = writer.append(&path, &event(5), false, None, None);
+    let result = writer.append(&path, &event(5), false, None);
     APPEND_FAULT.set(None);
     assert!(result.is_err());
     filetime::set_file_mtime(&path, mtime).unwrap();

@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
-    session_temp_path_read_only, with_tmux_source_authority,
+    TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
 };
 
 pub(super) fn same_runtime_source(
@@ -76,21 +75,6 @@ fn observation_allowed(authority: &TmuxSourceAuthority<'_>, binding: &TuiRuntime
     }
     match context.source_policy.as_deref() {
         Some("shadow") => true,
-        Some("verified") => {
-            let Ok(proof) = codex_verified::proof_for_binding(authority, &context, binding) else {
-                return false;
-            };
-            let path =
-                session_temp_path_read_only(authority.session(), CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
-            std::fs::read(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .is_some_and(|marker| {
-                    marker["codex_ownership"] == codex_verified::marker_proof(&context, &proof)
-                        && marker["rollout_path"].as_str() == proof.source.path.to_str()
-                        && marker["session_id"].as_str() == Some(&proof.source.session_id)
-                })
-        }
         _ => context.codex_herdr_source(),
     }
 }
@@ -105,42 +89,15 @@ pub fn register_provider_session(
     if provider_session_id.is_empty() || tmux_session_name.is_empty() {
         return;
     }
-    let register = || {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        state.purge_expired();
-        state.tmux_by_provider_session.insert(
-            PromptKey::new(provider, provider_session_id),
-            TimedValue {
-                value: tmux_session_name.to_string(),
-                recorded_at: Instant::now(),
-            },
-        );
-    };
-    if normalize_provider(provider) == "codex" {
-        with_tmux_source_authority(tmux_session_name, |authority| {
-            let allowed = match codex_verified::current_context(authority) {
-                Ok(None) => true,
-                Ok(Some(context)) => {
-                    binding_events::codex::read_ownership(&context).is_ok_and(|fold| {
-                        fold.verified.is_some_and(|proof| {
-                            let binding = TuiRuntimeBinding::codex_claim(
-                                &proof.source.path,
-                                Some(&proof.source.session_id),
-                            );
-                            proof.source.session_id == provider_session_id
-                                && codex_verified::consumer_allowed(authority, &binding)
-                        })
-                    })
-                }
-                Err(_) => false,
-            };
-            if allowed {
-                register();
-            }
-        });
-    } else {
-        register();
-    }
+    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    state.purge_expired();
+    state.tmux_by_provider_session.insert(
+        PromptKey::new(provider, provider_session_id),
+        TimedValue {
+            value: tmux_session_name.to_string(),
+            recorded_at: Instant::now(),
+        },
+    );
 }
 
 pub fn runtime_binding_for_tmux_session(tmux_session_name: &str) -> Option<TuiRuntimeBinding> {
@@ -157,13 +114,12 @@ pub fn runtime_binding_for_tmux_session_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
 ) -> Option<TuiRuntimeBinding> {
     let tmux_session_name = authority.session();
-    let binding = with_runtime_binding_state_under_source_authority(authority, |state| {
+    with_runtime_binding_state_under_source_authority(authority, |state| {
         state
             .runtime_by_tmux
             .get(tmux_session_name)
             .map(|entry| entry.value.clone())
-    })?;
-    codex_verified::consumer_allowed(authority, &binding).then_some(binding)
+    })
 }
 
 pub fn runtime_bindings_for_kind(
@@ -171,7 +127,7 @@ pub fn runtime_bindings_for_kind(
 ) -> Vec<(String, TuiRuntimeBinding)> {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     state.purge_expired();
-    let bindings = state
+    state
         .runtime_by_tmux
         .iter()
         .filter(|(_, entry)| {
@@ -179,15 +135,6 @@ pub fn runtime_bindings_for_kind(
                 && entry.recorded_at.elapsed() <= SESSION_MAPPING_TTL
         })
         .map(|(tmux_session_name, entry)| (tmux_session_name.clone(), entry.value.clone()))
-        .collect::<Vec<_>>();
-    drop(state);
-    bindings
-        .into_iter()
-        .filter(|(tmux, binding)| {
-            with_tmux_source_authority(tmux, |authority| {
-                codex_verified::consumer_allowed(authority, binding)
-            })
-        })
         .collect()
 }
 
@@ -207,12 +154,4 @@ pub fn evict_tmux_mirror_if_current_under_source_authority(
         }
         Some(remove_tmux_mirror(state, name))
     })
-}
-
-pub fn codex_verified_marker_metadata(
-    authority: &TmuxSourceAuthority<'_>,
-    path: &std::path::Path,
-    id: Option<&str>,
-) -> Result<Option<serde_json::Value>, String> {
-    codex_verified::marker_metadata(authority, path, id)
 }

@@ -506,21 +506,7 @@ MUTANT_HOOK_ROOTS = ("src/", "tests/")
 MUTANT_ENV_RE = re.compile(r"[A-Z][A-Z0-9_]*(?:MUTANT|MUTATION)[A-Z0-9_]*")
 MUTANT_FN_DEF_RE = re.compile(r"\bfn\s+((?:[a-z0-9_]*_)?mutant(?:_[a-z0-9_]+)?)\s*[(<]")
 # (path, env) pairs a committed test really arms; each row needs a one-line reason comment.
-MUTANT_HOOK_ALLOWED: frozenset[tuple[str, str]] = frozenset(
-    {
-        # Drops only the metadata name: absence evidence and that name come from one binding log.
-        (
-            "src/services/discord/turn_presence/activity/unbound/binding_metadata.rs",
-            "AGENTDESK_N2B_TEST_MUTATION",
-        ),
-        # The no-core missing-metadata FIFO test arms the binding_metadata.rs switch above.
-        (
-            "src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/"
-            "auxiliary_tests/joint_owner_tests.rs",
-            "AGENTDESK_N2B_TEST_MUTATION",
-        ),
-    }
-)
+MUTANT_HOOK_ALLOWED: frozenset[tuple[str, str]] = frozenset()
 MUTANT_HOOK_HINT = (
     "test switches stay out of committed code (docs/agent-maintenance/test-policy.md rule 3): "
     "prove the mutant in the lane, revert it, and inject the situation through an argument"

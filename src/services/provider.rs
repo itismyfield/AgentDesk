@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
-mod cancel_token_codex_owed;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
 #[cfg(all(test, target_os = "linux"))]
@@ -172,8 +171,6 @@ pub struct CancelToken {
     pub(crate) pid_kill_claim: AtomicU8,
     /// Set when a destructive cleanup is admitted: the turn's process must end, not only stop.
     termination_requested: AtomicBool,
-    /// The exact Codex episode record owed delivery checks; unset on every current path.
-    codex_owed: std::sync::OnceLock<std::sync::Arc<cancel_token_codex_owed::Record>>,
 }
 
 impl CancelToken {
@@ -217,7 +214,6 @@ impl CancelToken {
             native_stop: Default::default(),
             pid_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
-            codex_owed: std::sync::OnceLock::new(),
         }
     }
 
@@ -391,7 +387,6 @@ impl CancelToken {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.set_cancel_source_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 
@@ -401,7 +396,6 @@ impl CancelToken {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.set_cancel_source_if_absent_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 

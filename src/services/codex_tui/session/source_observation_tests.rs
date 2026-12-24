@@ -418,7 +418,6 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     for mode in [
         CodexSourceMode::parse(None),
         CodexSourceMode::parse(Some("legacy")),
-        CodexSourceMode::Verified,
         CodexSourceMode::Invalid,
     ] {
         let trace = route(Some(id.as_str()), mode, &headers);
@@ -784,4 +783,12 @@ fn additive_launch_context_round_trips_with_the_schema_one_old_parser() {
         prepared.context
     );
     assert_eq!(serde_json::to_value(&new_from_old).unwrap(), old_json);
+}
+
+#[test]
+fn retired_verified_mode_refuses_herdr_launch() {
+    assert_eq!(
+        super::CodexSourceMode::parse(Some("verified")).herdr_launch_policy(),
+        Err("SourceModeInvalid")
+    );
 }
