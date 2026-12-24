@@ -80,7 +80,7 @@ pub(super) async fn wait_retry_post(
     serial: u64,
     prior: &[String],
 ) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(17);
     loop {
         let channel = store.open_channel(era, CANARY_CHANNEL).unwrap().unwrap();
         if channel
