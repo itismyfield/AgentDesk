@@ -105,6 +105,21 @@ impl SnapshotV2 {
             })
     }
 
+    /// Whether the queue holds input, including a continuation awaiting ready/admission.
+    /// Settled binds and terminal identities are delivered history.
+    pub(crate) fn holds_input(&self) -> bool {
+        !self.items.is_empty()
+            || self
+                .effort_restart
+                .as_ref()
+                .is_some_and(|intent| intent.pending().is_some())
+            || !self.owed_drop_receipts.is_empty()
+            || self.head_injection.is_some()
+            || (self.retained_inputs.iter()).any(|entry| entry.owed_to_owner())
+            || (self.closed.refusals()).any(|entry| !entry.notice.enqueued)
+            || self.has_open_bind()
+    }
+
     fn has_open_bind(&self) -> bool {
         use super::v2_types::BindAt;
         let closed = |identity: &QueueIdentity, attempt: &super::v2_types::AttemptIdentity| {
@@ -144,21 +159,6 @@ impl SnapshotV2 {
                 .is_some_and(|intent| intent.pending().is_some()),
             self.owed_drop_receipts.len()
         )
-    }
-
-    /// Whether the queue holds input, including a continuation awaiting ready/admission.
-    /// Settled binds and terminal identities are delivered history.
-    pub(crate) fn holds_input(&self) -> bool {
-        !self.items.is_empty()
-            || self
-                .effort_restart
-                .as_ref()
-                .is_some_and(|intent| intent.pending().is_some())
-            || !self.owed_drop_receipts.is_empty()
-            || self.head_injection.is_some()
-            || (self.retained_inputs.iter()).any(|entry| entry.owed_to_owner())
-            || (self.closed.refusals()).any(|entry| !entry.notice.enqueued)
-            || self.has_open_bind()
     }
 }
 
