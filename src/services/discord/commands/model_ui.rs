@@ -289,4 +289,61 @@ mod tests {
                 .any(|entry| entry.value.eq_ignore_ascii_case(selected))
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_model_picker_shows_each_installed_model_description() {
+        let installed = [
+            ("gpt-6.3-astra", "Our most capable and intuitive model."),
+            (
+                "gpt-6.2-astra",
+                "Previous generation model for complex coding and professional work.",
+            ),
+            (
+                "gpt-6.2-sol",
+                "Fast, go-to model for coding and everyday work.",
+            ),
+            (
+                "gpt-6.1-terra",
+                "Efficient model that excels at visual understanding and computer use.",
+            ),
+            (
+                "gpt-6.1-sol",
+                "Previous generation model for coding and everyday work.",
+            ),
+            (
+                "gpt-6-astra",
+                "Previous generation model for complex coding and professional work.",
+            ),
+            ("gpt-6-sol", "Legacy model for coding and everyday work."),
+            ("gpt-6-luna", "Fast and affordable model for easier tasks."),
+            ("gpt-5.6-luna", "Legacy fast model for simpler tasks."),
+        ];
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".codex/models_cache.json");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let models = installed.map(|(slug, description)| {
+            serde_json::json!({
+                "slug": slug,
+                "display_name": slug,
+                "visibility": "list",
+                "description": description,
+            })
+        });
+        std::fs::write(cache, serde_json::json!({"models": models}).to_string()).unwrap();
+        let _home = crate::config::TestEnvVarGuard::set_path("HOME", home.path());
+
+        let options = build_model_picker_option_specs(
+            &ProviderKind::Codex,
+            None,
+            None,
+            "default",
+            SOURCE_PROVIDER_DEFAULT,
+        );
+        let shown = options
+            .iter()
+            .map(|option| (option.value.as_str(), option.description.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(shown, installed);
+    }
 }
