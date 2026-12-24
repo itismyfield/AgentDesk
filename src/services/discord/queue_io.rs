@@ -26,16 +26,12 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub(super) mod auto_queue_eligibility;
 pub mod decision_drain;
-mod preparation_notice;
-pub mod queued_head_inject;
 pub mod transport;
 mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
-use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 #[cfg(any(test, feature = "test-support"))]
 pub use turn_admission::mailbox_recovery_kickoff;
@@ -481,13 +477,6 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
                 queue_len = snapshot.intervention_queue.len(),
                 "Deferred drain: race-loss requeue post-enqueue recheck found no idle kickable backlog"
             );
-            // The paste takes the transition itself, so the one held here is released first.
-            drop(transition_guard);
-            let reason = "race_loss_requeue_queued_head";
-            auto_queue_eligibility::run_queued_lane(
-                &shared, &provider, channel_id, &snapshot, reason,
-            )
-            .await;
             return;
         }
 
@@ -559,13 +548,6 @@ pub fn schedule_post_enqueue_idle_queue_kick(
                 "post_enqueue_idle_snapshot",
             )
             .await;
-        } else {
-            // A real turn holds the channel: only the busy-TUI paste may still run.
-            let reason = "post_enqueue_queued_head";
-            auto_queue_eligibility::run_queued_lane(
-                &shared, &provider, channel_id, &snapshot, reason,
-            )
-            .await;
         }
         #[cfg(any(test, feature = "test-support"))]
         cancel_backstop_test_support::post_enqueue_snapshot_finished(
@@ -597,15 +579,7 @@ pub fn kick_after_transition(
         let guard = transition.lock_owned().await;
         shared.restart.queue_transition_waiters.remove(&key);
         drop(guard);
-        kick_with_transport(
-            Some(transport),
-            &shared,
-            &provider,
-            channel,
-            reason,
-            KickoffLane::Idle,
-        )
-        .await;
+        kick_with_transport(Some(transport), &shared, &provider, channel, reason).await;
     });
 }
 
@@ -621,29 +595,8 @@ pub async fn kick_idle_queue_channel_if_context_available(
         provider,
         channel_id,
         reason,
-        KickoffLane::Idle,
     )
     .await
-}
-
-/// The queued-only lane's kick: it may paste the first ready input into a busy TUI and nothing
-/// else, so it never reports a started turn.
-pub async fn kick_queued_only_channel_if_context_available(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-) {
-    let lane = KickoffLane::QueuedOnly(reason);
-    kick_with_transport(
-        QueueTransport::from_runtime(shared),
-        shared,
-        provider,
-        channel_id,
-        reason,
-        lane,
-    )
-    .await;
 }
 
 async fn kick_with_transport(
@@ -652,7 +605,6 @@ async fn kick_with_transport(
     provider: &ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-    lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(outcome) = idle_queue_kick_hook_tests::idle_queue_kick_hook_outcome_for_tests(
@@ -682,18 +634,7 @@ async fn kick_with_transport(
         channel_id
     );
     let deps = transport.intake_deps(shared);
-    let kickoff = async {
-        match lane {
-            KickoffLane::Idle => {
-                super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
-            }
-            lane => kickoff_queue_channel(&deps, provider, channel_id, lane).await,
-        }
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    let kickoff =
-        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);
-    kickoff.await
+    super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
 }
 
 #[cfg(test)]

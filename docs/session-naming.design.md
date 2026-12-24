@@ -1222,3 +1222,5 @@ TLA2TOOLS=/tmp/i8119-r2-models/tla2tools.jar JAVA=/opt/homebrew/opt/openjdk@25/b
 <!-- doc-path-refs: removed policies/timeouts/idle-kill.js src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
 
 <!-- doc-path-refs: removed agent_executor/execution.rs headless_turn/routine_metadata.rs routines/agent_executor/launch.rs services/routines/session_control.rs src/services/discord/router/message_handler/headless_turn/routine_metadata.rs src/services/routines/agent_executor/reliability.rs src/services/routines/fresh_session_reaper.rs src/services/routines/session_control.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->

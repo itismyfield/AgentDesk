@@ -14,7 +14,7 @@ pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sweep_test_support;
 pub use bound_notice_scan::notice_bound_in_channel_checked;
-pub use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
+pub use policy::RetryClass;
 use policy::{CheckedInputView, SourceRead, read_source_in_root};
 pub use policy::{auto_pick, decode_checked};
 

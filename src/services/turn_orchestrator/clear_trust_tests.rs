@@ -32,14 +32,9 @@ fn a_successor_reads_nothing_a_failed_clear_left_on_disk() {
         let channel = ChannelId::new(6_995_101);
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(channel);
-        let head = human(61, 7, "status?");
-        assert!(handle.enqueue(head.clone(), ctx()).await.enqueued);
-        let ticket = reserve(&handle, &head).await;
-        assert_eq!(
-            settle(&handle, ticket, HeadOutcome::Unconfirmed).await,
-            "unknown"
-        );
-        assert!(handle.enqueue(human(62, 8, "b"), ctx()).await.enqueued);
+        let items = [human(61, 7, "status?"), human(62, 8, "b")];
+        plant_head(&ctx(), channel, &items, HeadPhase::Unknown, &[]);
+        hydrate(&handle, ctx()).await;
         let before = std::fs::read(queue_path(channel)).unwrap();
         fail_every_clear_write(channel);
 

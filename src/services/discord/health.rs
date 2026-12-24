@@ -79,18 +79,16 @@ pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
-pub(in crate::services::discord) use turn_deliver::CodexLedger;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    BusyChannel, HerdrReadyChannel, InjectPane, claim_kinded, end_turn, hold_busy_channel,
-    inject_hook, queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    BusyChannel, HerdrReadyChannel, claim_kinded, end_turn, hold_busy_channel, inject_hook,
+    queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
-pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
 pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};

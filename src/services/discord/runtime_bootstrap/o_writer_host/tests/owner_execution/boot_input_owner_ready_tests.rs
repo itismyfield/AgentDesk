@@ -21,9 +21,6 @@ async fn writer_boot_ready_wakes_busy_v2_owner_with_legacy_queue_gate_closed_pg(
             let mailbox = f.shared.mailbox(channel);
             let readiness = host::process_readiness();
             assert!(!readiness.accepts(f.channel));
-            assert!(!crate::services::discord::health::InjectOrigin::queued_head_ready(
-                &ProviderKind::Claude, channel,
-            ), "the legacy queued paste lane must be closed in this regression");
 
             let generation = crate::services::discord::runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(generation.parent().unwrap()).unwrap();

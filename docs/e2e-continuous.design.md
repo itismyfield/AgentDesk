@@ -172,17 +172,15 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 | --- | --- |
 | routing | `cluster.enabled=true`, instance ID는 receipt node; `cluster.intake_routing.enabled=true`, mode=enforce. owner-authority scope를 쓰는 경로는 parent 두 ID만 명시(`src/config/runtime_profile.rs`) |
 | agent/node | paired agent의 두 channel binding과 default_execution_node_id=receipt node. 독립 PG의 그 node만 online/ready로 광고; execution_slots unset으로 무슬롯 primary 조합 생성. runner의 활성 턴1 제한은 슬롯 광고와 별개 |
-| busy gates | `ADK_BUSY_INJECT_DISCORD_CHANNELS`는 parent 두 ID, `ADK_BUSY_INJECT=all`, queued-head 경로는 `ADK_QUEUED_HEAD_INJECT=1`. process OnceLock 값이므로 boot 때 적용·관측. 적용 근거는 `busy_inject.rs:21`, `health/turn_deliver/inject.rs:122`, `queue_io/queued_head_inject.rs:36` |
+| busy gates | `ADK_BUSY_INJECT_DISCORD_CHANNELS`는 parent 두 ID. process OnceLock 값이므로 boot 때 적용·관측. 적용 근거는 `intake_gate/busy_inject.rs` |
 | host/output | Herdr parent-only map을 boot 프로필로 생성(§3.5). O/Legacy도 분리. fresh thread에는 host 예외·미리 만든 session을 넣지 않음 |
 
-위 busy 양성 계약은 우선 Claude 대상이다. queued_head_ready의 Codex 확장은 현재 test cfg에만 있다
-(`src/services/discord/health/turn_deliver/inject.rs:123`). Codex 대조군에 Claude의 10초 합류/➕ 기대값을
+위 busy 양성 계약은 우선 Claude 대상이다. Codex 대조군에 Claude의 10초 합류/➕ 기대값을
 무조건 적용하지 않고, runtime capability가 없는 칸은 queue 동작 대조 또는 명시 gap으로 둔다.
 
 **무인 Driver의 bot 입력은 사람 입력 원증상을 그대로 재현하지 못한다.**
-`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분하며,
-`src/services/turn_orchestrator/queued_head/prefix.rs:50`은 `!author_is_bot`와
-`preserve_on_cancel`을 요구한다. `DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
+`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
+`DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
 봇을 사람으로 위장하거나 `/turn/deliver` 성공을 Discord reaction 검증으로 치환하지 않는다.
 
 확정한 수용 방식은 **원증상 human 입력 1회 RED/GREEN + 무인 controlled-ingress 회귀 + bot 대조군**이다.

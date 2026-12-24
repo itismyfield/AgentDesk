@@ -17,17 +17,6 @@ use std::path::Path;
 const MINUTE_MS: u64 = 60_000;
 const UNREAD: RetryClass = Unavailable(ReadFailed);
 
-/// A memory or disk queue layer as the injection check saw it; `None` when left unchecked.
-type Layer = Option<LayerSnapshot<'static>>;
-
-fn layer(classes: &'static [RetryClass]) -> Layer {
-    Some(LayerSnapshot::Classes(classes))
-}
-
-fn layers(memory: Layer, disk: Layer) -> bool {
-    BacklogLayers { memory, disk }.admits_later_input()
-}
-
 fn with_root(test: impl FnOnce(&Path)) {
     let _lock = crate::config::shared_test_env_lock()
         .lock()
@@ -337,26 +326,6 @@ fn source_precedence_and_queue_selection_follow_the_written_tables() {
     for (classes, expected) in picks {
         assert_eq!(auto_pick(classes), expected, "{classes:?}");
     }
-
-    let unread_layer = Some(LayerSnapshot::Unreadable);
-    let table: [(Layer, Layer, bool); 9] = [
-        (layer(&[]), layer(&[]), true),
-        (layer(&[Parked]), layer(&[Parked]), true),
-        (layer(&[Parked]), layer(&[]), true),
-        (layer(&[Parked, Ready]), layer(&[Parked]), false),
-        (layer(&[Parked]), layer(&[Ready]), false),
-        (layer(&[]), layer(&[UNREAD]), false),
-        (layer(&[UNREAD]), layer(&[Parked]), false),
-        (unread_layer, layer(&[]), false),
-        (layer(&[Parked]), unread_layer, false),
-    ];
-    for (memory, disk, admits) in table {
-        assert_eq!(
-            layers(memory, disk),
-            admits,
-            "memory={memory:?} disk={disk:?}"
-        );
-    }
 }
 
 #[test]
@@ -547,16 +516,5 @@ fn classification_refuses_views_and_layers_it_cannot_vouch_for() {
         view(1, &[2, 1], vec![(2, capped), (1, SourceRead::Absent)]),
         Parked,
         "read order is free"
-    );
-
-    assert!(
-        !BacklogLayers::default().admits_later_input(),
-        "no layer checked"
-    );
-    assert!(!layers(layer(&[]), None), "disk left unchecked");
-    assert!(!layers(None, layer(&[])), "memory left unchecked");
-    assert!(
-        layers(layer(&[]), layer(&[])),
-        "both queues confirmed empty"
     );
 }

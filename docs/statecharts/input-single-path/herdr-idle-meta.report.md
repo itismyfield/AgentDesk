@@ -281,3 +281,5 @@ Monitor 판독은 [claude_meta (Monitor 구현 당시 L573-586)](https://github.
 | `HerdrIdleMetaResumeFixed.cfg` | 위반 없음. `ResumeRouteNeedsProof`는 독립적인 제출 증명이 있으면 Idle로, 사라지면 검증된 소스의 Busy 프레임으로 한 번 전달하는지 확인한다. |
 
 `scripts/ci/statecharts_tlc.py`에 이 모델과 재개 cfg 네 개 및 해당 기대 행만 담은 임시 root를 지정했다. 4/4 기대집합 일치, TLC 15회, 미완료 0건, STEP_RC=0.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

@@ -3,8 +3,8 @@ use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::queued_head::{
-    PersistedHeadInjection, canonical_item, compat, mend::HeadAttempt, parse_snapshot,
-    snapshot_json,
+    PersistedHeadInjection, canonical_item, compat, parse_snapshot, snapshot_json,
+    v2_types::HeadAttempt,
 };
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;

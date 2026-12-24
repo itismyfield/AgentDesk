@@ -34,7 +34,6 @@ fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
         && mailbox.active_user_message_id.is_none()
         && mailbox.active_turn_nonce.is_none()
         && mailbox.turn_started_at.is_none()
-        && !mailbox.clear_takes_injection_reservation
         && mailbox.recovery_started_at.is_none()
 }
 

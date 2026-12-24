@@ -27,9 +27,6 @@
   "src/services/discord/catch_up/phase2_sweep.rs": {
     "contains": 2
   },
-  "src/services/discord/health/turn_deliver/inject.rs": {
-    "==": 1
-  },
   "src/services/discord/placeholder_controller.rs": {
     "contains": 7
   },

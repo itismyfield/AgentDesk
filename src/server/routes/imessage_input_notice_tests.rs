@@ -4,7 +4,7 @@ use super::agents_turn_deliver::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{
-    HealthRegistry, HerdrReadyChannel, InjectPane, claim_kinded, register_inject_runtime,
+    HealthRegistry, HerdrReadyChannel, claim_kinded, register_inject_runtime,
 };
 use crate::services::provider::ProviderKind;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -780,22 +780,24 @@ async fn imessage_start_refused_without_a_host_echoes_nothing_pg() {
 async fn imessage_deliver_unconfirmed_still_echoes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_308, true).await;
-    let pane = InjectPane::hosted(f.channel, "external", &f.pool, &f.shared.token_hash).await;
-    pane.set("fail_paste", "");
-    let (status, body) = f
-        .call(
-            "turn/deliver",
-            &input(ENVELOPE, Some("unconfirmed-notice")),
-            false,
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "unconfirmed", "{body}");
-    assert_eq!(f.backend.load(Ordering::SeqCst), 1);
-    assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+    let line = super::imessage_input_notice::notice_line(Some("imessage"), ENVELOPE);
+    let unconfirmed = Ok(
+        crate::services::discord::health::HumanInputDelivery::Unconfirmed {
+            turn_id: None,
+            detail: "not_observed".into(),
+        },
+    );
+    let result = super::imessage_input_notice::delivered(
+        &f.pool,
+        f.channel,
+        "unconfirmed-notice",
+        line.as_deref(),
+        unconfirmed.clone(),
+    )
+    .await;
+    assert_eq!(result, unconfirmed);
     f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
         .await;
-    drop(pane);
     f.close().await;
 }
 
@@ -892,7 +894,6 @@ async fn imessage_echo_enqueue_failure_preserves_result_pg() {
 async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::new(7_811_326, false).await;
-    let pane = InjectPane::new(f.channel, "external");
     let request = input(ENVELOPE, Some("owner-ticket-conflict"));
     assert_eq!(
         f.call("turn/deliver", &request, false).await.0,
@@ -916,8 +917,6 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
         .unwrap();
     assert_eq!(replies, 0);
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
-    assert!(pane.keys().is_empty());
-    drop(pane);
     f.close().await;
 }
 

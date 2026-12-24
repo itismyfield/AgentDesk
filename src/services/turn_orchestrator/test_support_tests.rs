@@ -47,23 +47,6 @@ pub fn queue_save_faults(channel: super::ChannelId, clear: bool) -> usize {
     super::pending_queue_persistence::save_fault::armed(channel, clear)
 }
 
-static INJECTION_ABANDONS: std::sync::Mutex<Vec<super::ChannelId>> =
-    std::sync::Mutex::new(Vec::new());
-
-pub(crate) fn note_injection_abandon(channel: super::ChannelId) {
-    let mut abandons = INJECTION_ABANDONS.lock().unwrap_or_else(|e| e.into_inner());
-    abandons.push(channel);
-}
-
-/// Injection reservations the channel abandoned after its handback attempts ran out.
-pub fn injection_abandons(channel: super::ChannelId) -> usize {
-    let abandons = INJECTION_ABANDONS.lock().unwrap_or_else(|e| e.into_inner());
-    abandons
-        .iter()
-        .filter(|abandoned| **abandoned == channel)
-        .count()
-}
-
 pub(super) fn closed_handle() -> ChannelMailboxHandle {
     let (sender, receiver) = mpsc::unbounded_channel();
     drop(receiver);
