@@ -1392,7 +1392,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         (relay / "durable-end").write_text(json.dumps({"log_id": str(self.log), "end": len(log), "digest": [0]*32}))
         return relay
 
-    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False):
+    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False, spans=()):
         from types import SimpleNamespace
         from scripts.dev_instance import driver
         after = {**self.run, "pid": self.run["pid"] + 1, "restarted_from": self.run["pid"],
@@ -1412,7 +1412,9 @@ class AgyRecordedObservationTests(unittest.TestCase):
             restart_frames.append(event)
             fixture_json(self.root, "runtime/instance-run.json", after)
             terminal = "Failed" if failed else {"Done": {"body": self.marker, "conversation": str(self.log)}}
-            self.row.update(ended=stage, recorded={"terminal": terminal}, receipts=[{"message":900091, "bot":int(self.bot)}],
+            if spans:
+                self.row["version"] = 7
+            self.row.update(ended=stage, recorded={"terminal": terminal, "tool_spans": list(spans)}, receipts=[{"message":900091, "bot":int(self.bot)}],
                             footer={"message":900092, "bot":int(self.bot)})
             self.state.write_text(json.dumps(self.row))
         now = [100.0]
@@ -1439,6 +1441,11 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertEqual((result["duplicate_posts"], result["transmissions"]), (0, 0))
         self.assertEqual(frames, [{"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
             "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}])
+
+    def test_a_turn_sealed_with_tool_spans_proves_one_response(self):
+        self.prefix()
+        result, _ = self.observe(spans=[{"call_id": "a", "tool_name": "Read", "offset_ms": 1000, "status": "completed"}])
+        self.assertEqual((result["status"], result.get("duplicate_posts")), ("OBSERVED", 0))
 
     def test_footer_is_not_restart_completion(self):
         self.prefix()

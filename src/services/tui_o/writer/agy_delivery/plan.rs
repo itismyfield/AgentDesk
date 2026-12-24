@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
-use crate::services::agy_acp::dialect::Dialect;
+use crate::services::agy_acp::{dialect::Dialect, protocol::RecordedToolSpan};
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
@@ -52,8 +52,8 @@ impl State {
             recorded.footer.clone(),
             recorded.usage,
         )
-        .map_err(damage)?
-        .with_model(recorded.model.clone());
+        .and_then(|plan| plan.with_metadata(recorded.model.clone(), recorded.tool_spans.clone()))
+        .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
         Ok(plan)
     }
@@ -89,6 +89,7 @@ impl Plan {
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
             version: match self.recorded.terminal {
+                _ if !self.recorded.tool_spans.is_empty() => 7,
                 Terminal::Done { posted: 1.., .. } => 6,
                 _ if self.recorded.footer.is_some() => 5,
                 _ => 3,
@@ -232,13 +233,18 @@ impl Plan {
                 footer: recorded_footer,
                 usage,
                 model: None,
+                tool_spans: Vec::new(),
             },
             body,
             footer,
         })
     }
 
-    pub(super) fn with_model(mut self, model: Option<String>) -> Self {
+    pub(super) fn with_metadata(
+        mut self,
+        model: Option<String>,
+        tool_spans: Vec<RecordedToolSpan>,
+    ) -> Result<Self, &'static str> {
         if let Some(model) = &model {
             let mut identity = Sha256::new();
             identity.update(self.fingerprint);
@@ -246,8 +252,16 @@ impl Plan {
             identity.update(model);
             self.fingerprint = identity.finalize().into();
         }
+        if !tool_spans.is_empty() {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-tool-spans-v1");
+            identity.update(serde_json::to_vec(&tool_spans).map_err(|_| "invalid agy tool spans")?);
+            self.fingerprint = identity.finalize().into();
+        }
         self.recorded.model = model;
-        self
+        self.recorded.tool_spans = tool_spans;
+        Ok(self)
     }
 }
 
