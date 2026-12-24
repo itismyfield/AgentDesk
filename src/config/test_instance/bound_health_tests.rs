@@ -102,7 +102,6 @@ fn b2a_native_bound_health_child() {
     config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
     config.cluster.intake_routing.enabled = true;
     config.cluster.intake_routing.mode = crate::config::ClusterIntakeRoutingMode::Observe;
-    config.cluster.intake_routing.capacity_aware = false;
     config
         .cluster
         .intake_routing

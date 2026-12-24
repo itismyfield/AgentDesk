@@ -5,101 +5,51 @@
 //! understand. Callers that require a supported provider must validate through
 //! the canonical provider registry at their service boundary.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
-pub enum AgentChannel {
-    Legacy(String),
-    Detailed(Box<AgentChannelConfig>),
+enum ChannelEntry {
+    Target(String),
+    Binding(Box<AgentChannelConfig>),
 }
 
-impl<T: Into<String>> From<T> for AgentChannel {
-    fn from(value: T) -> Self {
-        Self::Legacy(value.into())
-    }
-}
-
-impl AgentChannel {
-    fn binding(&self) -> Cow<'_, AgentChannelConfig> {
-        match self {
-            Self::Legacy(raw) => {
-                let numeric = raw.trim().parse::<u64>().is_ok();
-                Cow::Owned(AgentChannelConfig {
-                    id: numeric.then(|| raw.clone()),
-                    name: (!numeric).then(|| raw.clone()),
-                    ..Default::default()
-                })
-            }
-            Self::Detailed(config) => Cow::Borrowed(config),
+impl<T: Into<String>> From<T> for AgentChannelConfig {
+    fn from(target: T) -> Self {
+        let target: String = target.into();
+        let (id, name) = if target.trim().parse::<u64>().is_ok() {
+            (Some(target), None)
+        } else {
+            (None, Some(target))
+        };
+        Self {
+            id,
+            name,
+            ..Self::default()
         }
     }
-
-    pub fn target(&self) -> Option<String> {
-        self.binding().target()
-    }
-
-    pub fn channel_id(&self) -> Option<String> {
-        self.binding().channel_id()
-    }
-
-    pub fn channel_name(&self) -> Option<String> {
-        self.binding().channel_name()
-    }
-
-    pub fn aliases(&self) -> Vec<String> {
-        self.binding().all_names()
-    }
-
-    pub fn prompt_file(&self) -> Option<String> {
-        normalized_channel_value(self.binding().prompt_file.clone())
-    }
-
-    pub fn workspace(&self) -> Option<String> {
-        normalized_channel_value(self.binding().workspace.clone())
-    }
-
-    pub fn provider(&self) -> Option<String> {
-        normalized_channel_value(self.binding().provider.clone())
-    }
-
-    pub fn tui_hosting(&self) -> Option<bool> {
-        self.binding().tui_hosting
-    }
-
-    /// Raw runtime override for validation and supported runtime selection.
-    pub fn runtime_mode_raw(&self) -> Option<String> {
-        normalized_channel_value(self.binding().runtime.clone())
-    }
-
-    pub fn model(&self) -> Option<String> {
-        normalized_channel_value(self.binding().model.clone())
-    }
-
-    pub fn reasoning_effort(&self) -> Option<String> {
-        normalized_channel_value(self.binding().reasoning_effort.clone())
-    }
-
-    pub fn peer_agents(&self) -> Option<bool> {
-        self.binding().peer_agents
-    }
-
-    pub fn dispatch_profile(&self) -> Option<String> {
-        normalize_dispatch_profile(self.binding().dispatch_profile.clone())
-    }
-
-    pub fn isolate_override(&self) -> Option<bool> {
-        self.binding().isolate_override
-    }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct AgentChannels {
-    inner: BTreeMap<String, AgentChannel>,
+    inner: BTreeMap<String, AgentChannelConfig>,
+}
+
+impl<'de> Deserialize<'de> for AgentChannels {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        type Entries = BTreeMap<String, ChannelEntry>;
+        let inner = Entries::deserialize(deserializer)?
+            .into_iter()
+            .map(|(key, entry)| match entry {
+                ChannelEntry::Target(target) => (key, target.into()),
+                ChannelEntry::Binding(binding) => (key, *binding),
+            })
+            .collect();
+        Ok(Self { inner })
+    }
 }
 
 impl AgentChannels {
@@ -112,11 +62,15 @@ impl AgentChannels {
         raw.trim().to_ascii_lowercase()
     }
 
-    pub fn get(&self, id: &str) -> Option<&AgentChannel> {
+    pub fn get(&self, id: &str) -> Option<&AgentChannelConfig> {
         self.inner.get(&Self::normalize_key(id))
     }
 
-    pub fn insert(&mut self, id: impl AsRef<str>, channel: AgentChannel) -> Option<AgentChannel> {
+    pub fn insert(
+        &mut self,
+        id: impl AsRef<str>,
+        channel: AgentChannelConfig,
+    ) -> Option<AgentChannelConfig> {
         self.inner.insert(Self::normalize_key(id.as_ref()), channel)
     }
 
@@ -126,12 +80,12 @@ impl AgentChannels {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with(mut self, id: impl AsRef<str>, channel: AgentChannel) -> Self {
+    pub fn with(mut self, id: impl AsRef<str>, channel: AgentChannelConfig) -> Self {
         self.insert(id, channel);
         self
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &AgentChannel)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &AgentChannelConfig)> {
         self.inner
             .iter()
             .map(|(key, channel)| (key.as_str(), channel))
@@ -150,7 +104,7 @@ impl AgentChannels {
             .all(|channel| channel.target().is_none())
     }
 
-    pub fn first_present(&self) -> Option<(&str, &AgentChannel)> {
+    pub fn first_present(&self) -> Option<(&str, &AgentChannelConfig)> {
         self.iter().next()
     }
 }
@@ -232,7 +186,7 @@ impl Default for AgentChannelConfig {
 }
 
 impl AgentChannelConfig {
-    fn target(&self) -> Option<String> {
+    pub fn target(&self) -> Option<String> {
         self.channel_id()
             .or_else(|| self.all_names().into_iter().next())
     }
@@ -241,7 +195,7 @@ impl AgentChannelConfig {
         normalized_channel_value(self.id.clone()).filter(|value| value.parse::<u64>().is_ok())
     }
 
-    fn channel_name(&self) -> Option<String> {
+    pub fn channel_name(&self) -> Option<String> {
         normalized_channel_value(self.name.clone())
     }
 
@@ -255,6 +209,51 @@ impl AgentChannelConfig {
             }
         }
         names
+    }
+
+    pub fn aliases(&self) -> Vec<String> {
+        self.all_names()
+    }
+
+    pub fn prompt_file(&self) -> Option<String> {
+        normalized_channel_value(self.prompt_file.clone())
+    }
+
+    pub fn workspace(&self) -> Option<String> {
+        normalized_channel_value(self.workspace.clone())
+    }
+
+    pub fn provider(&self) -> Option<String> {
+        normalized_channel_value(self.provider.clone())
+    }
+
+    pub fn tui_hosting(&self) -> Option<bool> {
+        self.tui_hosting
+    }
+
+    /// Raw runtime override for validation and supported runtime selection.
+    pub fn runtime_mode_raw(&self) -> Option<String> {
+        normalized_channel_value(self.runtime.clone())
+    }
+
+    pub fn model(&self) -> Option<String> {
+        normalized_channel_value(self.model.clone())
+    }
+
+    pub fn reasoning_effort(&self) -> Option<String> {
+        normalized_channel_value(self.reasoning_effort.clone())
+    }
+
+    pub fn peer_agents(&self) -> Option<bool> {
+        self.peer_agents
+    }
+
+    pub fn dispatch_profile(&self) -> Option<String> {
+        normalize_dispatch_profile(self.dispatch_profile.clone())
+    }
+
+    pub fn isolate_override(&self) -> Option<bool> {
+        self.isolate_override
     }
 }
 

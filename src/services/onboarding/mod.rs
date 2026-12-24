@@ -1311,27 +1311,6 @@ fn tilde_display_path(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn channel_config_from_existing(
-    current: Option<crate::config::AgentChannel>,
-) -> crate::config::AgentChannelConfig {
-    match current {
-        Some(crate::config::AgentChannel::Detailed(config)) => *config,
-        Some(crate::config::AgentChannel::Legacy(raw)) => {
-            let mut config = crate::config::AgentChannelConfig::default();
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                if trimmed.parse::<u64>().is_ok() {
-                    config.id = Some(trimmed.to_string());
-                } else {
-                    config.name = Some(trimmed.to_string());
-                }
-            }
-            config
-        }
-        None => crate::config::AgentChannelConfig::default(),
-    }
-}
-
 fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: String) {
     let trimmed = alias.trim();
     if trimmed.is_empty() || config.name.as_deref() == Some(trimmed) {
@@ -1475,11 +1454,10 @@ async fn collect_onboarding_conflicts_pg(
                 ));
             }
             if let Some(existing) = agent.channels.get(provider) {
-                let channel = channel_config_from_existing(Some(existing.clone()));
-                let conflicts_with_existing = if let Some(id) = channel.channel_id() {
+                let conflicts_with_existing = if let Some(id) = existing.channel_id() {
                     id != mapping.channel_id
                 } else {
-                    let names = channel.all_names();
+                    let names = existing.all_names();
                     !names.is_empty() && !names.iter().any(matches_name)
                 };
                 if conflicts_with_existing {
@@ -1499,9 +1477,8 @@ async fn collect_onboarding_conflicts_pg(
             let Some(existing) = agent.channels.get(provider) else {
                 continue;
             };
-            let channel = channel_config_from_existing(Some(existing.clone()));
-            if channel.channel_id().as_deref() == Some(mapping.channel_id.as_str())
-                || channel.all_names().iter().any(matches_name)
+            if existing.channel_id().as_deref() == Some(mapping.channel_id.as_str())
+                || existing.all_names().iter().any(matches_name)
             {
                 conflicts.push(format!(
                     "agent '{}' already owns channel '{}' in agentdesk.yaml",
@@ -1560,7 +1537,7 @@ fn write_agentdesk_config(
         let agent = &mut config.agents[agent_index];
         agent.provider = provider.to_string();
 
-        let mut channel = channel_config_from_existing(agent.channels.get(provider).cloned());
+        let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
         if let Some(existing_name) = channel
             .name
             .clone()
@@ -1572,10 +1549,7 @@ fn write_agentdesk_config(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        agent.channels.insert(
-            provider,
-            crate::config::AgentChannel::Detailed(Box::new(channel)),
-        );
+        agent.channels.insert(provider, channel);
     }
 
     apply_discord_config(&mut config, body, provider)?;
@@ -2184,9 +2158,7 @@ mod role_map_retirement_tests {
         let saved = crate::config::load_from_path(&path).unwrap();
         assert_eq!(saved.agents[0].id, "yaml-agent");
         assert_eq!(
-            channel_config_from_existing(saved.agents[0].channels.get("codex").cloned())
-                .id
-                .as_deref(),
+            saved.agents[0].channels.get("codex").unwrap().id.as_deref(),
             Some("73490001")
         );
         std::fs::write(&legacy, "invalid JSON must stay untouched").unwrap();

@@ -458,8 +458,8 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
         Err(error) => Err(error.to_string()),
     }
 }
-fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannel)> {
-    let id = |b: &crate::config::AgentChannel| b.channel_id().and_then(|id| id.parse().ok());
+fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannelConfig)> {
+    let id = |b: &crate::config::AgentChannelConfig| b.channel_id().and_then(|id| id.parse().ok());
     let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }

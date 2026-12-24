@@ -12,7 +12,7 @@ use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
     metadata_receipt_origins,
 };
-use crate::config::{AgentChannel, Config};
+use crate::config::Config;
 use crate::db::turns::OriginReceipt;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
@@ -690,10 +690,7 @@ impl Actor {
         channel: ChannelId,
         thread_parent: Option<ChannelId>,
     ) -> Self {
-        let bound_owner = |channel| match find_channel_binding(config?, channel, None)?.2 {
-            AgentChannel::Detailed(binding) => binding.owner_id,
-            AgentChannel::Legacy(_) => None,
-        };
+        let bound_owner = |channel| find_channel_binding(config?, channel, None)?.2.owner_id;
         let owner = bound_owner(channel)
             .or_else(|| thread_parent.and_then(bound_owner))
             .or(bot_owner);

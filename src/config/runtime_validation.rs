@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use super::{AgentChannel, Config};
+use super::{AgentChannelConfig, Config};
 use crate::services::provider_hosting::RuntimeMode;
 
 /// Inspect every raw runtime, including shadowed providers and channels without usable IDs.
@@ -22,9 +22,8 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     }
     for agent in &config.agents {
         for (provider, channel) in agent.channels.iter() {
-            if let AgentChannel::Detailed(binding) = channel
-                && binding.e2e_cell.is_some()
-                && !binding
+            if channel.e2e_cell.is_some()
+                && !channel
                     .channel_id()
                     .is_some_and(|id| id.parse::<NonZeroU64>().is_ok())
             {
@@ -43,7 +42,7 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
 /// reset guard and the config builders. The unit tests below keep their own cases.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
-    use crate::config::{AgentChannel, AgentChannelConfig, AgentDef, Config, ProviderConfig};
+    use crate::config::{AgentChannelConfig, AgentDef, Config, ProviderConfig};
     use crate::services::provider_hosting;
 
     pub const REMOVED: &str = "was removed — delete it from agentdesk.yaml";
@@ -62,10 +61,10 @@ pub mod test_support {
             let mut agent: AgentDef = serde_yaml::from_str("id: fixture\nname: Fixture\n").unwrap();
             agent.channels.insert(
                 provider,
-                AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                AgentChannelConfig {
                     runtime: runtime.map(str::to_owned),
                     ..Default::default()
-                })),
+                },
             );
             config.agents.push(agent);
         } else {
@@ -94,7 +93,7 @@ pub mod test_support {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
-    use crate::config::{AgentChannel, AgentChannelConfig, Config};
+    use crate::config::{AgentChannelConfig, Config};
     use crate::services::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
@@ -116,10 +115,7 @@ pub(crate) mod tests {
             .unwrap();
             std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
             let config = crate::config::load_from_path(&path).unwrap();
-            let Some(AgentChannel::Detailed(binding)) = config.agents[0].channels.get("claude")
-            else {
-                panic!("expected a detailed binding for {channel}");
-            };
+            let binding = config.agents[0].channels.get("claude").unwrap();
             assert_eq!(binding.e2e_cell, marker, "{channel}");
             let serialized = serde_yaml::to_value(binding).unwrap();
             assert_eq!(
@@ -152,11 +148,11 @@ pub(crate) mod tests {
                     if channel {
                         config.agents[0].channels.insert(
                             "claude",
-                            AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                            AgentChannelConfig {
                                 id: Some("42".to_owned()),
                                 runtime: runtime.map(str::to_owned),
                                 ..Default::default()
-                            })),
+                            },
                         );
                     }
                     write_config(&path, &config);
@@ -204,10 +200,10 @@ pub(crate) mod tests {
                 if let Some(agent) = config.agents.first_mut() {
                     agent.channels.insert(
                         provider.as_str(),
-                        AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                        AgentChannelConfig {
                             id: Some("42".to_owned()),
                             ..Default::default()
-                        })),
+                        },
                     );
                 }
                 write_config(&path, &config);

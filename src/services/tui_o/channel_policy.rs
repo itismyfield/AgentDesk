@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::config::{AgentChannel, Config};
+use crate::config::{AgentChannelConfig, Config};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider_hosting::RuntimeMode;
 use crate::services::tui_o::alarm::AlarmRouter;
@@ -146,7 +146,7 @@ fn tui_kind(
     key: &str,
     id: u64,
     channel_provider: &str,
-    channel: &AgentChannel,
+    channel: &AgentChannelConfig,
 ) -> Result<std::result::Result<SelectedChannelKind, String>> {
     let provider = channel
         .provider()
@@ -195,19 +195,15 @@ fn tui_kind(
 
 fn agent_bindings(
     config: &Config,
-) -> impl Iterator<Item = (u64, &str, &AgentChannel, Option<&str>)> {
+) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
     config.agents.iter().flat_map(|agent| {
         agent
             .channels
             .iter()
             .filter_map(move |(provider, channel)| {
                 let id = channel.channel_id()?.parse::<u64>().ok()?;
-                let specific = match channel {
-                    AgentChannel::Detailed(binding) => binding.o_home.as_deref(),
-                    AgentChannel::Legacy(_) => None,
-                };
-                let home =
-                    normalized_id(specific).or_else(|| normalized_id(agent.o_home.as_deref()));
+                let home = normalized_id(channel.o_home.as_deref())
+                    .or_else(|| normalized_id(agent.o_home.as_deref()));
                 Some((id, provider, channel, home))
             })
     })

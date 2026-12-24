@@ -124,7 +124,7 @@ class RustConfigKeys:
                 body = block(wire, r"fn deserialize\b")
                 delegates = re.findall(r"(\w+) :: deserialize \( deserializer \)", body)
                 if len(delegates) == 1:
-                    return RustConfigKeys(body).fields(delegates[0])
+                    return RustConfigKeys(body).fields(delegates[0], nested=True)
             raise ValueError(f"{name} must derive Deserialize to infer its example keys")
         options = list(self.serde_options(attrs))
         shapes = SHAPE_OVERRIDES & {v[start] for start, _ in options}
@@ -148,7 +148,7 @@ class RustConfigKeys:
             options = list(self.serde_options(attrs))
             flags = {v[a] for a, _ in options}
             ty = "".join(v[field + 2:end])
-            if flags & {"skip", "skip_deserializing"} or (ty == "()" and '"ignore_retired_dm_agent"' in v[start:field]):
+            if flags & {"skip", "skip_deserializing"} or ty == "()":
                 continue
             if "flatten" in flags:
                 child = re.fullmatch(r"(?:Option<(?:self::)?(\w+)>|(?:self::)?(\w+))", ty)
