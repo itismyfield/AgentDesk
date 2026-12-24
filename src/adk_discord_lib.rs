@@ -195,7 +195,8 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
         pub mod global_active_counter_tests;
-        #[cfg(all(test, unix))]
+        #[cfg(unix)]
+        #[cfg(test)]
         #[path = "execution_identity/herdr_observation_tests.rs"]
         mod herdr_observation_tests;
         #[cfg(any(unix, test, feature = "test-support"))]

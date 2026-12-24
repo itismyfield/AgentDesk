@@ -58,7 +58,7 @@ impl SessionEnrichment {
             Some(provider) => admitted_session(shared, provider, channel).await,
             None => None,
         };
-        Self::observe(shared, provider, channel, tmux_session).await
+        Self::observe(shared, channel, tmux_session).await
     }
 
     pub async fn load_all(
@@ -73,14 +73,13 @@ impl SessionEnrichment {
         let mut loaded = Vec::with_capacity(channels.len());
         for channel in channels {
             let tmux_session = sessions.get(channel).cloned();
-            loaded.push(Self::observe(shared, provider, *channel, tmux_session).await);
+            loaded.push(Self::observe(shared, *channel, tmux_session).await);
         }
         loaded
     }
 
     async fn observe(
         shared: &SharedData,
-        provider: Option<&ProviderKind>,
         channel: ChannelId,
         tmux_session: Option<String>,
     ) -> Self {
