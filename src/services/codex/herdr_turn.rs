@@ -136,6 +136,12 @@ pub(crate) trait CodexSeat: Seat + CodexPane {
     ) -> Result<Option<input_hold::Own>, String> {
         Ok(None)
     }
+    fn switches(&self) -> bool {
+        false
+    }
+    fn switch(&self, _command: &str) -> bool {
+        false
+    }
     fn type_in(
         &self,
         at: (&str, u64, &str),
@@ -270,7 +276,11 @@ pub(crate) fn execute_on<T: CodexSeat>(
                     let target: T = Seat::of(record)?;
                     ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
                     let plan = plan_prompt_submit(turn.prompt)?;
-                    let Some(previous) = settings.replacement(record)? else {
+                    let previous = match settings.replacement(record)? {
+                        Some(old) if settings.switched(&turn, ports, &target, &old)? => None,
+                        previous => previous,
+                    };
+                    let Some(previous) = previous else {
                         drop(settings);
                         attempt.finish_spawn();
                         return followup(&turn, Arc::new(target), record, plan, sender);

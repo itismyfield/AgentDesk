@@ -1,8 +1,14 @@
+use std::io::{Read, Seek, SeekFrom};
+
+use serde_json::Value;
+
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::codex_tui::input::try_with_composer_mutation_lock;
 use crate::services::codex_tui::warm_followup::evidence::LaunchOptionsMismatch;
 use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
+
+const SWITCH_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Replacement<'a> {
     record: &'a HostedExecution,
@@ -61,6 +67,166 @@ impl<'a> TurnSettings<'a> {
             }
             Err(reason) => Ok(Some(Replacement { record, reason })),
         }
+    }
+}
+
+struct Switch {
+    model: Option<String>,
+    effort: Option<String>,
+    fast: Option<bool>,
+}
+
+impl Switch {
+    fn command(&self) -> String {
+        let mut command = "/model".to_owned();
+        if let Some(model) = &self.model {
+            command += &format!(" {model}");
+        }
+        if let Some(effort) = &self.effort {
+            command += &format!(" --reasoning={effort}");
+        }
+        if let Some(fast) = self.fast {
+            command += if fast {
+                " --speed=fast"
+            } else {
+                " --speed=standard"
+            };
+        }
+        command
+    }
+
+    fn recorded(&self, rollout: &Path, from: u64) -> std::io::Result<bool> {
+        let mut file = std::fs::File::open(rollout)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut added = Vec::new();
+        file.read_to_end(&mut added)?;
+        let tier = self
+            .fast
+            .map(|fast| if fast { "priority" } else { "default" });
+        Ok(added
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .map(|event| event["payload"].clone())
+            .filter(|payload| payload["type"] == "thread_settings_applied")
+            .any(|payload| {
+                [
+                    ("model", self.model.as_deref()),
+                    ("reasoning_effort", self.effort.as_deref()),
+                    ("service_tier", tier),
+                ]
+                .into_iter()
+                .filter_map(|(field, wanted)| Some((field, wanted?)))
+                .all(|(field, wanted)| payload["thread_settings"][field] == wanted)
+            }))
+    }
+}
+
+fn configured_effort(home: &Path) -> Option<Option<String>> {
+    match std::fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => {
+            let config = text.parse::<toml_edit::DocumentMut>().ok()?;
+            let effort = config.get("model_reasoning_effort");
+            Some(effort.and_then(toml_edit::Item::as_str).map(str::to_owned))
+        }
+        Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then_some(None),
+    }
+}
+
+impl TurnSettings<'_> {
+    fn switch(&self, reason: &LaunchOptionsMismatch) -> Option<Switch> {
+        let fields = reason.changed_field_names()?;
+        let changed = |name| fields.contains(&name);
+        if !preserves_session(reason) || changed("compact_token_limit") {
+            return None;
+        }
+        let model = match changed("model") {
+            true => Some(self.options.model.clone()?),
+            false => None,
+        };
+        let effort = match &self.options.reasoning_effort {
+            None if changed("reasoning_effort") || model.is_some() => {
+                let profile = crate::services::discord::org_schema::overlay_from_tmux_session(
+                    ProviderKind::Codex,
+                    self.logical,
+                );
+                configured_effort(&codex_herdr_home(&profile.ok()?)?)?
+            }
+            None => None,
+            effort => effort.clone(),
+        };
+        if changed("reasoning_effort") && model.is_none() && effort.is_none() {
+            return None;
+        }
+        let fast = match changed("fast_mode_enabled") {
+            true => Some(self.options.fast_mode_enabled?),
+            false => None,
+        };
+        let plain = |word: &String| {
+            let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            !word.is_empty() && word.bytes().all(allowed)
+        };
+        if !model.iter().chain(&effort).all(plain) {
+            return None;
+        }
+        Some(Switch {
+            model,
+            effort,
+            fast,
+        })
+    }
+
+    pub(super) fn switched(
+        &self,
+        turn: &CodexHerdrTurn<'_>,
+        ports: &dyn CodexHerdrPorts,
+        target: &impl CodexSeat,
+        Replacement { record, reason }: &Replacement<'_>,
+    ) -> Result<bool, String> {
+        let Some(switch) = self.switch(reason).filter(|_| target.switches()) else {
+            return Ok(false);
+        };
+        let Ok((_, source)) = restart_intent::live_source(turn.channel_id, record) else {
+            return Ok(false);
+        };
+        let nonce = &record.execution_nonce;
+        let _permit = clear_epoch::current()
+            .ok_or("no launch epoch")?
+            .check_epoch()?
+            .begin_effect()?;
+        try_with_composer_mutation_lock(self.logical, || {
+            not_held(nonce)?;
+            if cancel_requested(turn.cancel.as_deref()) {
+                return Err(PROMPT_READY_CANCELLED_ERROR.into());
+            }
+            let from = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
+            if !matches!(target.asks_approval(), Ok(false)) || !target.switch(&switch.command()) {
+                return Ok(false);
+            }
+            let deadline = Instant::now() + SWITCH_WAIT;
+            while !(switch.recorded(&source.path, from.len())).map_err(|error| error.to_string())? {
+                if Instant::now() >= deadline {
+                    tracing::warn!(
+                        logical = self.logical,
+                        "Codex did not record the new settings"
+                    );
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            evidence::write_snapshot(self.logical, &self.snapshot, nonce)?;
+            forget_idle_resume(ports, nonce)?;
+            Ok(true)
+        })
+        .ok_or("codex herdr replacement: composer busy")?
+    }
+}
+
+fn forget_idle_resume(ports: &dyn CodexHerdrPorts, nonce: &str) -> Result<(), String> {
+    match ports.effort_resume()? {
+        Some(idle) if !idle.required && idle.retired_nonce == nonce => {
+            ports.cancel_settings_resume(idle.operation)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -143,12 +309,7 @@ pub(super) fn retire<T: Seat>(
             }
             Some(ports.save_settings_resume(record, source.session_id)?)
         } else {
-            if let Some(idle) = ports.effort_resume()?
-                && !idle.required
-                && idle.retired_nonce == record.execution_nonce
-            {
-                ports.cancel_settings_resume(idle.operation)?;
-            }
+            forget_idle_resume(ports, &record.execution_nonce)?;
             None
         };
         let authority = match reason {

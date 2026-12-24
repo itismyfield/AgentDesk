@@ -137,7 +137,7 @@ fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) ->
 fn model_picker_relaunch_notice(saved_model: Option<&str>) -> String {
     let saved = saved_model.map_or("기본값".to_string(), |model| format!("`{model}`"));
     format!(
-        "모델 설정을 {saved}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션으로 TUI를 재기동해 적용합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
+        "모델 설정을 {saved}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
     )
 }
 

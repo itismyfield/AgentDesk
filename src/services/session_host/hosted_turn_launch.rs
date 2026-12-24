@@ -539,6 +539,14 @@ impl Seat for CoreExecution {
 }
 
 impl CodexSeat for CoreExecution {
+    fn switches(&self) -> bool {
+        true
+    }
+
+    fn switch(&self, command: &str) -> bool {
+        matches!(typed(self.submit(command)), InputRun::Applied)
+    }
+
     fn type_in(
         &self,
         (logical, channel, nonce): (&str, u64, &str),
