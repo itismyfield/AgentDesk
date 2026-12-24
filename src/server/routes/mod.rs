@@ -11,6 +11,7 @@ pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
 pub mod auth;
+mod calendar;
 pub mod campaigns;
 mod channel_clear_api;
 pub mod claude_accounts_api;
@@ -35,7 +36,9 @@ mod imessage_input_notice;
 mod imessage_input_notice_tests;
 pub mod memory_api;
 pub mod monitoring;
+mod my_tasks;
 pub mod onboarding;
+mod personal_site;
 mod projects;
 mod prompt_audit;
 pub mod prompt_manifest_retention;

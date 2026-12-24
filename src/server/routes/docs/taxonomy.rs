@@ -28,7 +28,7 @@ pub(super) fn canonical_category(category: &str) -> &'static str {
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" => "integrations",
+        "discord" | "github" | "personal" => "integrations",
         "memory" | "onboarding" | "settings" | "skills" => "admin",
         _ => "ops",
     }
@@ -65,7 +65,7 @@ pub(crate) fn category_to_group(category: &str) -> &'static str {
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" => "integrations",
+        "discord" | "github" | "personal" => "integrations",
         "campaigns" | "projects" | "queue" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
@@ -155,6 +155,7 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
+        "personal" => "Calendar entries, read-only Google Calendar and device-backed reminders.",
         "discord" => {
             "Discord delivery helpers, explicit DM notifications, and bindings. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }
