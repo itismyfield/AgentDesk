@@ -869,9 +869,9 @@ host_parity:
     evidence: '`src/services/routines/channel_input.rs` (dispatch), `src/services/routines/store/terminal_outcomes.rs` (enqueue_agent_input),
       `src/services/discord/router/intake_dispatch/policy_channel.rs` (부모 정책)'
   - feature_id: routines
-    scope: 스레드의 유휴 세션 정리
+    scope: 루틴이 만든 스레드의 유휴 세션 정리
     tmux: 일반 스레드의 호스트 동작을 따른다.
-    herdr: 정확한 hosted 세션 소유권을 확인하고, 루틴이 만든 스레드는 1시간, 일반 스레드는 채널과 같은 유휴 한도로 정리하며 대화 기록은 이어받는다.
+    herdr: 정확한 hosted 세션 소유권을 확인하고, 1시간 유휴로 정리한다. 일반 스레드는 채널과 같은 유휴 한도로 정리하고 대화를 이어받는다.
     verdict: 다름
     owner: '#8595 #8372 #9469: 정리 뒤 정상 입력으로 cold resume 및 맥락 유지를 실기 확인한다.'
     evidence: '`src/db/dispatched_sessions/hosted_execution.rs` (idle_cleanup_minutes_sql), `src/server/routes/dispatched_sessions_tests.rs` (Herdr 유휴 정리)'
