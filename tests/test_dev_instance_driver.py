@@ -1652,7 +1652,7 @@ class AgySingleTurnDriverTests(unittest.TestCase):
         from scripts.dev_instance import driver
         from scripts.e2e.agy_cell import scenario
 
-        self.manifest["profile"]["features"].update(capacity_aware=True, preferred_node="test-home")
+        self.manifest["profile"]["features"]["preferred_node"] = "test-home"
         command = "900047"
         admitted = SimpleNamespace(manifest=self.manifest, run=self.run,
                                    observed=[{"name": "command_bot_token", "application_id": command}])

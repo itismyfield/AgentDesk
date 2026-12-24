@@ -41,18 +41,6 @@ impl RuntimeProfile {
     }
 
     pub(super) fn validate(self, cluster: &ClusterConfig) -> anyhow::Result<()> {
-        if let Some(slots) = cluster.execution_slots {
-            anyhow::ensure!(
-                cluster.enabled && (1..=1024).contains(&slots),
-                "execution_slots requires enabled cluster and a value from 1 to 1024"
-            );
-        }
-        if cluster.intake_routing.capacity_aware {
-            anyhow::ensure!(
-                cluster.enabled && cluster.intake_routing.enabled,
-                "capacity_aware requires cluster and intake routing"
-            );
-        }
         if self == Self::Runner {
             anyhow::ensure!(
                 cluster.enabled && cluster.role == ClusterRole::Runner,
@@ -142,9 +130,6 @@ pub struct ClusterConfig {
     pub role: ClusterRole,
     #[serde(skip_serializing_if = "is_default")]
     pub runtime_profile: RuntimeProfile,
-    /// Maximum simultaneous provider turns on this node; restart to change.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub execution_slots: Option<u32>,
     pub heartbeat_interval_secs: u64,
     pub lease_ttl_secs: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,7 +165,6 @@ impl Default for ClusterConfig {
             instance_id: None,
             role: ClusterRole::default(),
             runtime_profile: RuntimeProfile::default(),
-            execution_slots: None,
             heartbeat_interval_secs: default_cluster_heartbeat_interval_secs(),
             lease_ttl_secs: default_cluster_lease_ttl_secs(),
             api_base_url: None,
@@ -199,7 +183,12 @@ impl Default for ClusterConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterIntakeRoutingConfig {
-    pub capacity_aware: bool,
+    #[serde(
+        rename = "capacity_aware",
+        deserialize_with = "ignore_retired_capacity_aware",
+        skip_serializing
+    )]
+    pub retired_capacity_aware: (),
     pub enabled: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub mode: ClusterIntakeRoutingMode,
@@ -232,10 +221,16 @@ pub enum InputFallbackScope {
     Derived,
 }
 
+fn ignore_retired_capacity_aware<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(drop)
+}
+
 impl Default for ClusterIntakeRoutingConfig {
     fn default() -> Self {
         Self {
-            capacity_aware: false,
+            retired_capacity_aware: (),
             enabled: false,
             mode: ClusterIntakeRoutingMode::default(),
             owner_authority_channel_ids: Vec::new(),
