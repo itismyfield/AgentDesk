@@ -172,6 +172,7 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
     def witness(*unused, **kwargs):
         evidence = HerdrTurnSmoke().evidence()
         evidence["row"].update(channel=args.channel_id, provider=driver.cell_provider(cell))
+        evidence["herdr"].update(configured_channels=[args.channel_id], channel_endpoints={args.channel_id: "local"})
         if client.session_id == sessions.NEW:
             evidence["row"].update(pane_id="pane-2", nonce="fresh")
         return evidence

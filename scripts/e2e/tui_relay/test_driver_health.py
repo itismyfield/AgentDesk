@@ -2196,6 +2196,20 @@ class _OutcomeFixture:
         self.blocked.assert_not_called()
         return rc, report, output.getvalue()
 
+    def run_health_steps(self, steps):
+        target = {"cell": "claude-herdr", "channel_id": self.args.channel_id}
+        restarts = []
+        for step in steps:
+            if "restart_dcserver" in step:
+                options = step["restart_dcserver"]
+                restarts.append(driver.restart_dcserver_for_e2e(
+                    target=driver.restart_guard.target(options, self.args), args=self.args,
+                    base_url=self.args.base_url, **target,
+                    allowed_target_queue_depth=options.get("allowed_target_queue_depth", 0)))
+            else:
+                driver.assert_health(self.args.base_url, step["assert_health"], **target)
+        return restarts
+
     def assert_unevaluable(self, row):
         self.assertEqual(row["status"], "fail")
         self.assertEqual(row["failure_attribution"]["source"], "harness")
@@ -2470,7 +2484,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         return {**self.HEALTHY, "status": "degraded", "ok": False, "degraded": True,
                 "degraded_reasons": reasons, "fully_recovered": recovered}
 
-    def health_steps_result(self, name, steps, after, *, kickstart_rc=0, incarnations=("boot-before", "boot-after")):
+    def health_steps_result(self, steps, after, *, kickstart_rc=0, incarnations=("boot-before", "boot-after")):
         # /api/health stays healthy until launchctl ran, then serves `after` in order; the clock advances on sleep.
         kicked, reads, clock = [], [], [0.0]
         has_restart = any("restart_dcserver" in step for step in steps)
@@ -2493,48 +2507,40 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
         self.api.side_effect = health
         driver.time.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
-        with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(driver.subprocess, "run", side_effect=kickstart):
-            _, report, _ = self.main_result(self.scenario(name, steps + [{"send_prompt": "after health"}]))
-        self.assertEqual(kicked, [["launchctl", "kickstart", "-k"]] if has_restart and incarnations[0] else [])
-        return report["scenarios"][0]
+        try:
+            with patch.object(driver.time, "monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(driver.subprocess, "run", side_effect=kickstart):
+                return self.run_health_steps(steps)
+        finally:
+            self.assertEqual(kicked, [["launchctl", "kickstart", "-k"]] if has_restart and incarnations[0] else [])
+
+    RESTART = [{"restart_dcserver": {"target": "release"}}]
 
     def test_restart_records_changed_boot_incarnation(self):
-        row = self.health_steps_result("E-X", [{"restart_dcserver": {"target": "release"}}], [self.HEALTHY])
-        self.assertEqual(row["status"], "pass", row.get("reason"))
-        self.assertEqual(row["restart_incarnations"], [{"target": "release", "before": "boot-before", "after": "boot-after"}])
+        self.assertEqual(self.health_steps_result(self.RESTART, [self.HEALTHY]),
+                         [{"target": "release", "before": "boot-before", "after": "boot-after"}])
 
     def test_restart_fails_when_boot_incarnation_does_not_change(self):
-        # kickstart rc=0 and healthy health are not proof: the same process may still be answering.
-        row = self.health_steps_result("E-X", [{"restart_dcserver": {"target": "release"}}], [self.HEALTHY],
-                                       incarnations=("boot-same", "boot-same"))
-        self.assertEqual(row["status"], "fail")
-        self.assertEqual(row["failure_attribution"]["source"], "assertion")
-        self.assertIn("boot_incarnation stayed boot-same", row["reason"])
-        self.assertIn("restart not observed", row["reason"])
-        self.client.send_prompt.assert_not_called()
+        with self.assertRaisesRegex(assertions.AssertionError,
+                                    "boot_incarnation stayed boot-same; restart not observed") as caught:
+            self.health_steps_result(self.RESTART, [self.HEALTHY], incarnations=("boot-same", "boot-same"))
+        self.assertNotIsInstance(caught.exception, driver.HarnessEvidenceError)
 
     def test_restart_without_boot_incarnation_is_unevaluable_and_never_kicks(self):
         for incarnations in ((None, None), ("boot-before", None)):
-            with self.subTest(incarnations=incarnations):
-                row = self.health_steps_result("E-X", [{"restart_dcserver": {"target": "release"}}], [self.HEALTHY],
-                                               incarnations=incarnations)
-                self.assert_unevaluable(row)
-                self.assertIn("has no boot_incarnation", row["reason"])
+            with self.subTest(incarnations=incarnations), \
+                    self.assertRaisesRegex(driver.HarnessEvidenceError, "has no boot_incarnation"):
+                self.health_steps_result(self.RESTART, [self.HEALTHY], incarnations=incarnations)
 
     def test_restart_wait_uses_target_readiness_not_global_allowlist(self):
         foreign = self.degraded(["new_unclassified_reason"], recovered=False)
-        for after, passes in ((foreign, True), ({**foreign,"mailboxes":[]}, False)):
-            row = self.health_steps_result("E-X", [{"restart_dcserver":{"target":"release"}}], [after])
-            self.assertEqual(row["status"], "pass" if passes else "fail", row.get("reason"))
+        self.assertEqual(len(self.health_steps_result(self.RESTART, [foreign])), 1)
+        with self.assertRaisesRegex(assertions.AssertionError, "missing target mailbox"):
+            self.health_steps_result(self.RESTART, [{**foreign, "mailboxes": []}])
 
     def test_restart_fails_when_launchctl_kickstart_fails(self):
-        # A refused kickstart must not pass against the old server that still answers healthy.
-        row = self.health_steps_result("E-X", [{"restart_dcserver": {"target": "release"}}], [self.HEALTHY],
-                                       kickstart_rc=113)
-        self.assertEqual(row["status"], "fail")
-        self.assertIn("launchctl kickstart failed", row["reason"])
-        self.assertIn("kickstart refused", row["reason"])
+        with self.assertRaisesRegex(assertions.AssertionError, r"(?s)launchctl kickstart failed.*kickstart refused"):
+            self.health_steps_result(self.RESTART, [self.HEALTHY], kickstart_rc=113)
 
     def test_live_scenarios_have_no_operator_policy_requirements(self):
         load = lambda name: driver.yaml.safe_load((ROOT / "tests/e2e/tui_relay/scenarios" / f"{name}.yaml").read_text())
@@ -2545,8 +2551,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             driver.validate_scenario_schema(data)
             steps = [step for step in data["steps"] if {"restart_dcserver", "assert_health"} & step.keys()]
             with self.subTest(name=name), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY":"invalid"}):
-                row = self.health_steps_result(data["id"], steps, [self.degraded(["new_reason"])])
-                self.assertEqual(row["status"], "pass", row.get("reason"))
+                restarts = self.health_steps_result(steps, [self.degraded(["new_reason"])])
+                self.assertEqual(len(restarts), sum("restart_dcserver" in step for step in steps))
 
     def test_safety_recheck_precedes_mode_gates_without_teardown(self):
         for source in ("harness", "safety"):
@@ -2643,8 +2649,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     ticks = iter([0, 0, 0.5, 2]) if sequence else iter([0, 2])
                     with patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)), patch.object(driver, "_read_api_json", side_effect=sequence), patch.object(driver, "_read_health_detail", side_effect=sequence):
                         with self.assertRaises(expected) as caught:
-                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-tui")
-                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-herdr")
+                            else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-herdr", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
                         self.assertEqual(isinstance(caught.exception, driver.HarnessEvidenceError), expected is driver.HarnessEvidenceError)
         with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_target_health", side_effect=bad) as attempt:
             with self.assertRaises(assertions.AssertionError) as caught: driver.assert_health(self.args.base_url, {"timeout_s": 1, "poll_interval_s": 0})
@@ -2653,8 +2659,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             self.assertEqual(attempt.call_count, 12)
         for probe in ("health", "idle"):
             with patch.object(driver, "_read_api_json", side_effect=[bad, (200, _health_detail(_idle_mailbox("99","claude")))]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
-                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-tui")
-                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
+                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-herdr")
+                else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-herdr", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
 
 
 class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):
