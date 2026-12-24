@@ -1652,7 +1652,7 @@ mod native_redesign_red {
             .turn_view_reconciler
             .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
         let mailbox = shared.mailbox(channel);
-        let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+        let (wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
         assert!(Box::pin(owner_recover(&shared, channel)).await);
         let rows: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM message_outbox WHERE source='retained_input_notice' ORDER BY id",
@@ -1671,6 +1671,7 @@ mod native_redesign_red {
             .unwrap();
         let kept = &state["retained_inputs"][0];
         assert_eq!(kept["notice"]["enqueued"], true, "{state}");
+        drop((wake, mailbox));
         stop_shared(shared).await;
         pool.close().await;
         db.drop().await;
@@ -1720,7 +1721,7 @@ mod native_redesign_red {
                 TurnViewDelivery::Delivered,
             ]);
         let mailbox = shared.mailbox(channel);
-        let (_wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
+        let (wake, _) = ResumeOwnerWakeProbe::install(&shared, channel, &mailbox);
         assert!(Box::pin(owner_recover(&shared, channel)).await);
         let posted: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice'",
@@ -1733,6 +1734,7 @@ mod native_redesign_red {
             !view.exists(),
             "one failed DELETE left the hourglass behind"
         );
+        drop((wake, mailbox));
         stop_shared(shared).await;
         pool.close().await;
         db.drop().await;
