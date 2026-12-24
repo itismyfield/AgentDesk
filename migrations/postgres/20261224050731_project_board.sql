@@ -45,11 +45,23 @@ BEGIN
         NEW.board_stage := '$done';
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        IF NEW.project_id <> OLD.project_id THEN
+        IF (NEW.repo, NEW.issue_number) IS DISTINCT FROM (OLD.repo, OLD.issue_number) THEN
+            NEW.sub_issue := false;
+            NEW.issue_title := NULL;
+            NEW.issue_state := NULL;
+            NEW.labels := '{}';
+            NEW.assignees := '{}';
+            NEW.pr_url := NULL;
+            NEW.pr_number := NULL;
+            NEW.pr_state := NULL;
+            NEW.pr_from_stage := false;
+            NEW.pending_parent := NULL;
+        ELSIF NEW.project_id <> OLD.project_id THEN
             NEW.sub_issue := false;
         END IF;
         IF NEW.board_stage <> OLD.board_stage THEN
             NEW.stage_entered_at := NOW();
+            NEW.revision := OLD.revision + 1;
         END IF;
         IF NEW.board_stage <> OLD.board_stage
            OR (NEW.issue_state = 'closed' AND OLD.issue_state IS DISTINCT FROM 'closed') THEN
@@ -82,8 +94,8 @@ BEGIN
             SELECT n.project_id, n.id, n.revision, n.board_stage,
                    CASE WHEN n.project_id = o.project_id THEN 'updated' ELSE 'created' END AS op
             FROM new_rows n JOIN old_rows o USING (item_seq)
-            WHERE n.eval IS NULL AND (n.project_id, n.revision, n.board_stage, n.status)
-                  IS DISTINCT FROM (o.project_id, o.revision, o.board_stage, o.status)
+            WHERE n.eval IS NULL AND (n.project_id, n.revision, n.status)
+                  IS DISTINCT FROM (o.project_id, o.revision, o.status)
             UNION ALL
             SELECT o.project_id, o.id, o.revision, o.board_stage, 'deleted'
             FROM new_rows n JOIN old_rows o USING (item_seq)

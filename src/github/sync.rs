@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
-use crate::db::projects::{self, Project, ProjectStatus, Workspaces, runs};
+use crate::db::projects::{self, Project, ProjectStatus, Workspaces};
 
 mod campaign_nodes;
 mod pull_requests;
@@ -236,18 +236,15 @@ pub async fn sync_projects_with_adapter(
     repo: Option<&str>,
     adapter: &dyn super::GitHubAdapter,
 ) {
-    let listed = projects::list(pool).await.unwrap_or_else(|error| {
+    let listed = sqlx::query_scalar::<_, sqlx::types::Json<Project>>(
+        "SELECT to_jsonb(p) FROM projects p WHERE CASE WHEN $1::TEXT IS NULL
+         THEN EXISTS (SELECT FROM github_repos r WHERE lower(r.id) = p.repo AND r.sync_enabled IS NOT FALSE)
+         ELSE p.repo = lower($1) END ORDER BY p.id",
+    ).bind(repo).fetch_all(pool).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "projects not listed for sync");
         Vec::new()
     });
-    let wanted = |by: &Project| {
-        repo.is_none_or(|repo| {
-            by.repo
-                .as_deref()
-                .is_some_and(|by| by.eq_ignore_ascii_case(repo))
-        })
-    };
-    for project in listed.iter().filter(|by| wanted(by)) {
+    for project in &listed {
         if let Err(error) = follow_project(pool, workspaces, project, adapter).await {
             tracing::warn!(project = %project.id, %error, "project not synced");
         }
@@ -269,32 +266,28 @@ async fn follow_project(
     project: &Project,
     adapter: &dyn super::GitHubAdapter,
 ) -> Result<(), anyhow::Error> {
-    sub_issues::move_parents(pool, adapter, &project.id).await?;
-    if project.status == ProjectStatus::Archived {
-        return Ok(());
+    if project.status != ProjectStatus::Archived {
+        let read_at = Utc::now();
+        if let Err(error) =
+            sub_issues::sync_sub_issues(pool, adapter, workspaces, project, read_at).await
+        {
+            sqlx::query(
+                "UPDATE projects SET github_error = $2
+                 WHERE id = $1 AND COALESCE(github_synced_at < $3, true)
+                   AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($4, $5)
+                   AND github_error IS DISTINCT FROM $2",
+            )
+            .bind(&project.id)
+            .bind(UNREACHABLE)
+            .bind(read_at)
+            .bind(&project.repo)
+            .bind(project.umbrella_issue)
+            .execute(pool)
+            .await?;
+            return Err(error);
+        }
     }
-    let read_at = Utc::now();
-    let followed = sub_issues::sync_sub_issues(pool, adapter, workspaces, project, read_at).await;
-    let mut failed = followed.unwrap_or_else(|error| {
-        tracing::warn!(project = %project.id, %error, "umbrella issue not read");
-        Some(UNREACHABLE)
-    });
-    runs::refresh_board_stages(pool, workspaces, &project.id, "github-sync").await?;
-    if let Err(error) = pull_requests::refresh(pool, adapter, &project.id).await {
-        tracing::warn!(project = %project.id, %error, "pull requests not read");
-        failed.get_or_insert(UNREACHABLE);
-    }
-    sqlx::query(
-        "UPDATE projects SET github_error = $2
-         WHERE id = $1 AND COALESCE(github_synced_at <= $3, true)
-           AND github_error IS DISTINCT FROM $2",
-    )
-    .bind(&project.id)
-    .bind(failed)
-    .bind(read_at)
-    .execute(pool)
-    .await?;
-    Ok(())
+    sub_issues::move_parents(pool, adapter, &project.id).await
 }
 
 fn issue_completion_event(

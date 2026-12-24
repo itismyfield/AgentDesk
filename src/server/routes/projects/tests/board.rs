@@ -321,7 +321,18 @@ async fn a_failed_middle_page_keeps_items_and_reports_stale_pg() {
         source().await,
         (json!("stale"), json!("github_unreachable"))
     );
-    site.synced(&children).await;
+    site.hub(|query, field| {
+        if query.contains("resource(") {
+            json!({"u0":{"url":field("u0"),"state":"MERGED"}})
+        } else {
+            page(&children, &field("after"))
+        }
+    })
+    .await;
+    assert_eq!(
+        site.item("issue-2").await["pull_request"]["state"],
+        "merged"
+    );
     assert_eq!(source().await, (json!("ok"), Value::Null));
     site.close().await;
 }
@@ -519,6 +530,11 @@ async fn board_stage_follows_each_engine_transition_pg() {
     site.finish("fix", "make", made).await;
     let first = at().await;
     assert_eq!(site.item("fix").await["revision"], revision + 1);
+    let stale =
+        json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸"}});
+    site.send("PUT", "/projects/code/items/fix/waiting", stale)
+        .await
+        .refused(409, "item_revision_conflict");
     assert!(first.0 == "make" && first.1 != todo.1);
     site.sql("UPDATE project_items SET title = '같은 칸'").await;
     assert_eq!(at().await, first);
@@ -529,6 +545,7 @@ async fn board_stage_follows_each_engine_transition_pg() {
     assert_eq!(at().await.0, "make");
     site.sql("UPDATE project_items SET board_stage = 'ship'")
         .await;
+    site.sql("UPDATE projects SET repo = 'owner/repo'").await;
     site.hub(|_, _| Value::Null).await;
     assert_eq!(at().await.0, "make");
     let remade = json!({"status": "ok", "outputs": {"doc": 2}});
@@ -604,6 +621,17 @@ async fn pages_count_every_item_once_while_items_move_pg() {
         refused.refused(400, reason);
     }
 
+    site.sql(
+        "INSERT INTO project_items (uid, project_id, id, title, status)
+        SELECT gen_random_uuid(), 'code', 'n' || n, 'n', 'ready' FROM generate_series(61, 999) n",
+    )
+    .await;
+    let all = site.pages("limit=200").await;
+    let ids: BTreeSet<_> = all
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!((all.len(), ids.len()), (1000, 1000));
     let listed = site.get("/projects?limit=1").await;
     assert_eq!(listed["projects"][0]["id"], "secret");
     assert_eq!(listed["projects"][0]["private"], true);

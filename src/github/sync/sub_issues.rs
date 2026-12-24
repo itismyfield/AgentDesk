@@ -5,14 +5,14 @@ use anyhow::{Error, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, Item, ItemInput, Priority};
-use crate::db::projects::{Project, ProjectError, Workspaces, pipelines};
+use crate::db::projects::{Project, Workspaces, pipelines, runs};
 use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
 use crate::github::GitHubAdapter;
 use crate::utils::github_links::pull_request;
@@ -46,7 +46,7 @@ const LEAVE: &str = "WITH gone AS (
         WHERE c.repo = i.repo AND c.number = i.issue_number)
     FOR UPDATE),
   kept AS (
-    UPDATE project_items i SET sub_issue = false, revision = i.revision + 1
+    UPDATE project_items i SET sub_issue = false
     FROM gone WHERE i.uid = gone.uid AND gone.kept),
   removed AS (DELETE FROM project_items i USING gone WHERE i.uid = gone.uid AND NOT gone.kept)
   INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
@@ -55,29 +55,27 @@ const OBSERVE: &str = "WITH child AS (
     SELECT * FROM jsonb_to_recordset($2) AS c(repo TEXT, number BIGINT, title TEXT, state TEXT,
         labels TEXT[], assignees TEXT[], pr_url TEXT, pr_number BIGINT, pr_state TEXT)),
   seen AS (
-    SELECT i.uid, i.id = 'issue-' || c.number AS sub_issue, c.title, c.state, c.labels, c.assignees,
-           CASE WHEN i.pr_from_stage THEN i.pr_url ELSE c.pr_url END AS pr_url,
-           CASE WHEN i.pr_from_stage THEN i.pr_number ELSE c.pr_number END AS pr_number,
-           CASE WHEN i.pr_from_stage THEN i.pr_state ELSE c.pr_state END AS pr_state
-    FROM project_items i JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
-    WHERE i.project_id = $1 AND i.eval IS NULL
-    UNION ALL
-    SELECT i.uid, i.sub_issue, COALESCE(o.title, i.issue_title),
-           CASE WHEN o.issue_number IS NULL THEN 'closed' ELSE 'open' END,
-           COALESCE(o.labels, i.labels), i.assignees, i.pr_url, i.pr_number, i.pr_state
-    FROM project_items i JOIN kv_meta k ON k.key = $3 || i.repo
-    LEFT JOIN github_open_issues o ON o.repo_id = i.repo AND o.issue_number = i.issue_number
-    WHERE i.project_id = $1 AND i.eval IS NULL AND i.issue_number IS NOT NULL
-      AND (o.issue_number IS NOT NULL OR i.issue_state = 'open')
-      AND NOT EXISTS (SELECT 1 FROM child c WHERE c.repo = i.repo AND c.number = i.issue_number))
+    SELECT i.uid, COALESCE(c.title, o.title, i.issue_title) AS title,
+           COALESCE(c.state, CASE WHEN o.issue_number IS NOT NULL THEN 'open'
+                WHEN k.key IS NOT NULL AND i.issue_state = 'open' THEN 'closed'
+                ELSE i.issue_state END) AS state,
+           COALESCE(c.labels, o.labels, i.labels) AS labels,
+           COALESCE(c.assignees, i.assignees) AS assignees,
+           CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_url ELSE c.pr_url END AS pr_url,
+           CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_number ELSE c.pr_number END AS pr_number,
+           CASE WHEN c.number IS NOT NULL AND NOT i.pr_from_stage THEN c.pr_state
+                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state
+    FROM project_items i LEFT JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
+    LEFT JOIN kv_meta k ON k.key = $3 || i.repo
+    LEFT JOIN github_open_issues o ON k.key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
+    WHERE i.project_id = $1 AND i.eval IS NULL)
   UPDATE project_items i
-  SET (sub_issue, issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
-      (s.sub_issue, s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_number, s.pr_state,
-       i.revision + 1)
+  SET (issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_number, s.pr_state, i.revision + 1)
   FROM seen s WHERE i.uid = s.uid AND
-      (i.sub_issue, i.issue_title, i.issue_state, i.labels, i.assignees, i.pr_url, i.pr_state)
+      (i.issue_title, i.issue_state, i.labels, i.assignees, i.pr_url, i.pr_state)
       IS DISTINCT FROM
-      (s.sub_issue, s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)";
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -278,52 +276,43 @@ pub(super) async fn sync_sub_issues(
     workspaces: &Workspaces,
     project: &Project,
     read_at: DateTime<Utc>,
-) -> Result<Option<&'static str>> {
+) -> Result<()> {
     let (umbrella, children) = match (&project.repo, project.umbrella_issue) {
         (Some(repo), Some(number)) => read(adapter, repo, number).await?,
         _ => (Value::Null, Vec::new()),
     };
+    let pulls = super::pull_requests::read(pool, adapter, &project.id).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_sync:' || $1))")
-        .bind(&project.id)
-        .execute(&mut *tx)
-        .await?;
-    let current = sqlx::query_scalar(
-        "SELECT COALESCE(github_synced_at < $2, true)
-                AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4)
-         FROM projects WHERE id = $1",
+    let current: Option<Json<Project>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM projects p WHERE id = $1 AND COALESCE(github_synced_at < $2, true)
+         AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4) AND status <> 'archived' FOR UPDATE",
     )
     .bind(&project.id)
     .bind(read_at)
     .bind(&project.repo)
-    .bind(project.umbrella_issue);
-    if !current.fetch_one(&mut *tx).await? {
-        return Ok(None);
-    }
+    .bind(project.umbrella_issue)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(Json(project)) = current else {
+        return Ok(());
+    };
+    project.editable()?;
     let mut refused = None;
     for child in &children {
-        match follow(pool, workspaces, project, child).await {
-            Ok(true) => {}
-            Ok(false) => refused = Some(ELSEWHERE),
-            Err(error) => {
-                let by = error.downcast_ref::<ProjectError>();
-                if by.is_some_and(|by| by.context["reason"] == ELSEWHERE) {
-                    refused = Some(ELSEWHERE);
-                }
-                let (project, issue) = (&project.id, child.number);
-                tracing::warn!(project, issue, %error, "sub-issue not followed");
-            }
+        if !follow(&mut tx, workspaces, &project, child).await? {
+            refused = Some(ELSEWHERE);
         }
     }
     let state = umbrella["state"].as_str().map(str::to_lowercase);
     sqlx::query(
-        "UPDATE projects SET umbrella_title = $2, umbrella_state = $3, github_synced_at = $4
+        "UPDATE projects SET umbrella_title = $2, umbrella_state = $3, github_synced_at = $4, github_error = $5
          WHERE id = $1",
     )
     .bind(&project.id)
     .bind(umbrella["title"].as_str())
     .bind(state)
     .bind(read_at)
+    .bind(refused)
     .execute(&mut *tx)
     .await?;
     let observed: Vec<_> = children.iter().map(Child::observed).collect();
@@ -339,31 +328,32 @@ pub(super) async fn sync_sub_issues(
         .bind(&project.id)
         .bind(Json(&observed))
         .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
+        .bind(pulls)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    Ok(refused)
+    runs::refresh_board_stages(&mut tx, workspaces, &project, ACTOR).await?;
+    Ok(tx.commit().await?)
 }
 
 async fn follow(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     workspaces: &Workspaces,
     project: &Project,
     child: &Child,
 ) -> Result<bool> {
     let repo = child.repo();
-    let items: Vec<Json<Item>> = sqlx::query_scalar(
-        "SELECT to_jsonb(i) FROM project_items i
+    let items: Vec<(Json<Item>, bool)> = sqlx::query_as(
+        "SELECT to_jsonb(i), i.sub_issue FROM project_items i
          WHERE repo = $1 AND issue_number = $2 AND eval IS NULL ORDER BY uid",
     )
     .bind(&repo)
     .bind(child.number)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
-    let (open, own) = (child.state == "OPEN", format!("issue-{}", child.number));
+    let open = child.state == "OPEN";
     if items.is_empty() && open {
         let input = ItemInput {
-            id: own,
+            id: format!("issue-{}", child.number),
             title: child.title.clone(),
             body: child.body.clone(),
             acceptance: child.acceptance(),
@@ -373,19 +363,32 @@ async fn follow(
             priority: child.priority(),
             ..ItemInput::default()
         };
-        items::create(pool, &project.id, input, ACTOR).await?;
-        return Ok(true);
+        return match items::add(conn, project, input, ACTOR, true).await {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error
+                    .context
+                    .get("reason")
+                    .is_some_and(|reason| reason == ELSEWHERE) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        };
     }
-    let elsewhere = |by: &Json<Item>| {
+    let elsewhere = |(by, _): &(Json<Item>, bool)| {
         by.closes_issue && by.project_id != project.id && by.pending_parent.is_none()
     };
     let ours = !items.iter().any(elsewhere);
-    for Json(item) in items {
+    for (Json(item), own) in items {
+        if item.project_id != project.id {
+            continue;
+        }
         let at = (&*item.project_id, &*item.id);
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
         let action = match item.status {
             ItemStatus::Done if open && item.closes_issue => {
-                restart(pool, workspaces, &item, child, item.id == own).await?;
+                restart(conn, workspaces, &item, child, own).await?;
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
@@ -393,17 +396,17 @@ async fn follow(
                 Action::Reopen { reason }
             }
             ItemStatus::Done | ItemStatus::Cancelled => continue,
-            _ if !open && by_person(pool, &item, child).await? => {
+            _ if !open && by_person(conn, &item, child).await? => {
                 let reason = CLOSED.to_owned();
                 Action::Cancel { reason }
             }
-            _ if item.id == own => {
-                adopt(pool, workspaces, &item, child).await?;
+            _ if own => {
+                adopt(conn, workspaces, &item, child).await?;
                 continue;
             }
             _ => continue,
         };
-        control::act(pool, workspaces, at, &action, ACTOR).await?;
+        control::act(&mut *conn, workspaces, at, &action, ACTOR).await?;
     }
     Ok(ours)
 }
@@ -426,16 +429,21 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     changes
 }
 
-async fn adopt(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Child) -> Result<()> {
+async fn adopt(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    item: &Item,
+    child: &Child,
+) -> Result<()> {
     let changes = changes(item, child);
     if !changes.is_empty() {
         let at = (&*item.project_id, &*item.id);
-        control::patch(pool, workspaces, at, item.revision, changes, ACTOR).await?;
+        control::patch(&mut *conn, workspaces, at, item.revision, changes, ACTOR).await?;
     }
     Ok(())
 }
 
-async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
+async fn by_person(conn: &mut PgConnection, item: &Item, child: &Child) -> Result<bool> {
     let closed = child
         .changed("ClosedEvent")
         .filter(|by| by.closer.is_none());
@@ -447,11 +455,11 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
              AND state <> 'settled' AND executor->>'type' = 'tool')",
     );
     let quiet = quiet.bind(item.uid).bind(closed.created_at);
-    Ok(quiet.fetch_one(pool).await?)
+    Ok(quiet.fetch_one(&mut *conn).await?)
 }
 
 async fn restart(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     workspaces: &Workspaces,
     item: &Item,
     child: &Child,
@@ -467,7 +475,7 @@ async fn restart(
     .bind(item.pipeline_revision_id)
     .bind(reopened.created_at)
     .bind(item.uid)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     let definition = pipelines::parse(&definition)?;
     let judge = definition
@@ -492,9 +500,9 @@ async fn restart(
     };
     let at = (&*item.project_id, &*item.id);
     if own {
-        adopt(pool, workspaces, item, child).await?;
+        adopt(conn, workspaces, item, child).await?;
     }
-    control::repin(pool, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+    control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     Ok(())
 }
 

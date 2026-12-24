@@ -1,4 +1,5 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::sub_issues::graphql;
@@ -7,11 +8,12 @@ use crate::utils::github_links::pull_request;
 
 const BATCH: usize = 25;
 
-pub(super) async fn refresh(
+pub(super) async fn read(
     pool: &PgPool,
     adapter: &dyn GitHubAdapter,
     project: &str,
-) -> Result<()> {
+) -> Result<Value> {
+    let mut states = json!({});
     let asked: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT pr_url, repo FROM project_items
          WHERE project_id = $1 AND eval IS NULL AND pr_url IS NOT NULL AND repo IS NOT NULL
@@ -36,22 +38,21 @@ pub(super) async fn refresh(
         let urls = batch.iter().map(|(url, _)| url.clone());
         let given: Vec<_> = names.iter().map(String::as_str).zip(urls).collect();
         let answer = graphql(adapter, &query, &given).await?;
-        let read = names.iter().zip(batch).filter_map(|(name, (url, repo))| {
-            let found = &answer[name];
-            pull_request(found["url"].as_str()?, repo)?;
-            Some((url.clone(), found["state"].as_str()?.to_lowercase()))
-        });
-        let (urls, states): (Vec<_>, Vec<_>) = read.unzip();
-        sqlx::query(
-            "UPDATE project_items i SET pr_state = n.state, revision = i.revision + 1
-             FROM UNNEST($2::TEXT[], $3::TEXT[]) AS n(url, state)
-             WHERE i.project_id = $1 AND i.pr_url = n.url AND i.pr_state IS DISTINCT FROM n.state",
-        )
-        .bind(project)
-        .bind(urls)
-        .bind(states)
-        .execute(pool)
-        .await?;
+        for (name, (url, repo)) in names.iter().zip(batch) {
+            let found = answer.get(name).context("missing PR response")?;
+            states[url.as_str()] = if found.is_null() {
+                Value::Null
+            } else {
+                let link = found["url"].as_str().and_then(|by| pull_request(by, repo));
+                ensure!(link.is_some_and(|(by, _)| by == *url), "unexpected PR URL");
+                json!(
+                    found["state"]
+                        .as_str()
+                        .context("missing PR state")?
+                        .to_lowercase()
+                )
+            };
+        }
     }
-    Ok(())
+    Ok(states)
 }

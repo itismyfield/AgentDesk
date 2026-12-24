@@ -504,7 +504,8 @@ async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     let run = site
         .done("POST", "/projects/doc/items/fix/runs", start)
         .await;
-    let changed = json!({"expected_revision": 1, "input": {"picture": kept[1].0}});
+    let revision = site.get("/projects/doc/items/fix").await["item"]["revision"].take();
+    let changed = json!({"expected_revision": revision, "input": {"picture": kept[1].0}});
     site.done("PATCH", "/projects/doc/items/fix", changed).await;
     let path = format!(
         "/project-runs/{}/result",

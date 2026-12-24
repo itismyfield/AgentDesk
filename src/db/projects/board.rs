@@ -435,7 +435,7 @@ pub async fn working_agents(conn: &mut PgConnection) -> Read<BTreeSet<String>> {
 
 pub async fn workspace_counts(pool: &PgPool) -> Read<BTreeMap<String, i64>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT workspace_id, COUNT(*) FROM projects WHERE status <> 'archived' GROUP BY 1",
+        "SELECT workspace_id, COUNT(*) FILTER (WHERE status <> 'archived') FROM projects GROUP BY 1",
     )
     .fetch_all(pool)
     .await?;

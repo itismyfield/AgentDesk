@@ -92,15 +92,16 @@ macro_rules! columns {
     };
 }
 
-async fn insert(conn: &mut PgConnection, item: &Item) -> Result<()> {
+async fn insert(conn: &mut PgConnection, item: &Item, sub_issue: bool) -> Result<()> {
     sqlx::query(concat!(
         "INSERT INTO project_items (",
         columns!(),
-        ") SELECT ",
+        ", sub_issue) SELECT ",
         columns!(),
-        " FROM jsonb_populate_record(NULL::project_items, $1)"
+        ", $2 FROM jsonb_populate_record(NULL::project_items, $1)"
     ))
     .bind(Json(item))
+    .bind(sub_issue)
     .execute(conn)
     .await?;
     Ok(())
@@ -363,16 +364,17 @@ pub async fn create(pool: &PgPool, project: &str, input: ItemInput, actor: &str)
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
-    let item = add(&mut tx, &project, input, actor).await?;
+    let item = add(&mut tx, &project, input, actor, false).await?;
     tx.commit().await?;
     Ok(item)
 }
 
-pub(super) async fn add(
+pub(crate) async fn add(
     conn: &mut PgConnection,
     project: &Project,
     input: ItemInput,
     actor: &str,
+    sub_issue: bool,
 ) -> Result<Item> {
     valid(conn, project, &input).await?;
     let written = json!(input);
@@ -397,7 +399,7 @@ pub(super) async fn add(
         ..Item::default()
     };
     claim(conn, &mut item, None).await?;
-    insert(conn, &item).await?;
+    insert(conn, &item, sub_issue).await?;
     depend(conn, &item, false, &input.depends_on).await?;
     record(conn, item.at(), "item_created", actor, written).await?;
     refresh(conn, &[item.uid], actor).await?;

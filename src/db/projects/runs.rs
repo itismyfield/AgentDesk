@@ -387,13 +387,11 @@ pub async fn views(
 }
 
 pub async fn refresh_board_stages(
-    pool: &PgPool,
+    tx: &mut PgConnection,
     workspaces: &Workspaces,
-    project: &str,
+    project: &Project,
     actor: &str,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    let project = share(&mut tx, project).await?;
     let uids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT uid FROM project_items
          WHERE project_id = $1 AND status IN ('running', 'needs_decision')",
@@ -401,11 +399,11 @@ pub async fn refresh_board_stages(
     .bind(&project.id)
     .fetch_all(&mut *tx)
     .await?;
-    let items = items::locked(&mut tx, &project.id, &uids).await?;
-    for mut open in load(&mut tx, &project, items, workspaces).await? {
-        open.save(&mut tx, actor).await?;
+    let items = items::locked(tx, &project.id, &uids).await?;
+    for mut open in load(tx, project, items, workspaces).await? {
+        open.save(tx, actor).await?;
     }
-    Ok(tx.commit().await?)
+    Ok(())
 }
 
 pub async fn live(pool: &PgPool, workspaces: &Workspaces) -> Result<Vec<Open>> {
@@ -555,15 +553,25 @@ pub async fn change<T>(
 ) -> Result<(T, Plan)> {
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, whole, workspaces).await?;
-    let done = act(&mut open)?;
+    let changed = change_open(&mut tx, &mut open, actor, act).await?;
+    tx.commit().await?;
+    close_down(pool, &open.project.id).await?;
+    Ok(changed)
+}
+
+pub(super) async fn change_open<T>(
+    conn: &mut PgConnection,
+    open: &mut Open,
+    actor: &str,
+    act: impl FnOnce(&mut Open) -> Result<T>,
+) -> Result<(T, Plan)> {
+    let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
     if stopping || open.item.status == ItemStatus::Cancelled {
         open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);
-    open.save(&mut tx, actor).await?;
-    tx.commit().await?;
-    close_down(pool, &open.project.id).await?;
+    open.save(conn, actor).await?;
     Ok((done, plan))
 }
 

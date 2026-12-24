@@ -1,11 +1,11 @@
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool, Postgres};
 use uuid::Uuid;
 
 use super::error::Result;
 use super::events::record;
 use super::items::{Item, ItemInput};
-use super::runs::{Open, busy, change, close_down, open};
+use super::runs::{Open, busy, change_open, close_down, open};
 use super::{
     Control, Project, StopMode, Workspaces, conflict, find, fresh, invalid, items, lock, missing,
     overlaid, pipelines, write,
@@ -103,8 +103,8 @@ pub async fn own(
     Ok(project)
 }
 
-pub async fn patch(
-    pool: &PgPool,
+pub async fn patch<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
     workspaces: &Workspaces,
     (project, id): (&str, &str),
     expected: i64,
@@ -192,8 +192,8 @@ impl Action {
     }
 }
 
-pub async fn act(
-    pool: &PgPool,
+pub async fn act<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
     workspaces: &Workspaces,
     (project, item): (&str, &str),
     action: &Action,
@@ -202,17 +202,20 @@ pub async fn act(
     if action.reason().trim().is_empty() {
         return Err(invalid("reason_missing", "이유를 적으세요."));
     }
-    let uid = items::uid(&mut *pool.acquire().await?, project, item).await?;
+    let mut tx = pool.begin().await?;
+    let uid = items::uid(&mut tx, project, item).await?;
+    let mut opened = open(&mut tx, uid, false, workspaces).await?;
     let apply = |open: &mut Open| {
         open.notes.push(("item_action", json!(action)));
         action.apply(open)
     };
-    let (cancel, plan) = change(pool, workspaces, uid, false, actor, apply).await?;
+    let (cancel, plan) = change_open(&mut tx, &mut opened, actor, apply).await?;
+    tx.commit().await?;
     Ok([cancel, plan.cancel].concat())
 }
 
-pub async fn repin(
-    pool: &PgPool,
+pub async fn repin<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
     workspaces: &Workspaces,
     (project, item): (&str, &str),
     redo: Option<&Action>,
