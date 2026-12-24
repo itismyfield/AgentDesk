@@ -1,5 +1,3 @@
-//! Fresh local execution evidence. Heartbeats publish this snapshot without
-//! extending its lifetime; an online registry row is not execution readiness.
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::session_forwarding::probe::ProbeError;
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +17,6 @@ const PROBE_TTL_MS: i64 = 120_000;
 const POLLER_TTL_MS: i64 = 30_000;
 const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
 const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
-// Refresh four times within the readiness TTL without extending stale evidence.
 pub(super) const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
 static SNAPSHOT: LazyLock<RwLock<Option<ExecutionProbe>>> = LazyLock::new(|| RwLock::new(None));
 static POLLERS: LazyLock<RwLock<BTreeMap<String, i64>>> =
@@ -39,8 +36,6 @@ mod execution_probe {
         pub version: Option<String>,
         pub failure: Option<String>,
         pub credential_profiles: BTreeMap<String, bool>,
-        // Credential metadata is evidence of configuration, not successful remote
-        // authentication or available quota. Neither is fabricated from presence.
         pub authentication_verified: bool,
         pub quota_verified: bool,
     }
@@ -126,8 +121,6 @@ fn provider_reasons(provider: Option<&ProviderEvidence>, profile: &str) -> Vec<S
     reasons
 }
 
-/// A provider whose registry auth spec names nothing to detect can never report
-/// credentials, so their absence does not block it from serving a gateway.
 fn gateway_provider_reasons(
     evidence: Option<&ProviderEvidence>,
     provider: &ProviderKind,
@@ -143,7 +136,6 @@ fn gateway_provider_reasons(
     reasons
 }
 
-/// A gateway must be able to accept local execution before its intake poller starts.
 pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
     let now = chrono::Utc::now().timestamp_millis();
     let profile = expected_auth_profile(provider.as_str(), "", "");
@@ -183,8 +175,6 @@ fn gateway_probe_reasons(
     }
 }
 
-/// The first online peer whose fresh published evidence can execute this
-/// provider's gateway and advertises the same token hash.
 pub fn gateway_capable_peer<'a>(
     nodes: &'a [Value],
     self_instance_id: &str,
@@ -213,8 +203,6 @@ pub fn gateway_capable_peer<'a>(
                     .is_empty()
             }
             _ => {
-                // Keep the previous token and probe together until this boot
-                // publishes its own evidence. Preserve the original expiry.
                 let previous = &capabilities["discord_gateway_restart"];
                 previous["discord_gateway_candidates"][provider.as_str()]
                     .as_array()
@@ -313,8 +301,6 @@ pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) 
         .unwrap_or_else(|| "default".into())
 }
 
-/// Rolling upgrades keep legacy nodes on their existing contract. A modern
-/// node advertises the protocol even while its first probe is still pending.
 pub(crate) fn evaluate_declared(node: &Value, provider: &str, profile: &str) -> ReadinessReport {
     placement_readiness(node, provider, profile, false)
 }
@@ -391,8 +377,6 @@ pub fn attach_diagnostics(node: &mut Value) {
         json!({"providers":reports, "credential_evidence":"local_metadata"});
 }
 
-/// Called only after a successful claim query, including an empty queue. A
-/// stuck/erroring poller cannot refresh this evidence via the node heartbeat.
 pub(crate) fn record_poller_progress(provider: &str) -> bool {
     POLLERS.write().is_ok_and(|mut pollers| {
         pollers

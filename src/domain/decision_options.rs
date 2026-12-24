@@ -1,6 +1,7 @@
 const ASKED_LIMIT: usize = 1_400;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 pub struct AskOption {
     pub label: String,
     #[serde(default)]
@@ -10,6 +11,7 @@ pub struct AskOption {
     #[serde(default)]
     pub recommendation_percent: Option<i16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "dashboard-ts", ts(type = "true"))]
     pub recommended: bool,
 }
 
