@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
-use super::{LedgerState, LocalRetryMark, PieceOutcome, PieceRecord, latest_fingerprint};
+use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -203,7 +203,7 @@ impl LedgerState {
                         || self
                             .pieces
                             .get(*serial)
-                            .is_some_and(PieceRecord::has_thinking_label))
+                            .is_some_and(|piece| piece.has_thinking_label()))
             })
             .map(|((key, _), _)| key.clone())
             .collect()
