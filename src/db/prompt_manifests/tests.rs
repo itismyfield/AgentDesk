@@ -500,3 +500,55 @@ async fn prompt_manifest_apply_retention_trims_old_full_content_pg() {
         .expect("close test pool");
     test_db.drop().await;
 }
+
+#[tokio::test]
+async fn prompt_manifest_retention_deletes_only_old_bodyless_manifests_pg() {
+    let test_db = PromptManifestPgDatabase::create().await;
+    let pool = test_db.migrate().await;
+    sqlx::query(
+        "WITH seeded AS (
+             INSERT INTO prompt_manifests (turn_id, channel_id, created_at)
+             SELECT name, '42', NOW() - days * INTERVAL '1 day'
+             FROM (VALUES ('expired', 120), ('trimmed', 120), ('body', 95), ('young', 89)) AS t(name, days)
+             RETURNING id, turn_id
+         )
+         INSERT INTO prompt_manifest_layers
+             (manifest_id, layer_name, enabled, content_sha256, content_visibility, full_content, original_bytes)
+         SELECT id, layer, TRUE, 'hash', 'adk_provided',
+                CASE WHEN layer = 'system' THEN
+                    CASE turn_id WHEN 'body' THEN '' WHEN 'trimmed' THEN 'old' END
+                END, 3
+         FROM seeded CROSS JOIN (VALUES ('system'), ('guide')) AS layers(layer)",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed manifests and layers");
+    let cfg = crate::config::PromptManifestRetentionConfig {
+        full_content_days: 100,
+        ..Default::default()
+    };
+    for dry_run in [true, false] {
+        let report = super::apply_retention_policy(&pool, &cfg, dry_run)
+            .await
+            .expect("apply retention");
+        assert_eq!(report.trimmed_full_content, 1);
+        assert_eq!(report.deleted_manifests, 1);
+    }
+    let (survivors, with_body, layer_count): (Vec<String>, Vec<String>, i64) = sqlx::query_as(
+        "SELECT ARRAY(SELECT turn_id FROM prompt_manifests ORDER BY turn_id),
+                ARRAY(SELECT m.turn_id FROM prompt_manifest_layers l
+                      JOIN prompt_manifests m ON m.id = l.manifest_id WHERE l.full_content IS NOT NULL),
+                (SELECT COUNT(*) FROM prompt_manifest_layers)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read remaining manifests and layers");
+    assert_eq!(survivors, ["body", "trimmed", "young"]);
+    assert_eq!(with_body, ["body"]);
+    assert_eq!(layer_count, 6);
+
+    crate::db::postgres::close_test_pool(pool, "prompt manifest pg")
+        .await
+        .expect("close test pool");
+    test_db.drop().await;
+}

@@ -2,7 +2,10 @@ mod channel;
 pub mod init;
 mod provider;
 
-use init::{load_onboarding_config, onboarding_config_path};
+use init::{
+    OnboardingAgentKind, load_onboarding_config, onboarding_agent, onboarding_agent_index,
+    onboarding_config_path,
+};
 
 pub use channel::{
     ChannelsBody, OnboardingChannelsResponse, OnboardingValidateTokenResponse, ValidateTokenBody,
@@ -88,6 +91,9 @@ struct OnboardingDraftAgent {
     description_en: Option<String>,
     prompt: String,
     custom: bool,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<OnboardingAgentKind>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -584,6 +590,7 @@ pub struct ChannelMapping {
     pub channel_id: String,
     pub channel_name: String,
     pub role_id: String,
+    pub kind: Option<OnboardingAgentKind>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
     pub category: Option<String>,
@@ -605,6 +612,7 @@ struct ResolvedChannelMapping {
     channel_name: String,
     requested_channel_name: String,
     role_id: String,
+    kind: Option<OnboardingAgentKind>,
     description: Option<String>,
     system_prompt: Option<String>,
     created: bool,
@@ -1101,6 +1109,7 @@ async fn resolve_channel_mapping(
             channel_name: channel_name.to_owned(),
             requested_channel_name: requested_name.clone(),
             role_id: mapping.role_id.clone(),
+            kind: mapping.kind,
             description: mapping.description.clone(),
             system_prompt: mapping.system_prompt.clone(),
             created,
@@ -1323,20 +1332,29 @@ fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: Str
     }
 }
 
+fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for role in roles {
+        if !seen.insert(role) {
+            return Err(format!(
+                "duplicate onboarding agent id '{role}' in completion payload"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_unique_resolved_channels(
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
-    let mut seen_roles = std::collections::BTreeSet::new();
+    validate_unique_roles(
+        resolved_channels
+            .iter()
+            .map(|mapping| mapping.role_id.as_str()),
+    )?;
     let mut seen_channel_ids = std::collections::BTreeMap::new();
 
     for mapping in resolved_channels {
-        if !seen_roles.insert(mapping.role_id.clone()) {
-            return Err(format!(
-                "duplicate onboarding agent id '{}' in completion payload",
-                mapping.role_id
-            ));
-        }
-
         if let Some(previous_role) =
             seen_channel_ids.insert(mapping.channel_id.clone(), mapping.role_id.clone())
         {
@@ -1441,12 +1459,23 @@ async fn collect_onboarding_conflicts_pg(
         let matches_name = |name: &String| {
             name == &mapping.channel_name || name == &mapping.requested_channel_name
         };
-        if reuse
-            && let Some(agent) = config
-                .agents
-                .iter()
-                .find(|agent| agent.id == mapping.role_id)
-        {
+        let existing = match onboarding_agent_index(&config, &mapping.role_id, mapping.kind) {
+            Ok(index) => index.map(|index| &config.agents[index]),
+            Err(error) => {
+                conflicts.push(error);
+                continue;
+            }
+        };
+        if reuse && let Some(agent) = existing {
+            if mapping
+                .kind
+                .is_some_and(|kind| kind.configured() != agent.kind)
+            {
+                conflicts.push(format!(
+                    "agent '{}' already has a different kind; rerun_policy=reuse_existing refuses to overwrite it",
+                    mapping.role_id
+                ));
+            }
             if agent.provider != provider {
                 conflicts.push(format!(
                     "agent '{}' already uses provider '{}' in agentdesk.yaml; rerun_policy=reuse_existing refuses to replace it with '{}'",
@@ -1508,33 +1537,7 @@ fn write_agentdesk_config(
     let mut config = load_onboarding_config(&config_path)?;
     for mapping in resolved_channels {
         let workspace = tilde_display_path(&runtime_root.join("workspaces").join(&mapping.role_id));
-        let agent_index = if let Some(index) = config
-            .agents
-            .iter()
-            .position(|agent| agent.id == mapping.role_id)
-        {
-            index
-        } else {
-            config.agents.push(crate::config::AgentDef {
-                id: mapping.role_id.clone(),
-                kind: None,
-                name: mapping.role_id.clone(),
-                name_ko: None,
-                provider: provider.to_string(),
-                channels: crate::config::AgentChannels::default(),
-                peer_keywords: Vec::new(),
-                peer_directory: true,
-                link_previews: false,
-                avatar_emoji: None,
-                preferred_intake_node_labels: None,
-                o_home: None,
-                memory_group: None,
-                claude: Default::default(),
-            });
-            config.agents.len() - 1
-        };
-
-        let agent = &mut config.agents[agent_index];
+        let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
         agent.provider = provider.to_string();
 
         let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
@@ -1731,6 +1734,8 @@ fn validate_complete_request(
             format!("provider {provider:?} is retired; select a supported provider"),
         ));
     }
+    validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
+        .map_err(|error| bad_request(rerun_policy, explicit_rerun_policy, error))?;
     for mapping in &body.channels {
         crate::utils::input_validation::validate_agent_id(&mapping.role_id)
             .map_err(|error| bad_request(rerun_policy, explicit_rerun_policy, error.to_string()))?;
@@ -2127,6 +2132,80 @@ mod canonical_status_tests {
 mod role_map_retirement_tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn completion_reloads_secretary_kind_and_distinguishes_omission_from_general() {
+        use crate::config::{AgentKind, SecretaryScope};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = onboarding_config_path(root.path());
+        crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut initial = crate::config::Config::default();
+        initial.discord.secretary_channels = vec!["911".into()];
+        crate::config::save_to_path(&path, &initial).unwrap();
+
+        let client = reqwest::Client::new();
+        let mut channel =
+            json!({"role_id": "assistant", "channel_id": "237", "channel_name": "help"});
+        for (choice, expected) in [
+            (None, None),
+            (Some("secretary"), Some(AgentKind::Secretary)),
+            (None, Some(AgentKind::Secretary)),
+            (Some("general"), None),
+        ] {
+            if let Some(kind) = choice {
+                channel["kind"] = json!(kind);
+            } else {
+                channel.as_object_mut().unwrap().remove("kind");
+            }
+            let body: CompleteBody = serde_json::from_value(json!({
+                "token": "fixture", "guild_id": "813", "rerun_policy": "replace_existing",
+                "channels": [&channel]
+            }))
+            .unwrap();
+            assert!(validate_complete_request(&body, "claude").is_ok());
+            let mapping = resolve_channel_mapping(&client, "", "", "813", &body.channels[0], None)
+                .await
+                .unwrap();
+            persist_complete_filesystem_artifacts(root.path(), &body, "claude", &[mapping])
+                .unwrap();
+            let reloaded = crate::config::load_from_path(&path).unwrap();
+            assert_eq!(reloaded.agents.len(), 1);
+            assert_eq!(reloaded.agents[0].kind, expected);
+            assert_eq!(
+                reloaded.secretary_scope(237, Some("assistant")),
+                expected.map(|_| SecretaryScope::Agent)
+            );
+            assert_eq!(
+                reloaded.secretary_scope(911, None),
+                Some(SecretaryScope::LegacyChannel)
+            );
+            assert_eq!(reloaded.secretary_scope(912, None), None);
+        }
+
+        let duplicate: CompleteBody = serde_json::from_value(json!({
+            "token": "fixture", "guild_id": "813", "channels": [
+                channel, {"role_id": "assistant", "channel_id": "238", "channel_name": "elsewhere", "kind": "secretary"}
+            ]
+        })).unwrap();
+        assert!(matches!(
+            validate_complete_request(&duplicate, "claude"),
+            Err((StatusCode::BAD_REQUEST, _))
+        ));
+        let mut ambiguous = crate::config::load_from_path(&path).unwrap();
+        ambiguous.agents.push(ambiguous.agents[0].clone());
+        assert!(
+            onboarding_agent(
+                &mut ambiguous,
+                "assistant",
+                "claude",
+                Some(OnboardingAgentKind::Secretary)
+            )
+            .is_err()
+        );
+        assert!(ambiguous.agents.iter().all(|agent| agent.kind.is_none()));
+    }
+
     #[test]
     fn completion_persists_yaml_without_role_map_and_ignores_leftovers() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -2144,6 +2223,7 @@ mod role_map_retirement_tests {
             channel_name: "yaml-agent".into(),
             requested_channel_name: "yaml-agent".into(),
             role_id: "yaml-agent".into(),
+            kind: None,
             description: None,
             system_prompt: None,
             created: false,
@@ -2219,6 +2299,7 @@ mod role_map_retirement_tests {
             channel_name: "new-channel".into(),
             requested_channel_name: "new-channel".into(),
             role_id: "yaml-agent".into(),
+            kind: None,
             description: None,
             system_prompt: None,
             created: false,
@@ -2267,6 +2348,7 @@ mod role_map_retirement_tests {
             .await
             .unwrap();
         let requested = [ResolvedChannelMapping {
+            kind: Some(OnboardingAgentKind::Secretary),
             description: Some("new description".to_string()),
             system_prompt: Some("new prompt".to_string()),
             ..channels[0].clone()
@@ -2288,6 +2370,7 @@ mod role_map_retirement_tests {
                 "agent 'yaml-agent' already has a different description in DB; rerun_policy=reuse_existing refuses to overwrite it",
                 "agent 'yaml-agent' already has a different system prompt in DB; rerun_policy=reuse_existing refuses to overwrite it",
                 "Discord channel '73490001' is already assigned to agent 'db-owner' in DB",
+                "agent 'yaml-agent' already has a different kind; rerun_policy=reuse_existing refuses to overwrite it",
                 "agent 'yaml-agent' already maps to a different channel in agentdesk.yaml; rerun_policy=reuse_existing refuses to replace it",
             ]
         );
@@ -2339,12 +2422,25 @@ mod local_helper_tests {
         let draft = OnboardingDraft {
             owner_id: "not-a-discord-id".to_string(),
             step: 3,
+            agents: serde_json::from_value(json!([
+                {"id":"old"},
+                {"id":"assistant","kind":"secretary"},
+                {"id":"regular","kind":"general"}
+            ]))
+            .unwrap(),
             ..OnboardingDraft::default()
         };
         save_onboarding_draft(root, &draft).unwrap();
         let loaded_draft = load_onboarding_draft(root).unwrap().unwrap();
         assert_eq!(loaded_draft.step, 3);
         assert_eq!(loaded_draft.owner_id, "");
+        assert_eq!(loaded_draft.agents, draft.agents);
+        assert!(
+            serde_json::to_value(&loaded_draft.agents[0])
+                .unwrap()
+                .get("kind")
+                .is_none()
+        );
 
         let state_path = onboarding_completion_state_path(root);
         std::fs::write(&state_path, "{invalid state json").unwrap();

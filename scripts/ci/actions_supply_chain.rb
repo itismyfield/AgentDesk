@@ -16,7 +16,6 @@ module ActionsSupplyChain
                     "rust_scope" => ACTIONS, "rust_tests" => ACTIONS},
     "ci-pr-infra-retry.yml" => {"retry" => PR_FILES.merge("actions" => "write")},
     "main-ci-triage.yml" => {"triage" => TRIAGE, "nightly" => TRIAGE},
-    "regen-docs.yml" => {"regen" => {"contents" => "write", "pull-requests" => "write"}},
     "release.yml" => {"native" => ACTIONS, "publish" => {"contents" => "write"}},
     "statecharts-tlc.yml" => {"report" => {"issues" => "write"}},
   }.freeze

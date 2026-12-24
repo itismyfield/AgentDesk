@@ -58,6 +58,8 @@ pub enum Control {
         data: Value,
         close: bool,
         numbers: Vec<String>,
+        selections: Map<String, Value>,
+        ready: bool,
     },
     ChoicePicker {
         path: String,
@@ -181,7 +183,13 @@ pub(super) fn message<'a>(
                             parts.push(display(&lines.join("\n")));
                             lines.clear();
                         }
-                        let button = mount(take(text(action)?)?, &mut take)?;
+                        let node = take(text(action)?)?;
+                        let start = parts.len();
+                        if !menus(node, &mut parts, &mut take, &mut mount)? {
+                            parts.insert(start, display(&line));
+                            continue;
+                        }
+                        let button = mount(node, &mut take)?;
                         if button["type"] != 2 {
                             return Err(SurfaceError("expected list button"));
                         }
@@ -206,7 +214,12 @@ pub(super) fn message<'a>(
                 let mut row = Vec::with_capacity(children.len());
                 for child in children {
                     let node = take(text(child)?)?;
-                    row.push(mount(node, &mut take)?);
+                    if menus(node, &mut parts, &mut take, &mut mount)? {
+                        row.push(mount(node, &mut take)?);
+                    }
+                }
+                if row.is_empty() {
+                    continue;
                 }
                 if row.len() > 1 && row.iter().any(|item| item["type"] == 3) {
                     return Err(SurfaceError("a picker must occupy its own row"));
@@ -245,6 +258,9 @@ pub(super) fn message<'a>(
                 json!({"type":12,"items":[{"media":{"url":url}}]})
             }
             Some("Button" | "ChoicePicker" | "Select" | "Modal") => {
+                if !menus(node, &mut parts, &mut take, &mut mount)? {
+                    continue;
+                }
                 json!({"type":1,"components":[mount(node,&mut take)?]})
             }
             _ if open => {
@@ -287,18 +303,41 @@ pub(super) fn message<'a>(
     })
 }
 
-fn control<'a>(
-    surface: &Surface,
-    node: &Value,
-    take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>,
-    strict: bool,
-) -> Result<(Value, Control), SurfaceError> {
+type Take<'r, 'a> = &'r mut (dyn FnMut(&str) -> Result<&'a Value, SurfaceError> + 'r);
+
+fn menus<'a>(
+    node: &'a Value,
+    parts: &mut Vec<Value>,
+    take: Take<'_, 'a>,
+    mount: &mut dyn FnMut(&'a Value, Take<'_, 'a>) -> Result<Value, SurfaceError>,
+) -> Result<bool, SurfaceError> {
+    if node["component"] != "Modal" || node.get("selections").is_none() {
+        return Ok(true);
+    }
+    for selection in components(&node["selections"])? {
+        let menu = mount(take(text(&selection["menu"])?)?, take)?;
+        parts.push(json!({"type":1,"components":[menu]}));
+    }
+    Ok(!components(&node["fields"])?.is_empty())
+}
+
+pub(super) fn check_flags(node: &Value) -> Result<(), SurfaceError> {
     if ["oneShot", "submitOnSelect"]
         .iter()
         .any(|key| node.get(*key).is_some_and(|v| !v.is_boolean()))
     {
         return Err(SurfaceError("invalid control flag"));
     }
+    Ok(())
+}
+
+fn control<'a>(
+    surface: &Surface,
+    node: &Value,
+    take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>,
+    strict: bool,
+) -> Result<(Value, Control), SurfaceError> {
+    check_flags(node)?;
     Ok(match node["component"].as_str() {
         Some("Modal") if surface.catalog == OPENUI => {
             let title = limited(&node["title"], 45)?;
@@ -308,16 +347,34 @@ fn control<'a>(
                 return Err(SurfaceError("expected 1–5 modal fields"));
             }
             let (rows, numbers) = modal_rows(surface, inputs)?;
+            let mut selections = Map::new();
+            let mut ready = true;
+            for selection in node["selections"].as_array().into_iter().flatten() {
+                let chosen = components(surface.resolve(&selection["value"])?)?;
+                ready &= !chosen.is_empty() || selection["required"] != true;
+                let value = if selection["multiple"] == true {
+                    json!(chosen)
+                } else {
+                    json!(chosen.first())
+                };
+                selections.insert(text(&selection["id"])?.to_owned(), value);
+            }
+            let mut button = json!({"type":2,"style":1,"label":label});
+            if !ready {
+                button["disabled"] = json!(true);
+            }
             let close = node["oneShot"]
                 .as_bool()
                 .or(surface.one_shot)
                 .unwrap_or(false);
             (
-                json!({"type":2,"style":1,"label":label}),
+                button,
                 Control::Modal {
                     data: json!({"title":title,"components":rows}),
                     close,
                     numbers,
+                    selections,
+                    ready,
                 },
             )
         }
