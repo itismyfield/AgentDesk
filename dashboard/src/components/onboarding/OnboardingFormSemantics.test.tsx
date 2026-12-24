@@ -166,6 +166,13 @@ describe("onboarding form semantics", () => {
     expect(target.querySelector("textarea")?.getAttribute("aria-label")).toBe(
       "System prompt for Reviewer",
     );
+    const kind = target.querySelector('[role="combobox"]');
+    expect(kind?.getAttribute("aria-label")).toBe("Agent kind for Reviewer");
+    expect(kind?.textContent).toBe("Default (keep existing)");
+    const hint = kind?.getAttribute("aria-describedby");
+    const hintText = Array.from(target.querySelectorAll("[id]")).find((element) => element.id === hint)?.textContent;
+    expect(hintText).toContain("a secretary first acknowledges human requests, researches broadly, and asks before paying or sending");
+    expect(hintText).toContain("Default keeps the existing kind");
     expect(
       Array.from(target.querySelectorAll<HTMLInputElement>('input[type="text"]'), (input) =>
         input.getAttribute("aria-label"),
@@ -181,6 +188,7 @@ describe("onboarding form semantics", () => {
   it("names server and per-agent channel controls in both channel modes", () => {
     const commonProps = {
       actionRow: "",
+      agents: [{ id: "reviewer", name: "Reviewer", description: "Review", prompt: "Review carefully", kind: "secretary" as const }],
       borderInput: "",
       btnPrimary: "",
       btnSecondary: "",
@@ -219,6 +227,16 @@ describe("onboarding form semantics", () => {
     const selectMode = render(
       <Step4ChannelSetup {...commonProps} guild={selectedGuild} />,
     );
+    for (const [tr, label, description] of [
+      [english, "Secretary", "first acknowledges human requests"],
+      [korean, "비서", "요청에 먼저 접수를 알리고"],
+    ] as const) {
+      const withKind = render(<Step4ChannelSetup {...commonProps} tr={tr} guild={selectedGuild} />);
+      expect(withKind.textContent).toContain(label);
+      expect(withKind.textContent).toContain(description);
+      const defaults = render(<Step4ChannelSetup {...commonProps} agents={[]} tr={tr} guild={selectedGuild} />);
+      expect(defaults.textContent).not.toContain(description);
+    }
     expect(selectMode.querySelectorAll("select")).toHaveLength(0);
     expect(
       Array.from(selectMode.querySelectorAll('[role="combobox"]'), (select) =>

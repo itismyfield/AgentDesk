@@ -726,7 +726,7 @@ jobs:
           if git diff --quiet -- ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md; then
             echo "Tracked generated docs are up to date."
           else
-            echo "::warning::Tracked generated docs drift detected. The weekly Regen inventory docs workflow opens a maintenance PR; this check is intentionally warning-only."
+            echo "::warning::Tracked generated docs drift detected. The first landing bundle of the day refreshes generated docs; this check is warning-only."
           fi
 
   cli_smoke:

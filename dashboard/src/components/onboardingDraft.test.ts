@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  agentToServerDraft,
   isMeaningfulOnboardingDraft,
   normalizeOnboardingDraft,
   pickPreferredOnboardingDraft,
@@ -67,6 +68,22 @@ describe("onboardingDraft", () => {
     expect(preferred?.providerBots[0]?.provider).toBe("codex");
     expect(preferred?.providerBots[0]?.token).toBe("server-token");
     expect(preferred?.channelAssignments[0]?.channelId).toBe("1234");
+  });
+
+  it("restores selected agent kinds while preserving omitted legacy choices", () => {
+    const legacy = { id: "old", name: "Legacy", description: "", prompt: "Old prompt" };
+    const raw = [legacy, { ...legacy, id: "secretary", kind: "secretary" as const },
+      { ...legacy, id: "clear", kind: "general" as const }];
+    const restored = serverDraftToLocalDraft({ version: 1, agents: raw });
+    expect(restored?.agents.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
+    expect(restored?.agents[0]).not.toHaveProperty("kind");
+    const reloaded = normalizeOnboardingDraft(JSON.parse(JSON.stringify(restored)));
+    expect(reloaded?.agents.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
+    expect(reloaded?.agents[0]).not.toHaveProperty("kind");
+    const persisted = reloaded?.agents.map(agentToServerDraft);
+    expect(persisted?.map((agent) => agent.kind)).toEqual([undefined, "secretary", "general"]);
+    expect(persisted?.[0]).not.toHaveProperty("kind");
+    expect(serverDraftToLocalDraft({ version: 1, agents: persisted })?.agents).toEqual(restored?.agents);
   });
 
   it("does not treat status-only prefill as a meaningful draft", () => {
