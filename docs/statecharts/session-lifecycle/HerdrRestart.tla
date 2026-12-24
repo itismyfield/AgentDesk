@@ -11,7 +11,9 @@ Ids == 1..N
 Restarting == s.phase \notin {"idle", "ready", "failed"}
 Healthy == StartKind \in {"Bound", "Legacy"} /\ CloseReply = "confirmed"
            /\ CreateReply = "Created" /\ SeedReply = "accepted" /\ Identity = "same"
-Init == s = [phase |-> "idle", row |-> StartKind, oldLive |-> StartKind # "Legacy",
+Init == s = [selection |-> "choose", route |-> "none", age |-> 0, closed |-> FALSE,
+             launch |-> "none", pending |-> TRUE, delivered |-> 0,
+             phase |-> "idle", row |-> StartKind, oldLive |-> StartKind # "Legacy",
              oldPermit |-> TRUE, inflight |-> Busy, settled |-> ~Busy, warned |-> FALSE,
              nonce |-> 0, creates |-> 0, newPanes |-> 0, seedEffects |-> 0, oldInputs |-> 0,
              foreignClosed |-> FALSE, visible |-> FALSE, awake |-> FALSE,
@@ -229,4 +231,43 @@ ANoNewPrefixSkip == ~a.skippedNewPrefix
 AScopedCause == a.tailStarted => ((a.mode = "resume" /\ a.cause = "Resume") \/ (a.mode = "fresh" /\ a.cause = "Startup"))
 ARequestResolves == <> (a.phase = "done" \/ (a.phase = "failed" /\ a.visible))
 AResumeAvailable == <> (a.phase = "done" \/ (~ACursorMatches /\ a.phase = "failed" /\ a.visible))
+
+SelectTarget ==
+    /\ s.selection = "choose"
+    /\ \E route \in {"direct", "previous", "reboot"} :
+         \E age \in (IF route = "reboot" THEN {30} ELSE {6, 8}) :
+           s' = [s EXCEPT !.route = route, !.age = age, !.selection = "verify"]
+VerifyTarget ==
+    /\ s.selection = "verify"
+    /\ s' = [s EXCEPT !.selection =
+           IF s.age <= 7 \/ (Mutant = "IgnoreAge" /\ s.route # "reboot") THEN "resume"
+           ELSE CASE s.route = "direct" -> "refused"
+                  [] s.route = "previous" -> "skip"
+                  [] OTHER -> "fresh"]
+SkipExpired ==
+    /\ s.selection = "skip"
+    /\ s' = [s EXCEPT !.age = 6, !.selection = "verify"]
+EndSelected ==
+    /\ s.selection \in {"resume", "fresh"}
+    /\ s' = [s EXCEPT !.closed = TRUE, !.selection = "recheck", !.launch = s.selection]
+RecheckSelected ==
+    /\ s.selection = "recheck"
+    /\ \E changed \in BOOLEAN :
+        s' = [s EXCEPT !.selection = IF changed /\ s.launch = "resume" THEN "stale" ELSE "start"]
+StartSelected ==
+    /\ s.selection = "start"
+    /\ s' = [s EXCEPT !.selection = "running"]
+FirstInput ==
+    /\ s.selection = "running" /\ s.pending
+    /\ s' = [s EXCEPT !.pending = FALSE, !.delivered = @ + 1, !.selection = "done"]
+SelectionStep == (SelectTarget \/ VerifyTarget \/ SkipExpired \/ EndSelected \/ RecheckSelected
+                  \/ StartSelected \/ FirstInput) /\ UNCHANGED a
+AfterSpec == Init /\ AInit /\ [][CombinedNext \/ SelectionStep]_vars /\ RestartFair
+             /\ WF_vars(AProgress /\ UNCHANGED s) /\ WF_vars(SelectionStep)
+ExpiredDirectSafe == s.route = "direct" /\ s.age > 7 => ~s.closed
+RecentOnly == s.launch = "resume" => s.age <= 7
+FirstInputCustody == (s.pending /\ s.delivered = 0) \/ (~s.pending /\ s.delivered = 1)
+RebootFresh == s.route = "reboot" ~> (s.launch = "fresh" /\ s.delivered = 1)
+DirectRefused == (s.route = "direct" /\ s.age > 7) ~> (s.selection = "refused")
+PreviousSkips == (s.route = "previous" /\ s.age > 7) ~> (s.age = 6 /\ s.closed)
 ====

@@ -1,0 +1,5 @@
+[
+  "!constraint:release_note_assets_mime_check",
+  "!constraint:release_note_assets_content_check",
+  "validated_constraint:public.release_note_assets:release_note_assets_media_check"
+]

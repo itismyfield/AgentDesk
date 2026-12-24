@@ -26,7 +26,6 @@ struct Recent<K, T> {
     order: VecDeque<K>,
 }
 
-/// Remembers one state per key, evicting the oldest inserted key at capacity.
 pub struct Observations<K, T>(Mutex<Recent<K, T>>);
 
 impl<K, T> Default for Observations<K, T> {
@@ -46,7 +45,6 @@ impl<K: Clone + Eq + Hash, T: PartialEq> Observations<K, T> {
             .record(key, state)
     }
 
-    /// Drops stale keys and records the current observations under the same lock.
     pub fn retain_and_record(
         &self,
         mut keep: impl FnMut(&K) -> bool,

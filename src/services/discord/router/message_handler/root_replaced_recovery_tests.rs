@@ -111,6 +111,7 @@ fn queued_input() -> Intervention {
 struct Case {
     fx: Fixture,
     nonce: String,
+    original: Started,
     shared: Arc<SharedData>,
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
 }
@@ -158,6 +159,7 @@ impl Case {
         Self {
             fx,
             nonce,
+            original: started,
             shared,
             _hosts: hosts,
         }

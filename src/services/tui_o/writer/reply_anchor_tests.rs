@@ -297,7 +297,15 @@ fn direct_human_join_splits_ticketless_run() {
             .into_iter()
             .filter_map(|(stored, range)| stored.then_some(range))
             .collect();
-        assert_eq!(anchors.ticketless(&f.binding.source), expected, "{case}");
+        assert_eq!(
+            anchors
+                .ticketless(&f.binding.source)
+                .into_iter()
+                .map(|s| (s.start, s.end))
+                .collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
     }
 }
 
@@ -315,5 +323,12 @@ fn copied_join_receipt_cuts_ticketless_prefix() {
     registration.ticket.source.as_mut().unwrap().transcript = "/parent.jsonl".into();
     let anchors = Anchors::default();
     settle(&f, &anchors, &copied);
-    assert_eq!(anchors.ticketless(&f.binding.source), [(0, cut)]);
+    assert_eq!(
+        anchors
+            .ticketless(&f.binding.source)
+            .into_iter()
+            .map(|s| (s.start, s.end))
+            .collect::<Vec<_>>(),
+        [(0, cut)]
+    );
 }

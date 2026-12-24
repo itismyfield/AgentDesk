@@ -268,10 +268,10 @@ fn read_output_file_until_result_using(
                 .is_ok()
         },
         move |state| {
-            if let Some((message, stdout_raw)) = &state.stdout_error {
+            if let Some((message, recorded_limit)) = &state.stdout_error {
                 let _ = error_sender.send(StreamMessage::Error {
                     message: message.clone(),
-                    stdout: stdout_raw.clone(),
+                    recorded_limit: *recorded_limit,
                     stderr: String::new(),
                     exit_code: None,
                 });

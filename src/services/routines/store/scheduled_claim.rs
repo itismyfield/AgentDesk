@@ -11,6 +11,7 @@ type DueRow = (
     Option<String>,
     DateTime<Utc>,
     DateTime<Utc>,
+    Option<String>,
 );
 
 impl RoutineStore {
@@ -36,13 +37,20 @@ impl RoutineStore {
         mut is_local: impl FnMut(PlacementCandidate) -> Fut,
     ) -> Result<Vec<ClaimedRoutineRun>> {
         let (mut ids, mut agents, mut modes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut screens = Vec::new();
         let mut cursor: Option<(DateTime<Utc>, DateTime<Utc>, String)> = None;
-        while ids.len() < limit as usize {
+        while ids.len() + screens.len() < limit as usize {
             let page: Vec<DueRow> = sqlx::query_as(
-                "SELECT id, agent_id, execution_mode, next_due_at, created_at FROM routines WHERE status = 'enabled'
-                 AND next_due_at <= NOW() AND in_flight_run_id IS NULL
-                 AND (expires_at IS NULL OR expires_at > clock_timestamp())
-                 AND ($1::timestamptz IS NULL OR (next_due_at, created_at, id) > ($1, $2, $3))
+                "SELECT * FROM (
+                     SELECT id, agent_id, execution_mode, next_due_at, created_at, NULL::text AS screen_run
+                     FROM routines WHERE status='enabled' AND next_due_at<=NOW() AND in_flight_run_id IS NULL
+                       AND (expires_at IS NULL OR expires_at>clock_timestamp())
+                     UNION ALL
+                     SELECT r.id, rr.run_spec->>'agent_id', rr.run_spec->>'execution_mode', rr.updated_at,r.created_at,rr.id
+                     FROM routine_runs rr JOIN routines r ON r.id=rr.routine_id AND r.in_flight_run_id=rr.id
+                     WHERE rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
+                       AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
+                 ) due WHERE ($1::timestamptz IS NULL OR (next_due_at, created_at, id) > ($1, $2, $3))
                  ORDER BY next_due_at, created_at, id LIMIT 64",
             )
             .bind(cursor.as_ref().map(|(due, _, _)| *due))
@@ -51,13 +59,17 @@ impl RoutineStore {
             .fetch_all(self.pool())
             .await?;
             let size = page.len();
-            for (id, agent, mode, due, created) in page {
+            for (id, agent, mode, due, created, screen) in page {
                 cursor = Some((due, created, id.clone()));
                 if is_local((id.clone(), agent.clone(), mode.clone())).await? {
-                    ids.push(id);
-                    agents.push(agent);
-                    modes.push(mode);
-                    if ids.len() >= limit as usize {
+                    if let Some(run) = screen {
+                        screens.push((run, agent, mode));
+                    } else {
+                        ids.push(id);
+                        agents.push(agent);
+                        modes.push(mode);
+                    }
+                    if ids.len() + screens.len() >= limit as usize {
                         break;
                     }
                 }
@@ -66,7 +78,7 @@ impl RoutineStore {
                 break;
             }
         }
-        if ids.is_empty() {
+        if ids.is_empty() && screens.is_empty() {
             return Ok(Vec::new());
         }
         let mut tx = self.pool.begin().await?;
@@ -100,6 +112,11 @@ impl RoutineStore {
         let mut claimed = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             claimed.push(Self::insert_scheduled_run(&mut tx, candidate).await?);
+        }
+        for (run, agent, mode) in screens {
+            if let Some(resumed) = self.resume_screen(&mut tx, &run, &agent, &mode).await? {
+                claimed.push(resumed);
+            }
         }
         tx.commit().await?;
         Ok(claimed)
