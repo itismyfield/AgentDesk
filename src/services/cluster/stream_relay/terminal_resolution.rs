@@ -1,12 +1,6 @@
-//! Typed terminal-delivery resolutions shared by relay sinks and ACK consumers.
-
-/// The exact, per-frame terminal resolution retained by the relay ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     Delivered,
-    /// A fresh-message transport was confirmed. The optional frontier and
-    /// persistence bit describe post-transport authority; neither revokes the
-    /// transport confirmation or authorizes an immediate duplicate POST.
     FreshDelivered {
         committed_to: Option<u64>,
         persistence_recorded: bool,
@@ -15,13 +9,10 @@ pub enum DeliveryOutcome {
     Unknown,
 }
 
-/// Result of accepting a relay frame into a sink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelaySinkOutcome {
     FrameAccepted,
     TerminalDelivered,
-    /// A confirmed fresh-message POST kept outside the sink-error taxonomy so
-    /// the exact-sequence ACK can suppress a same-process fallback POST.
     TerminalFreshDelivered {
         committed_to: Option<u64>,
         persistence_recorded: bool,

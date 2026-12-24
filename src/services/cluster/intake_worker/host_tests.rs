@@ -1,7 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Neither `Clone` nor `Copy`, like the runtime the Discord layer hands in.
 struct FixtureHost {
     lifecycle: IntakeWorkerLifecycle,
     shutting_down: Arc<AtomicBool>,

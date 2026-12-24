@@ -90,7 +90,6 @@ async fn drain(
     .await
 }
 
-/// Moves both clocks back as if `seconds` had elapsed since the interrupted attempt.
 async fn elapse(f: &Fixture, outbox: i64, seconds: i32) {
     sqlx::query("UPDATE message_outbox SET next_attempt_at=LEAST(next_attempt_at,NOW()),claimed_at=claimed_at-make_interval(secs=>$2::DOUBLE PRECISION) WHERE id=$1")
         .bind(outbox).bind(seconds).execute(&f.pool).await.unwrap();
