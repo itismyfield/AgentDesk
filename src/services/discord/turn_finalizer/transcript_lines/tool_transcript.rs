@@ -67,6 +67,44 @@ impl AgentCall {
             self.child = Some(child);
         }
     }
+
+    fn record_usage(&mut self, usage: (Option<u64>, Option<u64>)) {
+        if usage != (None, None) {
+            self.conflicting_usage |= self.usage.is_some_and(|old| old != usage);
+            self.usage = Some(usage);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ToolTimes(BTreeMap<String, (Option<DateTime<Utc>>, Option<u64>)>);
+
+impl ToolTimes {
+    fn observe(&mut self, record: &Value) {
+        for block in blocks(record).filter(|block| block["type"] == "tool_use") {
+            if let Some(span) = tool_id(&block["id"]) {
+                self.0
+                    .entry(span.to_owned())
+                    .and_modify(|times| *times = (None, None))
+                    .or_insert_with(|| (claude_transcript_line_timestamp(record), None));
+            }
+        }
+        for (span, _) in tool_results(record) {
+            if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
+                *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
+            }
+        }
+    }
+
+    fn apply(&self, events: &mut [SessionTranscriptEvent]) {
+        for event in events {
+            if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+                && let Some((_, ran)) = event.span_id.as_ref().and_then(|span| self.0.get(span))
+            {
+                event.exec_ms = *ran;
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +114,7 @@ struct ClaudeTools {
     through: Option<DateTime<Utc>>,
     calls: BTreeMap<String, AgentCall>,
     other_origins: BTreeMap<String, Option<String>>,
+    times: ToolTimes,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
@@ -217,10 +256,38 @@ impl ClaudeTools {
                 result["totalDurationMs"].as_u64(),
                 result["totalTokens"].as_u64(),
             );
-            if usage != (None, None) && !tool_use_result_is_async_launch(aggregate) {
-                call.conflicting_usage |= call.usage.is_some_and(|old| old != usage);
-                call.usage = Some(usage);
+            if !tool_use_result_is_async_launch(aggregate) {
+                call.record_usage(usage);
             }
+        }
+    }
+
+    fn observe_notice(&mut self, record: &Value) {
+        use crate::services::discord::subagent_events::{
+            notice_is_waiting, notification_is_error, notification_is_terminal, task_notice,
+        };
+
+        let Some(note) = task_notice(record).filter(|note| {
+            note.kind() == "subagent"
+                && !notice_is_waiting(note)
+                && note.status.as_deref().is_some_and(|status| {
+                    notification_is_terminal(status) && !notification_is_error(status)
+                })
+        }) else {
+            return;
+        };
+        let (span, child) = (note.tool_use_id.as_ref(), note.task_id.as_ref());
+        let mut owners = self.calls.iter_mut().filter(|(id, call)| {
+            let known = call.child.as_ref();
+            child.is_some()
+                && span.is_none_or(|span| span == *id)
+                && (known == child || (known.is_none() && span.is_some()))
+        });
+        if let (Some((_, call)), None) = (owners.next(), owners.next()) {
+            call.record_usage((
+                note.duration_ms.and_then(|ms| ms.parse().ok()),
+                note.subagent_tokens.and_then(|tokens| tokens.parse().ok()),
+            ));
         }
     }
 
@@ -306,9 +373,11 @@ impl ClaudeTools {
             return true;
         }
         self.through = self.through.max(claude_transcript_line_timestamp(record));
+        self.times.observe(record);
         if record["type"] == "user" {
             self.observe_results(record);
         }
+        self.observe_notice(record);
         false
     }
 
@@ -330,6 +399,7 @@ impl ClaudeTools {
         *remaining -= limit;
         let mut read = BufReader::new(file.take(limit));
         let mut events = Vec::new();
+        let mut times = ToolTimes::default();
         let mut seen = BTreeSet::new();
         let mut first = true;
         let mut line = Vec::new();
@@ -348,11 +418,12 @@ impl ClaudeTools {
                 return None;
             }
             first = false;
-            if row["type"] == "assistant"
+            if (row["type"] == "assistant" || row["type"] == "user")
                 && child_parent(&row).is_ok_and(|id| id.is_none_or(|span| span == parent))
                 && claude_transcript_line_timestamp(&row)
                     .is_some_and(|at| (launched..=through).contains(&at))
             {
+                times.observe(&row);
                 let room = MAX_CHILD_TOOLS.saturating_sub(events.len());
                 events.extend(
                     Self::child_tools(self.started_at, parent, &row, false)
@@ -361,6 +432,7 @@ impl ClaudeTools {
                 );
             }
         }
+        times.apply(&mut events);
         let now = open_child(&path)?;
         let after = now.metadata().ok()?;
         let after_identity =
@@ -374,6 +446,7 @@ impl ClaudeTools {
     }
 
     fn attach(mut self, transcript: &Path, events: &mut Vec<SessionTranscriptEvent>) {
+        self.times.apply(events);
         if self.calls.is_empty() {
             return;
         }
@@ -413,6 +486,7 @@ impl ClaudeTools {
                 if old.parent_span_id != event.parent_span_id {
                     old.parent_span_id = None;
                 }
+                old.exec_ms = old.exec_ms.or(event.exec_ms);
             } else if unique.len() < MAX_CHILD_TOOLS {
                 positions.insert(span.clone(), unique.len());
                 unique.push(event);
@@ -511,6 +585,7 @@ impl WatcherToolState {
             through: None,
             calls: BTreeMap::new(),
             other_origins: BTreeMap::new(),
+            times: ToolTimes::default(),
             inline: Vec::new(),
         };
         Self {

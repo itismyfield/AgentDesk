@@ -768,6 +768,7 @@ fn cancel_queued_t12_clear_keeps_active_token_and_held_watch_cannot_restart() {
         let rechecked = Arc::new(tokio::sync::Notify::new());
         let done = rechecked.clone();
         let drive = Arc::new(input_owner::drive::Drive {
+            shutdown: None,
             notice: None,
             mailbox: handle.clone(),
             channel: channel().get(),

@@ -663,6 +663,7 @@ async fn isolated(kind: &str) {
     let hand_root = server.root.clone();
     let driven = Arc::new(
         crate::services::discord::queue_io::input_owner::drive::Drive {
+            shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel: channel.get(),

@@ -2040,6 +2040,10 @@ async fn check_native_claude_tool_offsets(
             timestamp,
         )
     };
+    let finished = |span_id: &str, timestamp: &str| {
+        json!({"type":"user","sessionId":"native","timestamp":timestamp,"message":{"role":"user",
+            "content":[{"type":"tool_result","tool_use_id":span_id,"content":"done"}]}})
+    };
     let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
     for &(channel, host, parent, timed, batch) in cases {
         let opener_time = timed.then_some(started_at);
@@ -2089,6 +2093,7 @@ async fn check_native_claude_tool_offsets(
             close.clone(),
             prompt("own", "한국어 원본 입력", opener_time),
             tool("first", Some("toolu_first"), Some(started_at)),
+            finished("toolu_first", "2026-12-05T03:00:00.250Z"),
         ];
         let b_uuid = if shared_uuid {
             a["message"]["content"].as_array_mut().unwrap().push(b);
@@ -2136,6 +2141,11 @@ async fn check_native_claude_tool_offsets(
                 "agent-a"
             });
         }
+        let notice_span = if parent.is_some() {
+            ""
+        } else {
+            "<tool-use-id>toolu_agent_b</tool-use-id>"
+        };
         records.extend([
             json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
             "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
@@ -2143,12 +2153,22 @@ async fn check_native_claude_tool_offsets(
                 "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
             }}}),
             result,
+            json!({"type":"attachment","uuid":"notice-b","sessionId":"native","attachment":{
+                "type":"queued_command","commandMode":"task-notification",
+                "origin":{"kind":"task-notification"},
+                "prompt":format!("<task-notification><task-id>child-b</task-id>\
+                    {notice_span}<status>completed</status>\
+                    <summary>Agent \"second child\" finished</summary><usage>\
+                    <subagent_tokens>37800</subagent_tokens><tool_uses>1</tool_uses>\
+                    <duration_ms>2046</duration_ms></usage></task-notification>")}}),
             tool(
                 "second",
                 Some("toolu_second"),
                 Some("2026-12-05T03:00:01.456Z"),
             ),
+            finished("toolu_second", "2026-12-05T03:00:01.400Z"),
             tool("untimed", Some("toolu_untimed"), None),
+            finished("toolu_untimed", "2026-12-05T03:00:01.500Z"),
             tool(
                 "reversed",
                 Some("toolu_reversed"),
@@ -2187,7 +2207,10 @@ async fn check_native_claude_tool_offsets(
             wrong_parent["parentToolUseID"] = json!("different-parent-tool");
             std::fs::write(
                 child_dir.join(format!("agent-{agent}.jsonl")),
-                format!("{inside}\n{wrong_parent}\n{outside}\n"),
+                format!(
+                    "{inside}\n{wrong_parent}\n{}\n{outside}\n",
+                    finished(id, "2026-12-05T03:00:00.700Z")
+                ),
             )
             .unwrap();
         }
@@ -2337,11 +2360,40 @@ async fn check_native_claude_tool_offsets(
         })
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
-        assert!(
-            rows.iter()
-                .filter(|e| e["span_id"] != "toolu_agent_a")
-                .all(|e| e.get("exec_ms").is_none() && e.get("tokens").is_none())
+        let notified = !ordinary;
+        let agent = rows
+            .iter()
+            .find(|e| e["span_id"] == "toolu_agent_b")
+            .unwrap();
+        assert_eq!(
+            (agent.get("exec_ms"), agent.get("tokens")),
+            (
+                Some(&json!(match (notified, shared_uuid) {
+                    (true, _) => 2046,
+                    (false, true) => 1000,
+                    (false, false) => 900,
+                })),
+                notified.then(|| json!(37800)).as_ref()
+            ),
+            "{channel}"
         );
+        for event in rows
+            .iter()
+            .filter(|e| e["span_id"] != "toolu_agent_a" && e["span_id"] != "toolu_agent_b")
+        {
+            let expected = match event["span_id"].as_str() {
+                Some("toolu_first") => Some(150),
+                Some("toolu_child_a") => Some(200),
+                Some("toolu_child_b") => Some(100),
+                _ => None,
+            };
+            assert_eq!(
+                event.get("exec_ms").cloned(),
+                expected.map(|ms| json!(ms)),
+                "{channel}: {event}"
+            );
+            assert!(event.get("tokens").is_none());
+        }
         assert_eq!(
             rows.iter().find(|e| e["kind"] == "assistant").unwrap()["model"],
             "claude-sonnet"
