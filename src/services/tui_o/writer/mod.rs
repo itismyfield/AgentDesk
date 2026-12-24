@@ -29,7 +29,6 @@ mod replay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod replay;
 pub mod restart_end;
-pub(crate) mod restart_notice;
 mod stale_backlog;
 mod stale_notice;
 pub use replay::ReplaySummary;
