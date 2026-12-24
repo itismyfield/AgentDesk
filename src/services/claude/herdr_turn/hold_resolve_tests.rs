@@ -70,6 +70,15 @@ fn hold(nonce: &str, outcome: SendOutcome, transcript: &std::path::Path) -> Hold
     }
 }
 
+fn question_answer_record(text: &str) -> String {
+    serde_json::json!({"type":"user","uuid":"a1","isSidechain":false,
+        "message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"ask","content":"answered"}]},
+        "toolUseResult":{"answers":{"Which way?":text}}})
+    .to_string()
+        + "\n"
+}
+
 fn user_record(text: &str) -> String {
     serde_json::json!({"type":"user","message":{"role":"user","content":text}}).to_string() + "\n"
 }
@@ -84,6 +93,7 @@ fn claude_hold_settles_only_on_current_transcript_receipt() {
     let _boot = boot_time_for_tests(Some(boot));
     for (nonce, frame, delivery) in [
         ("digest", FRAME, true),
+        ("question-answer", FRAME, true),
         ("previous-offset", "", false),
         ("different-frame", "[User: b] another frame", false),
         ("reboot", FRAME, true),
@@ -95,7 +105,11 @@ fn claude_hold_settles_only_on_current_transcript_receipt() {
         let transcript = if frame.is_empty() {
             previous.clone()
         } else {
-            format!("{previous}{}", user_record(frame))
+            let record = match nonce {
+                "question-answer" => question_answer_record(frame),
+                _ => user_record(frame),
+            };
+            format!("{previous}{record}")
         };
         std::fs::write(&path, transcript).unwrap();
         let mut record = hold(nonce, SendOutcome::InFlight, &path);

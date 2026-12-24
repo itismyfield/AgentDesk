@@ -107,11 +107,9 @@ fn hold_resolve_crash_after_hold_before_first_key_holds_front_then_releases_and_
     ));
     assert_eq!(submitted.unwrap(), effect::Completion::Submitted);
     let sends = rig.sends();
-    assert_eq!(sends.len(), 3, "{sends:?}");
-    let (cleanup, input) = sends.split_at(1);
-    assert_eq!(cleanup[0]["keys"], serde_json::json!(vec!["ctrl+u"; 64]));
-    assert_eq!(input[0]["text"], "\u{1b}[200~next input\u{1b}[201~");
-    assert_eq!(input[1]["keys"], serde_json::json!(["enter"]));
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    assert_eq!(sends[0]["text"], "\u{1b}[200~next input\u{1b}[201~");
+    assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
     assert_eq!(*notices.lock().unwrap(), vec![left.hold_id.clone()]);
     assert_eq!(hold_record::read(&left.execution_nonce), Ok(None));
     let (_, attached) = regression_attached(&rig, logical, &transcript);

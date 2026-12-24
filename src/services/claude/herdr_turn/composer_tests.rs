@@ -703,19 +703,11 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
     assert_eq!(sends[0]["text"], "\x1b[200~one draft\x1b[201~");
 }
 
-#[test]
-fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
-    use crate::services::claude_tui::composer_lock::with_composer_permit;
-    use crate::services::claude_tui::readiness::{
-        compact::{Outcome, Pending},
-        tests::Rig,
-    };
+fn native_pane(
+    ready: &crate::services::claude_tui::readiness::tests::Rig,
+    rig: &HerdrRig,
+) -> (HerdrTarget, HerdrTarget) {
     use crate::services::tui_prompt_dedupe::binding_context::context_path;
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let ready = Rig::new();
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
     let nonce = &ready.ctx.execution_nonce;
     rig.run_provider(&context_path("claude", nonce).unwrap(), false);
     std::fs::write(
@@ -723,13 +715,61 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
         "herdr",
     )
     .unwrap();
+    let (mut record, unrelated) = bound_target(rig, &ready.session);
+    record.execution_nonce.clone_from(nonce);
+    record.source_ref.execution_nonce.clone_from(nonce);
+    record.expected = Some(rig.expected(nonce));
+    (herdr_endpoints().target(&record).unwrap(), unrelated)
+}
+
+#[test]
+fn a_turn_that_starts_inside_compact_stops_its_next_key() {
+    use crate::services::claude_tui::input::compact::{Outcome, Target};
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let ready = crate::services::claude_tui::readiness::tests::Rig::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
     let _admission = crate::services::herdr_admission::force_for_test(
         crate::services::herdr_admission::Admission::new(
             true,
             Some(root.path().join("absent-admission-stop")),
         ),
     );
-    let (mut record, unrelated) = bound_target(&rig, &ready.session);
+    let (target, _) = native_pane(&ready, &rig);
+    ready.assistant("done");
+    ready.terminal();
+    assert!(ready.ready());
+    let outcome = Target::Herdr(target).send(&ready.session, &|| {
+        if rig.sends().len() == 1 {
+            ready.assistant("another turn runs");
+        }
+        true
+    });
+    assert_ne!(outcome, Outcome::Sent);
+    let sends = rig.sends();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0]["text"].is_null());
+}
+
+#[test]
+fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
+    use crate::services::claude_tui::composer_lock::with_composer_permit;
+    use crate::services::claude_tui::readiness::{
+        compact::{Outcome, Pending},
+        tests::Rig,
+    };
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let ready = Rig::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(root.path().join("absent-admission-stop")),
+        ),
+    );
+    let (target, unrelated) = native_pane(&ready, &rig);
     assert!(
         Pending::capture(
             &ready.session,
@@ -737,10 +777,6 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
         )
         .is_none()
     );
-    record.execution_nonce.clone_from(nonce);
-    record.source_ref.execution_nonce.clone_from(nonce);
-    record.expected = Some(rig.expected(nonce));
-    let target = herdr_endpoints().target(&record).unwrap();
     ready.assistant("checking the tally");
     let mut pending = Pending::capture(
         &ready.session,
@@ -761,7 +797,7 @@ fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
     assert_eq!(poll(), Outcome::Pending);
     let sends = rig.sends();
     assert_eq!(sends.len(), 3);
-    assert_eq!(sends[0]["keys"], serde_json::json!(vec!["ctrl+u"; 64]));
+    assert_eq!(sends[0]["keys"], serde_json::json!(["ctrl+s"]));
     assert_eq!(sends[1]["text"], "/compact");
     assert_eq!(sends[2]["keys"], serde_json::json!(["enter"]));
     assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));

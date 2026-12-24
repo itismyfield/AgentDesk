@@ -713,13 +713,16 @@ mod tests {
             Some("[User: a] 멈춰".into()),
         );
 
-        let sends = rig.sends().len();
         assert_eq!(
             run_ready(&logical, &path, &target, &plan, None),
             InputRun::Applied,
             "the first input after the stop"
         );
-        assert_eq!(rig.sends().len(), sends + 3);
+        let first = rig.sends().len();
+        assert!(
+            readiness::observe_restored(&logical, Some(&path)).is_none(),
+            "the sent input holds the composer until its own turn ends"
+        );
         rows(&[prompt]);
         hook(
             HookEventKind::UserPromptSubmit,
@@ -731,7 +734,7 @@ mod tests {
             InputRun::Applied,
             "the second input after the stop"
         );
-        assert_eq!(rig.sends().len(), sends + 5);
+        assert_eq!(rig.sends().len(), first + 2);
         wait.with(|budget| budget.set(None));
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }

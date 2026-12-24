@@ -578,7 +578,7 @@ mod host_guard_tests {
                 assert_eq!(command[0]["text"], "\x1b[200~/compact\x1b[201~");
             } else {
                 assert_eq!(emptied.len(), 1);
-                assert_eq!(emptied[0]["keys"], json!(vec!["ctrl+u"; 64]));
+                assert_eq!(emptied[0]["keys"], json!(["ctrl+s"]));
                 assert_eq!(command[0]["text"], "/compact");
             }
             assert_eq!(command[1]["keys"], json!(["enter"]));

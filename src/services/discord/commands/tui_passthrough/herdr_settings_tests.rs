@@ -325,7 +325,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         );
         let sends = rig.sends();
         assert!(sends.iter().all(|p| p["pane_id"] == PANE));
-        assert_eq!(typed(&sends), ["ctrl+u", "/effort high", "enter"]);
+        assert_eq!(typed(&sends), ["ctrl+s", "/effort high", "enter"]);
         let settings = fx.shared.settings.read().await;
         assert!(settings.channel_relaunch_pending.is_empty());
         assert_eq!(
@@ -388,7 +388,7 @@ fn herdr_effort_waits_for_the_turn_end_in_the_transcript_pg() {
                 notice.contains("effort를 `high`로 적용했습니다"),
                 "{notice}"
             );
-            assert_eq!(typed(&rig.sends()), ["ctrl+u", "/effort high", "enter"]);
+            assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort high", "enter"]);
             fx.finish().await;
         })
     });
@@ -416,7 +416,7 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
             assert!(notice.ends_with(NEXT_STEP), "{notice}");
             assert_eq!(
                 typed(&rig.sends()),
-                ["ctrl+u", "/effort high", "enter", "esc"],
+                ["ctrl+s", "/effort high", "enter"],
                 "{notice}"
             );
             fx.finish().await;
@@ -627,7 +627,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 );
                 let sends = rig.sends();
                 let command = if enabled { "/fast off" } else { "/fast on" };
-                assert_eq!(typed(&sends[sent..]), ["ctrl+u", command, "enter"]);
+                assert_eq!(typed(&sends[sent..]), ["ctrl+s", command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
             }
             // Direct settings callers use the same runtime pane and also stop before reset storage.
@@ -653,7 +653,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 )
                 .await;
             assert_eq!(changed, "true");
-            assert_eq!(typed(&rig.sends()[sent..]), ["ctrl+u", "/fast on", "enter"]);
+            assert_eq!(typed(&rig.sends()[sent..]), ["ctrl+s", "/fast on", "enter"]);
             fx.assert_fast_preserved(rig, CHANNEL, true).await;
             // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
@@ -673,7 +673,7 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
             assert!(notice.ends_with(NEXT_STEP), "{notice}");
             assert_eq!(
                 typed(&rig.sends()[sent..]),
-                ["ctrl+u", "/fast on", "enter", "esc"]
+                ["ctrl+s", "/fast on", "enter"]
             );
             fx.assert_fast_preserved(rig, CHANNEL, true).await;
             fx.finish().await;
@@ -742,7 +742,7 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
             );
             let notice = fx.command_level("low").await;
             assert!(notice.contains("effort를 `low`로 적용했습니다"), "{notice}");
-            assert_eq!(typed(&rig.sends()), ["ctrl+u", "/effort low", "enter"]);
+            assert_eq!(typed(&rig.sends()), ["ctrl+s", "/effort low", "enter"]);
             fx.record_execution(HostedState::Retired).await;
             assert_eq!(fx.next_launch().await.0.as_deref(), Some("low"));
             fx.finish().await;
