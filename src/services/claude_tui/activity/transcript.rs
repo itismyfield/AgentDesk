@@ -82,8 +82,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
     });
     let guard_len = frame.guard.len() as u64;
     if stamp.len < frame.stamp.len
-        || (stamp.len == frame.stamp.len
-            && stamp.modified != frame.stamp.modified
+        || (guard_len > 0
             && read_at(&file, frame.through - guard_len, guard_len).ok()? != frame.guard)
     {
         return None;
