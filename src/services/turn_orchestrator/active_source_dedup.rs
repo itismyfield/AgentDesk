@@ -180,7 +180,6 @@ pub(super) fn settle_completed_sources(
             crate::services::observability::InvariantViolation {
                 provider: provider.as_ref().map(|provider| provider.as_str()),
                 channel_id: Some(channel_id.get()),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: QUEUE_ROW_SETTLED_BY_COMPLETED_TURN_LEDGER,

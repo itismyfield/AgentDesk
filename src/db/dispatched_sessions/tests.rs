@@ -27,27 +27,22 @@ async fn finish(database: TestPostgresDb, pool: PgPool) {
 async fn session_listing_from_row_preserves_modes_and_joins_pg() {
     let (database, pool) = setup().await;
     sqlx::query(
-        "INSERT INTO sessions (id, session_key, agent_id, status, active_dispatch_id, tokens)
-         VALUES (30, 'running', 'retry-agent', 'turn_active', 'running-dispatch', 42),
-                (10, 'stopped', 'retry-agent', 'disconnected', 'stopped-dispatch', 0),
-                (40, 'aborted', NULL, 'aborted', NULL, 0),
-                (20, 'idle', NULL, 'idle', NULL, 0)",
+        "INSERT INTO sessions (id, session_key, agent_id, status, tokens)
+         VALUES (30, 'running', 'retry-agent', 'turn_active', 42),
+                (10, 'stopped', 'retry-agent', 'disconnected', 0),
+                (40, 'aborted', NULL, 'aborted', 0),
+                (20, 'idle', NULL, 'idle', 0)",
     )
     .execute(&pool)
     .await
     .expect("seed listing sessions");
 
     let ids = |rows: &[DispatchedSessionSnapshot]| rows.iter().map(|s| s.id).collect::<Vec<_>>();
-    let dispatched = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::Dispatched)
+    let working = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::Working)
         .await
-        .expect("list dispatched sessions");
-    assert_eq!(ids(&dispatched), [10, 30]);
-    let running = &dispatched[1];
-    assert_eq!(running.tokens, 42);
-    assert_eq!(
-        running.active_dispatch_id.as_deref(),
-        Some("running-dispatch")
-    );
+        .expect("list working sessions");
+    assert_eq!(ids(&working), [20, 30]);
+    assert_eq!(working[1].tokens, 42);
 
     let merged = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::IncludeMerged)
         .await

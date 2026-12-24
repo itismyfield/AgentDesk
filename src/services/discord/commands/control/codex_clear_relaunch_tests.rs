@@ -268,7 +268,6 @@ impl CanaryFixture {
                 model: None,
                 tokens: None,
                 cwd: None,
-                active_dispatch_id: None,
                 thread_channel_id: None,
                 channel_id: Some(&channel_text),
                 claude_session_id: None,

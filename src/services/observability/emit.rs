@@ -20,7 +20,6 @@ use super::{
 pub fn emit_turn_finished_with_dispatch_kind(
     provider: &str,
     channel_id: u64,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     outcome: &str,
@@ -44,7 +43,6 @@ pub fn emit_turn_finished_with_dispatch_kind(
         "turn_finished",
         Some(provider),
         Some(channel_id),
-        dispatch_id,
         session_key,
         turn_id,
         normalized_outcome.as_deref(),
@@ -78,7 +76,6 @@ pub fn record_cluster_event(
         None,
         None,
         None,
-        None,
         reason,
         CounterDelta::default(),
         payload,
@@ -92,7 +89,6 @@ pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
         "watcher_replaced",
         Some(provider),
         Some(channel_id),
-        None,
         None,
         None,
         Some("replaced"),
@@ -112,14 +108,12 @@ pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
 pub fn emit_turn_cancelled(
     provider: Option<&str>,
     channel_id: Option<u64>,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     details: turn_lifecycle::TurnCancellationDetails,
 ) {
     let mut payload = serde_json::to_value(&details).unwrap_or_else(|_| json!({}));
     if let Value::Object(fields) = &mut payload {
-        fields.insert("dispatch_id".to_string(), json!(dispatch_id));
         fields.insert("session_key".to_string(), json!(session_key));
         fields.insert("turn_id".to_string(), json!(turn_id));
     }
@@ -127,7 +121,6 @@ pub fn emit_turn_cancelled(
         "turn_cancelled",
         provider,
         channel_id,
-        dispatch_id,
         session_key,
         turn_id,
         Some("cancelled"),
@@ -172,7 +165,6 @@ macro_rules! emit_invariant_log {
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
             channel_id = $violation.channel_id.unwrap_or_default(),
-            dispatch_id = $violation.dispatch_id.unwrap_or_default(),
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
@@ -193,7 +185,6 @@ macro_rules! emit_invariant_log {
             invariant = %$invariant,
             provider = $violation.provider.unwrap_or_default(),
             channel_id = $violation.channel_id.unwrap_or_default(),
-            dispatch_id = $violation.dispatch_id.unwrap_or_default(),
             session_key = $violation.session_key.unwrap_or_default(),
             turn_id = $violation.turn_id.unwrap_or_default(),
             code_location = $violation.code_location,
@@ -308,7 +299,6 @@ pub fn record_invariant_check_with_severity(
         "invariant_violation",
         violation.provider,
         violation.channel_id,
-        violation.dispatch_id,
         violation.session_key,
         violation.turn_id,
         Some(invariant.as_str()),
@@ -360,7 +350,6 @@ pub fn emit_intake_placeholder_post_failed(
         Some(channel_id),
         None,
         None,
-        None,
         normalize_string(phase).as_deref(),
         CounterDelta::default(),
         json!({
@@ -383,7 +372,6 @@ pub fn emit_intake_latency_spans(
         "intake_latency_spans",
         Some(provider),
         Some(channel_id),
-        None,
         None,
         None,
         normalize_string(outcome).as_deref(),
@@ -412,7 +400,6 @@ pub fn emit_relay_delete(
         "relay_delete",
         Some(provider),
         Some(channel_id),
-        None,
         session_key,
         turn_id,
         normalize_string(outcome).as_deref(),
@@ -470,7 +457,6 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
         provider: event.provider.as_deref().and_then(normalize_string),
         channel_id: event.channel_id.as_deref().and_then(normalize_string),
         card_id: event.card_id.as_deref().and_then(normalize_string),
-        dispatch_id: event.dispatch_id.as_deref().and_then(normalize_string),
         event_type,
         payload_json: serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".to_string()),
     };
@@ -491,11 +477,9 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
                 "provider": queued.provider.clone(),
                 "channel_id": queued.channel_id.clone(),
                 "card_id": queued.card_id.clone(),
-                "dispatch_id": queued.dispatch_id.clone(),
                 "quality_event_type": queued.event_type.clone(),
                 "payload": event.payload,
             }),
-            queued.dispatch_id.as_deref(),
             None,
             None,
             Some(queued.event_type.as_str()),
@@ -512,7 +496,6 @@ pub(super) fn emit_event(
     event_type: &str,
     provider: Option<&str>,
     channel_id: Option<u64>,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
@@ -525,7 +508,6 @@ pub(super) fn emit_event(
 
     let provider = provider.and_then(normalize_string);
     let channel_id_string = channel_id.map(|value| value.to_string());
-    let dispatch_id = dispatch_id.and_then(normalize_string);
     let session_key = session_key.and_then(normalize_string);
     let turn_id = turn_id.and_then(normalize_string);
     let status = status.and_then(normalize_string);
@@ -549,7 +531,6 @@ pub(super) fn emit_event(
         provider.as_deref(),
         enrich_payload_with_correlation(
             payload.clone(),
-            dispatch_id.as_deref(),
             session_key.as_deref(),
             turn_id.as_deref(),
             status.as_deref(),
@@ -561,7 +542,6 @@ pub(super) fn emit_event(
         event_type,
         provider,
         channel_id: channel_id_string,
-        dispatch_id,
         session_key,
         turn_id,
         status,
@@ -575,7 +555,6 @@ pub(super) fn emit_event(
 
 fn enrich_payload_with_correlation(
     payload: Value,
-    dispatch_id: Option<&str>,
     session_key: Option<&str>,
     turn_id: Option<&str>,
     status: Option<&str>,
@@ -589,7 +568,6 @@ fn enrich_payload_with_correlation(
         }
     };
 
-    insert_if_absent(&mut fields, "dispatch_id", dispatch_id);
     insert_if_absent(&mut fields, "session_key", session_key);
     insert_if_absent(&mut fields, "turn_id", turn_id);
     insert_if_absent(&mut fields, "status", status);
@@ -637,7 +615,6 @@ pub(crate) mod tests {
                 InvariantViolation {
                     provider: Some("Claude"),
                     channel_id: Some(5500),
-                    dispatch_id: None,
                     session_key: None,
                     turn_id: None,
                     invariant: "response_sent_offset_monotonic",
@@ -731,7 +708,6 @@ pub(crate) mod tests {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(7),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "last_offset_monotonic",
@@ -748,7 +724,6 @@ pub(crate) mod tests {
             InvariantViolation {
                 provider: Some("Codex"),
                 channel_id: Some(7),
-                dispatch_id: None,
                 session_key: None,
                 turn_id: None,
                 invariant: "last_offset_monotonic",

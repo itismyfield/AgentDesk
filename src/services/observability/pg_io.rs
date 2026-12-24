@@ -10,14 +10,13 @@ use super::{QueuedEvent, QueuedQualityEvent, SnapshotRow};
 fn event_insert(event: &QueuedEvent) -> Query<'_, Postgres, PgArguments> {
     sqlx::query(
         "INSERT INTO observability_events (
-            event_type, provider, channel_id, dispatch_id,
+            event_type, provider, channel_id,
             session_key, turn_id, status, payload_json
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb))",
+         ) VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb))",
     )
     .bind(&event.event_type)
     .bind(&event.provider)
     .bind(&event.channel_id)
-    .bind(&event.dispatch_id)
     .bind(&event.session_key)
     .bind(&event.turn_id)
     .bind(&event.status)
@@ -54,9 +53,8 @@ pub(super) async fn insert_events_pg_row_isolated(
         let result = event_insert(event).execute(pool).await;
         if let Err(error) = result {
             tracing::warn!(
-                "[observability] per-row insert failed (event_type={}, dispatch_id={:?}): {error}",
-                event.event_type,
-                event.dispatch_id
+                "[observability] per-row insert failed (event_type={}): {error}",
+                event.event_type
             );
             failed.push(event.clone());
         }
@@ -68,8 +66,8 @@ fn quality_event_insert(event: &QueuedQualityEvent) -> Query<'_, Postgres, PgArg
     sqlx::query(
         "INSERT INTO agent_quality_event (
             source_event_id, correlation_id, agent_id, provider, channel_id,
-            card_id, dispatch_id, event_type, payload
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::agent_quality_event_type, CAST($9 AS jsonb))",
+            card_id, event_type, payload
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::agent_quality_event_type, CAST($8 AS jsonb))",
     )
     .bind(&event.source_event_id)
     .bind(&event.correlation_id)
@@ -77,7 +75,6 @@ fn quality_event_insert(event: &QueuedQualityEvent) -> Query<'_, Postgres, PgArg
     .bind(&event.provider)
     .bind(&event.channel_id)
     .bind(&event.card_id)
-    .bind(&event.dispatch_id)
     .bind(&event.event_type)
     .bind(&event.payload_json)
 }

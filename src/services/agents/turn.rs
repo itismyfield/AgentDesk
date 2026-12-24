@@ -20,7 +20,6 @@ pub struct AgentTurnSession {
     pub created_at: Option<String>,
     pub thread_channel_id: Option<String>,
     pub effective_status: &'static str,
-    pub effective_active_dispatch_id: Option<String>,
     pub is_working: bool,
     pub turn_nonce: Option<String>,
     pub host_unsupported: Option<String>,
@@ -81,7 +80,6 @@ struct AgentTurnSessionRow {
     provider: Option<String>,
     raw_status: Option<String>,
     turn_nonce: Option<String>,
-    active_dispatch_id: Option<String>,
     last_heartbeat: Option<String>,
     created_at: Option<String>,
     thread_channel_id: Option<String>,
@@ -99,7 +97,6 @@ impl AgentTurnSessionRow {
             provider: row.try_get("provider")?,
             raw_status: row.try_get("status")?,
             turn_nonce: row.try_get("active_turn_nonce")?,
-            active_dispatch_id: row.try_get("active_dispatch_id")?,
             last_heartbeat: pg_timestamp_to_rfc3339(row.try_get("last_heartbeat")?),
             created_at: pg_timestamp_to_rfc3339(row.try_get("created_at")?),
             thread_channel_id: row.try_get("thread_channel_id")?,
@@ -119,14 +116,8 @@ impl AgentTurnSessionRow {
         resolver: &mut SessionActivityResolver,
         busy: Option<bool>,
     ) -> AgentTurnSession {
-        let session_key =
-            (!self.session_key.trim().is_empty()).then_some(self.session_key.as_str());
-        let mut effective = resolver.resolve_db_only(
-            session_key,
-            self.raw_status.as_deref(),
-            self.active_dispatch_id.as_deref(),
-            self.last_heartbeat.as_deref(),
-        );
+        let mut effective =
+            resolver.resolve(self.raw_status.as_deref(), self.last_heartbeat.as_deref());
         effective.apply_presence(self.raw_status.as_deref(), busy);
         AgentTurnSession {
             session_key: self.session_key,
@@ -135,7 +126,6 @@ impl AgentTurnSessionRow {
             created_at: self.created_at,
             thread_channel_id: self.thread_channel_id,
             effective_status: effective.status,
-            effective_active_dispatch_id: effective.active_dispatch_id,
             is_working: effective.is_working,
             host_unsupported: self.host_unsupported,
             turn_nonce: self.turn_nonce,
@@ -193,7 +183,6 @@ async fn load_agent_turn_rows_pg(
                 s.id, s.active_turn_nonce, s.hosted_execution, s.claude_session_id, s.raw_provider_session_id,
                 s.provider, s.identity_kind, s.discord_token_hash, s.channel_id,
                 s.status,
-                s.active_dispatch_id,
                 s.last_heartbeat,
                 s.created_at,
                 s.thread_channel_id::TEXT AS thread_channel_id
@@ -253,7 +242,6 @@ pub struct AgentTurnStatus {
     tmux_session: Option<String>,
     provider: Option<String>,
     thread_channel_id: Option<String>,
-    active_dispatch_id: Option<String>,
     last_heartbeat: Option<String>,
     current_tool_line: Option<String>,
     prev_tool_status: Option<String>,
@@ -273,7 +261,6 @@ struct ActiveAgentSession {
     provider: Option<String>,
     status: &'static str,
     thread_channel_id: Option<String>,
-    active_dispatch_id: Option<String>,
     session_created_at: Option<String>,
     last_heartbeat: Option<String>,
 }
@@ -294,7 +281,6 @@ fn build_agent_turn_status(
         tmux_session: None,
         provider: None,
         thread_channel_id: None,
-        active_dispatch_id: None,
         last_heartbeat: None,
         current_tool_line: None,
         prev_tool_status: None,
@@ -310,7 +296,6 @@ fn build_agent_turn_status(
                 provider: session.provider.clone(),
                 status: session.effective_status,
                 thread_channel_id: session.thread_channel_id.clone(),
-                active_dispatch_id: session.effective_active_dispatch_id.clone(),
                 session_created_at: session.created_at.clone(),
                 last_heartbeat: session.last_heartbeat.clone(),
             })
@@ -330,7 +315,6 @@ fn build_agent_turn_status(
     }
 
     payload.status = session.effective_status;
-    payload.active_dispatch_id = session.effective_active_dispatch_id;
     payload.started_at = session.created_at;
     payload
 }
@@ -353,7 +337,6 @@ mod tests {
             provider: Some("codex".to_string()),
             raw_status: Some(raw_status.to_string()),
             turn_nonce: None,
-            active_dispatch_id: None,
             last_heartbeat: Some("2026-05-06T03:45:52Z".to_string()),
             created_at: Some("2026-05-06T03:40:00Z".to_string()),
             thread_channel_id: Some("thread-1".to_string()),

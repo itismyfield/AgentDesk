@@ -851,7 +851,6 @@ async fn agent_transcripts_get_preserves_child_parent_span_from_postgres_pg() {
                 channel_id: Some("42"),
                 agent_id: Some("span-agent"),
                 provider: Some("claude"),
-                dispatch_id: None,
                 user_message: "question",
                 assistant_message: "answer",
                 events: &events,

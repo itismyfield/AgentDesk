@@ -26,7 +26,6 @@ pub struct PersistSessionTranscript<'a> {
     pub channel_id: Option<&'a str>,
     pub agent_id: Option<&'a str>,
     pub provider: Option<&'a str>,
-    pub dispatch_id: Option<&'a str>,
     pub user_message: &'a str,
     pub assistant_message: &'a str,
     pub events: &'a [SessionTranscriptEvent],
@@ -70,7 +69,6 @@ struct PreparedSessionTranscript {
     channel_id: Option<String>,
     agent_id: Option<String>,
     provider: Option<String>,
-    dispatch_id: Option<String>,
     user_message: String,
     assistant_message: String,
     events_json: String,
@@ -525,14 +523,13 @@ async fn persist_native_turn_pg_on(
                      channel_id = $3,
                      agent_id = COALESCE($4, agent_id),
                      provider = $5,
-                     dispatch_id = COALESCE($6, dispatch_id),
-                     user_message = $7,
-                     assistant_message = $8,
-                     events_json = CAST($9 AS jsonb),
-                     duration_ms = $10,
-                     channel_context = channel_context AND $11,
-                     record_ids = COALESCE(NULLIF($12::text[], '{}'), record_ids)
-                 WHERE turn_id = $1 AND channel_id = $3 AND id = $13 AND xmin::text = $14",
+                     user_message = $6,
+                     assistant_message = $7,
+                     events_json = CAST($8 AS jsonb),
+                     duration_ms = $9,
+                     channel_context = channel_context AND $10,
+                     record_ids = COALESCE(NULLIF($11::text[], '{}'), record_ids)
+                 WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
                 entry,
             )
             .bind(id)
@@ -548,17 +545,15 @@ async fn persist_native_turn_pg_on(
     let same = sqlx::query_scalar::<_, bool>(
         "SELECT session_key IS NOT DISTINCT FROM $3
              AND provider IS NOT DISTINCT FROM $4
-             AND dispatch_id IS NOT DISTINCT FROM $5
-             AND user_message = $6 AND assistant_message = $7 AND events_json = CAST($8 AS jsonb)
-             AND (NOT channel_context OR $9)
-             AND COALESCE(NULLIF(record_ids, '{}') && NULLIF($10::text[], '{}'), TRUE)
+             AND user_message = $5 AND assistant_message = $6 AND events_json = CAST($7 AS jsonb)
+             AND (NOT channel_context OR $8)
+             AND COALESCE(NULLIF(record_ids, '{}') && NULLIF($9::text[], '{}'), TRUE)
          FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2 FOR UPDATE",
     )
     .bind(&entry.turn_id)
     .bind(&entry.channel_id)
     .bind(&entry.session_key)
     .bind(&entry.provider)
-    .bind(&entry.dispatch_id)
     .bind(&entry.user_message)
     .bind(&entry.assistant_message)
     .bind(&entry.events_json)
@@ -584,27 +579,25 @@ where
             channel_id,
             agent_id,
             provider,
-            dispatch_id,
             user_message,
             assistant_message,
             events_json,
             duration_ms,
             channel_context,
             record_ids
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CAST($9 AS jsonb), $10, $11, $12::text[])
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb), $9, $10, $11::text[])
          ON CONFLICT (turn_id) DO UPDATE SET
             session_key = EXCLUDED.session_key,
             channel_id = EXCLUDED.channel_id,
             agent_id = COALESCE(EXCLUDED.agent_id, session_transcripts.agent_id),
             provider = EXCLUDED.provider,
-            dispatch_id = COALESCE(EXCLUDED.dispatch_id, session_transcripts.dispatch_id),
             user_message = EXCLUDED.user_message,
             assistant_message = EXCLUDED.assistant_message,
             events_json = EXCLUDED.events_json,
             duration_ms = EXCLUDED.duration_ms,
             channel_context = session_transcripts.channel_context AND EXCLUDED.channel_context,
             record_ids = COALESCE(NULLIF(EXCLUDED.record_ids, '{}'), session_transcripts.record_ids)
-         WHERE $13",
+         WHERE $12",
         entry,
     )
     .bind(replace)
@@ -624,7 +617,6 @@ fn bind_transcript(
         .bind(&entry.channel_id)
         .bind(&entry.agent_id)
         .bind(&entry.provider)
-        .bind(&entry.dispatch_id)
         .bind(&entry.user_message)
         .bind(&entry.assistant_message)
         .bind(&entry.events_json)
@@ -766,7 +758,6 @@ fn prepare_persist_entry_base(
         channel_id: normalized_opt(entry.channel_id),
         agent_id: None,
         provider: normalized_opt(entry.provider),
-        dispatch_id: normalized_opt(entry.dispatch_id),
         user_message,
         assistant_message,
         events_json,
@@ -1263,7 +1254,6 @@ pub mod clear_fence_pg_tests {
             channel_id: Some(channel_id),
             agent_id: None,
             provider: Some("claude"),
-            dispatch_id: None,
             user_message: "secret before clear",
             assistant_message: "private answer",
             events: &[],

@@ -110,7 +110,7 @@ pub async fn rebind_recorded_pg(
     let updated = sqlx::query(
         "UPDATE sessions s SET cwd = $3, claude_session_id = $4, raw_provider_session_id = $4,
              claude_session_id_recorded_at = NOW()
-         WHERE s.id = $1 AND s.hosted_execution = $2 AND s.active_dispatch_id IS NULL
+         WHERE s.id = $1 AND s.hosted_execution = $2
            AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5
            AND NOT EXISTS (
                 SELECT 1 FROM sessions other WHERE other.id <> s.id AND other.provider = $6
@@ -157,7 +157,7 @@ pub async fn save_operator_target_pg(
              claude_session_id_recorded_at = NOW(), raw_provider_transcript_len_watermark = 0,
              raw_provider_transcript_watermark_session_id = NULL,
              raw_provider_transcript_growth_proven = FALSE
-         WHERE s.id = $1 AND s.hosted_execution = $2 AND s.active_dispatch_id IS NULL
+         WHERE s.id = $1 AND s.hosted_execution = $2
            AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5",
     )
     .bind(row_id)

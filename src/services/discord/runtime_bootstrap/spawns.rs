@@ -303,10 +303,6 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     });
 }
 
-/// Background: periodic GC for stale thread sessions in DB. Normal
-/// idle/disconnected thread rows expire after 1 hour, but rows still carrying
-/// an active_dispatch_id stay until the 3-hour safety TTL so warm-resume
-/// sessions keep DB ownership. Behavior-preserving extraction.
 pub(super) fn run_bot_spawn_stale_session_gc(
     shared_clone: &Arc<SharedData>,
     provider: &ProviderKind,

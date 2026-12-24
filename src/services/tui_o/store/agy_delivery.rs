@@ -876,7 +876,7 @@ impl TurnLease {
         sqlx::query(
                         "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
                          WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
+                           AND channel_id=$1 AND discord_token_hash=$2
                            AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
                              OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
                                  OR hosted_execution->>'state'='retired'

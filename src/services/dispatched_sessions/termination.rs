@@ -42,7 +42,6 @@ async fn herdr_reply<R: CancelRegistry + 'static>(
         requested_key: prepared.requested_key,
         provider: prepared.provider.as_ref(),
         channel_id: prepared.runtime_channel_id.as_deref(),
-        dispatch_id: prepared.active_dispatch_id.as_deref(),
         pool: prepared.pool,
     };
     let outcome = herdr_force_kill(state, request, reason).await?;
@@ -87,7 +86,6 @@ pub(super) struct Prepared<'a> {
     pub(super) requested_key: &'a str,
     pub(super) provider: Option<ProviderKind>,
     pub(super) pool: &'a sqlx::PgPool,
-    pub(super) active_dispatch_id: Option<String>,
     pub(super) runtime_channel_id: Option<String>,
     execution: Option<termination_db::KillExecution>,
     #[cfg(unix)]
@@ -192,7 +190,7 @@ async fn prepare<'a, R>(
     let loaded = termination_db::load_force_kill_session_hosted_pg(pool, requested_key).await;
     let (session, record) = found_session(loaded)?;
     let session_key = record.session_key.clone();
-    let (active_dispatch_id, _, runtime_channel_id, session_provider, owner_instance_id) = session;
+    let (_, runtime_channel_id, session_provider, owner_instance_id) = session;
 
     let forward_context = ForwardCallerContext::from(state);
     let owner = owner_instance_id.as_deref();
@@ -234,7 +232,6 @@ async fn prepare<'a, R>(
         requested_key,
         provider,
         pool,
-        active_dispatch_id,
         runtime_channel_id,
         execution,
         #[cfg(unix)]
