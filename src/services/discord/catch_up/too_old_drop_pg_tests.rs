@@ -130,7 +130,10 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
             write_checkpoint(root.path(), &provider, channel, at(86_409).get());
             let api = TestCatchUpApi::new(messages.clone()).with_phase2_messages(Vec::new());
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
-            assert_eq!(*api.expired.lock().unwrap(), [(channel, expected.get())]);
+            assert_eq!(
+                *api.expired.lock().unwrap(),
+                [(channel, expected.get(), "⚠️ 24시간 안에 처리하지 못한 요청 1건을 실행하지 않았습니다. 필요하면 다시 보내주세요.".to_owned())]
+            );
             assert_eq!(
                 queued_sources(&shared, channel).await,
                 [boundary, after_five, five]
