@@ -727,6 +727,8 @@ mod tests {
         assert_eq!(queue.len(), pending.len());
         for (entry, prior) in queue.iter().zip(pending.iter()) {
             assert_eq!(entry.message_id, prior.message_id);
+            assert_eq!(entry.source_message_ids, prior.source_message_ids);
+            assert_eq!(entry.text, prior.text);
             let queued = crate::services::discord::queue_io::mailbox_cancel_queued_primary_message(
                 shared,
                 &ProviderKind::Antigravity,
@@ -930,6 +932,8 @@ mod tests {
         restart_live: Option<u64>,
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests;
+        use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests::assert_bot_recovery;
+        use crate::services::discord::inject_disposition::{MEMORY_TTL, test_support::age};
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner,
             HostedState, install_pending_pg, load_hosted_execution_pg, test_support,
@@ -993,6 +997,8 @@ mod tests {
         }))
         .unwrap();
         let snapshot = BootChannels::validate(&config).unwrap();
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        crate::config_live_reload::install(config);
         if logical != channel.get() {
             let thread = serde_json::from_value(json!({
                 "id":channel_name, "parent_id":logical.to_string(), "type":11, "name":"fixture"
@@ -1100,8 +1106,9 @@ mod tests {
         let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(
             channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
         ).unwrap();
+        let mut steered_bot = None;
         let mut replacement = None;
-        await_within(async {
+        await_within(Box::pin(async {
         let child = payload_tests::acp_child(execution, said);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
@@ -1132,7 +1139,11 @@ mod tests {
             if id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE {
                 Box::pin(steer_http(&shared, channel, id)).await;
             } else {
-                Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
+                let message = Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
+                Box::pin(assert_bot_recovery(&message, false)).await;
+                age(&provider, id, MEMORY_TTL);
+                Box::pin(assert_bot_recovery(&message, false)).await;
+                steered_bot = Some(message);
             }
             use crate::services::discord::health::HealthRegistry;
             use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
@@ -1186,7 +1197,7 @@ mod tests {
                 assert_eq!(members, [id, person_message].map(|message| crate::db::turns::discord_turn_id(channel.get(), message)));
             }
         }
-    }, WAIT_CAP).await;
+    }), WAIT_CAP).await;
 
         if restart && replacement.is_none() {
             replacement = Some(boot(true));
@@ -1426,6 +1437,9 @@ mod tests {
             }
             let token = Arc::new(CancelToken::new());
             assert!(start_next(&shared, channel, token, user, next, None).await);
+            if let Some(message) = steered_bot {
+                Box::pin(assert_bot_recovery(&message, true)).await;
+            }
             gate.close();
             pool.close().await;
             db.drop().await;
