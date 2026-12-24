@@ -752,7 +752,6 @@ fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBu
     Ok(Some(dir))
 }
 
-#[cfg(unix)]
 fn directory_exists(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
@@ -784,7 +783,6 @@ pub(crate) fn holds_recorded(
             .is_some_and(|live| live.execution_nonce == execution_nonce))
 }
 
-#[cfg(unix)]
 pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let mut channels = Vec::new();

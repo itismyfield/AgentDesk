@@ -516,17 +516,6 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         })
     }
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        _shared: &'a Arc<super::SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let _ = (channel_id, message_id);
-        })
-    }
-
     fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.expired

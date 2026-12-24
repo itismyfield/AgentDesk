@@ -210,17 +210,6 @@ impl CatchUpDiscordApi for StrictApi {
         })
     }
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        _shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let _ = (channel_id, message_id);
-        })
-    }
-
     fn enqueue_intervention<'a>(
         &'a self,
         shared: &'a Arc<SharedData>,
@@ -739,19 +728,6 @@ pub(super) mod exhausted_recovery_tests {
                     std::future::pending::<()>().await;
                 }
                 self.strict.fetch_messages(channel_id, request).await
-            })
-        }
-
-        fn cleanup_recovered_catch_up_hourglass<'a>(
-            &'a self,
-            shared: &'a Arc<SharedData>,
-            channel_id: ChannelId,
-            message_id: MessageId,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                self.strict
-                    .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
-                    .await;
             })
         }
 

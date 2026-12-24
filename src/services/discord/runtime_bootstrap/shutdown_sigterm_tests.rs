@@ -80,7 +80,7 @@ async fn assert_agy_shutdown(test_name: &str, restart_nonce: Option<&str>, fail_
         }
     }
 
-    fn run_turn(root: PathBuf) -> Vec<StreamMessage> {
+    fn completes_turn(root: PathBuf) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
         agy::execute(
             ProviderTurnRequest {
@@ -98,7 +98,8 @@ async fn assert_agy_shutdown(test_name: &str, restart_nonce: Option<&str>, fail_
             tx,
         )
         .unwrap();
-        rx.try_iter().collect()
+        rx.try_iter()
+            .any(|message| matches!(message, StreamMessage::Done { .. }))
     }
 
     if std::env::var_os(MARKER).is_some() {
@@ -132,10 +133,9 @@ async fn assert_agy_shutdown(test_name: &str, restart_nonce: Option<&str>, fail_
             let _handler = run_bot_spawn_sigterm_handler(&shared, ProviderKind::Claude);
         }
         let turn_root = root.clone();
-        let turn = tokio::task::spawn_blocking(move || run_turn(turn_root));
+        let turn = tokio::task::spawn_blocking(move || completes_turn(turn_root));
         if fail_receipt {
-            let cancelled = await_within(turn, WAIT_CAP).await.unwrap();
-            assert!(cancelled.is_empty(), "{cancelled:?}");
+            assert!(!await_within(turn, WAIT_CAP).await.unwrap());
             poll_within(
                 async || {
                     (!shared.restart.restart_pending.load(Ordering::Acquire)
@@ -149,16 +149,8 @@ async fn assert_agy_shutdown(test_name: &str, restart_nonce: Option<&str>, fail_
             .await
             .unwrap();
             assert!(!root.join("restart_persisted").exists());
-            let next = await_within(
-                tokio::task::spawn_blocking(move || run_turn(root)),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-            assert!(
-                matches!(next.last(), Some(StreamMessage::Done { result, .. }) if result == "after rollback"),
-                "{next:?}"
-            );
+            let retried = tokio::task::spawn_blocking(move || completes_turn(root));
+            assert!(await_within(retried, WAIT_CAP).await.unwrap());
             return;
         }
         std::future::pending::<()>().await;

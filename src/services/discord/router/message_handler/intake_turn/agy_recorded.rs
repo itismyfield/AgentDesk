@@ -11,7 +11,6 @@ use crate::services::discord::outbound::o_writer_io::{
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
-use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
 use crate::services::tui_o::{
     cutover,
     ownership::{self, OwnershipGate},
@@ -209,7 +208,6 @@ impl Candidate {
             return Err("agy recorded handoff is no longer the original channel turn".into());
         }
         let root = self.channel.root.clone();
-        let gate = self.channel.gate.clone();
         let target = self.channel.target;
         let message = self.message.into();
         let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
@@ -219,16 +217,13 @@ impl Candidate {
             };
             let settled = unfinished(&root, channel).map_err(unreadable)?.is_empty();
             let input_settled = settled_input(&root, channel, message).map_err(unreadable)?;
-            AgyShadowHost::start(root, target, gate)?
-                .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
-                .adopt(&Default::default(), settled)
-                .map(|(permit, _)| (permit.is_some(), input_settled))
+            Ok::<_, std::io::Error>((settled, input_settled))
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         if self.channel.gate.current().epoch() != Some(self.channel.epoch.get()) {
-            return Err("agy shadow reader lost custody".into());
+            return Err("agy recorded writer lost custody".into());
         }
         if !admitted {
             return Err(SetupError::PreviousTurnOpen);

@@ -79,3 +79,6 @@ impl OwnedGroup {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -52,9 +52,6 @@ pub fn run_prepared(
     run_prepared_with_clock(prepared, sender, no_output_timeout, cancel, Instant::now)
 }
 
-#[cfg(all(test, unix))]
-mod agy_recording_tests;
-
 fn run_prepared_with_clock(
     prepared: PreparedCommand,
     sender: Sender<StreamMessage>,

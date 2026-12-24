@@ -80,12 +80,17 @@ pub(super) trait CatchUpDiscordApi: Sync {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()>;
+    fn cleanup_recovered_catch_up_hourglass(
+        &self,
+        shared: &Arc<SharedData>,
+        msg: &serenity::Message,
+    ) {
+        if let Some(http) = self.discord_http() {
+            drop(reaction_cleanup::cleanup_recovered_catch_up_hourglass(
+                http, shared, msg,
+            ));
+        }
+    }
 
     /// Both phases commit recoveries through this one call.
     fn enqueue_intervention<'a>(
@@ -202,20 +207,6 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
                 .messages(self.http, request.into_get_messages())
                 .await
                 .map_err(|err| err.to_string())
-        })
-    }
-
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            reaction_cleanup::cleanup_recovered_catch_up_hourglass(
-                self.http, shared, channel_id, message_id,
-            )
-            .await;
         })
     }
 }

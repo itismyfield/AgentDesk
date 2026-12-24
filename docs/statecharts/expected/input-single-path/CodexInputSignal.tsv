@@ -1,5 +1,5 @@
 input-single-path/CodexInputSignalAfterDropped.cfg	CodexInputSignal	-	-
-input-single-path/CodexInputSignalAfterDroppedRestart.cfg	CodexInputSignal	-	ComposerGetsInput
+input-single-path/CodexInputSignalAfterDroppedRestart.cfg	CodexInputSignal	-	-
 input-single-path/CodexInputSignalAfterFresh.cfg	CodexInputSignal	-	-
 input-single-path/CodexInputSignalAfterLive.cfg	CodexInputSignal	-	-
 input-single-path/CodexInputSignalAfterNoStart.cfg	CodexInputSignal	-	-
@@ -7,6 +7,7 @@ input-single-path/CodexInputSignalBeforeFresh.cfg	CodexInputSignal	-	ComposerGet
 input-single-path/CodexInputSignalBeforeLive.cfg	CodexInputSignal	-	ComposerGetsInput
 input-single-path/CodexInputSignalBeforeReadable.cfg	CodexInputSignal	NextWaitsForRecord	-
 input-single-path/CodexInputSignalMutLocalWrite.cfg	CodexInputSignal	NextWaitsForRecord	-
+input-single-path/CodexInputSignalMutNoSettle.cfg	CodexInputSignal	-	ComposerGetsInput
 input-single-path/CodexInputSignalMutShellTitle.cfg	CodexInputSignal	NoKeyBeforeStart	-
 input-single-path/CodexInputSignalMutTitleOnly.cfg	CodexInputSignal	NoKeyIntoApproval	-
 input-single-path/CodexInputSignalMutUnchecked.cfg	CodexInputSignal	NoKeyIntoApproval	-

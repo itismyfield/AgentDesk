@@ -51,8 +51,10 @@ impl StreamJsonCodec for AgyCodec {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        let envelope: Value = serde_json::from_str(trimmed)
-            .map_err(|error| format!("malformed AGY StreamJson line: {error}"))?;
+        let envelope: Value = match serde_json::from_str(trimmed) {
+            Ok(envelope) => envelope,
+            Err(error) => return Err(format!("malformed AGY StreamJson line: {error}")),
+        };
         let event = envelope
             .get("event")
             .and_then(Value::as_str)

@@ -1094,3 +1094,21 @@ pub async fn admitted_session(
         .await
         .map(|(name, _, _)| name)
 }
+
+#[cfg(not(unix))]
+pub async fn admitted_sessions(
+    _: &SharedData,
+    _: &ProviderKind,
+    _: &[ChannelId],
+) -> HashMap<ChannelId, String> {
+    HashMap::new()
+}
+
+#[cfg(unix)]
+pub async fn admitted_sessions(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channels: &[ChannelId],
+) -> HashMap<ChannelId, String> {
+    unbound::herdr_bound::read_admitted_names(shared, provider, channels).await
+}

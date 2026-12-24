@@ -1,16 +1,20 @@
-use super::*;
+use crate::services::agent_protocol::StreamMessage;
 use crate::services::dcserver_singleton::Singleton;
+use crate::services::platform::BinaryResolution;
 use crate::services::stream_json_cli::child_ownership;
 use crate::services::stream_json_cli::codec::AgyCodec;
+use crate::services::stream_json_cli::runner::{PreparedCommand, run_prepared};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use tokio::process::Child as TestChild;
 
 const ID: &str = "c1c2e570-1f0e-466a-aa13-6aa3dbf604cb";
 
-fn shell(dir: &std::path::Path, lines: &[Value]) -> PreparedCommand {
+fn shell(dir: &Path, lines: &[Value]) -> PreparedCommand {
     let mut args = vec![
         "-c".into(),
         "printf '%s\\n' \"$@\"".into(),
@@ -48,19 +52,6 @@ fn result(body: &str) -> Value {
     json!({"event": "result", "result": {"status": "SUCCESS", "conversation_id": ID, "response": body}})
 }
 
-#[test]
-fn legacy_headless_uses_delta_done_and_never_creates_a_spool() {
-    let root = tempfile::tempdir().unwrap();
-    let mut lines = transcript();
-    lines.push(result("final"));
-    let (tx, rx) = std::sync::mpsc::channel();
-    run_prepared(shell(root.path(), &lines), tx, Duration::ZERO, None).unwrap();
-    assert!(rx.try_iter().any(|message| matches!(
-        message, StreamMessage::Done { result, .. } if result == "draft"
-    )));
-    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-}
-
 const OWNERSHIP_FIXTURE: &str = "agy-print-ownership-fixture";
 
 fn spawn_ownership_fixture(root: &Path, test: &str) -> TestChild {
@@ -95,7 +86,7 @@ async fn agy_print_retries_after_guardian_preparation_fails() {
             lines.push(result("final"));
             let mut prepared = shell(&cwd, &lines);
             prepared.resolution.requested_binary = "agy".into();
-            prepared.args[2] = "--print".into(); // The shell receives this as $0.
+            prepared.args[2] = "--print".into();
             let (tx, rx) = std::sync::mpsc::channel();
             (run_prepared(prepared, tx, Duration::ZERO, None), rx)
         };
@@ -182,8 +173,7 @@ wait
                 || Ok(node.into()),
             );
         }
-        let restarting = mode == [b'n'];
-        if restarting {
+        if mode == [b'n'] {
             assert!(
                 pids(root, "previous")
                     .unwrap()
@@ -290,7 +280,6 @@ wait
     let make_root = |name: &str| {
         let root = dir.path().join(name).join(OWNERSHIP_FIXTURE);
         fs::create_dir_all(root.join("runtime")).unwrap();
-        // Keep the write-open executable out of the multithreaded test process.
         assert!(
             Command::new("/bin/cp")
                 .arg(&script)
@@ -318,7 +307,6 @@ wait
     let owner: Value = serde_json::from_slice(&peer_record).unwrap();
     assert_eq!(owner["owner"]["node"], PEER_NODE);
     assert_eq!(owner["pgid"], peer_pids[0]);
-    // Release the real singleton while leaving the peer's guardian and agy group live.
     crash(&mut peer).await;
 
     let mut unmarked = spawn_runtime(&unowned, b'u').await;

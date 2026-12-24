@@ -32,7 +32,7 @@
 | 새 dispatch 스레드 `src/services/discord/router/message_handler/intake_turn/adk_thread.rs` | Discord create 응답을 기록한다. |
 | Gateway catch-up `src/services/discord/catch_up/o_threads.rs:55` | 공급자의 Discord active-thread 목록을 사용하며 기존 O catch-up 조건을 적용한다. |
 | Claude watcher 복원 [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs#L189) | 조회된 Discord thread와 일치하는 기존 Claude 재개 증거를 사용한다. `src/services/tui_o/cutover/claude_thread.rs`의 `record_restored`에서 기록한다. |
-| Agy shadow 복원 `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs:48` | 별도 shadow 기록 경계에서 공급자가 조회한 Discord thread를 사용한다. |
+| Agy shadow 복원 `src/services/discord/runtime_bootstrap/queued_recovery/agy_shadow.rs` (삭제됨, #8339) | agy `--print` 출력 기록 저장소와 함께 삭제했다. ACP 배달 복구는 `src/services/tui_o/writer/agy_delivery/boot_recovery.rs`의 `selected_destination`에서 공급자가 조회한 Discord thread를 기록한다. |
 
 이 표의 관계 기록 경계에서 새로 추가한 호스트 판정 우회 호출은 0개다. 새 자식의 호스트 선택·생성·첫 입력·활성화와 배포 후 Discord 및 #7651 census 확인은 후속 조각에 속한다.
 
