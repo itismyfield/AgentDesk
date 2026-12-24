@@ -141,14 +141,9 @@ impl ChildExecution for ChildReservation {
     }
 
     fn is_child(&self) -> bool {
-        matches!(
-            thread_host::parent_policy(self.channel),
-            thread_host::PolicyHost::Hosted {
-                via_parent: Some(_),
-                ..
-            }
-        ) || execution_context("claude", &self.nonce)
-            .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
+        matches!(thread_host::herdr_parent(self.channel), Ok(Some(_)))
+            || execution_context("claude", &self.nonce)
+                .is_ok_and(|context| context.claude_thread_writer_parent().is_some())
     }
 
     fn can_bind(&self, source: &SourceId) -> bool {

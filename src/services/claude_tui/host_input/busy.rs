@@ -124,7 +124,6 @@ impl BusyOperation {
         })
     }
 
-    /// As `new_for_test`, on whichever host runs `target`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn on_pane_for_test(target: Arc<dyn HostedPane>, writer: String) -> Self {
         let adapter = herdr::Adapter {

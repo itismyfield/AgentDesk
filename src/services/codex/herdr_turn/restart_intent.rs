@@ -49,7 +49,6 @@ pub(super) enum StartIntent {
     Fallback(Previous),
 }
 
-/// Whether the turn's channel was cleared at or after a time.
 pub(super) type ClearedSince<'a> = &'a dyn Fn(DateTime<Utc>) -> Result<bool, String>;
 
 pub(super) fn resume_of(
@@ -99,8 +98,6 @@ pub(super) fn resume_of(
     ))
 }
 
-/// What the retired predecessor was to resume while it took no prompt: Codex sends its first hook
-/// only with one.
 fn unused_start(turn: &CodexHerdrTurn<'_>) -> Option<(BindingContext, ResumeStart)> {
     let nonce = &retired_predecessor(turn).ok()?.execution_nonce;
     if super::hook_logged(turn.channel_id, &turn.owner.logical_key, nonce).unwrap_or(true) {
@@ -111,8 +108,6 @@ fn unused_start(turn: &CodexHerdrTurn<'_>) -> Option<(BindingContext, ResumeStar
     Some((context, start))
 }
 
-/// The conversation a launch that took no prompt leaves to the next one, unless the channel was
-/// cleared since. `operation` names the restart that asks for it now.
 fn handed_on(
     turn: &CodexHerdrTurn<'_>,
     operation: Option<String>,
@@ -127,7 +122,8 @@ fn handed_on(
     if context.launch_mode != "resume"
         || context.tmux_session != turn.owner.logical_key
         || context.channel_id != Some(turn.channel_id)
-        || cleared_since(context.created_at)?
+        || cleared_since(context.created_at)
+            .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))?
     {
         return Ok(None);
     }

@@ -1,5 +1,3 @@
-//! The one OSC event loop every host adapter shares, and the first-input wait built on it.
-
 use std::time::{Duration, Instant};
 
 use super::model::{
@@ -8,7 +6,6 @@ use super::model::{
 };
 use super::traits::{HostOscEventStream, InteractiveSessionHost};
 
-/// A core restart was measured at 3.3 to 3.9 s, repeated restarts at over 15 s.
 const BACKOFF: [Duration; 8] = [
     Duration::from_millis(100),
     Duration::from_millis(250),
@@ -24,7 +21,6 @@ const TURN_START_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
 
 pub(super) trait OscRawConnection: Send {
-    /// The next decoded line; `None` is one this boundary does not use, `Timeout` is `deadline`.
     fn next_raw(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
 }
 
@@ -34,14 +30,12 @@ pub(super) enum OscConnection {
 }
 
 pub(super) trait OscRawConnector: Send {
-    /// Opens the event source, then reads the current state, so nothing between them is lost.
     fn connect(&mut self) -> Result<OscConnection, HostError>;
 }
 
 pub(super) struct ReconnectingOscStream<C> {
     connector: C,
     connection: Option<Box<dyn OscRawConnection>>,
-    /// A host repeats the program's state with news about its tasks; a repeat is not an event.
     reported: Option<Osc7501State>,
     backoff: Vec<Duration>,
     failures: usize,
@@ -123,19 +117,15 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstSubmitOutcome {
-    /// A turn began, or a stop took the typed input over.
     Started,
     NotSent(HostRefusal),
-    /// The text may have been typed, but no turn began: it is not delivered.
     UnconfirmedNotDelivered(String),
 }
 
-/// The first input of a newly created session.
 pub struct FirstInput<'a> {
     pub host: &'a dyn InteractiveSessionHost,
     pub session: HostSessionRef<'a>,
     pub cancelled: &'a dyn Fn() -> bool,
-    /// Whether the provider's own record already shows the input.
     pub recorded: &'a dyn Fn() -> bool,
 }
 
@@ -145,7 +135,6 @@ pub(super) struct FirstInputWaits {
 }
 
 enum Waited {
-    /// A wanted status, or `None` when the provider's record settled the wait first.
     Reported(Option<Osc7501Record>),
     Silent,
     Exited,
@@ -153,7 +142,6 @@ enum Waited {
 }
 
 impl FirstInput<'_> {
-    /// Waits for the TUI's first status, whatever it is; `false` when the session is gone.
     pub fn await_status(&self) -> bool {
         let mut stream = self.events();
         !matches!(
@@ -279,3 +267,6 @@ fn began(before: Option<Osc7501Record>, now: Osc7501Record) -> bool {
                 || (now.state != before.state && now.state != Osc7501State::Idle)
         })
 }
+
+#[cfg(test)]
+mod contract_tests;

@@ -452,8 +452,7 @@ fn reconnect_pass(
 }
 
 /// Resolves this bot's Pending rows of the pass's provider whose launch recorded no pane, each
-/// nonce once in a while; it never launches. A busy channel waits for a later pass, and a session
-/// core's launch for its next turn.
+/// nonce once in a while; it never launches. A busy channel waits for a later pass.
 fn resolve_unplaced_rows(
     runtime: &Handle,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,

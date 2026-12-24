@@ -217,8 +217,6 @@ fn tmux_session_assignments_reject_nonempty_legacy_config() {
     );
 }
 
-/// Both session cores take registered TUI channels. A channel has one host, a node one core of a
-/// kind, and one section at most names the default.
 #[test]
 fn session_cores_take_their_channels_and_refuse_a_second_host() {
     let root = tempfile::tempdir().unwrap();

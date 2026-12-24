@@ -1,4 +1,3 @@
-//! The busy transaction on a Bound execution's pane, with no fallback to another host.
 mod observation;
 
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};

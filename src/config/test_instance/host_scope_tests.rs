@@ -2,6 +2,7 @@
 use super::*;
 #[cfg(test)]
 use crate::config::session_hosts::CoreConfig;
+#[cfg(test)]
 use crate::config::session_hosts::test_instance_validation::{validate_cores, validate_hosts};
 #[cfg(test)]
 use serde_json::json;

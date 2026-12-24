@@ -770,12 +770,13 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 23);
+    assert_eq!(commands.len(), 24);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
         ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
+        ("terminal", "engine", vec!["hc", "rex"]),
     ] {
         let registered = commands.iter().find(|c| c.name == command).unwrap();
         let parameter = registered

@@ -1,6 +1,3 @@
-//! `/terminal`: moves a channel to another session core. Its old session ends as a restart ends
-//! one, and the greeting turn opens the same conversation on the new core.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -23,11 +20,8 @@ use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::provider::ProviderKind;
 
-/// How long the command waits for the greeting turn to settle the move.
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
-/// Installs the saved choices at boot. A session or launch on another core than its channel would
-/// choose came from a move that was not saved yet, which goes on.
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     if local_cores().is_empty() {
         return Ok(());
@@ -48,8 +42,6 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
-/// This node's live sessions and the launches that recorded none yet. Each is noted as where its
-/// channel runs, so the threads among them stay there when a choice moves their parent.
 async fn live_sessions(
     pool: &PgPool,
 ) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
@@ -72,7 +64,6 @@ async fn live_sessions(
     Ok(live)
 }
 
-/// An admitted move of a channel to session core `host`.
 pub struct Switch {
     channel: u64,
     host: HostKind,
@@ -80,8 +71,6 @@ pub struct Switch {
 }
 
 impl Switch {
-    /// Admits the move of `channel`, whose stored provider session is `conversation`, to the core
-    /// `engine` names; `Err` says what speaks against it. Nothing is changed yet.
     pub async fn admit(
         (pool, provider, channel): (Option<&PgPool>, &ProviderKind, u64),
         (engine, id): (&str, &str),
@@ -131,7 +120,6 @@ impl Switch {
         })
     }
 
-    /// The step a restart takes between the end of the old session and the greeting's launch.
     pub fn begin(&self) -> Box<dyn FnOnce() + Send> {
         let (channel, host, begun) = (self.channel, self.host, Arc::clone(&self.begun));
         Box::new(move || {
@@ -140,8 +128,6 @@ impl Switch {
         })
     }
 
-    /// What became of the move once the greeting turn settled it, or had the time to; `None` when
-    /// the old session was kept.
     pub async fn outcome(&self) -> Option<String> {
         if !self.begun.load(Ordering::Acquire) {
             return None;
@@ -169,7 +155,6 @@ impl Switch {
     }
 }
 
-/// Whether the session itself reports resuming another conversation than `kept`.
 fn tells_another(running: &CoreExecution, kept: &str) -> bool {
     matches!(running.host().observe_resume_command(running.session()),
         HostResumeObservation::Available(told)
@@ -177,5 +162,4 @@ fn tells_another(running: &CoreExecution, kept: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "terminal_switch_tests.rs"]
 mod tests;

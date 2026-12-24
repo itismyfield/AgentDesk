@@ -16,7 +16,6 @@ use crate::domain::provider::naming::build_hosted_session_name;
 /// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolicyHost {
-    /// `via_parent` is `None` for the channel's own entry.
     Hosted {
         endpoint: ChannelEndpoint,
         via_parent: Option<u64>,
@@ -26,13 +25,10 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-/// The session cores `/terminal` moves channels to, and the hosts threads keep meanwhile.
 #[derive(Default)]
 struct Choices {
     saved: HashMap<u64, HostKind>,
-    /// Moves whose new session is not bound yet.
     switching: HashMap<u64, HostKind>,
-    /// Where each channel's live session was last read to run.
     live: HashMap<u64, HostKind>,
 }
 
@@ -46,17 +42,14 @@ pub fn install_choices(saved: HashMap<u64, HostKind>) {
     choices().saved = saved;
 }
 
-/// Gives the channel's next execution to `host`, over the saved choice.
 pub fn begin_switch(channel: u64, host: HostKind) {
     choices().switching.insert(channel, host);
 }
 
-/// The host a switch moves the channel to, until its session binds or fails.
 pub fn switching(channel: u64) -> Option<HostKind> {
     choices().switching.get(&channel).copied()
 }
 
-/// Ends a switch; a `committed` one becomes the saved choice.
 pub fn end_switch(channel: u64, committed: bool) {
     let mut choices = choices();
     if let Some(host) = choices.switching.remove(&channel)
@@ -66,7 +59,6 @@ pub fn end_switch(channel: u64, committed: bool) {
     }
 }
 
-/// Notes which host runs `channel`'s live session, or that it has none.
 pub fn note_live(channel: u64, host: Option<HostKind>) {
     let mut choices = choices();
     let live = &mut choices.live;
@@ -76,7 +68,6 @@ pub fn note_live(channel: u64, host: Option<HostKind>) {
     };
 }
 
-/// A thread whose session lives stays where that runs, whatever its parent chose since.
 fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
     let choices = choices();
     let Choices {
@@ -92,8 +83,6 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         .copied()
 }
 
-/// The host of `channel`'s next execution: its `/terminal` choice, else its boot entry. A resolved
-/// child without its own follows the parent's. Only the node running the channel reads the choice.
 pub fn parent_policy(channel: u64) -> PolicyHost {
     if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
         let parent = record.external()?.parent_channel_id.parse().ok()?;
@@ -104,7 +93,6 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             via_parent: Some(parent),
         };
     }
-    // The one raw boot read of this judgement.
     let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
     let (configured, via_parent) = match boot(channel) {
         Some(endpoint) => (Some(endpoint), None),
@@ -160,7 +148,6 @@ pub fn herdr_parent(channel: u64) -> Result<Option<u64>, &'static str> {
 pub enum Execution {
     Hosted(ChannelEndpoint),
     NonTerminal,
-    /// Nothing was judged for a thread whose parent has a host, or its parent is unresolved.
     Unknown,
 }
 
@@ -228,8 +215,6 @@ pub fn record_judged(channel: u64, provider: &ProviderKind, herdr: Option<bool>)
     };
 }
 
-/// A channel's own entry is its host. A thread under a hosted parent reads what the turn host last
-/// judged for it in this process, and nothing judged is `Unknown`.
 pub fn current_execution_cached(channel: u64) -> Execution {
     let claude = execution_for(channel, &ProviderKind::Claude);
     let codex = execution_for(channel, &ProviderKind::Codex);

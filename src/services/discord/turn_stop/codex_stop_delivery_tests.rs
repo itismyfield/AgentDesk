@@ -65,7 +65,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
 
 #[test]
 fn a_session_core_takes_one_stop_and_an_ended_session_none() {
-    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         with_cases(|case, _fx, runtime| {
             let (core, mut record) = (FakeCore::start(kind), case.record.clone());

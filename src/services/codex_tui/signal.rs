@@ -5,10 +5,7 @@ use super::readiness::permission_asked;
 use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::session_host::HerdrTarget;
 
-/// A pane a Codex input goes to.
 pub trait CodexPane: HostedPane {
-    /// Whether it takes an input now. A host that types into a blocked session too only has to
-    /// run it.
     fn admit(&self, _rollout: &Path) -> Result<(), Veto> {
         self.alive().then_some(()).ok_or(Veto::PaneUnavailable)
     }

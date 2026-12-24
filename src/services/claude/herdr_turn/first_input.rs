@@ -20,7 +20,6 @@ pub(crate) use submitted::Submitted;
 #[cfg(any(test, feature = "test-support"))]
 pub use submitted::Submitted;
 
-/// `None` when a stop closed the input before its first key.
 pub(crate) type Written<T> = Result<Option<Submitted<T>>, SubmissionError>;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -269,9 +268,6 @@ pub fn record_outcome_for_test(record: hold_record::HoldRecord, run: &InputRun) 
     record_outcome(record, run)
 }
 
-/// Runs `type_in` as the turn's one input to `attached`, given the transcript's end and the time:
-/// in this clear epoch, under the composer lock and the token's stop state. `None` when a stop
-/// closed the input first.
 pub(crate) fn run_input<T>(
     (logical, cancel): (&str, Option<&CancelToken>),
     attached: Attached<T>,
@@ -371,8 +367,6 @@ pub(super) fn write(
             target: &attached.target,
             notice,
         };
-        // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
-        // under one lock, so no pass ever reads a hold whose write still runs.
         let pending = match crate::services::claude_tui::owner_input::active() {
             true => !matches!(
                 hold_resolve::judge(logical, &attached.nonce, &ports, &mut seen.borrow_mut()),

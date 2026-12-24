@@ -198,7 +198,6 @@ fn recorded_fence(location: &HostedLocation, nonce: &str) -> Arc<ExecutionFence>
     ))
 }
 
-/// Shuts an execution on a session core to further input until its end is confirmed.
 pub fn close_recorded(
     location: &HostedLocation,
     nonce: &str,
@@ -206,7 +205,6 @@ pub fn close_recorded(
     recorded_fence(location, nonce).exclude_termination()
 }
 
-/// Runs one input to an execution on a session core while no close of it can start.
 pub fn admit_recorded<R>(
     location: &HostedLocation,
     nonce: &str,
@@ -716,7 +714,6 @@ impl HerdrTarget {
         self.read(contract::capture_ansi_request(&self.0.pane, scroll_back))
     }
 
-    /// The title the pane's program set; Codex sets one once it started.
     pub fn window_title(&self) -> Result<Option<String>, HostError> {
         let pane_id = self.0.pane.clone();
         let call = self.0.call(HerdrRequest::PaneGet { pane_id });

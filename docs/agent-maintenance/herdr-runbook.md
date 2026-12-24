@@ -42,6 +42,7 @@ A missing parent or unreadable execution is not authority to launch or terminate
 |---|---|---|
 | `session_hosts.herdr.endpoints`, `.channels` | 빈 map | 부팅 고정. 변경 반영에는 dcserver 재시작 필요 |
 | `session_hosts.herdr.default_endpoint` | 기본 배정 없음 | 부팅 고정. Herdr로 배정되는 provider의 실행 스위치와 O writer 준비 상태 확인 |
+| `session_hosts.herdr_core`, `session_hosts.rex` | 빈 배정 | 부팅 고정. 세션 코어 `hc`·`rex`의 endpoint와 채널 배정. 노드마다 종류별로 하나만 쓴다. `/terminal hc\|rex`로 고른 채널은 그 선택이 우선한다. Herdr provider 실행 스위치는 적용되지 않으며, `runtime.herdr_terminate_enabled: false`는 만료된 세션의 자동 종료만 막는다 |
 | `runtime.herdr_turn_enabled` | false | Claude Herdr 턴 실행 허용. live 설정을 읽음 |
 | `runtime.herdr_codex_turn_enabled` | false | Codex Herdr 턴 실행 허용. 꺼져 있으면 unsupported provider로 거절 |
 | `runtime.herdr_cancel_enabled` | false | 요청 스위치. 현재 생산 빌드에서는 true여도 Escape 전달 불가 |
@@ -636,7 +637,7 @@ Claude와 Codex 실행기는 생산 dispatch에 연결되어 있지만 각각 �
 |---|---|---|
 | `presence`·pane 조회 | `HerdrHost.presence` → snapshot 관측. `src/services/session_host/herdr_host.rs:168`, `:211` | **구현 제공**. reader/view의 연결은 §9.2.1에 별도 기록. facade 자체의 생산 소비 경로는 [R-U-17]에서 확인 |
 | `liveness` | snapshot·process-info를 liveness로 변환. `src/services/session_host/herdr_host.rs:181`, `:215` | **구현 제공 / 공통 provider probe에는 미연결**. Herdr target은 host ref가 없어 `Unknown`, bool probe는 `Unobservable`. [pre-T3 session probe L197](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L197), [pre-T3 session probe L209](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L209), [pre-T3 session probe L266](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L266) |
-| `execution_pid` | `pane.process_info` 결과 변환. `src/services/session_host/herdr_host.rs:276` | **구현 제공**. 기록된 실행의 process stamp 관측과 공통 PID 소비자 연결을 구분. 후자는 [R-U-17] |
+| `execution_pid` | `pane.process_info` 결과 변환. `src/services/session_host/herdr_host.rs` (`execution_pid`) | **구현 제공**. 기록된 실행의 process stamp 관측과 공통 PID 소비자 연결을 구분. 후자는 [R-U-17] |
 | `current_working_dir` | `pane.get` 결과 변환. `src/services/session_host/herdr_host.rs:268` | **구현 제공**. 공통 cwd 소비자의 생산 연결을 이 표에서 확보하지 않았음. [R-U-17] |
 | `capture_screen` | capture request와 결과 변환. `src/services/session_host/herdr_host.rs:259` | **구현 제공**. Codex 입력은 화면을 읽지 않는다. stop 관련 화면 소비 코드가 있어도 현재 hard-false 경로의 호출을 활성 실적으로 세지 않음. [R-U-04], [R-U-17] |
 

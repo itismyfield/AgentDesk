@@ -1,5 +1,3 @@
-//! A setting typed into a recorded Claude pane, confirmed by the provider's own fresh statusline.
-
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -129,13 +127,11 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
     }
 }
 
-/// The pane's last 80 rows, or why Herdr's reply was refused.
 fn screen(pane: &HerdrTarget) -> Result<String, String> {
     pane.capture_ansi_checked(-80)
         .map_err(|why| format!("pane 읽기 실패: {why:?}"))
 }
 
-/// Ok once the pane shows a ready composer under no dialog.
 fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
     (readiness::control_composer_clear(&screen(pane)?)
         && readiness::control_ready(logical, Some(pane.execution_nonce())))

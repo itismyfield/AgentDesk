@@ -281,7 +281,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
 
 #[test]
 fn a_cancelled_turn_is_released_only_once_its_core_session_ended() {
-    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     with_pool(|pool, root, runtime| {
         for (n, kind) in [(955, HostKind::HerdrCore), (956, HostKind::Rex)] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Codex, n));

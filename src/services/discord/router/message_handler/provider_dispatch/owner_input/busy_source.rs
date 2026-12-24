@@ -18,8 +18,6 @@ pub(super) fn live_source(
         .map(|path| (path.clone(), row.session_id.clone()))
 }
 
-/// A Bound Codex row reads the binding its attach proved names the new source, so a binding
-/// a clear left is never read; its row path stays empty until the turn ends, and tmux keeps it.
 pub(super) fn bound_codex_herdr(
     provider: &ProviderKind,
     host: &TurnHost,

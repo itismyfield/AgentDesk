@@ -490,7 +490,6 @@ fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> boo
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
-/// `registration` is what [`registration_channel`] read for `channel`; neither may have a host.
 fn local_registration(
     config: &Config,
     channel: u64,

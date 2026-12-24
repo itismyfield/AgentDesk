@@ -158,8 +158,6 @@ pub(in crate::services::discord) async fn fast_save_notice(
     Ok(format!("{notice}{scope}"))
 }
 
-/// The channel a session's fast setting is kept in: a thread's settings channel, else the
-/// channel itself, whose settings channel is itself.
 pub(super) async fn settings_store_channel(
     channel: poise::serenity_prelude::ChannelId,
     settings_channel: impl std::future::Future<Output = poise::serenity_prelude::ChannelId>,

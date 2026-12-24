@@ -1,5 +1,3 @@
-//! Typed Herdr create effect. The launch owner keeps its Pending row, permits and pane projection,
-//! and reads the host's original reply from the outcome.
 #[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
 #[cfg(unix)]
@@ -18,8 +16,6 @@ pub(super) enum Request<'a> {
     Recorded(&'a RelayLaunch, Box<Request<'a>>),
 }
 
-/// A prepared launch its owner already admitted. It borrows the launch's clear-epoch effect
-/// permit, so it is held until the create ends.
 pub struct HostCreate<'a>(pub(super) Request<'a>);
 
 impl<'a> HostCreate<'a> {
@@ -53,7 +49,6 @@ impl<'a> HostCreate<'a> {
 pub(crate) enum HostCreation {
     /// Nothing reached the host.
     NotSent(String),
-    /// The Herdr pane the prepared command was started in.
     Created(String),
     /// The host may have acted without a usable confirmation; nothing is resent.
     Indeterminate(String),
@@ -105,7 +100,6 @@ pub fn create_in_effect() -> bool {
     IN_PORT.get()
 }
 
-/// Starts a launch its owner prepared and admitted; the reply is the create's, never a bind.
 pub fn create_herdr(request: HostCreate<'_>) -> CreateOutcome {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);
@@ -193,8 +187,6 @@ mod tests {
         }
     }
 
-    // One admitted request reaches the Herdr host once and unchanged, and every reply keeps its
-    // own meaning for the launch.
     #[test]
     fn herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct() {
         let launching = clear_epoch::Launching::for_launch(&owner("1479671299260000004")).unwrap();

@@ -1,5 +1,3 @@
-//! Physical Herdr termination consumes its owner's proof and preserves the close reply.
-
 pub(super) use crate::services::termination_audit::host_terminate::CloseAuthority;
 #[cfg(unix)]
 use crate::services::termination_audit::host_terminate::HerdrTermination;
@@ -8,7 +6,6 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrCloseProof, HerdrTerminateResult, TerminateRefusal,
 };
 
-/// Consumes the existing owner's proof; close replies remain distinct from proven exit.
 #[cfg(unix)]
 pub(crate) fn terminate_herdr(termination: HerdrTermination<'_>) -> HerdrTerminateResult {
     match termination {

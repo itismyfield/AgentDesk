@@ -1,5 +1,3 @@
-//! What one failed call to a session core proves about its effect.
-
 use super::model::{
     CreateError, HostError, HostMutation, HostRefusal, InterruptOutcome, TerminateOutcome,
 };
@@ -58,7 +56,6 @@ impl From<CallFailure> for HostError {
     }
 }
 
-/// A read whose missing target is an answer, not a failure.
 pub(super) fn found<T>(read: Result<T, CallFailure>) -> Result<Option<T>, HostError> {
     match read {
         Ok(value) => Ok(Some(value)),

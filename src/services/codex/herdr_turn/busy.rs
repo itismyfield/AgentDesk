@@ -1,5 +1,3 @@
-//! A busy Codex turn on a hosted pane: main's Codex busy transaction order on that execution, so
-//! one paste and one Enter reach the open model turn, or no key is sent.
 use crate::services::claude_tui::owner_input;
 use crate::services::codex_tui::busy_inject::{
     Ledger, Outcome, Request, TIMING, Unconfirmed, Veto, inject_locked_with, inject_with,
@@ -8,8 +6,6 @@ use crate::services::codex_tui::host_input::InputRun;
 use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::ProviderKind;
 
-/// One paste and one Enter of `request`'s frame into `target`, under the composer lock of the
-/// logical session the history and ledger name.
 pub fn inject(target: &dyn CodexPane, request: &Request<'_>, ledger: &dyn Ledger) -> Outcome {
     inject_with(request, &TIMING, true, |text| {
         inject_locked_with(

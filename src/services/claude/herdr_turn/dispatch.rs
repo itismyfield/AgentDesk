@@ -3,19 +3,17 @@ use super::*;
 use crate::services::claude_tui::owner_input::Lineage;
 use crate::services::herdr_launch::{ChildLaunchPlan, check_child};
 
-/// A child launch plan and the original input it may launch for.
 pub(crate) type Child = (ChildLaunchPlan, Option<(u64, u64)>);
 
 impl HerdrTurn<'_> {
-    /// The child a launch of this turn starts; a thread without a plan launches nothing.
     pub(crate) fn launch_child(
         &self,
         plan: Option<ChildLaunchPlan>,
     ) -> Result<Option<Child>, String> {
-        use crate::services::session_host::thread_host::herdr_parent;
+        let parent = crate::services::session_host::thread_host::herdr_parent;
         match plan {
             Some(plan) => Ok(Some((plan, self.child_original()?))),
-            None if herdr_parent(self.channel_id)?.is_some() => {
+            None if parent(self.channel_id)?.is_some() => {
                 Err("child launch requires parent authority".into())
             }
             None => Ok(None),
@@ -58,7 +56,6 @@ pub fn execute_planned(
     })
 }
 
-/// One turn on the execution `source` finds or starts on its host.
 pub(crate) fn execute_on<T: Seat>(
     turn: HerdrTurn<'_>,
     child: Option<ChildLaunchPlan>,

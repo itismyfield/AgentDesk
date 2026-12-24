@@ -234,6 +234,13 @@ fn now() -> f64 {
 }
 
 fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
+    runtime_with(rig, || {})
+}
+
+fn runtime_with(
+    rig: &HerdrRig,
+    core_threads: impl Fn() + Send + Sync + 'static,
+) -> tokio::runtime::Runtime {
     let socket = rig.socket().to_owned();
     let registry = rig.thread_installer(NODE, KEY, SESSION);
     let install = move || {
@@ -254,7 +261,10 @@ fn runtime(rig: &HerdrRig) -> tokio::runtime::Runtime {
     install();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(install)
+        .on_thread_start(move || {
+            install();
+            core_threads();
+        })
         .build()
         .unwrap()
 }
@@ -314,17 +324,17 @@ impl SettingsFixture {
     }
 }
 
-/// A session core applies no setting to a running session, so the value waits for the next one; it
-/// takes `/compact` itself, once its program rests.
 #[test]
 fn a_session_core_keeps_effort_for_the_next_session_and_takes_compact_at_rest_pg() {
-    use session_host::{HostKind, session_core_rig_tests::FakeCore};
+    use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let _settings = SettingsFixture::new(false);
-        let rig = HerdrRig::start();
-        runtime(&rig).block_on(async {
+        let (rig, core) = (HerdrRig::start(), FakeCore::start(kind));
+        let configured = CHANNEL.to_string();
+        let core_threads = core.thread_installer((NODE, &configured, &ProviderKind::Claude), &[]);
+        runtime_with(&rig, core_threads).block_on(async {
             let fx = Fixture::new(&rig).await;
-            let (core, mut record) = (FakeCore::start(kind), fx.bound.clone());
+            let mut record = fx.bound.clone();
             let pool = fx.shared.pg_pool.as_ref().unwrap();
             let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
             {

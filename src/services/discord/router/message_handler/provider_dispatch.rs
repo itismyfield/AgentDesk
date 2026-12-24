@@ -462,7 +462,7 @@ mod herdr {
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
-        hosted_turn_launch, thread_launch::codex_child,
+        hosted_turn_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
@@ -533,8 +533,8 @@ mod herdr {
             let key = crate::services::platform::active_provider_context(turn.provider.as_str())
                 .and_then(|context| context.session_key);
             let thread = (turn.channel_id, key.as_deref());
-            let at = (&plan.endpoint, plan.row.as_ref());
-            let child = codex_child(&codex.owner, thread, at)?;
+            let row = plan.row.as_ref();
+            let child = plan.endpoint.codex_child(&codex.owner, thread, row)?;
             return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
         let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
@@ -794,8 +794,6 @@ mod herdr {
         }
     }
 
-    /// The pane as its own host reads it: the stored execution only when that host's probe
-    /// confirms its processes and nonce; never a guess.
     struct GateReader<'a> {
         endpoint: HerdrEndpointId,
         pane: &'a str,

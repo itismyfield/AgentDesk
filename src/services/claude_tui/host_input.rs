@@ -31,24 +31,16 @@ pub enum InputRefusal {
     Herdr(HerdrGateRefusal),
 }
 
-/// The running execution an input goes to, on whichever host runs it.
 pub trait HostedPane: Send + Sync {
-    /// The host's name, as rows and notices record it.
     fn host(&self) -> &'static str;
-    /// Whether the recorded provider process still runs.
     fn alive(&self) -> bool;
-    /// Whether the host still shows the pane.
     fn present(&self) -> bool {
         self.alive()
     }
-    /// The screen on which an open dialog refuses an input, `Some(None)` while it is unreadable;
-    /// `None` for a host that types into a blocked session too.
     fn dialog_screen(&self) -> Option<Option<String>> {
         None
     }
-    /// Pastes `frame` and presses Enter, once.
     fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun;
-    /// Settles what an earlier input left behind, once a busy input was typed.
     fn after_busy(&self, _session: &str) {}
 }
 
@@ -606,7 +598,6 @@ impl HerdrTrust {
         )
     }
 
-    /// [`Self::poll`] over any host's screen and keys; `send` is `Ok(false)` when nothing was sent.
     pub(crate) fn poll_with(
         &mut self,
         capture: impl Fn() -> Option<String>,
@@ -675,8 +666,6 @@ pub fn run_herdr(
     run_plan(&plan_target, target, actions, cancel_token)
 }
 
-/// `text` with a space after a last word that opens Codex's completion list, which would take the
-/// Enter that follows.
 #[cfg(unix)]
 pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
     let last = text.split_whitespace().next_back();
@@ -687,7 +676,6 @@ pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// A Codex plan on a Herdr pane; only a confirmed write succeeds.
 #[cfg(unix)]
 pub(crate) fn run_codex_herdr(
     target: &HerdrTarget,

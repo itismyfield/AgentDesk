@@ -174,12 +174,12 @@ impl Pane {
         .unwrap();
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&self.rollout).unwrap();
+        let at = self.record.location.as_ref().unwrap();
         let prepared = PreparedPayload {
             frame: self.frame(),
             sources: vec![id.to_string()],
             attempt: json!({"nonce":self.nonce(),"provider":"codex",
-                "target":{"host":"herdr","owner":self.logical,
-                    "root":self.rig.socket().display().to_string(),
+                "target":{"host":at.host,"owner":self.logical,"root":at.socket_addr,
                     "execution_nonce":self.execution},
                 "source":{"kind":"existing","session_id":"sid-codex-herdr",
                     "transcript":self.rollout.display().to_string(),
@@ -262,22 +262,22 @@ fn owner_herdr_busy_codex_pastes_and_enters_once() {
     assert!(pane.ledger_free());
 }
 
-/// A session core takes the input while its program asks a question; an ended session takes none.
 #[test]
 fn a_session_core_takes_a_busy_codex_input_once_also_while_it_asks() {
-    use session_host::{HostKind, registry::CoreExecution, session_core_rig_tests::FakeCore};
+    use session_host::{
+        HostKind, registry::CoreExecution, registry::session_core_rig_tests::FakeCore,
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let kinds = [HostKind::HerdrCore, HostKind::Rex];
     for (kind, channel) in kinds.into_iter().zip([7_272_561, 7_272_563]) {
         for (live, channel) in [(true, channel), (false, channel + 1)] {
-            let (pane, core) = (Pane::start(channel), FakeCore::start(kind));
-            let mut record = pane.record.clone();
-            let _hosts = core.take_over(&mut record, &[]);
+            let (mut pane, core) = (Pane::start(channel), FakeCore::start(kind));
+            let _hosts = core.take_over(&mut pane.record, &[]);
             {
                 let session = &mut core.world().sessions[0];
                 (session.status, session.live) = (Some("blocked"), live);
             }
-            let session = CoreExecution::of(&record).unwrap();
+            let session = CoreExecution::of(&pane.record).unwrap();
             let leaf = BusyCodexHerdr {
                 writer: session.writer(),
                 target: Arc::new(session),

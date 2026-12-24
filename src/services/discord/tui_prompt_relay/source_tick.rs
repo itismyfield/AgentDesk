@@ -64,7 +64,6 @@ pub(super) async fn claude_source_phase(shared: &Arc<SharedData>) -> Vec<ClaudeI
             &tmux_session_name,
             RelayEmissionKind::Poll,
         ) else {
-            // A verified hosted source can exist before its watcher is attached.
             if let Some(channel) =
                 crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(
                     &tmux_session_name,

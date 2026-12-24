@@ -140,7 +140,6 @@ impl HerdrExecutionReader for SocketHerdrReader {
     }
 }
 
-/// The session's `.host_kind` marker against the host its record names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HerdrMarkerEvidence {
     Recorded,
@@ -275,7 +274,6 @@ pub fn recover_in_effect() -> bool {
     IN_PORT.get()
 }
 
-/// Reads a durable execution on its stored endpoint again; nothing is created, sent or closed.
 pub fn recover(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
     #[cfg(any(test, feature = "test-support"))]
     let entered = IN_PORT.replace(true);

@@ -200,8 +200,6 @@ impl HostedExecution {
         }
     }
 
-    /// An execution that ended on a host other than `host`: its place says nothing about where the
-    /// next one belongs.
     pub fn ended_on_another_host(&self, host: HostKind) -> bool {
         self.state == HostedState::Retired
             && self

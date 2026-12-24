@@ -262,20 +262,32 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
 #[test]
 fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg() {
     use crate::services::session_host::thread_host::{end_switch, switching};
-    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
-    let Some((rig, runtime)) = rig_child(
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    let Some((rig, _)) = rig_child(
         "restart_channel_tests::terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_of_it_pg",
     ) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
+    let configured = CHANNEL.to_string();
+    let at = (herdr::NODE, &*configured, &ProviderKind::Claude);
+    let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            rig_threads();
+            core_threads();
+        })
+        .build()
+        .unwrap();
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
         node.start(51, "terminal-turn", None).await;
-        let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
-        let mut record = rig.record(&node.shared.token_hash, &node.key);
+        let row = (&*node.shared.token_hash, &*node.key);
+        let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
         let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
         let live = || hc.world().sessions[0].live;
         let data = data(&node);
@@ -295,13 +307,16 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
             assert!(!live(), "the channel moved before its old session ended");
             end_switch(CHANNEL, false);
         };
-        let asked = tokio::time::timeout(WAIT, async {
-            tokio::join!(ask("rex", "900812812"), settle)
-        });
-        let (told, ()) = asked
+        let mut asked = std::pin::pin!(ask("rex", "900812812"));
+        let answered = async {
+            tokio::select! {
+                told = &mut asked => panic!("the channel never moved: {told:?}"),
+                () = settle => asked.await.unwrap(),
+            }
+        };
+        let told = tokio::time::timeout(WAIT, answered)
             .await
             .expect("the command answers once the move is settled");
-        let told = told.unwrap();
         assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
         assert!(told[1].contains("기존 세션 종료를 확인"), "{told:?}");
         assert_eq!(

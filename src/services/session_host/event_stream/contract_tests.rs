@@ -1,23 +1,21 @@
-//! The contract every session core's adapter keeps; each test runs once per core.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::event_stream::{
-    FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome, OscConnection,
-    OscRawConnector, ReconnectingOscStream,
-};
-use super::model::{
+use super::super::model::{
     CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
     HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome, TerminateRequest,
 };
-use super::session_core_rig_tests::FakeCore;
-use super::traits::{HostOscEventStream, InteractiveSessionHost};
+use super::super::registry::session_core_rig_tests::FakeCore;
+use super::super::traits::{HostOscEventStream, InteractiveSessionHost};
+use super::{
+    FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome, OscConnection,
+    OscRawConnector, ReconnectingOscStream,
+};
 use crate::domain::provider::naming::build_hosted_session_name;
 
-const CHANNEL: u64 = 1_479_671_301_387_059_200;
+const CHANNEL: u64 = 1_479_000_000_000_059_200;
 const KOREAN: &str = "개발-방";
 const SOON: Duration = Duration::from_secs(5);
 
@@ -94,7 +92,7 @@ fn red_host_kind_osc_and_hosted_session_name() {
 #[test]
 fn contract_create_naming_and_korean_channel() {
     let name = build_hosted_session_name(CHANNEL);
-    assert_eq!(name, "adk-1479671301387059200");
+    assert_eq!(name, "adk-1479000000000059200");
     assert!(name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     each(|core| {
         let (host, created) = open(core);

@@ -1,4 +1,3 @@
-//! The nonce CAS shared by explicit retire and Missing recovery.
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -31,7 +30,6 @@ pub struct Retired {
     pub hold: HoldRelease,
 }
 
-/// One read of a recorded execution on its host and whether it proves the execution ended.
 pub struct Proof {
     pub reading: PaneReading,
     pub ended: bool,

@@ -9,8 +9,6 @@ pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
     match lookup {
         HostedLookup::Found(found) => match &found.record {
             HostedRecord::Legacy => HostWitness::LegacyRow,
-            // A record without a place yet reads as Herdr's; a retired one stays off tmux unless
-            // the resolver sees its session returned there.
             HostedRecord::Known(record) => {
                 let at = record.location.as_ref();
                 let kind = match at.map(|at| HostKind::from_persisted(&at.host)) {

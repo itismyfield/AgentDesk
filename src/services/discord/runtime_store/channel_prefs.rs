@@ -109,7 +109,6 @@ impl Surface {
 
 const TERMINAL: &str = "channel_pref:terminal:";
 
-/// The name of the session host `/terminal` last moved each channel to.
 pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, String>, String> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT key, value FROM kv_meta WHERE starts_with(key, $1)")

@@ -77,7 +77,6 @@ impl HerdrTurnPlan {
         switched_on(self.host, provider)
     }
 
-    /// Whether `record` is placed at this plan's host and endpoint.
     pub fn places(&self, record: &HostedExecution) -> bool {
         let endpoint = &self.endpoint;
         record.location.as_ref().is_some_and(|at| {
@@ -572,7 +571,6 @@ thread_local! {
     static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Whether turns of `provider` run on `host`: Herdr has a switch for each, a session core none.
 fn switched_on(host: HostKind, provider: &ProviderKind) -> bool {
     host != HostKind::Herdr || herdr_turn_switched_on_for(provider)
 }
@@ -774,8 +772,6 @@ async fn recorded_turn(
     }
 }
 
-/// Whether a Claude thread may launch before its own writer is ready: no execution of it took an
-/// input yet. A session core's turn settles a Pending one itself before it launches.
 #[cfg(unix)]
 fn first_child_launch(
     channel: u64,
@@ -784,7 +780,6 @@ fn first_child_launch(
 ) -> bool {
     use crate::services::claude::herdr_turn::unsent_child;
     use crate::services::herdr_launch::ChildLaunchPermit;
-    use crate::services::tui_o::cutover::claude_thread::launch_policy;
     let thread_host::PolicyHost::Hosted {
         via_parent: Some(parent),
         ..
@@ -804,7 +799,7 @@ fn first_child_launch(
         parent,
         true,
         &Ok(row),
-        launch_policy,
+        crate::services::tui_o::cutover::claude_thread::launch_policy,
         o_writer_ready,
     )
 }

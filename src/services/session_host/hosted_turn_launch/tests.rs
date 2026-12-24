@@ -1,5 +1,3 @@
-//! Turns on fake session cores, whose program starts, reports and answers as its provider does.
-
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
@@ -34,7 +32,7 @@ use crate::services::codex::herdr_turn::restart_intent;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
-use crate::services::session_host::session_core_rig_tests::{
+use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
 };
 use crate::services::session_host::surface_policy::{
@@ -57,7 +55,6 @@ pub const NODE: &str = "test-node";
 const PROMPT: &str = "첫 질문 @/tmp/a.txt";
 const CORES: [HostKind; 2] = [HostKind::HerdrCore, HostKind::Rex];
 
-/// One channel that runs on a core of a node with both cores, and the database its row is in.
 pub struct Rig {
     pub channel: u64,
     parent: Option<(u64, ForcedRelation)>,
@@ -74,12 +71,10 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// A channel whose boot entry names `host`.
     pub async fn start(host: HostKind, provider: ProviderKind, channel: u64) -> Self {
         Self::open(host, provider, channel, None).await
     }
 
-    /// A channel that is a thread of `parent`, or none; the boot entry of its policy names `host`.
     pub async fn open(
         host: HostKind,
         provider: ProviderKind,
@@ -167,7 +162,6 @@ impl Rig {
         format!("{provider}/{TOKEN}/{NODE}:{logical}")
     }
 
-    /// What a session is typed for `PROMPT`; Codex would take the Enter as a choice of its list.
     fn typed(&self) -> String {
         let end = if self.provider == ProviderKind::Codex {
             " "
@@ -181,7 +175,6 @@ impl Rig {
         &self.cores[usize::from(kind == HostKind::Rex)]
     }
 
-    /// From now on the provider starts, answers each input and reports both, on either core.
     pub fn answers(&self) {
         for core in &self.cores {
             let (starts, takes) = (Program::of(self), Program::of(self));
@@ -192,7 +185,6 @@ impl Rig {
         }
     }
 
-    /// From now on the provider starts but loses each input.
     pub fn swallows(&self) {
         for core in &self.cores {
             let starts = Program::of(self);
@@ -216,7 +208,6 @@ impl Rig {
         }
     }
 
-    /// The provider's own id of the conversation the recorded execution holds.
     pub fn conversation(&self) -> String {
         let read = events::binding_events_since(self.channel, 0).unwrap();
         let held = read.iter().rev().find_map(|event| match &event.new {
@@ -228,7 +219,6 @@ impl Rig {
         held.expect("a logged source")
     }
 
-    /// Ends the recorded session and retires its row, as a restart does.
     pub fn end(&self, kind: HostKind) {
         let running = |it: &&mut CoreSession| it.live;
         let mut world = self.core(kind).world();
@@ -239,7 +229,6 @@ impl Rig {
         block_in_place(|| Handle::current().block_on(retired)).unwrap();
     }
 
-    /// Stops a turn between its session's start and the first prompt, as a daemon restart would.
     fn stop_before_the_prompt(&self, kind: HostKind) -> HostedExecution {
         let cancel = Arc::new(CancelToken::new());
         let (starts, stop) = (Program::of(self), Arc::clone(&cancel));
@@ -260,12 +249,10 @@ impl Rig {
         left
     }
 
-    /// One turn where the channel's policy now runs it.
     pub fn turn(&self) -> Result<(), String> {
         self.turn_with(None)
     }
 
-    /// The turn a restart or a move greets with.
     pub fn greeting(&self) -> Result<(), String> {
         restart_intent::scope(Some("restart-operation".into()), || self.turn())
     }
@@ -346,7 +333,6 @@ impl Drop for Rig {
     }
 }
 
-/// The provider in a core's session, as its hooks, transcript and status show it.
 struct Program {
     provider: ProviderKind,
     channel: u64,
@@ -436,7 +422,6 @@ impl Program {
         session.report("idle");
     }
 
-    /// The O writer has read all of the transcript, so a later launch may resume it.
     fn read_by_o(&self, session_id: String, path: PathBuf) {
         let file = std::fs::metadata(&path).unwrap();
         let prefix_hash = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
@@ -460,7 +445,6 @@ impl Program {
         std::fs::write(cursors.join(name), serde_json::to_vec(&cursor).unwrap()).unwrap();
     }
 
-    /// Codex sends its SessionStart hook with the first prompt.
     fn answer_as_codex(&self, session: &mut CoreSession) {
         let (context, now) = (self.context(session), Utc::now());
         let fresh = || format!("019e660d-4859-7522-9cee-{}", &session.key[..12]);
@@ -602,7 +586,6 @@ fn creates(world: &World) -> usize {
     world.calls.iter().filter(create).count()
 }
 
-/// Both providers on both cores, on channels counted from `first`.
 fn everywhere(first: u64) -> impl Iterator<Item = (HostKind, ProviderKind, u64)> {
     let on = |provider: ProviderKind| CORES.map(|kind| (kind, provider.clone()));
     let all = on(ProviderKind::Claude)
@@ -612,7 +595,6 @@ fn everywhere(first: u64) -> impl Iterator<Item = (HostKind, ProviderKind, u64)>
         .map(|((kind, provider), channel)| (kind, provider, channel))
 }
 
-/// Each session of `world`: whether it lives and how many prompts were typed into it.
 fn taken(world: &World) -> Vec<(bool, usize)> {
     let session = |it: &CoreSession| (it.live, it.typed.len());
     world.sessions.iter().map(session).collect()

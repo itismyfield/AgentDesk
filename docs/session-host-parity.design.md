@@ -834,11 +834,11 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | src/services/session_host/herdr_host.rs:117,122,129,134,159,163 | observe_pane/observe → SessionSnapshot/PaneProcessInfo | presence/liveness trait 및 구체 observe. 현재 pane, snapshot/process witness 일치 필요 |
 | src/services/session_host/herdr_host.rs:189,195–207; src/services/session_host/herdr/contract.rs:243,248,259 | capture_screen/current_working_dir/execution_pid → PaneRead/PaneGet/PaneProcessInfo | trait; pane 참조만 확보한 읽기, 쓰기 증명 아님 |
 | src/services/session_host/herdr_host.rs:167–186; src/services/session_host/herdr_gate.rs:666–686 | trait send_text/interrupt는 거부; send_keys는 고정 pane의 Escape만 target.interrupt → PaneSendKeys | 일반 키/텍스트를 trait의 레거시 메서드로 넣는 건 불가 |
-| src/services/session_host/submit.rs:80–98,300–315; src/services/session_host/herdr_gate.rs:629–669,689–721,1179–1204 | submit → target send_text/send_paste/send_keys; LoadText 예외는 submit_plan에서 소비되어 trait까지 가지 않음. PaneSendText, PaneSendKeys | ownership/nonce/witness/occupant, pinned gate. raw text/keys와 bracketed payload 구별 |
+| src/services/session_host/submit.rs; src/services/session_host/herdr_gate.rs:629–669,689–721,1179–1204 | submit → target send_text/send_paste/send_keys; LoadText 예외는 submit_plan에서 소비되어 trait까지 가지 않음. PaneSendText, PaneSendKeys | ownership/nonce/witness/occupant, pinned gate. raw text/keys와 bracketed payload 구별 |
 | src/services/session_host/herdr_gate.rs:725–751,818–825,901–935 | capture(_checked/_ansi), present, execution process/read → PaneRead/SessionSnapshot/PaneProcessInfo | 구체 target/view, trait 밖 읽기. view는 저장 위치를 관찰하고 mutation authority를 부여하지 않음 |
 | src/services/session_host/create.rs:186–195; src/services/session_host/herdr/launch_host.rs:597–704,746,783 | trait create → HerdrLaunchHost → create_checked → WorkspaceCreate(:622), WorkspaceReportMetadata(:652), WorkspaceRename(:665), PaneSendInput(:676) | nonce + cwd + endpoint/witness + 개인/전용 서버 정책. 네 개 wire write가 같은 create 경계이며 명령 입력은 확정 응답 후에만 |
 | src/services/session_host/herdr/launch_host.rs:584–589 | read_processes → PaneProcessInfo | HerdrLaunchHost의 evidence/scan 경계. create 응답은 bind 아님 |
-| src/services/termination_audit/host_terminate.rs:52; src/services/session_host/termination.rs:15–58; src/services/session_host/herdr_gate.rs:782–800 | trait terminate → recorded/placed unwind, close_call/deliver_close → PaneClose | close warrant + pin, ack와 종료 관찰 별개. close_call은 launch residue 경로에서도 쓰임 |
+| src/services/termination_audit/host_terminate.rs:52; src/services/session_host/termination.rs; src/services/session_host/herdr_gate.rs:782–800 | trait terminate → recorded/placed unwind, close_call/deliver_close → PaneClose | close warrant + pin, ack와 종료 관찰 별개. close_call은 launch residue 경로에서도 쓰임 |
 | src/services/session_host/herdr_gate.rs:1250–1274 | dispose_create_residue → PaneProcessInfo 및 close helper | create 잔여물; 별도 identity/witness, 일반 강제 종료 아님 |
 | src/services/session_host/herdr_registry.rs:197–250 | read_pane_census/live_working_dirs → visit_panes → SessionSnapshot | endpoint 단위 관리 읽기, 전체 endpoint 열거는 trait 밖; live_working_dirs의 개별 cwd 조회는 trait |
 | src/services/session_host/herdr_registry.rs:328–352; src/services/session_host/herdr_host.rs:218–269; src/services/session_host/herdr_gate.rs (close_workspace_on) | sweep_idle_channel → sweep_idle_workspaces → snapshot_on (전후), idle_pane_terminal(PaneProcessInfo), close_workspace_on(WorkspaceClose) | trait 밖 workspace 관리, dispatch 진행 없음, witness/재관찰 동일 workspace·pane, shell foreground·TTY idle |
@@ -884,7 +884,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/codex/herdr_turn.rs:540` | `owned_composer` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:939` | `read_reply` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:950` | `read_reply` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/codex/herdr_turn/busy.rs:47` | `composer` | 관찰 → `capture_ansi` | 아니오 · H |
+| `src/services/codex/herdr_turn/busy.rs` | `composer` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs:124` | `screen` | 관찰 → `capture_checked` | 아니오 · H |
 | `src/services/discord/health/thread_turn.rs:190` | `check_live` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/discord/health/turn_deliver/inject/herdr.rs:130` | `judge` | 관찰 → `capture` | 아니오 · H |
@@ -908,7 +908,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/turn_stop/codex_stop_delivery.rs:798` | `deliver` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/discord/turn_stop/codex_stop_delivery.rs:808` | `deliver` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
 | `src/services/herdr_launch/retire.rs:54` | `prove` | 관찰 → `read_execution` | 아니오 · H |
-| `src/services/tui_prompt_dedupe/hosted_source.rs:424` | `execution_current` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/tui_prompt_dedupe/hosted_source.rs` | `current_execution_for_adoption` | 관찰 → `execution_alive` | 아니오 · H |
 
 | 대조 좌표 | 함수·행동 → 실제 대상 | trait / 구분·선행 |
 |---|---|---|
@@ -936,7 +936,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 | 분류 | 근거 | 실제 역할 / 삭제 전 남는 계약 |
 |---|---|---|
-| 어댑터: trait 구현 1개 | `session_host/process_host.rs:17–80`; `session_host/resolve.rs:447–456` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
+| 어댑터: trait 구현 1개 | [#7583 이전 process host L17–L80](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L17-L80); `session_host/resolve.rs:447–456` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
 | 레지스트리: fixture / no-op | `session_backend.rs:44–97,127–134`; `[pre-T3 session probe L181–200](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L181-L200),241–261` | 기록·삭제·가짜 alive 변경은 `test/test-support` 전용. 일반 제품의 PID/생존값은 None/false, stopped-by-PID는 빌드 종류와 무관하게 빈 Vec. ProbeTarget 변환과 probe closure를 공급하지만 호스트 trait 구현은 아니다. 일반 파일 판독·스트림 파서는 이 레지스트리가 아니다. |
 | 제품: 레지스트리 읽는 정책 | `[pre-T3 first writer end L35](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L35),157`; [pre-T3 confirm L26–30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L26-L30); [pre-T3 admin host guard L347–359](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L347-L359); `discord/commands/tui_passthrough.rs:214–238`; `discord/commands/control/clear_teardown/{[pre-T3 clear end record L133–136](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/clear_end_record.rs#L133-L136),execution_cleanup.rs:163,321}`; `herdr_launch/runtime_marker.rs:72,101`; `tui_prompt_dedupe/runtime_binding/codex_policy/{[pre-T3 absent open L93–95](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L93-L95),[pre-T3 clear relaunch L120–122](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L120-L122)}` | 종료/부재 판정, 레거시 판정, passthrough·marker 정리·재개를 막는 가짜 PID 증거. trait 호출이 아닌 직접 조회. fixture를 없앨 때 실제 Herdr/tmux 증거와 부재·해결 불능의 구분은 유지한다. |
 | 제품: 호스트 수거/관찰 | `discord/health/recovery/live_agent_recovery.rs:170,186–205`; `discord/turn_presence/activity/unbound/{live.rs:35,67,../unbound.rs:261,520}`; `session_host/{idle_cleanup.rs:77,96–109,140,resolve.rs:28–60,379–424}`; `dispatched_sessions/hosted_cleanup/thread_gc.rs:19,43–44` | 복구 fence, host 증거 및 충돌 투표, idle/GC 판정. 레지스트리 투표만 없는 운영 빌드와 달리 명시적 durable Process 증거는 남으므로, Process를 단순히 Tmux로 떨어뜨리면 안 된다. |
@@ -988,11 +988,11 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/session_host/model.rs:38` | `legacy_name` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/operation_policy.rs:23` | `historical_execution_liveness` | `HostKind::Process` | 제품 · P |
 | [pre-T3 pane state L80](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/session_host/pane_state.rs#L80) | `host_kind_marker_reports_every_on_disk_state_without_a_tmux_default` | `HostKind::Process` | 시험 전용 |
-| `src/services/session_host/process_host.rs:8` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/process_host.rs:12` | `refused` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/process_host.rs:17` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/process_host.rs:19` | `kind` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/process_host.rs:68` | `capture_screen` | `HostKind::Process` | 제품 · P |
+| [#7583 이전 process host L8](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L8) | `선언` | `ProcessHost` | 제품 · P |
+| [#7583 이전 process host L12](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L12) | `refused` | `HostKind::Process` | 제품 · P |
+| [#7583 이전 process host L17](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L17) | `선언` | `ProcessHost` | 제품 · P |
+| [#7583 이전 process host L19](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L19) | `kind` | `HostKind::Process` | 제품 · P |
+| [#7583 이전 process host L68](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L68) | `capture_screen` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/recover.rs:297` | `recover` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs:6` | `선언` | `ProcessHost` | 제품 · P |
 | `src/services/session_host/resolve.rs:43` | `resolve_host_kind` | `HostKind::Process` | 제품 · P |

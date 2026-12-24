@@ -75,10 +75,8 @@ impl CodexInput {
     }
 }
 
-/// A busy Codex pane: the owner's adapter on its execution, held to the physical pane it runs on.
 pub struct BusyCodexHerdr {
     pub target: Arc<dyn CodexPane>,
-    /// The pane's physical writer `socket_path#pane_id`, as its host names it.
     pub writer: String,
     pub input: CodexInput,
 }

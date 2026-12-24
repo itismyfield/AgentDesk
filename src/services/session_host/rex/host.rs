@@ -61,7 +61,6 @@ impl RexHost {
         }
     }
 
-    /// The terminal's processes; `None` once its program ended and the block closed.
     fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
         found(Terminal::of(handle).and_then(|target| self.cli.terminal(target, "process")))
     }
@@ -73,7 +72,6 @@ impl RexHost {
         self.cli.run(&args, None, MUTATION_WAIT).map(drop)
     }
 
-    /// The key of a destroyed session answers with that session, so its life is read too.
     fn open(&self, spec: &CreateSpec<'_>) -> Result<Option<CreatedSession>, CallFailure> {
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let request = json!({

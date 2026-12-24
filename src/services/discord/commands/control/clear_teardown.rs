@@ -88,9 +88,6 @@ pub(super) async fn write_boundary(
     report.attempt("pg_boundary", write).await;
 }
 
-/// Ends a live hosted execution's provider CLI through the terminate service, otherwise the managed
-/// process; the clear's transition guard is held until then (terminate takes its own).
-/// The stored execution is ended first; a held host ends nothing else.
 pub(super) async fn end_session(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -136,7 +133,6 @@ pub(super) async fn end_session(
         )
         .await
         {
-            // A channel's own endpoint with a legacy row ends its managed session as before.
             HerdrEnd::NoExecution if endpoint.is_some() => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
             HerdrEnd::NoExecution => {

@@ -1,5 +1,3 @@
-//! Fakes of both session cores over one world of sessions: `hc` as a socket, `rex` as a command.
-//! Reply shapes follow what hc 0.1.23 and rex 1.0.1 were measured to send.
 #![cfg(unix)]
 
 use std::collections::HashSet;
@@ -15,17 +13,18 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::herdr_core::HerdrCoreHost;
-use super::model::{CreateSpec, HostKind, HostSessionRef};
-use super::registry::live_process;
-use super::rex::RexHost;
-use super::session_temp_path;
-use super::traits::InteractiveSessionHost;
+use super::super::herdr_core::HerdrCoreHost;
+use super::super::model::{CreateSpec, HostKind, HostSessionRef};
+use super::super::rex::RexHost;
+use super::super::session_temp_path;
+use super::super::traits::InteractiveSessionHost;
+use super::live_process;
 use crate::config::Config;
 use crate::config::session_hosts::{
     ForcedSessionHosts, boot::core_endpoint, force_config_for_test,
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation};
+use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::provider::ProviderKind;
 
 const TICK: Duration = Duration::from_millis(5);
@@ -53,7 +52,6 @@ enum Event {
     Destroyed,
 }
 
-/// One session as its core knows it.
 pub struct CoreSession {
     pub name: String,
     pub key: String,
@@ -66,7 +64,6 @@ pub struct CoreSession {
     pub turn: u64,
     pub typed: Vec<String>,
     pub keys: Vec<String>,
-    /// The conversation its program would resume.
     pub conversation: String,
     events: Vec<Event>,
 }
@@ -76,17 +73,12 @@ type Program = Box<dyn FnMut(&mut CoreSession) + Send>;
 #[derive(Default)]
 pub struct World {
     pub sessions: Vec<CoreSession>,
-    /// The next create or input happens, but its caller never hears so.
     pub lose_reply: bool,
-    /// The core is gone right after the next create, before its caller hears of it.
     pub crash: bool,
     pub down: bool,
     pub restarts: usize,
-    /// A state the program reports after a rex status read and before the subscription counts.
     pub missed_status: Option<&'static str>,
-    /// Every call in order: a method name or a rex subcommand.
     pub calls: Vec<String>,
-    /// The process id a new session reports.
     pub pid: Option<u32>,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
@@ -101,7 +93,6 @@ impl CoreSession {
         }
     }
 
-    /// News of a task inside the program; the program's own state stays.
     pub fn report_task(&mut self, state: &'static str) {
         self.events.push(Event::TaskStatus(state));
     }
@@ -113,7 +104,6 @@ impl CoreSession {
 }
 
 impl World {
-    /// The same program for every later session: what it does as it starts and at each input.
     pub fn program(
         &mut self,
         on_create: impl FnMut(&mut CoreSession) + Send + 'static,
@@ -349,7 +339,6 @@ impl World {
         }
     }
 
-    /// The next event of `session` as its core words it, one core message a line.
     fn hc_line(&self, session: usize, event: &Event) -> Value {
         let root = |state: &'static str| json!({"app": "tui", "state": state});
         let (kind, data) = match event {
@@ -403,7 +392,6 @@ impl World {
     }
 }
 
-/// One subscriber: the events after `next` go to it until its core restarts.
 struct Subscription {
     session: usize,
     next: usize,
@@ -419,7 +407,6 @@ impl Subscription {
         }
     }
 
-    /// The unread events, or `None` once the connection is gone.
     fn unread(&mut self, world: &World) -> Option<Vec<Event>> {
         if world.restarts != self.restarts || world.down {
             return None;
@@ -430,7 +417,6 @@ impl Subscription {
     }
 }
 
-/// The boot config of a node with `cores`, on which `channel` of `provider` runs on `host`.
 pub fn boot_config(
     (node, channel, provider): (&str, &str, &ProviderKind),
     host: HostKind,
@@ -477,21 +463,19 @@ impl FakeCore {
         let world = Arc::new(Mutex::new(World::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let shared = (world.clone(), stop.clone());
+        let listener = UnixListener::bind(dir.path().join("core.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let server = match kind {
-            HostKind::HerdrCore => {
-                let listener = UnixListener::bind(dir.path().join("core.sock")).unwrap();
-                listener.set_nonblocking(true).unwrap();
-                spawn(move || serve_hc(&listener, &shared.0, &shared.1))
-            }
+            HostKind::HerdrCore => spawn(move || serve_hc(&listener, &shared.0, &shared.1)),
             HostKind::Rex => {
                 let (source, binary) = (dir.path().join("rex.sh"), dir.path().join("rex"));
                 std::fs::create_dir(dir.path().join("calls")).unwrap();
                 std::fs::write(&source, REX).unwrap();
                 run(Command::new("cp").args([&source, &binary]));
                 run(Command::new("chmod").arg("755").arg(&binary));
-                super::registry::use_rex_for_test(dir.path().join("core.sock"), binary);
+                super::use_rex_for_test(dir.path().join("core.sock"), binary);
                 let calls = dir.path().join("calls");
-                spawn(move || serve_rex(&calls, &shared.0, &shared.1))
+                spawn(move || serve_rex((&listener, &calls), &shared.0, &shared.1))
             }
             other => panic!("{other:?} has no fake core"),
         };
@@ -520,7 +504,6 @@ impl FakeCore {
         self.dir.path().join("core.sock")
     }
 
-    /// Whether a caller reaches the core; one that does not knows it sent nothing.
     pub fn reachable(&self, yes: bool) {
         if self.kind == HostKind::Rex {
             self.world().down = !yes;
@@ -535,8 +518,15 @@ impl FakeCore {
         self.dir.path().join("rex")
     }
 
-    /// Moves `record` to a new session of this core, which runs this test's own process, and
-    /// boots this thread with the record's channel on this core and `others` beside it.
+    pub fn thread_installer(
+        &self,
+        at: (&str, &str, &ProviderKind),
+        others: &[&FakeCore],
+    ) -> impl Fn() + Send + Sync + 'static {
+        let config = boot_config(at, self.kind, &[&[self][..], others].concat());
+        move || std::mem::forget(force_config_for_test(&config))
+    }
+
     pub fn take_over(
         &self,
         record: &mut HostedExecution,
@@ -549,8 +539,10 @@ impl FakeCore {
         let forced = force_config_for_test(&config);
         self.world().pid = Some(std::process::id());
         let host = self.host();
+        let channel = owner.channel_id.parse().unwrap();
+        let name = build_hosted_session_name(channel);
         let created = host.create(&CreateSpec {
-            host_name: "adk-taken",
+            host_name: &name,
             cwd: Path::new("/"),
             argv: &["/bin/program".to_owned()],
             env: &[],
@@ -565,19 +557,18 @@ impl FakeCore {
         let process = live_process(&*host, session).unwrap().unwrap();
         let expected = record.expected.as_mut().unwrap();
         (expected.root, expected.provider_process) = (process.clone(), process);
-        let at = core_endpoint(record.owner.channel_id.parse().unwrap()).unwrap();
+        let at = core_endpoint(channel).unwrap();
         record.location = Some(HostedLocation {
             host: self.kind.as_str().into(),
             execution_node: at.execution_node,
             endpoint_config_key: at.key,
             socket_addr: self.socket().display().to_string(),
-            named_session: at.herdr_session,
+            named_session: name,
             pane_id: handle,
         });
         forced
     }
 
-    /// As `take_over`, in the record's stored row and the marker of its logical session.
     pub async fn take_over_stored(
         &self,
         pool: &PgPool,
@@ -585,6 +576,7 @@ impl FakeCore {
         others: &[&FakeCore],
     ) -> ForcedSessionHosts {
         let forced = self.take_over(record, others);
+        assert!(record.is_consistent(), "{record:?}");
         let stored = sqlx::query(
             "UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2 AND provider = $3",
         )
@@ -632,7 +624,6 @@ fn serve_hc(listener: &UnixListener, world: &Arc<Mutex<World>>, stop: &Arc<Atomi
     }
 }
 
-/// A caller that hangs up early ends its own connection only.
 fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -> Option<()> {
     stream.set_nonblocking(false).ok()?;
     let mut line = String::new();
@@ -687,7 +678,6 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
     Some(())
 }
 
-/// One running `rex` process: a directory it reads its output lines and exit code from.
 struct RexCall {
     dir: PathBuf,
     lines: usize,
@@ -711,7 +701,6 @@ impl RexCall {
         self.put("code", &code.to_string());
     }
 
-    /// Answers a started process; `true` while it still streams events.
     fn answer(&mut self, world: &mut World) -> bool {
         let read = |name: &str| std::fs::read_to_string(self.dir.join(name)).unwrap_or_default();
         let (args, stdin) = (read("args"), read("stdin"));
@@ -753,7 +742,6 @@ impl RexCall {
         false
     }
 
-    /// Prints what is new; `false` once the connection is gone.
     fn forward(&mut self, world: &World) -> bool {
         let Some(subscription) = &mut self.subscription else {
             return false;
@@ -772,7 +760,7 @@ impl RexCall {
     }
 }
 
-fn serve_rex(calls: &Path, world: &Mutex<World>, stop: &AtomicBool) {
+fn serve_rex((listener, calls): (&UnixListener, &Path), world: &Mutex<World>, stop: &AtomicBool) {
     let mut seen = HashSet::new();
     let mut streams: Vec<RexCall> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
@@ -791,6 +779,7 @@ fn serve_rex(calls: &Path, world: &Mutex<World>, stop: &AtomicBool) {
             }
         }
         streams.retain_mut(|call| call.forward(&locked(world)));
+        while listener.accept().is_ok() {}
         sleep(TICK);
     }
     for call in streams {

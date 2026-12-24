@@ -196,7 +196,7 @@ pub fn first_key_held(reason: &str) {
 }
 
 /// `None` without an owner on this thread; otherwise whether this owner may write `physical`,
-/// holding it for the owner's lifetime. A foreign host's owner fails closed.
+/// holding it for the owner's lifetime. A foreign host or tmux owner fails closed.
 pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Result<(), String>> {
     let scope = current()?;
     Some(if scope.target["host"] != host {
@@ -214,8 +214,6 @@ pub(crate) fn hold_content(host: &str, physical: &str, key: &str) -> Option<Resu
     })
 }
 
-/// Couples an owner to the physical writer its launch or binding observed, once; another
-/// writer later is refused. Without an owner it does nothing.
 #[cfg(unix)]
 pub fn bind_writer(physical: &str) -> Result<(), String> {
     let Some(scope) = current() else {
@@ -483,8 +481,6 @@ impl Scope {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    /// Whether this owner writes `physical`; an owner its launch bound to no pane takes
-    /// the pane of its first content write and no other after it.
     fn holds_writer(&self, physical: &str) -> bool {
         let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.get_or_insert_with(|| physical.into()) == physical

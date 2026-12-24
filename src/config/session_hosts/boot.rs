@@ -38,7 +38,6 @@ pub struct HerdrSection {
     pub idle_workspace_minutes: Option<u64>,
 }
 
-/// The session cores of one kind, one for each node that runs it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoreSection {
@@ -93,8 +92,6 @@ pub struct EndpointConfig {
     pub herdr_session: String,
 }
 
-/// Where a channel's sessions run. A session core has no `herdr_home`, and its `herdr_session` is
-/// the channel's own session name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelEndpoint {
     pub host: HostKind,
@@ -170,12 +167,10 @@ pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
 }
 
-/// The session core the configuration gives `channel`.
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.cores.get(&channel)).cloned())
 }
 
-/// Every session core this node runs, at most one of each kind.
 pub fn local_cores() -> Vec<ChannelEndpoint> {
     with_boot(|boot| {
         let Some((boot, node)) = boot.zip(boot.and_then(BootSessionHosts::local_node)) else {

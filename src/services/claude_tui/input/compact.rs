@@ -21,8 +21,6 @@ pub enum Outcome {
     Indeterminate(String),
 }
 
-/// Submits the command to a session whose program reports its status, once it is not working. The
-/// channel owner supplies a new observation of the original execution.
 pub fn submit(
     observe: impl Fn() -> HostStatusObservation,
     send: impl FnOnce(&str) -> Result<SubmitAck, HostError>,
@@ -75,7 +73,6 @@ fn outcome(run: InputRun) -> Outcome {
     }
 }
 
-/// The channel owner supplies a new observation of the original execution before each key.
 pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Outcome {
     if !current() {
         return replaced();

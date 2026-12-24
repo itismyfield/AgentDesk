@@ -1,5 +1,3 @@
-//! Provider settings given to the channel's running session through its own host.
-
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -192,9 +190,6 @@ pub(super) async fn target_at(
     Ok(((**record).clone(), logical, native))
 }
 
-/// Asks the channel's running session to take `setting` and saves what it took while the transition
-/// lock still orders commands, so a later command's value is never overwritten. `None`: its host
-/// applies nothing in place, and nothing was saved.
 async fn apply(
     shared: &Arc<SharedData>,
     (token, channel): (&str, ChannelId),
@@ -236,7 +231,6 @@ async fn apply(
     .await
     .map_err(|e| e.to_string())??;
     if let Some(applied) = &applied {
-        // No relaunch is queued: the running session already has this value.
         let mut settings = shared.settings.write().await;
         let mut candidate = settings.clone();
         save(applied.setting, &mut candidate);
@@ -254,7 +248,6 @@ fn with_next_step(error: String) -> String {
     )
 }
 
-/// `false`: the channel's host applies no effort to a running session.
 pub(super) async fn effort(
     shared: &Arc<SharedData>,
     token: &str,
@@ -272,8 +265,6 @@ pub(super) async fn effort(
     Ok(applied.is_some())
 }
 
-/// Applies on `channel`'s session and saves under `store`, the channel its fast setting is kept in;
-/// answers the value now in effect and whether this changed it.
 pub(in crate::services::discord::commands) async fn fast(
     shared: &Arc<SharedData>,
     token: &str,

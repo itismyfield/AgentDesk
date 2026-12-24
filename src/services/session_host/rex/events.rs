@@ -1,5 +1,3 @@
-//! Decodes `rex events --json` lines of one session for the shared event stream.
-
 use std::io::{BufRead, BufReader};
 use std::process::Child;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -67,7 +65,6 @@ impl OscRawConnector for Connector {
 }
 
 impl OscRawConnection for Connection {
-    /// `rex events` does not say when it began, so the first quiet wait reads the status again.
     fn next_raw(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError> {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.lines.recv_timeout(left) {

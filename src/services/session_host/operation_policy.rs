@@ -23,7 +23,6 @@ pub fn terminate_enabled() -> bool {
         .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
 }
 
-/// Only an explicit process marker answers: no direct child process is hosted any more.
 pub fn historical_execution_liveness(name: &str) -> Option<HostLiveness> {
     (read_host_kind_marker(name) == HostKindMarker::Known(HostKind::Process))
         .then_some(HostLiveness::DeadOrAbsent)

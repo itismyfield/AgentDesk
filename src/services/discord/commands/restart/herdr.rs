@@ -32,7 +32,6 @@ use crate::services::turn_orchestrator::restart_operation::Operation;
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
-/// Points the channel at another host once its old execution ended, before the greeting launches.
 type Move = Box<dyn FnOnce() + Send>;
 
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(

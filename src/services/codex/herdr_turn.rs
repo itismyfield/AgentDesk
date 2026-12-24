@@ -54,7 +54,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, cancel_requested, is_readonly_tool_policy,
 };
-use crate::services::session_host::{HerdrTarget, thread_launch::codex_child};
+use crate::services::session_host::HerdrTarget;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
@@ -123,14 +123,10 @@ pub trait CodexHerdrPorts {
     }
 }
 
-/// A Codex pane's own answers around one prompt. Without an override its host waits for the start
-/// inside `type_in` and takes a paste and Enter at once, so no input hold is kept.
 pub(crate) trait CodexSeat: Seat + CodexPane {
-    /// Waits until a Codex this turn launched shows that it started.
     fn await_start(&self, _cancel: Option<&CancelToken>, _working_dir: &str) -> Result<(), String> {
         Ok(())
     }
-    /// Records a prompt the composer may keep, until the rollout or its reader ends the record.
     fn hold(
         &self,
         _at: (&str, &str),
@@ -139,8 +135,6 @@ pub(crate) trait CodexSeat: Seat + CodexPane {
     ) -> Result<Option<input_hold::Own>, String> {
         Ok(None)
     }
-    /// Types one prompt to execution `at` (logical session, channel, nonce); `first` when this
-    /// turn started it.
     fn type_in(
         &self,
         at: (&str, u64, &str),
@@ -188,6 +182,10 @@ fn refused(why: PromptRefused) -> String {
     format!("herdr turn: codex prompt refused: {why:?}")
 }
 
+fn runtime() -> Result<Handle, String> {
+    Handle::try_current().map_err(|error| format!("herdr turn: {error}"))
+}
+
 pub fn execute(
     turn: CodexHerdrTurn<'_>,
     ports: &dyn CodexHerdrPorts,
@@ -204,7 +202,7 @@ pub fn execute_planned(
 ) -> Result<(), String> {
     let pool = turn.pool;
     let launcher = || {
-        let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
+        let runtime = runtime()?;
         let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
         let start = move |launch: HerdrLaunch, prepare: Prepare<'_>, resume| {
             let started = launch_from_predecessor(pool, launch, prepare, host.clone(), resume);
@@ -219,14 +217,10 @@ pub fn execute_planned(
     execute_on::<HerdrTarget>(turn, child, ports, sender, &launcher, &pending)
 }
 
-/// Refuses a turn whose options are not the ones its execution was launched with.
 pub(crate) type Kept<'a> = &'a dyn Fn() -> Result<(), String>;
-/// Looks at the Pending execution of the turn's row: `true` when the first prompt goes to it,
-/// `false` once it ended and the turn starts another.
 pub(crate) type LookPending<'a> =
     &'a dyn Fn(&CodexHerdrTurn<'_>, &HostedExecution, Kept<'_>) -> Result<bool, String>;
 
-/// One turn on the host whose seat is `T` and whose executions `launcher` starts.
 pub(crate) fn execute_on<T: CodexSeat>(
     turn: CodexHerdrTurn<'_>,
     child: Option<ChildLaunchPlan>,
@@ -243,7 +237,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
         true,
         "child predecessor changed",
     )?;
-    let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
+    let runtime = runtime()?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     #[cfg(unix)]
     let attempt = crate::services::codex_tui::execution_end::attempt::begin(
@@ -273,7 +267,7 @@ pub(crate) fn execute_on<T: CodexSeat>(
             let settings = TurnSettings::new(&turn);
             let (nonce, lineage) = match turn.row {
                 Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                    let target = T::of(record)?;
+                    let target: T = Seat::of(record)?;
                     ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
                     let plan = plan_prompt_submit(turn.prompt)?;
                     let Some(previous) = settings.replacement(record)? else {
@@ -399,7 +393,7 @@ fn fresh_launch<T: Seat>(
         let row = retired.as_ref();
         let thread = (turn.channel_id, row.and_then(|row| row.session_key()));
         Some(
-            codex_child(&turn.owner, thread, (&turn.endpoint, row))?
+            (turn.endpoint.codex_child(&turn.owner, thread, row)?)
                 .ok_or("child launch requires parent authority")?,
         )
     } else {
@@ -476,9 +470,8 @@ fn fresh_launch<T: Seat>(
     }
     let root = home.join("sessions");
     let cleared_since = |at| {
-        runtime
-            .block_on(resume_plan::cleared_since_pg(turn.pool, &turn.owner, at))
-            .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))
+        let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
+        runtime.block_on(cleared).map_err(|error| error.to_string())
     };
     let start = restart_intent::resume_of(turn, || ports.effort_resume(), &cleared_since, &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
@@ -541,15 +534,12 @@ fn pane_command(
     Ok(command)
 }
 
-/// Whether the first prompt goes to a Pending execution: it never reached that one's composer, no
-/// hook of it is logged and no hold is left. A pane without evidence is only probed again, never
-/// created; one that never came to exist is retired for a new launch.
 fn pending_launch(
     turn: &CodexHerdrTurn<'_>,
     ports: &dyn CodexHerdrPorts,
     record: &HostedExecution,
 ) -> Result<bool, String> {
-    let runtime = &Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
+    let runtime = &runtime()?;
     let nonce = &record.execution_nonce;
     if hook_logged(turn.channel_id, &turn.owner.logical_key, nonce)? {
         return Err(format!(

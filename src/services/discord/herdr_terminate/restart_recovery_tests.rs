@@ -113,10 +113,9 @@ fn idle_ended_bound_restart_repairs_without_physical_close_pg() {
     );
 }
 
-/// A restart leaves a running session of a core to its close, and retires one that ended by itself.
 #[test]
 fn a_restart_retires_a_core_session_unasked_only_once_it_ended_pg() {
-    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     let name = "a_restart_retires_a_core_session_unasked_only_once_it_ended_pg";
     let Some((rig, runtime)) = rig(name, true) else {
         return;

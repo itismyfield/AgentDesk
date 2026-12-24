@@ -233,12 +233,35 @@ agents:
 #         socket_path: /example/herdr/herdr.sock
 #         herdr_home: /example/herdr
 #         herdr_session: agentdesk
+# A session core, Herdr Core (`herdr_core`) or Rex (`rex`), runs one session per channel. Each node takes at
+# most one endpoint of each core; socket_path is the socket its server listens on. `/terminal hc|rex` moves a
+# channel to the other core, and the channel keeps that choice.
+# session_hosts:
+#   herdr_core:
+#     default_endpoint: example-hc
+#     endpoints:
+#       example-hc:
+#         execution_node: example-main-node
+#         socket_path: /example/hc/hc.sock
+#   rex:
+#     endpoints:
+#       example-rex:
+#         execution_node: example-main-node
+#         socket_path: /example/rex/rex.sock
 session_hosts:
   herdr:
     endpoints: {}
     default_endpoint: null
     channels: {}
     idle_workspace_minutes: null
+  herdr_core:
+    endpoints: {}
+    default_endpoint: null
+    channels: {}
+  rex:
+    endpoints: {}
+    default_endpoint: null
+    channels: {}
   tmux_channels: []
 
 github:

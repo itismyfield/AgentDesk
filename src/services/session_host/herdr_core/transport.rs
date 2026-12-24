@@ -1,5 +1,3 @@
-//! One JSON message per line on the core's socket; every call dials its own connection.
-
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -44,7 +42,6 @@ impl CoreSocket {
         self.open(method, params, wait).map(|(result, _)| result)
     }
 
-    /// The call's result and the connection it came on, for a method that keeps notifying.
     pub(super) fn open(
         &self,
         method: &str,
@@ -80,7 +77,6 @@ impl CoreSocket {
 }
 
 impl Lines {
-    /// The next message; one cut by `deadline` is kept for the following read.
     pub(super) fn next(&mut self, deadline: Instant) -> Result<Value, HostError> {
         let transport = |error: std::io::Error| HostError::Transport(error.to_string());
         loop {

@@ -35,7 +35,7 @@ Paths below are relative to `src/services/`.
 | `Attempt` after a settled stop | `claude/herdr_turn/composer.rs:178`, `claude/herdr_turn/composer.rs:215` | A screen with the panel cannot take the unread-composer exception. |
 | `WatchLook` when the first key was held | `claude/herdr_turn/first_input.rs:390`, `claude/herdr_turn/first_input.rs:697`, `claude/herdr_turn/first_input.rs:731` | The watch uses the same classification including the settled-stop exception. |
 | `WatchLook` verdict | `discord/queue_io/input_owner/held_watch.rs:160` | A ready probe wakes the same held front. |
-| Shared host read | `session_host/traits.rs:65`, `session_host/herdr_host.rs:359` | The trait reads the visible pane through `capture_screen` and runs the same classifier. |
+| Shared host read | `capture_screen` in `session_host/traits.rs` and `session_host/herdr_host.rs` | The trait reads the visible pane through `capture_screen` and runs the same classifier. |
 
 TLC 1.7.4 matched both configurations.
 

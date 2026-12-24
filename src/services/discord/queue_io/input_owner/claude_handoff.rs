@@ -7,7 +7,6 @@ use crate::services::codex_tui::signal::CodexPane;
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 use adk_runtime::services::session_host::registry::CoreExecution;
 
-/// A Bound row's pane on the host that runs it, its physical writer and attempt target.
 pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, serde_json::Value)> {
     let HostedRecord::Known(record) = &plan.row.as_ref()?.record else {
         return None;

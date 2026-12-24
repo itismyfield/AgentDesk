@@ -6,7 +6,6 @@ use crate::services::session_host::thread_host::{
     PolicyHost, current_execution_cached, parent_policy,
 };
 
-/// `None` too for a channel on a session core, whose sessions need no Herdr server recovery.
 pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
     let PolicyHost::Hosted {
         endpoint,

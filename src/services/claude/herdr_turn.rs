@@ -180,10 +180,8 @@ pub struct HerdrTurn<'a> {
     pub cancel: Option<Arc<CancelToken>>,
 }
 
-/// A host's own read of whether a stored execution still runs.
 pub type Confirmed<'a> = &'a (dyn Fn() -> bool + Sync);
 
-/// The stored execution whose launched session the turn asks to attach.
 pub struct AttachRequest<'a> {
     pub owner: &'a HostedOwner,
     pub record: &'a HostedExecution,
@@ -228,7 +226,6 @@ pub trait HerdrTurnPorts {
         None
     }
     fn observe_model(&self, _: &str, _: &serde_json::Value) {}
-    /// Whether the launched provider ended, from its host's own `gone`.
     fn provider_exited(&self, gone: &dyn Fn() -> bool) -> bool {
         gone()
     }
@@ -237,20 +234,15 @@ pub trait HerdrTurnPorts {
 /// Enqueues the notice of hold `(execution nonce, hold id)`; a repeat returns the same row.
 pub type HoldNotice = dyn Fn(&str, &str) -> Result<i64, String> + Send + Sync;
 
-/// The pane a turn starts, attaches and types into, on the host that runs it.
 pub(crate) trait Seat: HostedPane + Sized + 'static {
     fn of(record: &HostedExecution) -> Result<Self, String>;
-    /// Whether this host reads the recorded processes as the execution's own.
     fn confirmed(&self) -> bool;
-    /// Whether positive reads show the provider ended.
     fn gone(&self) -> bool;
-    /// Answers Claude's workspace trust dialog while a launch waits for its SessionStart.
     fn answer_trust(
         &self,
         trust: &mut HerdrTrust,
         cancel: Option<&CancelToken>,
     ) -> Result<(), String>;
-    /// Types one Claude prompt; `first` when this turn started the execution.
     fn write(
         input: (&str, Option<&CancelToken>),
         to: (Attached<Self>, bool),
@@ -303,7 +295,6 @@ mod attached {
     use super::{Arc, HerdrTarget, Path, PathBuf};
 
     pub trait ChildExecution: Send + Sync {
-        /// The execution's nonce and physical seat, then its session and transcript.
         fn check_pending(
             &self,
             execution: (&str, Option<&(String, String)>),
@@ -1017,8 +1008,6 @@ pub(crate) fn is_turn_prompt(line: &str) -> bool {
     serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
 }
 
-/// Whether retired `record` ended without taking an input: its log holds no start, or only fresh
-/// starts of sessions whose transcript was never written.
 fn never_spoke(record: &HostedExecution) -> bool {
     let unwritten = |path: &str| {
         std::fs::symlink_metadata(path)
@@ -1043,12 +1032,10 @@ fn never_spoke(record: &HostedExecution) -> bool {
     })
 }
 
-/// Whether retired `record` took no input: it was never placed, or never spoke.
 fn took_no_input(record: &HostedExecution) -> bool {
     record.location.is_none() && record.expected.is_none() || never_spoke(record)
 }
 
-/// Proof that thread execution `record` under `parent` retired without taking an input.
 pub(crate) fn unsent_child(record: &HostedExecution, parent: u64) -> Result<UnsentChild, String> {
     UnsentChild::of(record, parent, took_no_input(record))
 }

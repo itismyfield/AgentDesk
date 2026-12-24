@@ -48,8 +48,6 @@ pub(super) async fn select(
     Ok((Some(info), selected))
 }
 
-/// The forced cancel's answer when `selected` is a placed execution of this channel, retired only
-/// as that read found it; `None`, decided from that read alone, keeps the rest.
 pub(super) async fn herdr_force<R: HttpTerminate>(
     health_registry: Option<&Arc<R>>,
     pool: &PgPool,

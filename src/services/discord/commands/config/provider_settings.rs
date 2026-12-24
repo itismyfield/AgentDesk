@@ -114,7 +114,6 @@ pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) 
         == ProviderSessionDriver::TuiHosting
 }
 
-/// The endpoint `channel`'s session runs on, `None` without one or while it cannot be told.
 pub(in crate::services::discord) async fn session_endpoint(
     shared: &SharedData,
     provider: &ProviderKind,

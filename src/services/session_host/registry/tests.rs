@@ -1,6 +1,4 @@
-//! One recorded execution on the session core that runs it, on either core.
-
-use super::super::session_core_rig_tests::FakeCore;
+use super::session_core_rig_tests::FakeCore;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
 

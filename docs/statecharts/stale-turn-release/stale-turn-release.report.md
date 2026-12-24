@@ -59,7 +59,7 @@ The Claude and Codex intake regressions seed an aged inflight row with the execu
 |---|---|
 | Registered Herdr | `src/services/session_host/herdr_registry.rs:114` asks the target to verify the pinned provider process on the current server after the registry validates the host marker and stored location. |
 | Legacy tmux | [T3 이전 tmux host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/session_host/tmux_host.rs#L203) inherits the conservative default from `src/services/session_host/traits.rs:73`. Legacy stale-turn admission uses its existing gate. |
-| Process and unconfigured Herdr | `src/services/session_host/process_host.rs:21` and `UnconfiguredHerdrHost` in `src/services/session_host/herdr_host.rs` inherit the same default. |
+| Process and unconfigured Herdr | [Process host L21](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L21) and [`UnconfiguredHerdrHost`](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/herdr_host.rs#L354) inherited the same default until #7583 removed both. |
 
 ## Execution evidence
 

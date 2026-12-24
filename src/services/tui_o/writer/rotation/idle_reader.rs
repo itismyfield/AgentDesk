@@ -169,7 +169,6 @@ impl<B: BindingEvents> Sources<B> {
     ) -> bool {
         self.replaced_source(reader)
             && reader.idle.as_ref().is_some_and(|(fp, at)| {
-                // Session hosts have no Codex end evidence; the earlier silence threshold decides.
                 let silence = match self.provider {
                     ShadowProvider::Codex
                         if matches!(

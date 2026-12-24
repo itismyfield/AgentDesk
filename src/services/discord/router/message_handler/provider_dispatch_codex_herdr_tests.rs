@@ -25,7 +25,7 @@ use crate::services::herdr_launch::{
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
 };
-use crate::services::session_host::{self, EvidenceGap, ServerWitness, thread_launch::codex_child};
+use crate::services::session_host::{self, EvidenceGap, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
@@ -540,8 +540,8 @@ impl Fixture {
                     let HostedLookup::Found(observed) = rt.block_on(load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key))) else {
                         panic!("missing child session")
                     };
-                    let at = (&turn.endpoint, Some(&observed));
-                    codex_child(&turn.owner, (CHANNEL, Some(&key)), at).unwrap()
+                    let thread = (CHANNEL, Some(key.as_str()));
+                    turn.endpoint.codex_child(&turn.owner, thread, Some(&observed)).unwrap()
                 } else { None };
                 let result = herdr_turn::execute_planned(turn, child, ports, sender);
                 let result = match owner_hook {

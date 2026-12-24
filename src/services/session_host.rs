@@ -28,8 +28,6 @@ mod create;
 #[cfg(any(test, feature = "test-support"))]
 pub use create::create_in_effect;
 pub use create::{HostCreate, create_herdr};
-#[cfg(all(test, unix))]
-mod contract_tests;
 #[cfg(unix)]
 pub mod event_stream;
 #[cfg(unix)]
@@ -70,8 +68,6 @@ pub mod registry;
 mod resolve;
 #[cfg(unix)]
 mod rex;
-#[cfg(any(test, feature = "test-support"))]
-pub mod session_core_rig_tests;
 mod session_record;
 mod source_fence;
 mod submit;

@@ -11,7 +11,6 @@ use crate::services::discord::runtime_store::channel_prefs::save_terminal;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
 
-/// `/terminal` up to the greeting turn: the old session ends and the next turn opens the new one.
 async fn moved(rig: &Rig, engine: &str) -> Switch {
     let conversation = Some(rig.conversation());
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
@@ -23,7 +22,6 @@ async fn moved(rig: &Rig, engine: &str) -> Switch {
     switch
 }
 
-/// The channel's message on `switch`; the wait for an unsettled one passes at once.
 fn told(switch: Switch) -> Option<String> {
     block_in_place(|| {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
@@ -32,7 +30,6 @@ fn told(switch: Switch) -> Option<String> {
     })
 }
 
-/// Each session on hc and then on rex: whether it lives and how many prompts it took.
 fn sessions(rig: &Rig) -> [Vec<(bool, usize)>; 2] {
     [HostKind::HerdrCore, HostKind::Rex].map(|kind| {
         let world = rig.core(kind).world();

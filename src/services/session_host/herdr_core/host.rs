@@ -38,7 +38,6 @@ impl HerdrCoreHost {
         }
     }
 
-    /// The terminal's record; `None` once the core no longer knows it.
     fn record(&self, session: HostSessionRef<'_>) -> Result<Option<Value>, HostError> {
         let params = json!({"terminal": session.name});
         found(self.socket.call("terminal.get", params, READ_WAIT))
@@ -118,7 +117,6 @@ impl InteractiveSessionHost for HerdrCoreHost {
             .map_or_else(CallFailure::mutation, |_| Ok(HostMutation::Confirmed))
     }
 
-    /// The core calls a blocked program that ignored the key `stopped` too.
     fn interrupt(
         &self,
         session: HostSessionRef<'_>,

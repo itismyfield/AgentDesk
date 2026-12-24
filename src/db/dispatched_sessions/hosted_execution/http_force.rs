@@ -1,8 +1,5 @@
-//! Row reads and the writes an HTTP force cancel or a user clear of a hosted execution makes around
-//! the P11 terminate service; each is bound to the row id and execution it was given.
 use super::*;
 
-/// The placed execution a cancel's selected row records, when its row owns it.
 pub fn placed_execution(
     raw: Option<&Value>,
     identity: &[Option<String>; 4],

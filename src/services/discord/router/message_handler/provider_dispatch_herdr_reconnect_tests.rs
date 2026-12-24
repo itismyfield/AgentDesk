@@ -696,11 +696,9 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
     }
 }
 
-/// The restart pass asks a session core for its process: a running one is reconnected, and one
-/// that ended meanwhile is retired.
 #[test]
 fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg() {
-    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     use crate::services::tui_prompt_dedupe::admitted_herdr_source_at;
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let (fx, core) = (Fixture::new(kind.as_str(), None), FakeCore::start(kind));

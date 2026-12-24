@@ -1,6 +1,3 @@
-//! The session core an endpoint or a recorded execution names, and the reads every hosted
-//! execution answers. A new host is one arm of `core_host`.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -31,7 +28,6 @@ use crate::services::tui_input::writer_lease;
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(50);
 
-/// The session core of `kind` behind `socket`; `Ok(None)` names a host that is not one.
 #[cfg(unix)]
 pub fn core_host(
     kind: HostKind,
@@ -56,7 +52,6 @@ pub fn core_host(_: HostKind, _: &Path) -> Result<Option<Box<dyn InteractiveSess
 #[cfg(any(test, feature = "test-support"))]
 static REX_FOR_TEST: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
 
-/// The `rex` command a test's server at `socket` answers to.
 #[cfg(any(test, feature = "test-support"))]
 pub fn use_rex_for_test(socket: PathBuf, binary: PathBuf) {
     let mut fakes = REX_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -82,7 +77,6 @@ fn rex_binary(_socket: &Path) -> Option<PathBuf> {
     REX.get().cloned()
 }
 
-/// The process a session runs, named as the OS names it now; `None` once the host runs it no more.
 pub fn live_process(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
@@ -101,7 +95,6 @@ pub fn live_process(
     }))
 }
 
-/// One recorded execution on the session core that runs it.
 pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
     at: HostedLocation,
@@ -109,7 +102,6 @@ pub struct CoreExecution {
     root: Option<ProcessStamp>,
 }
 
-/// Why an execution did not end; only `Refused` proves it was left as it was.
 #[derive(Debug)]
 pub enum NotEnded {
     Refused(String),
@@ -118,7 +110,6 @@ pub enum NotEnded {
 }
 
 impl CoreExecution {
-    /// `None` when the record names no session core this node reaches.
     pub fn of(record: &HostedExecution) -> Option<Self> {
         let at = record.location.as_ref()?;
         let kind = HostKind::from_persisted(&at.host)?;
@@ -143,13 +134,10 @@ impl CoreExecution {
         }
     }
 
-    /// The one writer lane of this session, as an input's owner names it.
     pub fn writer(&self) -> String {
         format!("{}#{}", self.at.socket_addr, self.at.pane_id)
     }
 
-    /// Pastes `text` and presses Enter once, for the owner that holds this session and while no
-    /// close of it can start. A refusal proves that nothing was typed.
     pub fn submit(&self, text: &str) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
         let send = || Ok(self.host.submit_input(self.session(), text));
@@ -166,7 +154,6 @@ impl CoreExecution {
         }
     }
 
-    /// Presses `keys` while no close of this session can start.
     pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let send = || self.host.send_keys(self.session(), keys);
         admit_recorded(&self.at, &self.nonce, send).unwrap_or_else(|why| {
@@ -175,12 +162,10 @@ impl CoreExecution {
         })
     }
 
-    /// Shuts out every input, so the execution can be ended.
     pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
         close_recorded(&self.at, &self.nonce)
     }
 
-    /// Shuts out every input and ends the session; one left as it was takes input again.
     pub fn close(&self) -> Result<(), NotEnded> {
         let fence = self
             .fence()
@@ -192,7 +177,6 @@ impl CoreExecution {
         })
     }
 
-    /// Ends the session and waits until its process is gone.
     pub fn end(&self) -> Result<(), NotEnded> {
         match self.liveness() {
             HostLiveness::DeadOrAbsent => return Ok(()),
@@ -223,7 +207,6 @@ impl CoreExecution {
         }
     }
 
-    /// Whether the recorded process still runs; another one under a reused handle is not it.
     pub fn liveness(&self) -> HostLiveness {
         match live_process(self.host(), self.session()) {
             Ok(Some(process)) => self
@@ -248,7 +231,6 @@ impl CoreExecution {
         }
     }
 
-    /// Whether the program itself says that no turn runs and no question is open.
     pub fn at_rest(&self) -> bool {
         matches!(self.host().observe_status(self.session()),
             HostStatusObservation::Reported(now)
@@ -271,8 +253,6 @@ impl Composer for CoreExecution {
     }
 }
 
-/// The host of the recorded execution and its handle there; every input to a Herdr pane passes its
-/// gate. `None` when this node reaches neither.
 #[cfg(unix)]
 pub fn execution_host(
     record: &HostedExecution,
@@ -292,7 +272,6 @@ pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
     }
 }
 
-/// The screen of the recorded execution, for diagnostics.
 pub fn capture_execution(
     record: &HostedExecution,
     history_lines: u32,
@@ -304,14 +283,12 @@ pub fn capture_execution(
     (core.liveness() == HostLiveness::Live).then(|| (core.host().kind().as_str(), screen))
 }
 
-/// The hosts this node runs sessions on; Herdr only while `herdr_on`.
 pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
     let herdr = (herdr_on && !herdr_endpoints().is_empty()).then_some(HostKind::Herdr);
     let cores = local_cores().into_iter().map(|core| core.host);
     cores.chain(herdr).collect()
 }
 
-/// Reads whether `record` runs now: resolved here, read on any thread.
 pub fn live_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> bool + Send>> {
     if let Some(core) = CoreExecution::of(record) {
         return Some(Box::new(move || core.liveness() == HostLiveness::Live));
@@ -327,7 +304,6 @@ pub async fn execution_alive(record: &HostedExecution) -> bool {
     tokio::task::spawn_blocking(read).await.unwrap_or(false)
 }
 
-/// Reads whether `record` ended on the host that ran it: resolved here, read on any thread.
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
     if let Some(core) = CoreExecution::of(record) {
         return Some(Box::new(move || match core.liveness() {
@@ -350,7 +326,6 @@ pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Se
     }))
 }
 
-/// Reads only the host that ran the observed row's execution; nothing is written.
 pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     let HostedRecord::Known(record) = &row.record else {
         return Err(RetireRefusal::NoRow("unreadable record"));
@@ -366,7 +341,6 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
     }))
 }
 
-/// Reads only the host that ran it, then retires only that observed row and nonce.
 pub async fn retire(
     pool: &PgPool,
     row: &HostedObservation,
@@ -393,7 +367,6 @@ struct CoreReader {
     running: HerdrPaneEvidence,
 }
 
-/// The reader of the stored execution on its own host, `None` when this node reaches none.
 #[cfg(unix)]
 pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
     let Some(core) = CoreExecution::of(record) else {
@@ -445,6 +418,7 @@ impl HerdrExecutionReader for CoreReader {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod session_core_rig_tests;
 #[cfg(all(test, unix))]
-#[path = "registry_tests.rs"]
 mod tests;

@@ -5,8 +5,6 @@ use crate::services::session_host::SessionPresence;
 
 pub use crate::domain::host_observation::{HostKind, HostLiveness, HostPresence};
 
-/// Key a host finds a session by: a process-registry key, a Herdr pane id, a Herdr Core address
-/// or a rex `<session>|<block>` pair. The endpoint lives on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostSessionRef<'a> {
     pub kind: HostKind,
@@ -102,7 +100,6 @@ pub struct HostCapabilities {
     pub create: bool,
 }
 
-/// State a TUI reports about itself through OSC 7501.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Osc7501State {
     Idle,
@@ -131,7 +128,6 @@ pub struct Osc7501Record {
     pub turn: Option<u64>,
 }
 
-/// The command a TUI offers through OSC 7577 to reopen its conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Osc7577ResumeRecord {
     pub argv: Vec<String>,
@@ -160,7 +156,6 @@ pub enum HostResumeObservation {
     Unavailable(HostError),
 }
 
-/// `started` is the host's own statement that a turn began; `None` is no statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitAck {
     pub mutation: HostMutation,
@@ -178,7 +173,6 @@ pub enum InterruptOutcome {
     Indeterminate(String),
 }
 
-/// A provider setting a running session may take in place; `Fast(None)` turns it around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveSetting {
     Effort(&'static str),
@@ -188,15 +182,12 @@ pub enum LiveSetting {
 pub struct SettingRequest<'a> {
     pub setting: LiveSetting,
     pub logical_key: &'a str,
-    /// The provider's own session, whose report written after `asked_at` confirms the value.
     pub provider_session: &'a str,
     pub asked_at: SystemTime,
-    /// Refuses once the channel no longer runs the execution this was asked for.
     pub current: &'a dyn Fn() -> Result<(), String>,
     pub timeout: Duration,
 }
 
-/// The value the provider reports, and whether this request changed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingApplied {
     pub setting: LiveSetting,
@@ -213,7 +204,6 @@ pub struct CreateSpec<'a> {
 }
 
 impl<'a> CreateSpec<'a> {
-    /// A spec that only looks for the session an earlier create under this key made.
     pub fn lookup(host_name: &'a str, idempotency_key: &'a str) -> Self {
         Self {
             host_name,

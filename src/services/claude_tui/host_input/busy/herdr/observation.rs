@@ -6,7 +6,6 @@ impl Context {
         if !self.target.alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
-        // The recorded process can still be alive after its host drops the pane.
         if !self.target.present() {
             return Reading::held(HeldReason::PaneUnproven);
         }

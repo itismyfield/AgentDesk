@@ -182,10 +182,10 @@ impl HerdrTurn<'_> {
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         use crate::services::herdr_launch::{self, ChildLaunchPlan};
         let claude = &crate::services::provider::ProviderKind::Claude;
-        crate::services::session_host::thread_launch::child_for_execution(
+        self.endpoint.child_for_execution(
             &self.owner,
             (claude, self.channel_id, session_key),
-            (&self.endpoint, row),
+            row,
             |parent, read| {
                 let unsent = match read {
                     Ok(Some(row))
@@ -217,8 +217,6 @@ impl HerdrTurn<'_> {
     }
 }
 
-/// Proof that the thread's retired execution took no input, so this one starts it afresh: an input
-/// that never launched one, or whose own plan is still a fresh start of this clear generation.
 fn unsent_predecessor(
     turn: &HerdrTurn<'_>,
     parent: u64,

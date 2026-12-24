@@ -280,7 +280,6 @@ async fn migration_endpoint_identity_changes_and_endpoint_removal_refuse_live_ro
     }
 }
 
-/// The fixture channel on a session core.
 fn on_core(host: &str) -> BootSessionHosts {
     let hosts = serde_json::json!({host: {
         "endpoints": {"one": {"execution_node": "test-node", "socket_path": "/fixture/core.sock"}},

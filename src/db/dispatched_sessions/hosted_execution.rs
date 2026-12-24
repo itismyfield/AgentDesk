@@ -347,8 +347,6 @@ impl HostedLookup {
 /// The record states of a live execution.
 pub const LIVE: &[&str] = &["pending", "bound"];
 
-/// Every row whose record places an execution of one of `hosts` in one of `states` on `node`; a
-/// record that does not decode, or names another owner than its row, comes back Unknown.
 pub async fn list_local_rows_pg(
     pool: &PgPool,
     node: &str,

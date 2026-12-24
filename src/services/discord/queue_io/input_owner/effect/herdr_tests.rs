@@ -377,14 +377,13 @@ fn owner_herdr_submits_once_during_permission_and_question() {
     }
 }
 
-/// A session core takes the input while its program asks a question; an ended session takes none.
 #[test]
 fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
     use crate::services::claude_tui::owner_input::with_scope;
     use session_host::{
         HostKind,
         registry::CoreExecution,
-        session_core_rig_tests::{CoreSession, FakeCore},
+        registry::session_core_rig_tests::{CoreSession, FakeCore},
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     for (kind, live) in [
@@ -431,7 +430,7 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
         let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
         let completion = with_scope(
             "claude".into(),
-            json!({}),
+            json!({"host": kind.as_str()}),
             channel,
             Arc::new(|_| Ok(())),
             Arc::new(|_, _| Ok(())),

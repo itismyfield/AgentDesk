@@ -81,7 +81,6 @@ impl ChangedOptions {
         &self.bound.row
     }
 
-    /// The Herdr pane the options changed for; `None` for an execution on a session core.
     pub fn pane(&self) -> Option<&HerdrTarget> {
         self.pane.as_ref()
     }

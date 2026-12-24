@@ -507,9 +507,8 @@ fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
     });
 }
 
-/// A never-started session of core `kind` is ended by that core, once.
 fn never_started_on(kind: session_host::HostKind, name: &str) {
-    use session_host::session_core_rig_tests::FakeCore;
+    use session_host::registry::session_core_rig_tests::FakeCore;
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
         let core = FakeCore::start(kind);
         let mut record = rig.record_as((&node.shared.token_hash, &node.key), Pending, "claude");

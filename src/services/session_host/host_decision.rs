@@ -44,7 +44,6 @@ impl HostDecision {
         }
     }
 
-    /// The endpoint the channel's session runs on; `None` without one or while it cannot be told.
     pub fn endpoint(self) -> Option<String> {
         match self {
             Self::Hosted { endpoint_key, .. } => Some(endpoint_key),

@@ -1,7 +1,3 @@
-//! One turn on whichever host runs the channel's session. On a session core this creates that
-//! session, types each prompt into it and reads whether a new session's first one began a turn; how
-//! a provider is prepared, attached and read back is shared with the Herdr executors.
-
 use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -56,7 +52,6 @@ use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
-/// One Claude turn on the host `kind` its plan names.
 pub fn claude(
     turn: HerdrTurn<'_>,
     kind: HostKind,
@@ -108,7 +103,6 @@ pub fn claude(
     ran
 }
 
-/// One Codex turn on the host `kind` its plan names.
 pub fn codex(
     turn: CodexHerdrTurn<'_>,
     kind: HostKind,
@@ -150,7 +144,6 @@ pub fn codex(
     ran
 }
 
-/// Where a channel's turns run: session core `kind` at its configured endpoint.
 #[derive(Clone)]
 struct Place<'a> {
     pool: &'a PgPool,
@@ -161,10 +154,8 @@ struct Place<'a> {
     runtime: Handle,
 }
 
-/// What a create left behind.
 enum Made {
     Runs(String, ProcessStamp),
-    /// Nothing runs for it, and nothing will.
     Nothing(String),
     Unknown(String),
 }
@@ -201,7 +192,6 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// The Pending or Bound execution of `row`; one that another host has or may have is refused.
     fn running<'r>(
         &self,
         row: Option<&'r HostedRecord>,
@@ -230,7 +220,6 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    /// Starts executions here; the host is found before anything is retired for them.
     fn starter(&self) -> Result<Box<Start<'a>>, String> {
         let (place, host) = (self.clone(), self.host()?);
         Ok(Box::new(move |launch, prepare, resume| {
@@ -316,8 +305,6 @@ impl<'a> Place<'a> {
         })
     }
 
-    /// The session Pending `record` still runs. One that ended, and one created without being
-    /// recorded, which took no input and is closed here, leave a retired row.
     fn earlier(&self, record: &HostedExecution) -> Result<Option<CoreExecution>, String> {
         if record.location.is_none() {
             self.end_unrecorded(record)?;
@@ -355,7 +342,6 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// The channel's row while it still holds the execution of `record`.
     fn row(&self, record: &HostedExecution) -> Result<HostedObservation, String> {
         match self.runtime.block_on(load(self.pool, self.owner)) {
             HostedLookup::Found(row)
@@ -377,8 +363,6 @@ impl<'a> Place<'a> {
             .map_err(|why| format!("{} not retired: {why:?}", record.execution_nonce))
     }
 
-    /// Settles the row a turn left: an execution that ended is retired, and a switch to this host
-    /// is saved once its session is bound or dropped once it ended.
     fn settle(&self) {
         let read = self.runtime.block_on(load(self.pool, self.owner));
         let HostedLookup::Found(row) = read else {
@@ -416,7 +400,6 @@ impl<'a> Place<'a> {
     }
 }
 
-/// Creates one session; an unclear create that left none to find may still make one.
 fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     let session = match host.create(spec) {
         Ok(session) => session,
@@ -566,8 +549,6 @@ impl CodexSeat for CoreExecution {
     }
 }
 
-/// Types the first prompt of the session this turn started. `Err` says why it was not delivered;
-/// a session that may have swallowed it is closed first, so the prompt can go to another.
 fn first_prompt(
     core: &CoreExecution,
     cancel: Option<&CancelToken>,
@@ -595,7 +576,6 @@ fn first_prompt(
     }
 }
 
-/// What one send left in the session.
 fn typed(sent: Result<SubmitAck, HostError>) -> InputRun {
     match sent.map(|ack| ack.mutation) {
         Ok(HostMutation::Confirmed) => InputRun::Applied,
@@ -607,7 +587,6 @@ fn typed(sent: Result<SubmitAck, HostError>) -> InputRun {
     }
 }
 
-/// A send nobody can judge counts as one that may have been submitted.
 fn unclear(why: String) -> InputRun {
     InputRun::Indeterminate {
         confirmed: 1,
@@ -615,7 +594,6 @@ fn unclear(why: String) -> InputRun {
     }
 }
 
-/// The input stays queued for another session; the channel is told once if that one fails too.
 fn undelivered(logical: &str, detail: String) -> SubmissionError {
     first_key_held(&detail);
     SubmissionError::Held(PreparationHold {
@@ -628,7 +606,6 @@ fn undelivered(logical: &str, detail: String) -> SubmissionError {
     })
 }
 
-/// Whether the transcript shows a prompt after byte `before`; an unreadable one counts as if.
 fn prompt_recorded(transcript: &Path, before: u64) -> bool {
     let read = std::fs::File::open(transcript).and_then(|mut file| {
         let mut added = Vec::new();
@@ -642,5 +619,4 @@ fn prompt_recorded(transcript: &Path, before: u64) -> bool {
 }
 
 #[cfg(test)]
-#[path = "hosted_turn_launch_tests.rs"]
 pub(super) mod tests;

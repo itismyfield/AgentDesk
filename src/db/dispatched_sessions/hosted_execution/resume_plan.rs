@@ -333,7 +333,6 @@ pub(crate) async fn clear_generation_pg(pool: &PgPool, owner: &HostedOwner) -> a
     Ok(clear.generation)
 }
 
-/// Whether the owner's channel was cleared at or after `at`.
 pub(crate) async fn cleared_since_pg(
     pool: &PgPool,
     owner: &HostedOwner,

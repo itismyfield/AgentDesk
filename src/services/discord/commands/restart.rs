@@ -404,7 +404,6 @@ pub(in crate::services::discord) enum TerminalEngine {
     Rex,
 }
 
-/// /terminal <hc|rex> — 이 채널의 터미널 엔진을 바꾸고 하던 대화를 이어 엽니다
 #[poise::command(slash_command, rename = "terminal")]
 pub(in crate::services::discord) async fn cmd_terminal(
     ctx: Context<'_>,
@@ -427,7 +426,6 @@ pub(in crate::services::discord) async fn cmd_terminal(
     switched
 }
 
-/// Restarts the channel onto session core `engine` and says what became of the move.
 #[cfg(unix)]
 async fn switch_terminal<Say, SayFut>(
     data: &Data,
@@ -556,7 +554,6 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
     restart_channel_probed_for_tests(http, data, channel, identity, quiet).await
 }
 
-/// What `/terminal` says to an authorized sender.
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn switch_terminal_for_tests(
     data: &Data,

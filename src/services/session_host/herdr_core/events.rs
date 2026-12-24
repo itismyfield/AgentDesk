@@ -1,5 +1,3 @@
-//! Decodes `events.subscribe` lines of one terminal for the shared event stream.
-
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -11,7 +9,6 @@ use crate::services::session_host::event_stream::{
 };
 use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Record, Osc7501State};
 
-/// The core sends a heartbeat every 15 s; three missed ones are a dead connection.
 const SILENCE: Duration = Duration::from_secs(45);
 
 pub(super) struct Connector {
@@ -73,7 +70,6 @@ impl OscRawConnection for Connection {
 }
 
 impl Connection {
-    /// A finished turn arrives as `status` and then as `turn`; only the first is an event.
     fn event(&mut self, params: &Value) -> Option<HostOscEvent> {
         let data = &params["data"];
         self.turn = data["turn"].as_u64().or(self.turn);

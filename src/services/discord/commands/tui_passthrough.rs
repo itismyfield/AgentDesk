@@ -18,8 +18,6 @@ fn unsupported_notice(provider: &ProviderKind) -> String {
     )
 }
 
-/// Checks the level against what the channel takes now, then has the running session take it, or
-/// saves it for the next one where its host applies nothing in place.
 pub(super) async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
     token: &str,
@@ -250,7 +248,6 @@ async fn autocomplete_effort(
     .await
 }
 
-/// /effort <level> — apply it to the running session or save it for the next one.
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::discord) async fn cmd_effort(
     ctx: Context<'_>,

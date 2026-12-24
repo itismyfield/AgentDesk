@@ -54,7 +54,6 @@ pub(super) struct Registration {
     attempt: serde_json::Value,
     sources: Vec<String>,
     transcript: PathBuf,
-    /// The Bound pane and its physical writer `socket_path#pane_id`.
     pane: Option<(Arc<dyn CodexPane>, String)>,
     author: String,
     name: String,
@@ -71,9 +70,6 @@ pub(super) struct Registration {
 pub(super) type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 impl Registration {
-    /// A front's registration read from what its turn observes: host verdict, tmux spawn marker or
-    /// Bound row, live transcript. Without a live execution under the channel's account it is
-    /// Absent, whatever `busy`.
     pub(super) fn observed(
         mailbox: ChannelMailboxHandle,
         kind: (&str, InputOrigin, bool),

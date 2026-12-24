@@ -1,4 +1,3 @@
-//! Input for a session host prepares before admission; other channels retain lazy delivery.
 use super::audit::DeliveryAudit;
 use super::{
     HumanInputRequest, RouteResponse, delivery_response, observed_delivery, observed_execution,

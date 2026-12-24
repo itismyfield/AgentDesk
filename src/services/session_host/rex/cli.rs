@@ -1,6 +1,3 @@
-//! One `rex` process per call. What a user typed and what an environment holds travel on stdin,
-//! never in the arguments.
-
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -21,7 +18,6 @@ pub(super) struct RexCli {
     pub url: String,
 }
 
-/// The one terminal of a session; a handle is `<session>|<block>`.
 #[derive(Clone, Copy)]
 pub(super) struct Terminal<'a> {
     pub session: &'a str,
@@ -37,27 +33,23 @@ impl<'a> Terminal<'a> {
     }
 }
 
-fn failed(code: Option<i32>, stderr: &str) -> CallFailure {
+fn failed(exit: Option<i32>, stderr: &str) -> CallFailure {
     let why = stderr.trim().to_owned();
-    let coded = |codes: &[&str]| {
-        codes
-            .iter()
-            .any(|code| why.contains(&format!("code={code}")))
-    };
-    match code {
-        Some(4) => CallFailure::NotSent(why),
-        Some(3) if coded(&["not_found", "session_not_found"]) => {
+    let code = stderr
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+        .find_map(|word| word.strip_prefix("code="));
+    match (exit, code) {
+        (Some(4), _) => CallFailure::NotSent(why),
+        (Some(3), Some("not_found" | "session_not_found")) => {
             CallFailure::Refused(HostRefusal::TargetMissing)
         }
-        Some(2 | 3) => CallFailure::Refused(HostRefusal::Precondition(why)),
-        Some(1) if coded(&["bad_request", "conflict", "not_supported"]) => {
+        (Some(2 | 3), _) | (Some(1), Some("bad_request" | "conflict" | "not_supported")) => {
             CallFailure::Refused(HostRefusal::Precondition(why))
         }
         _ => CallFailure::Unknown(why),
     }
 }
 
-/// The program's own status; a task it reports under another `id` is not the turn.
 pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
     if entry["id"].as_str().is_some_and(|id| !id.is_empty()) {
         return None;
@@ -118,7 +110,6 @@ impl RexCli {
             .map_err(|error| CallFailure::Unknown(format!("rex {method}: {error}")))
     }
 
-    /// A read of the terminal itself.
     pub(super) fn terminal(
         &self,
         target: Terminal<'_>,

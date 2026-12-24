@@ -26,8 +26,6 @@ impl CloseAuthority {
         }
     }
 
-    /// Whether `record` is this runtime's own Bound TUI execution, as its source and launch
-    /// evidence name it; only such a one may be closed for its age.
     #[cfg(unix)]
     pub fn owns_expired(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
@@ -51,8 +49,6 @@ impl CloseAuthority {
             })
     }
 
-    /// Whether an expiry may close sessions now: no operator turned terminations off and nothing
-    /// holds this node's input.
     #[cfg(unix)]
     pub fn expiry_enabled() -> bool {
         let config = crate::config_live_reload::current();

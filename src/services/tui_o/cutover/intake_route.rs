@@ -337,8 +337,6 @@ pub async fn wait_initial_child_writer(provider: &str, channel: u64) {
     }
 }
 
-/// A hosted Claude root on the O home whose writer makes its init before any launch: its input
-/// waits for that writer instead of running on Legacy.
 pub fn prelaunch_reserved(channel: u64) -> bool {
     super::test_override::with_channels(|s| s.is_some_and(|s| prelaunch_in(s, channel)))
 }

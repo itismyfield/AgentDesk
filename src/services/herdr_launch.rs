@@ -434,12 +434,10 @@ pub async fn launch_herdr_session(
     launch_with_preparation(pool, launch, prepare, host, None).await
 }
 
-/// Builds the command of a prepared incarnation from the record its launch replaces.
 #[cfg(unix)]
 pub(crate) type Prepare<'a> =
     Box<dyn FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String> + 'a>;
 
-/// Starts a prepared launch on the host its turn runs on.
 #[cfg(unix)]
 pub(crate) type Start<'a> = dyn Fn(
         HerdrLaunch,
@@ -448,7 +446,6 @@ pub(crate) type Start<'a> = dyn Fn(
     ) -> Result<HerdrLaunchOutcome, HerdrLaunchError>
     + 'a;
 
-/// Finds the host a launch starts on, before anything is retired for it.
 #[cfg(unix)]
 pub(crate) type Launcher<'a> = &'a dyn Fn() -> Result<Box<Start<'a>>, String>;
 
@@ -548,7 +545,6 @@ pub async fn launch_herdr_session_as(
     .await
 }
 
-/// The row one launch replaces, read under the hint fence of its logical session.
 struct Open {
     launching: clear_epoch::Launching,
     endpoint: HerdrLaunchEndpoint,
@@ -587,7 +583,6 @@ async fn open(
     })
 }
 
-/// A new execution takes a row that holds none, after its retired predecessor's hold is gone.
 async fn vacant(launch: &HerdrLaunch, observed: &HostedRecord) -> Result<(), HerdrLaunchError> {
     match observed {
         HostedRecord::Legacy => {}
@@ -612,7 +607,6 @@ async fn vacant(launch: &HerdrLaunch, observed: &HostedRecord) -> Result<(), Her
     Ok(())
 }
 
-/// The parent of a child launch and the writer policy its binding context names.
 fn child_policy(
     launch: &HerdrLaunch,
     endpoint: &HerdrLaunchEndpoint,
@@ -639,29 +633,23 @@ fn child_policy(
     Ok(Some((parent, policy)))
 }
 
-/// What a launch reserves its row with.
 struct Reservation<'a> {
     host: HostKind,
     identity: SessionIdentityKind,
     relay: &'a RecordedRelay,
-    /// A child's writer policy.
     policy: Option<String>,
-    /// The parent execution a child's tab was planned beside, read again right before the create.
     beside: Option<Option<HostedExecution>>,
 }
 
-/// A launch whose Pending row, markers and epoch are in place, before anything is created.
 pub(crate) struct Reserved {
     pub owner: HostedOwner,
     pub endpoint: HerdrLaunchEndpoint,
     pub command: HerdrLaunchCommand,
-    /// Held until this launch and its create worker are both done, so no resolver judges it.
     pub in_flight: Arc<unplaced::LaunchInFlight>,
     pub checked: clear_epoch::Checked,
     _launching: clear_epoch::Launching,
 }
 
-/// Reserves a launch on a session core, whose sessions stand alone: no pane is probed or placed.
 #[cfg(unix)]
 pub(crate) async fn reserve_alone(
     pool: &PgPool,
@@ -850,7 +838,6 @@ async fn launch_as(
     if let HostedRecord::Known(record) = &open.observed.record
         && let Some(location) = awaiting_evidence(record, &open.endpoint)
     {
-        // A relay plan probes only its own execution; another's pane is left as it is.
         if relay_plan(&relay).is_some_and(|plan| plan.nonce() != record.execution_nonce) {
             return Err(HerdrLaunchError::Occupied(Some(record.state)));
         }
@@ -1354,7 +1341,6 @@ pub(crate) struct UnsentChild {
 
 #[cfg(unix)]
 impl UnsentChild {
-    /// `unsent`: the caller read that no input went to retired `record`.
     pub(crate) fn of(record: &HostedExecution, parent: u64, unsent: bool) -> Result<Self, String> {
         let nonce = &record.execution_nonce;
         let context = execution_context("claude", nonce)?;

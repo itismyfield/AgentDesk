@@ -1,5 +1,3 @@
-//! This node's Herdr endpoints from the boot `session_hosts` section: socket transports, the
-//! read-only Herdr host, the launch host and gated targets. Building dials nothing.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::PathBuf;

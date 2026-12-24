@@ -83,7 +83,6 @@ impl TurnIdentity {
     }
 }
 
-/// The program a stop interrupts, on the host that runs it.
 enum StopTarget {
     Pane(HerdrTarget),
     Core(CoreExecution),
@@ -101,7 +100,6 @@ impl StopTarget {
         }
     }
 
-    /// Whether the stop key would answer a dialog instead; a session core sorts that out itself.
     fn covered(&self) -> bool {
         match self {
             Self::Pane(pane) => pane

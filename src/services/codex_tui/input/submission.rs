@@ -1,6 +1,5 @@
 use super::*;
 
-/// The text `plan` types, without its keys.
 pub(crate) fn plan_text(plan: &[TuiInputAction]) -> String {
     plan.iter()
         .filter_map(|action| match action {

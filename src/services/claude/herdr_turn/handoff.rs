@@ -320,7 +320,6 @@ pub(super) fn launch_planned(
     })
 }
 
-/// [`launch_planned`] on the host `start` creates the execution on.
 pub(crate) fn launch_on<T: Seat>(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,

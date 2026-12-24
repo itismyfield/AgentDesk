@@ -105,8 +105,6 @@ fn provider_reset_transition<'a>(
     }
 }
 
-/// Apply pending launch settings, or defer them to a new session when the channel has a host.
-/// A reset refused for an unconfirmed host keeps its flags for a later turn.
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,

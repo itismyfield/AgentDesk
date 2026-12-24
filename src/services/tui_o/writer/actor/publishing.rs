@@ -410,7 +410,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
-        // A hosted clear uses this projection even when no transcript bytes changed.
         let hosted = crate::services::session_host::thread_host::current_execution_cached(
             self.writer.channel(),
         )

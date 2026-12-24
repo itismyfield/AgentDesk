@@ -358,7 +358,6 @@ pub enum ExecutionEnd {
     Unconfirmed,
 }
 
-/// `read_end` for a caller that sent no close, on whichever host runs `record`.
 pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
     if let Some(core) = CoreExecution::of(&record) {
         let gone = tokio::task::spawn_blocking(move || core.gone()).await;
@@ -377,7 +376,6 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
     }
 }
 
-/// Ends an execution on a session core through its host, proven by its process.
 async fn end_core(core: CoreExecution, unsent: UnsentClose) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
     let ended = match tokio::task::spawn_blocking(move || core.end()).await {
