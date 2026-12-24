@@ -51,11 +51,11 @@ impl AgyForeground {
             || !crate::services::tui_input::input_key::is_discord_key(message)
             || state.user_msg_id != message
             || Some(nonce) != state.turn_nonce.as_deref()
+            || Uuid::parse_str(nonce).is_err()
+            || state.session_key.as_deref().is_none_or(str::is_empty)
         {
             return None;
         }
-        Uuid::parse_str(nonce).ok()?;
-        state.session_key.as_ref().filter(|key| !key.is_empty())?;
         Some(Self {
             logical_channel: state.logical_channel_id?,
             imessage: Ok(None),
