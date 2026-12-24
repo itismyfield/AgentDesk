@@ -161,10 +161,12 @@ async fn list_dispatched_sessions_with_mode_pg(
             avatar_emoji,
             channel_id,
             thread_channel_id,
+            dispatch_thread_id,
         } = snapshot;
         let last_heartbeat = last_heartbeat.map(|value| value.to_rfc3339());
         let tmux_session = tmux_session_name_from_session_key(session_key.as_deref());
-        let resolved_thread_channel_id = normalize_thread_channel_id(thread_channel_id.as_deref())
+        let resolved_thread_channel_id = normalize_thread_channel_id(dispatch_thread_id.as_deref())
+            .or_else(|| normalize_thread_channel_id(thread_channel_id.as_deref()))
             .or_else(|| {
                 session_key
                     .as_deref()

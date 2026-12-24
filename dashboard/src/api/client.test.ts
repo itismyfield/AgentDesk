@@ -527,7 +527,7 @@ describe("runtime response parsing", () => {
   it("keeps measured spans, zero values and partial legacy events in agent transcripts", async () => {
     const row = {
       id: 9, turn_id: "current", session_key: null, channel_id: null, agent_id: "a", provider: "claude",
-      dispatch_id: null,
+      dispatch_id: null, kanban_card_id: null, dispatch_title: null, card_title: null, github_issue_number: null,
       user_message: "run", assistant_message: "", duration_ms: 70, created_at: "2026-11-20T09:00:00Z",
     };
     const event = { kind: "tool_result", span_id: "s", parent_span_id: "p", offset_ms: 4, exec_ms: 7, tokens: 0, queued_ms: 0, waiting_ms: 3 };
@@ -546,7 +546,7 @@ describe("runtime response parsing", () => {
     const urls: string[] = [];
     const row = {
       id: 9, turn_id: "discord:1:2", session_key: null, channel_id: "1", agent_id: "a", provider: "claude",
-      dispatch_id: null,
+      dispatch_id: null, kanban_card_id: null, dispatch_title: null, card_title: null, github_issue_number: null,
       user_message: "run", assistant_message: "done", duration_ms: 70, events: [], event_summary: { tools: 3, errors: 0, thinking: 1 },
     };
     vi.stubGlobal("fetch", async (url: string) => {

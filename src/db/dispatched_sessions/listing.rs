@@ -19,6 +19,7 @@ pub struct DispatchedSessionSnapshot {
     pub avatar_emoji: Option<String>,
     pub channel_id: Option<String>,
     pub thread_channel_id: Option<String>,
+    pub dispatch_thread_id: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,9 +57,11 @@ pub async fn list_dispatched_session_snapshots_pg(
             a.sprite_number,
             a.avatar_emoji,
             s.channel_id,
-            s.thread_channel_id
+            s.thread_channel_id,
+            td.thread_id AS dispatch_thread_id
          FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id",
+         LEFT JOIN agents a ON s.agent_id = a.id
+         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id",
     );
 
     let rows = query

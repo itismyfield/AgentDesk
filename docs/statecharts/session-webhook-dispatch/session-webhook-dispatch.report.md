@@ -1,13 +1,13 @@
 # Session webhook dispatch link
 
-Code revision `a327eda6813ec10a319113941e996c058f4a4005` · Refs #8582, #9307
+Code revision `abc48e0f2aae7754132681a1fd5d4e62b03d0767` · Refs #8582
 
-TLC 1.7.4 explored 43 distinct states and found no violations of
+TLC 1.7.4 explored 120 distinct states and found no violations of
 `RejectedReportsPreserveLink`, `UnsafeReportHasNoEffects`, or
 `AcceptedOutcomeMatchesReport`. The [chart](session-webhook-dispatch.chart.mmd)
 projects the [model](SessionWebhookDispatch.tla) onto the presence of a link.
 Each report is atomic in the model. The implementation locks the target session
-before comparing dispatch IDs. The modeled effect flag means that the dispatch
+before comparing dispatches. The modeled effect flag means that the dispatch
 and nonce checks permit publication. Actual queue activation also requires an
 eligible status and agent, and the existing retired-session fence still applies.
 
@@ -15,12 +15,13 @@ eligible status and agent, and the existing retired-session fence still applies.
 
 | Model action | Webhook behavior | Code |
 | --- | --- | --- |
-| `EmptyLink` | A report with an ID can establish the link. A missing row is inserted with the link only for live session statuses. | `src/db/dispatched_sessions/hook_update.rs:78`, `:105`, `src/db/dispatched_sessions/canonical_identity.rs:870`, `:905` |
-| `SameDispatch` | A report naming the linked dispatch follows the existing status update. A valid nonce-fenced idle or waiting report keeps the link. | `src/db/dispatched_sessions/hook_update.rs:78`, `:105`, `:168` |
-| `IgnoreReport` | A report naming another dispatch leaves the whole row and alias unchanged. This covers both active and ending reports. The service acknowledges the report without publishing status or activating the queue. | `src/services/dispatched_sessions/hook.rs:42`, `:120`, `src/db/dispatched_sessions/hook_update.rs:22`, `:78`, `:128` |
-| `Metadata` | A live metadata report with no dispatch ID preserves the link. | `src/db/dispatched_sessions/hook_update.rs:79`, `:105` |
-| `Disconnect` | An accepted `disconnected` or `aborted` report clears the link. A disconnect or abort without an ID retains its existing session-level behavior. | `src/db/dispatched_sessions/hook_update.rs:105`, `src/db/dispatched_sessions/canonical_identity.rs:901` |
-| `WrongNonce` | A failed nonce check returns an ownership conflict before any row write, including when the report names an older dispatch. | `src/db/dispatched_sessions/canonical_identity.rs:207`, `src/db/dispatched_sessions/key_promotion.rs:152`, `src/db/dispatched_sessions/hook_update.rs:70`, `:168` |
+| `EmptyLink` | A report with an ID can establish the link. A missing row is inserted with the link only for live session statuses. | `src/db/dispatched_sessions/hook_update.rs:71`, `:153`, `src/db/dispatched_sessions/canonical_identity.rs:870`, `:905` |
+| `SameDispatch` | A report naming the linked dispatch follows the existing status update. A valid nonce-fenced idle or waiting report keeps the link. | `src/db/dispatched_sessions/hook_update.rs:71`, `:153`, `:179` |
+| `NewerDispatch` | Compare the two rows by card and `created_at`. A strictly newer dispatch on the same card may replace the link. | `src/db/dispatched_sessions/hook_update.rs:85`, `:98`, `:153` |
+| `IgnoreReport` | An older, tied, foreign-card, or unverifiable report leaves the whole row and alias unchanged. This covers both active and ending reports. The service acknowledges the report without publishing status or activating the queue. | `src/services/dispatched_sessions/hook.rs:42`, `:120`, `src/db/dispatched_sessions/hook_update.rs:25`, `:98` |
+| `Metadata` | A live metadata report with no dispatch ID preserves the link. | `src/db/dispatched_sessions/hook_update.rs:19`, `:153` |
+| `Disconnect` | An accepted `disconnected` or `aborted` report clears the link. A disconnect or abort without an ID retains its existing session-level behavior. | `src/db/dispatched_sessions/hook_update.rs:153`, `src/db/dispatched_sessions/canonical_identity.rs:901` |
+| `WrongNonce` | A failed nonce check returns an ownership conflict before any row write, including when the report names an older dispatch. | `src/db/dispatched_sessions/canonical_identity.rs:207`, `src/db/dispatched_sessions/key_promotion.rs:152`, `src/db/dispatched_sessions/hook_update.rs:78`, `:179` |
 
 ## Webhook entry points
 
@@ -35,7 +36,7 @@ and locks the exact identity, alias, or canonical row at
 | --- | --- | --- |
 | Ordinary | Canonical identity fields present and no `expected_turn_nonce`. | `src/services/dispatched_sessions/hook.rs:111` → `src/db/dispatched_sessions/canonical_identity.rs:194` |
 | Legacy | Identity fields omitted and no `expected_turn_nonce`. | `src/services/dispatched_sessions/hook.rs:111` → `src/db/dispatched_sessions/canonical_identity.rs:194` → `:349`. The direct DB compatibility wrapper at `src/db/dispatched_sessions.rs` also enters at `:349` in `canonical_identity.rs`. |
-| Nonce-fenced completion | `expected_turn_nonce` supplied, with canonical identity fields optional. Accepted statuses are `idle`, `awaiting_bg`, and `awaiting_user`. | `src/services/dispatched_sessions/hook.rs:104` → `src/db/dispatched_sessions/canonical_identity.rs:207` → `src/db/dispatched_sessions/hook_update.rs:70` and `:168`. |
+| Nonce-fenced completion | `expected_turn_nonce` supplied, with canonical identity fields optional. Accepted statuses are `idle`, `awaiting_bg`, and `awaiting_user`. | `src/services/dispatched_sessions/hook.rs:104` → `src/db/dispatched_sessions/canonical_identity.rs:207` → `src/db/dispatched_sessions/hook_update.rs:78` and `:179`. |
 
 The category ① PG regression at
 `src/db/dispatched_sessions/key_promotion_pg_tests.rs:41` runs against the

@@ -17,6 +17,14 @@ pub struct TranscriptView {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub dispatch_id: Option<String>,
+    #[sqlx(skip)]
+    pub kanban_card_id: Option<String>,
+    #[sqlx(skip)]
+    pub dispatch_title: Option<String>,
+    #[sqlx(skip)]
+    pub card_title: Option<String>,
+    #[sqlx(skip)]
+    pub github_issue_number: Option<i64>,
     pub user_message: String,
     pub assistant_message: String,
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
@@ -200,6 +208,11 @@ fn owned_query(
         UNION ALL
         SELECT st.* FROM eligible st JOIN sessions s ON s.session_key = st.session_key, requester r
          WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') = r.id
+        UNION ALL
+        SELECT st.* FROM eligible st JOIN task_dispatches d ON d.id = st.dispatch_id
+          LEFT JOIN sessions s ON s.session_key = st.session_key, requester r
+         WHERE NULLIF(BTRIM(st.agent_id), '') IS NULL AND NULLIF(BTRIM(s.agent_id), '') IS NULL
+           AND d.to_agent_id = r.id
     )"#,
     );
     query
