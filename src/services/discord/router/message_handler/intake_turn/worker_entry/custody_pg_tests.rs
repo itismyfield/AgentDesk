@@ -347,6 +347,10 @@ async fn adopted_thread_input_runs_once_on_its_own_node_pg() {
 
     const PARENT: &str = "826500";
     let runtime = RuntimeRoot::new();
+    let _generation =
+        crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(
+            true,
+        );
     let f = Fixture::new(PARENT).await;
     let pool = &f.pool;
     let shared =
