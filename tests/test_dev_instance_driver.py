@@ -175,6 +175,8 @@ class DriverTests(unittest.TestCase):
                 lifecycle_inputs, lifecycle_replies, lifecycle_records = {}, {}, []
 
                 def discord(role, method, path, body=None):
+                    if (role, method, path) == ("notify", "PATCH", f"/channels/{thread}"):
+                        return {"id":thread, "thread_metadata":body}
                     if path.endswith("/threads"):
                         self.assertNotEqual(missing, "direct")
                         return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
@@ -193,8 +195,9 @@ class DriverTests(unittest.TestCase):
                             rollout.write_text(json.dumps(dict(type="session_meta", payload=dict(id="owned"))) + "\n" +
                                 json.dumps(dict(type="response_item", payload=dict(type="message", role="user",
                                     content=[dict(type="input_text", text=body["content"])]))))
-                        (root/"logs/dcserver.stdout.log").write_text("" if missing == "admission" else
-                            "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
+                        with (root/"logs/dcserver.stdout.log").open("a") as log:
+                            log.write("" if missing == "admission" else
+                                      "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
                     self.assertEqual(role, "command")
                     method_target = path.rsplit('/', 1)[1]
@@ -323,7 +326,10 @@ class DriverTests(unittest.TestCase):
             def __init__(self):
                 self.inputs, self.replies = {}, {}
             def create_thread(self,channel,name):
+                (root/'logs/dcserver.stdout.log').write_text('')
                 self.parent=channel;return '900008'
+            def archive_thread(self, thread):
+                pass
             def send_prompt(self,channel,text):
                 self.sent += 1
                 if self.sent > 1:
@@ -343,9 +349,9 @@ class DriverTests(unittest.TestCase):
                     with transcript.open('a') as output:
                         output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
                             message=dict(stop_reason='end_turn', content=self.marker))))
-                (root/'logs/dcserver.stdout.log').write_text(
-                    'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
-                    'producer exit kind=tui_turn_delivered\n')
+                with (root/'logs/dcserver.stdout.log').open('a') as log:
+                    log.write('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+                              'producer exit kind=tui_turn_delivered\n')
                 self.original = {'channel_id':channel, 'id':'900009', 'author':{'id':ids['notify_bot_token']},
                                  'content':text, 'reactions':[{'emoji':{'id':None,'name':'✅'}, 'count':1}]}
                 return '900009'
@@ -745,6 +751,8 @@ class DriverTests(unittest.TestCase):
                 thread = self.client(admitted, None)
 
                 def discord(role, method, path, body=None):
+                    if both and (role, method, path) == ("notify", "PATCH", "/channels/900008"):
+                        return {"id": "900008", "thread_metadata": body}
                     if both and path == f"/channels/{parent}/threads":
                         return {"id":"900008", "type":11, "parent_id":parent, "owner_id":self.ids["notify_bot_token"]}
                     if both and path == "/channels/900008/messages":
