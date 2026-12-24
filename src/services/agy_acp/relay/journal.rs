@@ -222,8 +222,17 @@ pub struct Span {
 
 #[derive(Debug)]
 pub struct Entry {
+    pub observed_ms: Option<i64>,
     pub span: Span,
     pub record: Record,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TimedRecord<T> {
+    #[serde(flatten)]
+    record: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_ms: Option<i64>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -311,12 +320,27 @@ impl Journal {
     }
 
     pub(super) fn append(&mut self, record: &Record) -> io::Result<Span> {
+        self.append_at(record, None)
+    }
+
+    pub(super) fn append_at(
+        &mut self,
+        record: &Record,
+        observed_ms: Option<i64>,
+    ) -> io::Result<Span> {
         if self.held {
             return Err(invalid("relay log is held"));
         }
         // A short write or an uncertain frontier publication forbids all later appends.
         self.held = true;
-        let bytes = serde_json::to_vec(record)?;
+        let bytes = if observed_ms.is_some() {
+            serde_json::to_vec(&TimedRecord {
+                record,
+                observed_ms,
+            })?
+        } else {
+            serde_json::to_vec(record)?
+        };
         let next = self.committed.advance(&bytes)?;
         let mut frame = Vec::with_capacity(LENGTH + bytes.len() + HASH);
         frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
@@ -453,9 +477,13 @@ impl Prefix {
         if next.digest != digest || (next.end == self.limit.end && digest != self.limit.digest) {
             return Err(invalid("damaged relay prefix"));
         }
-        let record = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
+        let TimedRecord {
+            record,
+            observed_ms,
+        } = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
         self.cursor.0 = next;
         Ok(Some(Entry {
+            observed_ms,
             span: Span {
                 log_id: next.log_id,
                 start,

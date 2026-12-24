@@ -13,8 +13,23 @@ use crate::services::agents::delegation::{
     requester_agent,
 };
 
-/// Posts the accept card into the requesting channel through the bot that runs that channel,
-/// whatever its provider, so the clicks come back to this server's handler.
+pub(crate) async fn accept_card(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    delegation: &Delegation,
+    worker_channel: u64,
+    existing: Option<String>,
+) -> Result<String, String> {
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = post_accept_card(registry, delegation, worker_channel)
+        .await?
+        .to_string();
+    crate::services::agents::delegation::keep_accept_card(pool, &delegation.origin, &id).await?;
+    Ok(id)
+}
+
 pub(crate) async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,
@@ -35,11 +50,14 @@ pub(crate) async fn post_accept_card(
             .label("중단")
             .style(serenity::ButtonStyle::Danger),
     ];
-    super::http::send_channel_message_with_components(
+    use sha2::{Digest, Sha256};
+    let nonce = hex::encode(Sha256::digest(format!("delegation-accept:{}", origin.id())));
+    super::http::send_components_with_nonce(
         &http,
         channel,
         &content,
         vec![serenity::CreateActionRow::Buttons(buttons)],
+        Some(&nonce[..24]),
     )
     .await
     .map(|message| message.id.get())
@@ -69,14 +87,25 @@ pub(super) async fn component(
     let reply = if let Some((click, origin)) = delegation {
         let bot_owner = data.shared.settings.read().await.owner_user_id;
         let config = crate::config::snapshot();
-        let actor = Actor::for_card_click(
-            config.as_deref(),
-            bot_owner,
-            component.user.id.get(),
-            component.channel_id,
-        );
-        match origin.resolve(data.shared.pg_pool.as_ref()).await {
-            Ok(origin) => click_reply(&Loopback(&data.shared), click, &origin, &actor).await,
+        let parent =
+            super::session_runtime::checked_thread_parent(&ctx.http, component.channel_id).await;
+        let resolved = match parent {
+            Ok(parent) => {
+                (origin.resolve(data.shared.pg_pool.as_ref()).await).map(|origin| (origin, parent))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match resolved {
+            Ok((origin, parent)) => {
+                let actor = Actor::for_card_click(
+                    config.as_deref(),
+                    bot_owner,
+                    component.user.id.get(),
+                    component.channel_id,
+                    parent,
+                );
+                click_reply(&Loopback(&data.shared), click, &origin, &actor).await
+            }
             Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
         }
     } else {

@@ -273,7 +273,7 @@ pub fn collect_agent_bot_names() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-pub(super) fn agent_bot_names(config: &Config) -> HashSet<String> {
+pub fn agent_bot_names(config: &Config) -> HashSet<String> {
     let mut provider_keys = HashSet::new();
     let mut agent_ids = HashSet::new();
     let mut concrete_channel_ids = HashSet::new();

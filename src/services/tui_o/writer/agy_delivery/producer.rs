@@ -543,9 +543,11 @@ pub async fn prepare_recorded(
     ))
 }
 
+pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;
+
 pub struct ApprovedTurn<'a> {
     pub heartbeat_interval: std::time::Duration,
-    pub handoff: Option<tokio::sync::oneshot::Sender<()>>,
+    pub handoff: Option<PromptHandedOff<'a>>,
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
     pub pool: &'a PgPool,
@@ -767,7 +769,7 @@ struct Writer<'a, 'b, P, L> {
     translations: Translations,
     heartbeat_interval: std::time::Duration,
     root: &'a Path,
-    handoff: Option<tokio::sync::oneshot::Sender<()>>,
+    handoff: Option<PromptHandedOff<'a>>,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
@@ -805,8 +807,8 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     fn on_handed_off(&mut self) {
-        if let Some(sender) = self.handoff.take() {
-            let _ = sender.send(());
+        if let Some(handed_off) = self.handoff.take() {
+            handed_off();
         }
     }
 

@@ -16,11 +16,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{text as safe_text, tool_key};
+use crate::domain::tool_summary::{class, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
-    protocol::{ToolCall, first_text, native_command_with_exit},
+    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit},
     rpc::{self, Inbound},
     wire::{self, SessionUpdate},
 };
@@ -76,9 +76,36 @@ pub struct Tool {
     pub task_action: Option<String>,
     pub steps_only: bool,
     pub(crate) input: Map<String, Value>,
+    pub(crate) observed_ms: Option<i64>,
+    pub(crate) recorded_status: Option<&'static str>,
 }
 
 impl Tool {
+    fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
+        RecordedToolSpan {
+            call_id: id.into(),
+            tool_name: class(self.card_name().unwrap_or("Tool").trim()),
+            status: self.recorded_status.map(str::to_owned),
+            offset_ms: self
+                .observed_ms
+                .zip(started_ms)
+                .and_then(|(at, start)| at.checked_sub(start))
+                .filter(|offset| *offset >= 0),
+        }
+    }
+
+    fn record_status(&mut self) {
+        self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
+            (_, Some("failed")) => Some("failed"),
+            (Some(status @ ("failed" | "cancelled")), _) => Some(status),
+            (_, Some("canceled" | "cancelled")) => Some("cancelled"),
+            (Some("completed"), _) | (_, Some("completed")) => Some("completed"),
+            (_, Some("in_progress")) => Some("in_progress"),
+            (None, Some("pending")) => Some("pending"),
+            (status, _) => status,
+        };
+    }
+
     fn merge_stream(&mut self, call: &ToolCall<'_>, update: &Value) {
         if let Some(raw) = call.raw_input.as_object() {
             let fields = raw.iter().filter(|(_, value)| {
@@ -265,6 +292,21 @@ fn plan_card(entries: &Value) -> Option<String> {
 }
 
 impl TurnOutput {
+    pub(crate) fn recorded_tool_spans(&self, started_ms: Option<i64>) -> Vec<RecordedToolSpan> {
+        if self.dialect != Dialect::Agy {
+            return Vec::new();
+        }
+        self.activity
+            .iter()
+            .filter_map(|(_, activity)| {
+                let Activity::Tool(id) = activity else {
+                    return None;
+                };
+                Some(self.tools.get(id)?.recorded_span(id, started_ms))
+            })
+            .collect()
+    }
+
     pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
         use crate::domain::token_usage::TurnTokenUsage;
         let mut total = None::<TurnTokenUsage>;
@@ -459,7 +501,7 @@ impl TurnOutput {
         )
     }
 
-    fn update(&mut self, update: SessionUpdate<'_>, history: bool) {
+    fn update(&mut self, update: SessionUpdate<'_>, history: bool, observed_ms: Option<i64>) {
         match update {
             SessionUpdate::Text(text, message) if !text.is_empty() => {
                 let message = message.filter(|id| self.dialect.streams() || !id.is_empty());
@@ -518,7 +560,10 @@ impl TurnOutput {
                             self.activity
                                 .push((self.body.len(), Activity::Tool(entry.key().clone())));
                         }
-                        entry.insert(Tool::default())
+                        entry.insert(Tool {
+                            observed_ms,
+                            ..Default::default()
+                        })
                     }
                     _ => {
                         self.progress += u64::from(tool_progress);
@@ -531,6 +576,9 @@ impl TurnOutput {
                     tool.merge_stream(&stream, data);
                 } else {
                     tool.merge(call, data);
+                    if !history {
+                        tool.record_status();
+                    }
                 }
             }
             SessionUpdate::Plan(entries) => {
@@ -651,10 +699,10 @@ impl<'a> SessionOutput<'a> {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
-                        self.turn.update(tool, true)
+                        self.turn.update(tool, true, None)
                     }
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
-                        self.turn.update(update, false)
+                        self.turn.update(update, false, entry.observed_ms)
                     }
                     _ => {}
                 }
