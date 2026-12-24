@@ -252,6 +252,18 @@ pub async fn list_routine_runs(
     Ok(Json(RoutineRunsResponse { runs }))
 }
 
+pub async fn watch_receipt(
+    State(state): State<AppState>,
+    Path(run): Path<String>,
+) -> AppResult<Json<bool>> {
+    let bot = routine_bot_http(&state).ok_or_else(|| AppError::conflict("input unavailable"))?;
+    routine_store(&state)?
+        .local_watch_receipt(&run, bot)
+        .await
+        .map(Json)
+        .map_err(store_error)
+}
+
 pub async fn attach_routine(
     State(state): State<AppState>,
     Json(body): Json<AttachRoutineBody>,
@@ -274,7 +286,8 @@ pub async fn attach_routine(
         script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
-    let lifecycle = RoutineLifecycle {
+    let mut lifecycle = RoutineLifecycle {
+        check_state: None,
         wake_on_check: body.wake_on_check.unwrap_or(false),
         one_shot: body.one_shot.unwrap_or(false),
         expires_at: body.expires_at,
@@ -294,6 +307,14 @@ pub async fn attach_routine(
             "wake_on_check requires a scheduled script_ref and no webhook".into(),
         ));
     }
+    lifecycle.check_state = crate::services::routines::builtin_check::prepare(
+        script_ref.as_deref().unwrap_or_default(),
+        body.check_input,
+        lifecycle.wake_on_check,
+        lifecycle.one_shot,
+    )
+    .await
+    .map_err(|e| unprocessable(e.to_string()))?;
     let name = body
         .name
         .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));

@@ -63,6 +63,9 @@ pub(super) async fn deliver(
         } else {
             parent
         };
+        let origin_id = store
+            .input_origin(claimed, provider, parent, channel)
+            .await?;
         let post = post_prompt_notice(
             bot_http,
             &target,
@@ -73,7 +76,6 @@ pub(super) async fn deliver(
         )
         .await;
         result["prompt_post"] = post;
-        let origin_id = format!("routine:{}:run:{}", claimed.routine_id, claimed.run_id);
         let outcome = bot_http
             .start_agent_turn(
                 &target,
