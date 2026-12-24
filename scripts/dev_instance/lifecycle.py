@@ -19,7 +19,7 @@ from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, 
 from . import identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
-from .profile import AGY_ACP_PROFILE, profile_spec, same_json
+from .profile import AGY_ACP_PROFILE, home_cycle, home_move, profile_spec, same_json
 
 MAX_WALL_SECONDS = 600
 MAX_STOP_GRACE_SECONDS = 30
@@ -264,6 +264,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     _bounds(wall_timeout, stop_grace, max_gateway)
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
+    if home_cycle(manifest["profile"]) and (control_stream is None or agy_acp_restart_once or measurement is not None):
+        raise InstanceError("a home cycle requires its own verified gateway control")
     if agy_acp_restart_once and (manifest["profile"]["name"] != AGY_ACP_PROFILE
                                 or resources is None or control_stream is None or measurement is not None
                                 or "human_user" not in manifest["profile"]):
@@ -329,8 +331,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                                                 started + wall_timeout, stop_grace, spawn, control_stream,
                                                 verification, (measurement, source) if measurement is not None else None,
                                                 agy_acp_restart_once=agy_acp_restart_once)
-                except _VerificationRefused:
-                    raise InstanceError('runtime witness verification refused') from None
+                except _VerificationRefused as error:
+                    raise InstanceError(str(error) or "runtime witness verification refused") from None
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(owner.fd,))
@@ -362,6 +364,7 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
     if specification["stop_grace"] != grace or specification["startup_timeout"] > deadline-time.monotonic():
         raise InstanceError("resource bounds exceed supervisor admission")
     purpose = "measure" if measurement is not None else "gateway"
+    cycle = control_stream is not None and home_cycle(manifest["profile"])
     process, control = keeper.launch(manifest, specification, lease.nonce, purpose)
     child, requested, timed_out, stop_end = None, False, False, None
     cooperative, forced, signal_forwarded = False, False, False
@@ -394,7 +397,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         if (verification is not None and sys.platform.startswith("linux")
                 and binary == Path(manifest["root"]) / "runtime/agentdesk"):
             launch["executable"] = f"/proc/self/fd/{verification[0]}"
-        child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
+        env = {**environment, "AGENTDESK_CONFIG": str(Path(manifest["root"]) / "config/standby.yaml")} if cycle and restarts == 1 else environment
+        child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=env,
                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                       close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()), **launch)
         if verification is not None:
@@ -407,6 +411,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 if stop_requested is None:
                     stop_requested = signal_scope.enter_context(_verified_sigterm(True))
                 run_record = {**witness, 'verified': True, 'supervisor_pid': os.getpid()}
+                if cycle:
+                    run_record["home_phase"] = restarts
                 if restarted_from is not None:
                     if child.pid == restarted_from:
                         raise InstanceError("restart did not change the verified gateway PID")
@@ -453,6 +459,10 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                                               "action": "agy-acp-restart", "pid": child.pid}):
                             restart_turn = frame["turn"]
                             restart_requested.set()
+                        elif (cycle and type(frame) is dict and type(frame.get("pid")) is int
+                              and frame == home_move(manifest, run_record) and not restart_requested.is_set()):
+                            restart_turn = frame
+                            restart_requested.set()
                         elif keeper.valid_request(frame, Path(manifest["root"]), lease.nonce):
                             keeper.request(manifest["root"], lease.nonce, frame["action"], timeout=grace+1)
                 except (EOFError, OSError, ValueError):
@@ -487,11 +497,11 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                     stop_end = min(stop_end, signal_deadline)
                 stop_gateway(stop_end)
                 break
-            if not restarts and not signal_forwarded and restart_requested.is_set():
+            if (cycle or not restarts) and not signal_forwarded and restart_requested.is_set():
                 from .agy_acp_evidence import pending
                 turn = restart_turn
                 restart_requested.clear()
-                if not pending(manifest, turn):
+                if not (turn == home_move(manifest, run_record) if cycle else pending(manifest, turn)):
                     continue
                 previous = child.pid
                 stop_gateway(min(deadline, time.monotonic() + grace), prepare_restart=True)
@@ -503,9 +513,24 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                custody = turn if pending(manifest, turn, after_stop=True) else None
-                start_gateway(startup, restarted_from=previous, restart_custody=custody)
-                restarts = 1
+                if cycle:
+                    try:
+                        owner = keeper.request(manifest["root"], lease.nonce, "witness", timeout=grace)
+                        root = Path(manifest["root"])
+                        if (owner.get("root") != str(root) or owner.get("nonce") != lease.nonce
+                                or owner.get("purpose") != "gateway" or owner.get("state") != "RUNNING"
+                                or owner.get("postgres") != startup["postgres"]
+                                or owner["postgres"]["data_directory"] != manifest["postgres"]["data_dir"]
+                                or not any(r["kind"] == "postgres" and r["state"] == "LIVE"
+                                           and r["pid"] == owner["postgres"]["peer_pid"] for r in owner["resources"])
+                                or validate(root.parent, root.name, {}, check_ports=False,
+                                            live_sockets={p:tuple(v) for p,v in owner["sockets"].items()}) != manifest):
+                            raise _VerificationRefused("home cycle lost its owned database or declaration")
+                    except (InstanceError, OSError, EOFError, TypeError, KeyError) as error:
+                        raise _VerificationRefused("home cycle lost its owned database or declaration") from error
+                custody = turn if not cycle and pending(manifest, turn, after_stop=True) else None
+                restarts += 1
+                start_gateway(owner if cycle else startup, restarted_from=previous, restart_custody=custody)
         stop_end = stop_end or time.monotonic()+grace
         keeper.send(control, {"nonce": lease.nonce, "exit": child.wait(timeout=max(0, stop_end-time.monotonic())),
                               "deadline": stop_end})

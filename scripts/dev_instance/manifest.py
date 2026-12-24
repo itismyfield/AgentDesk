@@ -17,7 +17,7 @@ from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex,
                      declared_hosts, provider_home, validate_agy_login, validate_claude_login, validate_codex_login, provider_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
-from .profile import profile_spec, same_json, validate_profile
+from .profile import home_cycle, profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -285,6 +285,9 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
         write_private_text(root, "routines/routine-input-probe.js",
                            'agentdesk.routines.register({name:"routine-input-probe",'
                            'tick:()=>({action:"agent",prompt:"Reply with adk-routine-input-probe."})});\n')
+    if home_cycle(profile):
+        write_private_json(root, "config/standby.yaml", build_config(root, profile, manifest["api"]["port"],
+                                                                      manifest["postgres"]["port"], instance_id, standby=True))
     write_private_json(root, "config/agentdesk.yaml", config)
     write_private_json(root, "config/org.yaml", build_org(root, profile, manifest.get("claude_login"), manifest.get("agy_login")))
     write_private_json(root, MANIFEST_NAME, manifest)
@@ -346,6 +349,10 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
             if not same_json(config, declared):
                 raise InstanceError("explicit config differs from its declaration")
+            if home_cycle(manifest["profile"]):
+                declared["cluster"]["instance_id"] = instance_id + "-standby"
+                if not same_json(read_yaml(root / "config/standby.yaml"), declared):
+                    raise InstanceError("standby config differs from its declaration")
             if not same_json(read_yaml(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                            manifest.get("agy_login"))):
                 raise InstanceError("org catalog differs from its declaration")
