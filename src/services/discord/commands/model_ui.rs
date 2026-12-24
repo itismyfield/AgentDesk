@@ -219,7 +219,7 @@ pub(super) fn build_model_picker_option_specs(
             .map(|entry| ModelPickerOptionSpec {
                 value: entry.value.to_string(),
                 label: truncate_picker_text(&entry.label),
-                description: truncate_picker_text(&entry.picker_description()),
+                description: truncate_picker_text(&entry.description),
                 selected: selected_explicit_model
                     .is_some_and(|active| active.eq_ignore_ascii_case(entry.value.as_ref())),
             }),
@@ -272,7 +272,6 @@ mod tests {
             format!("claude-test-{index}"),
             format!("Claude test {index}"),
             "Test catalog entry".to_string(),
-            "Model picker invariant".to_string(),
         )
     }
 

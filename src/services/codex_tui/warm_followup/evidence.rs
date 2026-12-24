@@ -1,4 +1,5 @@
 use crate::services::codex::CodexLaunchOptions;
+use crate::services::codex_tui::rollout_tail::default_codex_home;
 use crate::services::codex_tui::session::{self, LaunchEvidenceFile};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +114,17 @@ pub(crate) fn write_snapshot(
     Ok(())
 }
 
+fn codex_model_is_installed(model: &str) -> bool {
+    default_codex_home()
+        .and_then(|home| std::fs::read(home.join("models_cache.json")).ok())
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|cache| {
+            let models = cache["models"].as_array()?;
+            Some(models.iter().any(|entry| entry["slug"] == model))
+        })
+        .unwrap_or(false)
+}
+
 fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
     let value = match values {
         [] => return "<none>",
@@ -121,26 +133,7 @@ fn diagnostic_value<'a>(field: &str, values: &'a [String]) -> &'a str {
     };
     let allowed = value == "<none>"
         || match field {
-            "model" => matches!(
-                value,
-                "default"
-                    | "gpt-5"
-                    | "gpt-5-codex"
-                    | "gpt-5.1-codex-max"
-                    | "gpt-5.1-codex-mini"
-                    | "gpt-5.2"
-                    | "gpt-5.2-codex"
-                    | "gpt-5.3-codex"
-                    | "gpt-5.3-codex-spark"
-                    | "gpt-5.4"
-                    | "gpt-5.4-mini"
-                    | "gpt-5.5"
-                    | "gpt-6-astra"
-                    | "gpt-6-luna"
-                    | "gpt-6-sol"
-                    | "o3"
-                    | "o4-mini"
-            ),
+            "model" => value == "default" || codex_model_is_installed(value),
             "reasoning_effort" => {
                 matches!(value, "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
             }
