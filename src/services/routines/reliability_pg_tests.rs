@@ -779,3 +779,18 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
 
 #[path = "reliability_pg_tests/run_diagnostics_tests.rs"]
 mod run_diagnostics_tests;
+
+#[test]
+fn builtin_watch_registration_accepts_check_input() {
+    for (script, input) in [
+        ("builtin/watch-web", json!({"url":"https://example.com/notice","expect":{"changed":true}})),
+        ("builtin/watch-build", json!({"repo":"example/project","run_id":123})),
+        ("builtin/watch-mail", json!({"from_contains":"example","subject_contains":"release"})),
+    ] {
+        let body = serde_json::from_value::<crate::server::routes::routines::AttachRoutineBody>(json!({
+            "agent_id":"boot-agent", "script_ref":script, "execution_mode":"channel",
+            "schedule":"@every 5m", "wake_on_check":true, "one_shot":true, "check_input":input
+        })).unwrap();
+        assert_eq!(body.script_ref.as_deref(), Some(script));
+    }
+}
