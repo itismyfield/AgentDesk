@@ -225,7 +225,7 @@ async fn start_reserved_headless_turn_admitted(
     let refusal = async || {
         replay_request.host_refusal(
             replay_request.refusal(cold_parent_name, initial_mode).await,
-            recorded_ready || separate,
+            recorded_ready || (cfg!(unix) && separate),
             #[cfg(unix)]
             local_channel,
         )
@@ -426,8 +426,7 @@ async fn start_reserved_headless_turn_admitted(
             .and_then(|session| session.category_name.clone());
         (channel_name, tmux_session_name, category_name)
     };
-    let (adk_session_key, canonical_registration) =
-        replay_request.register(&mut tmux_session_name).await;
+    let adk_session_key = replay_request.register(&mut tmux_session_name).await;
     let session_retry_context =
         take_session_retry_context(shared, channel_id, Some(&turn_id)).await;
     let retry_context = session_retry_context.as_ref();
@@ -895,7 +894,7 @@ async fn start_reserved_headless_turn_admitted(
         Writer(super::writer_turn::WriterTurn),
         Bridge(Arc<dyn crate::services::discord::gateway::TurnGateway>),
     }
-    let (delivery, original_registration, agy_foreground) = if channel_input
+    let (delivery, original_registration) = if channel_input
         && owner.is_some()
         && !inflight_state.routine_presentation.isolated_run()
         && super::writer_turn::owns(&provider, channel_id)
@@ -912,7 +911,6 @@ async fn start_reserved_headless_turn_admitted(
                 true,
                 selector_generation,
             )),
-            None,
             None,
         )
     } else {
@@ -940,27 +938,15 @@ async fn start_reserved_headless_turn_admitted(
             Err(true) => return Ok(HeadlessTurnStartOutcome::queued(turn_id)),
             Err(false) => return Err(HeadlessTurnStartError::original_start_deferred()),
         };
-        let agy_foreground = match replay_request
-            .save_inflight_claim(
-                &mut inflight_state,
-                &cancel_token,
-                early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-                custody,
-            )
+        if let super::foreign_row::Headless::Queued = replay_request
+            .save_inflight_claim(&mut inflight_state, &cancel_token, custody)
             .await?
         {
-            super::foreign_row::Headless::Proceed(foreground) => foreground,
-            super::foreign_row::Headless::Queued => {
-                return Ok(HeadlessTurnStartOutcome::queued(turn_id));
-            }
-        };
-
-        (
-            Delivery::Bridge(replay_gateway),
-            original_registration,
-            agy_foreground,
-        )
+            return Ok(HeadlessTurnStartOutcome::queued(turn_id));
+        }
+        (Delivery::Bridge(replay_gateway), original_registration)
     };
+    let agy_imessage = crate::services::imsg_reply::agy_input::claimed().is_some();
     let (tx, rx) = mpsc::channel();
     let session_id_clone = session_id.clone();
     let current_path_clone = current_path.clone();
@@ -1066,8 +1052,7 @@ async fn start_reserved_headless_turn_admitted(
                                 #[cfg(unix)]
                                 native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
-                                registration_origin: canonical_registration.then_some(false),
-                                agy_foreground,
+                                agy_imessage,
                                 shared: Some(&turn_shared),
                                 provider: &provider_for_blocking,
                                 prompt: &context_prompt,
