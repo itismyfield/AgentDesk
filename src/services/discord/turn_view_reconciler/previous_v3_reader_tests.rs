@@ -182,17 +182,10 @@ async fn reaction_identity_uses_direct_then_persisted_then_current_clients() {
             0,
         ),
         (TurnViewIdentity::IntakeShared, false, None, 1),
-        (TurnViewIdentity::ProviderBot, false, None, 1),
         (
             TurnViewIdentity::IntakeShared,
             true,
             Some(("intake", &current)),
-            1,
-        ),
-        (
-            TurnViewIdentity::ProviderBot,
-            true,
-            Some(("provider", &current)),
             1,
         ),
     ] {

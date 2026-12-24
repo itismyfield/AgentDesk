@@ -11,9 +11,6 @@ use super::{RelaySuppressionSender, RolloutFinalizePath};
 use std::path::Path;
 pub(super) mod managed_empty;
 
-/// The restart watcher and session relay consume raw rollout records too.
-/// Share the native tail's parser and explicit completion policy without its
-/// polling, prompt observation, or heuristic EOF completion.
 #[derive(Debug, Default, Clone)]
 pub struct RolloutRecordDecoder(RolloutParseState);
 
@@ -29,29 +26,6 @@ impl RolloutRecordDecoder {
                     | "turn.completed"
             )
         )
-    }
-
-    pub fn from_reader(reader: impl std::io::BufRead) -> Result<Self, String> {
-        replay_captured_reader(reader).map(Self)
-    }
-
-    pub fn response(&self) -> &str {
-        &self.0.final_text
-    }
-
-    pub fn completed_response(mut self) -> Result<String, String> {
-        if let Some(error) = &self.0.terminal_error {
-            return Err(error.message.clone());
-        }
-        super::promote_task_complete_fallback_text(&mut self.0);
-        if self.0.has_pending_tool_call()
-            || !self.0.turn_complete_seen
-            || !self.0.saw_assistant_text
-            || self.0.dropped_assistant_content
-        {
-            return Err("captured Codex range has no completed assistant response".into());
-        }
-        Ok(self.0.final_text)
     }
 
     pub fn decode(&mut self, record: &Value) -> Option<Vec<StreamMessage>> {
@@ -96,10 +70,6 @@ impl RolloutRecordDecoder {
         Some(messages)
     }
 
-    pub fn has_started_turn(&self) -> bool {
-        self.0.started_turn.is_some()
-    }
-
     pub fn completed_model(&self) -> Option<&str> {
         self.0.turn_model.as_deref().filter(|_| {
             self.0.own_turn_complete_seen
@@ -117,13 +87,6 @@ impl RolloutRecordDecoder {
     pub fn names_started_turn(&self, payload: &Value) -> bool {
         started_turn_named_by(&self.0, payload)
     }
-}
-
-/// Detached terminal recovery uses the native parser and its existing fallback
-/// text policy. Missing completion/text remains unknown, just as the live
-/// explicit-completion schema-drift guard requires.
-pub fn recover_captured_rollout_response(bytes: &[u8]) -> Result<String, String> {
-    RolloutRecordDecoder::from_reader(bytes)?.completed_response()
 }
 
 pub(super) fn task_complete_fallback_supersedes_final_text(
@@ -871,25 +834,6 @@ fn compact_json_or_string(value: &Value) -> String {
         .as_str()
         .map(ToString::to_string)
         .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default())
-}
-
-fn replay_captured_reader(reader: impl std::io::BufRead) -> Result<RolloutParseState, String> {
-    let mut state = RolloutParseState::default();
-    for line in reader.lines() {
-        let line = line.map_err(|e| e.to_string())?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let json = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())?;
-        if state.terminal_error.is_none() {
-            if json["type"] == "turn_context" {
-                state.observe_turn_context(&json["payload"]);
-            } else {
-                let _ = rollout_messages(&json, &mut state);
-            }
-        }
-    }
-    Ok(state)
 }
 
 pub(super) fn emit_done(

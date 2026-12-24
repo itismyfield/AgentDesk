@@ -33,10 +33,6 @@ pub fn digest(prompt: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(prompt.as_bytes()))
 }
 
-pub fn nonce_id(nonce: &str) -> [u8; 32] {
-    Sha256::digest(nonce.as_bytes()).into()
-}
-
 impl FirstProof {
     pub(crate) fn names_binding(
         &self,
@@ -354,19 +350,6 @@ impl Candidate {
 
     pub(crate) fn first_changes(&self) -> tokio::sync::watch::Receiver<Option<FirstTurn>> {
         self.first_turn.subscribe()
-    }
-
-    pub(crate) async fn wait_first(&self, nonce: Option<[u8; 32]>) {
-        let mut notice = self.first_turn.subscribe();
-        while notice
-            .borrow_and_update()
-            .as_ref()
-            .is_some_and(|first| first.pending && nonce == Some(nonce_id(&first.nonce)))
-        {
-            if notice.changed().await.is_err() {
-                break;
-            }
-        }
     }
 
     /// Decision and host-exit callers already hold the adoption lock.

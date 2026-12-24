@@ -1,5 +1,11 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/circuit_alert.rs -->
+<!-- doc-path-refs: removed src/db/replay_disposition/hold_notice/outbox.rs src/db/replay_disposition/write/hold_notice.rs src/services/discord/footer_view_reconciler/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs src/services/discord/terminal_delivery_custody/pg_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery.rs src/services/discord/turn_bridge/headless_delivery/durable_outbox.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery/observation_tests.rs src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_controller_cutover.rs src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs -->
+<!-- doc-path-refs: removed src/services/turn_orchestrator/followup/preparation_notice.rs -->
 
 이 문서의 C(census) 좌표와 관측 불변식은 #8705 은퇴 이전의 역사 자료다. 현역 outbox에는 C가 없고, source 허용·중복 방지·출력 권한 증거는 그대로 남는다.
 <!-- doc-path-refs: removed src/db/auto_queue/completion_write.rs src/db/auto_queue/consultation.rs src/db/auto_queue/entries.rs src/db/auto_queue/runs.rs src/dispatch/dispatch_cancel.rs -->
@@ -259,7 +265,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |[`outbound::body_census` L21](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L21)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |[`outbound::body_census` L188](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L188)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |[`outbound::body_census` L234](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/body_census.rs#L234)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/outbound/raw_output.rs:29`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|`src/services/discord/outbound/raw_output.rs`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |[`outbound::raw_output` L144](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/outbound/raw_output.rs#L144)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/message_outbox/source_registry.rs:50`|관측 leaf/경로: 위 표 참조|
 |`src/services/message_outbox/source_registry.rs:63`|관측 leaf/경로: 위 표 참조|

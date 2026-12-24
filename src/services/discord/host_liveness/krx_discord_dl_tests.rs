@@ -22,8 +22,6 @@ fn a_retired_host_marker_does_not_authorize_mailbox_release() {
         assert!(!historical_execution_ended(&name), "{evidence}");
         let idle = tui_structurally_idle(&ProviderKind::Claude, &token);
         assert_eq!(idle, None, "{evidence}");
-        assert!(!terminal_evidence_allows_mailbox_release(
-            true, true, false, idle
-        ));
+        assert!(!terminal_evidence_allows_mailbox_release(true, true, idle));
     }
 }

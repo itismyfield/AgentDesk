@@ -1,4 +1,5 @@
 # Native input B2b-1 — 비활성 결과/정리 기반
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/snapshot.rs src/services/discord/inflight/episode_guard.rs src/services/discord/inflight/save_store.rs -->
 
 기준 `8698df14b76e589d29e3b6145d9cdc8724aad4b9`(B2a). B1 및 B2a의 귀속/admission 계약은 변경하지 않는다. 새 NativePrepared/NativeCleanup 및 finalizer Native 메시지는 `cfg(all(test, unix))`로 비활성이다. 운영 producer, native actor 활성화, bridge 중립 종료, boot 소비 및 WARN은 연결하지 않았다. 기존 Start 처리만 동등한 actor_state leaf로 옮겼다.
 

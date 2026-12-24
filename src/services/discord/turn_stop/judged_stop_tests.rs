@@ -1,15 +1,14 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
+use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::turn_stop::judged_stop::{ChannelStop, CommandStop, begin_user_stop};
 use crate::services::discord::turn_stop::stop_host::tests::{
     Fixture, Mark, SERVERS, Server, bound_token, mark, preserve_stop_cases, run,
 };
-use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 
@@ -26,39 +25,6 @@ async fn start(shared: &SharedData, channel: ChannelId, token: &Arc<CancelToken>
     let user_msg = MessageId::new(channel.get() + 1);
     let start = crate::services::discord::mailbox_try_start_turn;
     assert!(start(shared, channel, token.clone(), UserId::new(7), user_msg).await);
-}
-
-fn inflight_row(provider: &ProviderKind, channel: ChannelId, name: &str, compat: bool) -> PathBuf {
-    let user_msg = channel.get() + 1;
-    let row = inflight::InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        1,
-        user_msg,
-        user_msg + 1,
-        "judged stop fixture".to_string(),
-        None,
-        Some(name.to_string()),
-        None,
-        Some("fifo".to_string()),
-        0,
-    );
-    inflight::save_inflight_state_create_new(&row).expect("persist the inflight row");
-    let root = inflight::inflight_runtime_root().expect("inflight root");
-    let path = inflight::inflight_state_path(&root, provider, channel.get());
-    if compat {
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let mut raw: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        raw.as_object_mut().unwrap().remove("finalizer_turn_id");
-        std::fs::write(&path, raw.to_string()).unwrap();
-    }
-    path
-}
-
-fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
-    let bytes = std::fs::read(path).ok()?;
-    Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
 
 async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<CancelToken>) -> bool {
@@ -89,7 +55,7 @@ async fn a_fenced_stop_leaves_every_other_execution_running() {
     }
     assert!(!token.cancelled.load(Ordering::SeqCst));
     assert!(mailbox_holds(&shared, channel, &token).await);
-    let judge = ChannelStop::judge(&shared, &ProviderKind::Claude, channel, None, false);
+    let judge = ChannelStop::judge(&shared, &ProviderKind::Claude, channel, None);
     let judged = FENCED_EXECUTION.scope(active, judge).await;
     assert!(judged.is_ok_and(|stop| stop.is_some()));
 }
@@ -110,8 +76,6 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 mark(&name, host);
                 let token = bound_token(&ProviderKind::Claude, &name);
                 start(&shared, channel, &token).await;
-                let row = inflight_row(&ProviderKind::Claude, channel, &name, true);
-                let before = file_state(&row);
                 let _ = fx.take_calls();
                 let target = TurnLifecycleTarget {
                     provider: Some(ProviderKind::Claude),
@@ -137,7 +101,6 @@ fn a_preserve_stop_keeps_a_turn_on_another_host_before_any_write() {
                 );
                 reply.finish(&shared, &ProviderKind::Claude, channel).await;
                 assert!(mailbox_holds(&shared, channel, &token).await, "{case}");
-                assert_eq!(file_state(&row), before, "{case}: no backfill");
                 assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
             }
         }
@@ -169,7 +132,7 @@ fn a_finished_turn_on_another_host_has_no_active_turn_to_stop() {
                 token.mark_completion_cleanup();
             }
 
-            let typed = begin_user_stop(&shared, &provider, channel, true, "!stop").await;
+            let typed = begin_user_stop(&shared, &provider, channel, "!stop").await;
             let slash = crate::services::discord::commands::stop::run_slash_stop;
             let slash = slash(&shared, &provider, channel).await;
 
@@ -193,7 +156,7 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
         mark(name, Mark::Absent);
         let judged = bound_token(&ProviderKind::Claude, name);
         start(&shared, channel, &judged).await;
-        let judge = ChannelStop::judge(&shared, &ProviderKind::Claude, channel, None, false);
+        let judge = ChannelStop::judge(&shared, &ProviderKind::Claude, channel, None);
         let stop = judge.await.expect("a judged turn").expect("an active turn");
         let finish = crate::services::discord::mailbox_finish_turn;
         finish(&shared, &ProviderKind::Claude, channel).await;
@@ -220,13 +183,13 @@ fn stop_empty_and_unreachable_mailboxes_never_borrow_named_authority() {
         let _confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
         let _ = shared.mailbox(channel);
         assert!(matches!(
-            begin_user_stop(&shared, &provider, channel, true, "!stop").await,
+            begin_user_stop(&shared, &provider, channel, "!stop").await,
             CommandStop::NoActiveTurn
         ));
         shared.mailboxes.remove_fixture_for_test(channel);
         shared.mailboxes.insert_unreachable_for_test(channel);
         assert!(matches!(
-            begin_user_stop(&shared, &provider, channel, true, "!stop").await,
+            begin_user_stop(&shared, &provider, channel, "!stop").await,
             CommandStop::HostRefused
         ));
     });

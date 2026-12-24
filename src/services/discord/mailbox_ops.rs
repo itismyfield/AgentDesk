@@ -257,12 +257,6 @@ pub async fn idle_queue_take_next_soft_if_ready(
     // identity-guarded finalizer releases the slot, and the immediate re-kick
     // retries against a now-idle mailbox and dequeues the user intervention.
     //
-    // RACE-SAFETY: the user turn only ever claims the slot through the normal
-    // actor-serialized `mailbox_try_start_turn` AFTER the background turn fully
-    // releases — never two concurrent real turns. Cancelling the monitor/loop
-    // turn loses no terminal output: the watcher relays output independently of
-    // the mailbox slot.
-    //
     // #3167 BLOCKER-1 — the kind check and the cancel are performed as a SINGLE
     // atomic, kind-guarded actor step. The previous code read
     // `active_turn_kind()` and THEN sent a separate unguarded

@@ -2,6 +2,8 @@
 <!-- doc-path-refs: removed src/services/discord/health/reachability/divergence.rs src/services/discord/health/liveness_authority.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
+<!-- doc-path-refs: removed scripts/check_reachability_row_independence.py src/services/discord/inflight/store.rs src/services/discord/session_relay_sink.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/terminal_delivery.rs -->
 
 <!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt src/services/discord/health/stall_verdict.rs -->
 <!-- doc-path-refs: proposed src/services/discord/health/reachability/reconfirm.rs -->
@@ -81,7 +83,7 @@ R2의 두 번째 지적 — *"assistant 블록이 있다"와 "라이브 턴이 �
 #### R3. `AnchorWithoutReceipt`와 "identity 미참조" 주장 — **수용, 신호 삭제**
 
 `current_msg_id`(스트리밍 placeholder)와 `panel_msg_id`(terminal anchor)가 같은
-객체라는 계약은 없다 [확인 `delivery_record.rs:203-225` — `panel_msg_id`는
+객체라는 계약은 없다 [확인 `delivery_record.rs` — `panel_msg_id`는
 "terminal-replace edited in place" 대상으로만 규정]. 정상 스트리밍 중간 상태를
 `Degraded`로 오탐한다.
 
@@ -100,7 +102,7 @@ R2의 두 번째 지적 — *"assistant 블록이 있다"와 "라이브 턴이 �
 
 | 사이드카 | 쓰는 곳 | 읽는 곳 | 행 독립? | `ExactJsonlSourceIdentity` 매핑 |
 |---|---|---|---|---|
-| `.generation` **mtime** | 스폰 시 1회 (`claude.rs`/`codex.rs`가 `tmux::create_session` 직후), 이후 라이브 wrapper가 **절대 안 건드림** [확인 `tmux_common/spawn_markers.rs:10-13`] | `read_generation_file_mtime_ns(tmux_session_name)` [확인 `:17-34`] ← `current_generation_mtime_ns` [확인 `delivery_record.rs:1277-1287`] | **YES** — 키가 `tmux_session_name` | **`generation_mtime_ns` 그 자체.** 즉 영수증 좌표의 이 필드는 **이미 행 독립이다** |
+| `.generation` **mtime** | 스폰 시 1회 (`claude.rs`/`codex.rs`가 `tmux::create_session` 직후), 이후 라이브 wrapper가 **절대 안 건드림** [확인 `tmux_common/spawn_markers.rs:10-13`] | `read_generation_file_mtime_ns(tmux_session_name)` [확인 `:17-34`] ← `current_generation_mtime_ns` [확인 `delivery_record.rs`] | **YES** — 키가 `tmux_session_name` | **`generation_mtime_ns` 그 자체.** 즉 영수증 좌표의 이 필드는 **이미 행 독립이다** |
 | `.spawn_nonce` **content** | `write_spawn_nonce()` 스폰당 1회, v4 UUID, atomic rename [확인 `:69-91`] | `read_spawn_nonce(tmux_session_name)` [확인 `:100-111`] | **YES** | 매핑 없음 (신규 좌표 항으로 추가) |
 | `.owner` / `.runtime-kind` | 스폰 시 | — | YES | 미사용 |
 | `tmux_session_name` | — | `authoritative_tmux_session(enriched, mailbox_cancel_session)` [확인 `snapshot.rs:391-398`] | **YES — 이중 출처** (워처 레지스트리 + mailbox cancel token) | `tmux_session_name` |
@@ -276,7 +278,7 @@ enum ReachabilityVerdict {
 **GO 근거 (개정):**
 1. 화신 identity의 행 독립 권위가 **코드로 실재 확인**됐다 —
    `generation_mtime_ns`는 이미 `tmux_session_name`으로 해결되는 영수증 좌표다
-   [확인 `delivery_record.rs:1277-1287` → `tmux_common/spawn_markers.rs:17-34`].
+   [확인 `delivery_record.rs` → `tmux_common/spawn_markers.rs:17-34`].
 2. 극성 반전 덕에 **수용 기준이 "non-GREEN"** 이므로 discovery 실패도 검출이다(§-1.4).
    R1의 "좌표가 같이 틀릴 수 있다"가 검출을 무력화하지 못한다.
 3. 세 형상 모두 **행·턴 identity 없이** non-GREEN에 도달한다(§-1.4 표).
@@ -365,8 +367,8 @@ HEAD            dd46cc807
 | `watcher_attached_stale` | `session_enrichment.rs:58-60` | 분류기 `relay_health.rs:157-159`, 워치독 | 워처 핸들 하트비트 |
 | `stall_shadow_verdict` | `health/stall_verdict.rs:250` (`classify_health_snapshot_lossy`), 호출 `snapshot.rs:807` | `/api/health/detail` 관측 전용 (shadow) | 구조 스냅샷 재분류 |
 | `CaptureAssessment.advancing` | `health/liveness_authority.rs:265-347` | `stall_liveness.rs:364-418` **방어적 사용만** | capture offset 전진 여부 |
-| `DeliveredCommit` (durable frontier) | `outbound/delivery_record.rs:207-226`, 기록 `:794 commit_ordered_jsonl_range` | I10/I11 dedup, 재시작 hydration | **확인된 전송 후의 내구 커밋** |
-| `ConfirmedDeliveryReceipt` | `outbound/delivery_record.rs:157-173` | dedup / seed 제거 권한 | **Discord `message_id`를 보유한 확정 영수증** |
+| `DeliveredCommit` (durable frontier) | `outbound/delivery_record.rs`, 기록 `:794 commit_ordered_jsonl_range` | I10/I11 dedup, 재시작 hydration | **확인된 전송 후의 내구 커밋** |
+| `ConfirmedDeliveryReceipt` | `outbound/delivery_record.rs` | dedup / seed 제거 권한 | **Discord `message_id`를 보유한 확정 영수증** |
 | `CompletedTurnLedger` | `outbound/completed_turn_ledger.rs:56-67`, `:167 append_completed_turn` | catch-up 게이트 | 배달 완료된 inbound `user_msg_id` 집합 |
 | out-of-band 워치독 판정 | `scripts/relay_watchdog.py:2250-2304` (`evaluate`) | `discord-sendmessage` 직접 알림 + GitHub 이슈 | **소스 트랜스크립트 ↔ Discord 채널 본문 대조** |
 
@@ -615,7 +617,7 @@ E0 의무는 `ExactJsonlSourceIdentity`를 **그대로 재사용**한다 [확인
    읽는 양은 **지난 틱 이후 생산분**이다.
 3. **파싱**: assistant text 블록 추출 (§2.4 규칙).
 4. **뺄셈**: 각 블록 range를 `DeliveryRecord`의 `confirmed_deliveries` / `delivered_frontier`와 대조.
-   파일 1개 read + flock 없음(읽기 전용) [확인 `delivery_record.rs:359 read_record_at`].
+   파일 1개 read + flock 없음(읽기 전용) [확인 `delivery_record.rs read_record_at`].
 
 비용 산정:
 
@@ -856,7 +858,7 @@ runtime/discord_external_relay_verdicts/<provider>/<channel_id>.json
   `runtime/` 하위 전용 서브트리, `delivery_record::lock_record_path` flock 재사용,
   `runtime_store::atomic_write`. **새 락 메커니즘 없음. DB 마이그레이션 없음.**
 - 읽기는 보수적: 없음/파손 → `None` → 판정에 **영향 없음** (`read_record_at`와 동일 원칙
-  [확인 `delivery_record.rs:357-362`]).
+  [확인 `delivery_record.rs`]).
 
 ### 5.3 왜 단방향인가 — 흡수 금지의 정확한 이유
 

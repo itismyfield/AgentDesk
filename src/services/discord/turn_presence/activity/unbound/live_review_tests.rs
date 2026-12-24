@@ -15,7 +15,7 @@ use crate::services::discord::turn_presence::activity::unbound::{Scope, Verdict}
 use crate::services::discord::turn_presence::activity::{
     Activity, Observed, Watch, lock, observed,
 };
-use crate::services::discord::{adk_session, inflight};
+use crate::services::discord::adk_session;
 use crate::services::provider::ProviderKind;
 use crate::services::tmux_common;
 use crate::services::session_host::{self, HostKindMarker};
@@ -115,7 +115,7 @@ async fn changed_publication(kind: Changed, id: u64) {
                 &ProviderKind::Claude,
                 &name,
             );
-            inflight::seed_session_row_hashed(
+            crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
                 rig.shared.pg_pool.as_ref().unwrap(),
                 &key,
                 id,
@@ -620,7 +620,7 @@ async fn unbound_notice_keeps_the_canonical_nonce_and_hold_leaf_in_its_publicati
     );
     let execution = record(&owner, "notice-unbound-execution", HostedState::Pending);
     let pool: &sqlx::PgPool = rig.shared.pg_pool.as_ref().unwrap();
-    crate::services::discord::inflight::seed_session_row_hashed(
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
         pool,
         &key,
         id,

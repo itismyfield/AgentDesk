@@ -203,14 +203,9 @@ fn forget(key: &std::path::Path, expected: &Settlement) {
     let _ = store(key, None);
 }
 
-/// Withdraws a settlement whose abort admission did not keep.
-pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    forget(&key, expected);
-}
-
 /// Admission took a stop that met its turn unanswered at `end` of `file`. A failed disk write never
 /// costs the abort: the settlement still stands in memory. Readiness then spends that turn's fence.
+#[cfg(any(test, feature = "test-support"))]
 pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) -> Settlement {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let settled = Settlement { file, end };
@@ -219,7 +214,6 @@ pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) -> Set
         let _ = store(&key, Some(&settled));
         map.insert(key, settled.clone());
     }
-    crate::services::claude_tui::readiness::settle_unanswered_stop(path, end);
     settled
 }
 
@@ -567,122 +561,5 @@ mod tests {
                 .iter()
                 .all(|request| request["method"] != "pane.read")
         );
-    }
-
-    /// Input, recorded prompt, UserPromptSubmit fence, then a stop settling the turn unanswered:
-    /// the next two inputs go in without waiting on that spent fence.
-    #[test]
-    fn a_settled_stop_spends_the_fence_its_own_submit_hook_raised() {
-        use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
-        use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
-        use serde_json::json;
-        use std::os::unix::fs::MetadataExt;
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        readiness::initialize();
-        let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
-        let logical = format!("unanswered-stop-hook-{}", uuid::Uuid::new_v4().simple());
-        let native = uuid::Uuid::new_v4().to_string();
-        let projects = root.path().join("projects");
-        let path = projects.join("workspace").join(format!("{native}.jsonl"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let rows = |rows: &[serde_json::Value]| {
-            let rows: Vec<_> = rows
-                .iter()
-                .map(|row| {
-                    let mut row = row.clone();
-                    row["sessionId"] = json!(native);
-                    row
-                })
-                .collect();
-            append(&path, &rows);
-        };
-        let reply = json!({"type":"assistant","message":{"role":"assistant",
-            "content":[{"type":"text","text":"done"}]}});
-        let end = json!({"type":"system","subtype":"turn_duration"});
-        rows(&[reply.clone(), end.clone()]);
-        let context: binding_context::BindingContext = serde_json::from_value(json!({
-            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":NONCE,
-            "tmux_session":logical,"channel_id":1,"owner_runtime_root":"test","host":null,
-            "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
-        }))
-        .unwrap();
-        let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
-        rig.run_provider(&launch.path, false);
-        for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = session_temp_path(&logical, marker);
-            std::fs::write(marker, value).unwrap();
-        }
-        let target = bound_target(&rig, &logical);
-        let _admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
-                true,
-                Some(root.path().join("no-stop")),
-            ),
-        );
-        let hook = |kind: HookEventKind, payload: serde_json::Value| {
-            readiness::note_hook(
-                "claude",
-                &kind,
-                &logical,
-                &payload,
-                Some(&context),
-                Some(chrono::Utc::now()),
-                false,
-            );
-        };
-        hook(
-            HookEventKind::SessionStart,
-            json!({"session_id":native,"transcript_path":path,"source":"resume"}),
-        );
-        tui_prompt_dedupe::register_tmux_runtime_binding(
-            &logical,
-            TuiRuntimeBinding::claude(path.display().to_string(), Some(native.clone()), 0),
-        );
-        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
-        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let plan = [
-            TuiInputAction::PasteBuffer("input".into()),
-            TuiInputAction::Enter,
-        ];
-        assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
-            InputRun::Applied
-        );
-        let prompt = json!({"type":"user","message":{"role":"user","content":"[User: a] 멈춰"}});
-        rows(std::slice::from_ref(&prompt));
-        hook(
-            HookEventKind::UserPromptSubmit,
-            json!({"session_id":native,"transcript_path":path}),
-        );
-        // The stop met the turn with its prompt as the last record: the fence is at the end.
-        let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
-
-        assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
-            InputRun::Applied,
-            "the first input after the stop"
-        );
-        let first = rig.sends().len();
-        assert!(
-            readiness::observe_restored(&logical, Some(&path)).is_none(),
-            "the sent input holds the composer until its own turn ends"
-        );
-        rows(&[prompt]);
-        hook(
-            HookEventKind::UserPromptSubmit,
-            json!({"session_id":native,"transcript_path":path}),
-        );
-        rows(&[reply, end]);
-        assert_eq!(
-            run_ready(&logical, &path, &target, &plan, None),
-            InputRun::Applied,
-            "the second input after the stop"
-        );
-        assert_eq!(rig.sends().len(), first + 2);
-        wait.with(|budget| budget.set(None));
-        tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }

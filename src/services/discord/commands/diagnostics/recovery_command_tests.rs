@@ -263,11 +263,11 @@ async fn stored_status_data(
     rig: &HerdrRig,
 ) -> (crate::services::discord::Data, std::path::PathBuf) {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed;
     use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
     use crate::services::discord::host_defer_gate::tests::map_channel;
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::channel_key;
-    use crate::services::discord::inflight::seed_session_row_hashed;
     use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
     let shared = shared_on(pool).await;
     let provider = ProviderKind::Claude;

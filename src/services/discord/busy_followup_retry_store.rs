@@ -10,12 +10,10 @@ use crate::services::turn_orchestrator::Intervention;
 use serenity::model::id::{ChannelId, MessageId};
 
 mod bound_notice_scan;
-mod inflight_row;
 pub mod policy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sweep_test_support;
 pub use bound_notice_scan::notice_bound_in_channel_checked;
-pub use inflight_row::FollowupRetryRow;
 pub use policy::{BacklogLayers, LayerSnapshot, RetryClass, parked_only};
 use policy::{CheckedInputView, SourceRead, read_source_in_root};
 pub use policy::{auto_pick, decode_checked};
@@ -69,7 +67,6 @@ thread_local! {
     static TEST_CLOCK_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static RELEASE_FAULTS: std::cell::RefCell<std::collections::VecDeque<bool>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    static SAVE_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Pins this thread's store clock; `None` returns it to the wall clock.
@@ -94,12 +91,6 @@ pub fn fail_release_steps_for_tests(steps: &[bool]) -> impl Drop + use<> {
         previous: RELEASE_FAULTS.replace(steps.iter().copied().collect()),
         thread_bound: std::marker::PhantomData,
     }
-}
-
-/// Fails every retry-record write on this thread while set.
-#[cfg(any(test, feature = "test-support"))]
-pub fn fail_saves_for_tests(fail: bool) {
-    SAVE_FAULT.with(|fault| fault.set(fail));
 }
 
 fn now_ms() -> u64 {
@@ -235,10 +226,6 @@ fn save_in_root(
     // A budget may exist without a card; only a bound card needs its real id.
     if channel_id == 0 || user_msg_id == 0 || (state.notice_bound && state.notice_message_id == 0) {
         return Err("busy follow-up retry ids must be non-zero".to_string());
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if SAVE_FAULT.with(std::cell::Cell::get) {
-        return Err("injected retry save failure".to_string());
     }
     let json = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
     runtime_store::atomic_write(
@@ -437,46 +424,6 @@ pub fn sweep_expired() -> usize {
     sweep_expired_in_root_at(&root, now_ms())
 }
 
-/// Ends the input's tie to its card once its turn reached a terminal answer. Spent retries stay
-/// on an unbound record so the same input never starts a fresh budget; a bare binding is removed.
-pub fn release_notice(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    inflight_state: &dyn FollowupRetryRow,
-) {
-    release_notice_if_matches(provider, channel_id.get(), inflight_state, None);
-}
-
-pub fn release_notice_if_matches(
-    provider: &ProviderKind,
-    channel_id: u64,
-    inflight_state: &dyn FollowupRetryRow,
-    expected: Option<u64>,
-) -> bool {
-    let user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
-    let Ok(state) = locked_root().and_then(|(root, _guard)| {
-        refused(read_source_in_root(
-            &root,
-            provider,
-            channel_id,
-            user_msg_id,
-        ))
-    }) else {
-        return false;
-    };
-    let Some(state) = state else {
-        return true;
-    };
-    if expected.is_some_and(|id| !state.notice_bound || state.notice_message_id != id) {
-        return true;
-    }
-    if state.has_budget() {
-        unbind_notice_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
-    } else {
-        clear_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
-    }
-}
-
 /// Marks the card `notice_message_id` as no longer this input's, keeping every spent retry; the
 /// next posted placeholder binds in its place.
 pub fn unbind_notice_if_current(
@@ -503,31 +450,6 @@ pub fn unbind_notice_if_current(
     unbind().unwrap_or(false)
 }
 
-/// Removes a binding for `notice_message_id` that spent no retry; spent retries are never
-/// deleted here.
-fn clear_if_current(
-    provider: &ProviderKind,
-    channel_id: u64,
-    user_msg_id: u64,
-    notice_message_id: u64,
-) -> bool {
-    let clear = || -> Result<bool, String> {
-        let (root, _guard) = locked_root()?;
-        let read = read_source_in_root(&root, provider, channel_id, user_msg_id);
-        let current = refused(read)?.filter(|current| {
-            current.notice_message_id == notice_message_id && !current.has_budget()
-        });
-        if current.is_none() {
-            return Ok(false);
-        }
-        let path = input_file_path_in_root(&root, provider, channel_id, user_msg_id);
-        fs::remove_file(&path).map_err(|error| error.to_string())?;
-        runtime_store::fsync_parent_dir(&path).map_err(|error| error.to_string())?;
-        Ok(true)
-    };
-    clear().unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::sweep_test_support::{legacy, with_root};
@@ -545,22 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn clear_keeps_spent_retries_and_refuses_zero_ids() {
+    fn a_notice_binding_refuses_zero_ids() {
         with_root(|| {
-            let provider = ProviderKind::Claude;
-            let channel = 6_325_309;
-            let root = runtime_store::discord_busy_followup_retries_root().unwrap();
-            let path = input_file_path_in_root(&root, &provider, channel, 8);
-            bind_notice_if_absent(&provider, channel, 8, 108).unwrap();
-            record_busy_retry_at(&provider, channel, 8, 108, 100).unwrap();
-            let after = fs::read(&path).unwrap();
-            assert!(!clear_if_current(&provider, channel, 8, 999));
-            assert!(
-                !clear_if_current(&provider, channel, 8, 108),
-                "spent retries stay"
-            );
-            assert_eq!(fs::read(&path).unwrap(), after);
-            assert!(bind_notice_if_absent(&provider, channel, 0, 0).is_err());
+            assert!(bind_notice_if_absent(&ProviderKind::Claude, 6_325_309, 0, 0).is_err());
         });
     }
 

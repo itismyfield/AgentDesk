@@ -1,5 +1,7 @@
 # Native terminal boundary — #8148 delta
 <!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_custody.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/native_input.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop.rs src/services/turn_orchestrator/policy_close.rs -->
 
 Code baseline: `200ef5a37f2926f01f7dbcda70ccdb192285b8b8` (B source binding). 설계 레그이며 Rust·운영 설정을 변경하지 않는다. [모델 결과](native-terminal.report.md), [상태도](native-terminal.chart.mmd), [기존 귀속 계약](native-attribution.design.md).
 

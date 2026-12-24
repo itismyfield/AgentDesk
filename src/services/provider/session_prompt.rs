@@ -209,15 +209,6 @@ pub(crate) fn record(prompt: Option<&str>, resume: bool) {
     });
 }
 
-pub fn claude_args(args: &[String]) {
-    record(
-        args.windows(2)
-            .find(|p| p[0] == "--append-system-prompt")
-            .map(|p| p[1].as_str()),
-        args.iter().any(|arg| arg == "--resume"),
-    );
-}
-
 pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions) {
     record(
         options.developer_instructions.as_deref(),

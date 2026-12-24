@@ -163,9 +163,8 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         assert_eq!(cached.as_deref(), kept, "{name}");
         let profile = DispatchProfile::Full;
         let selected = session.as_deref();
-        let none = None::<&()>;
         let recent = load_channel_recent_context(
-            None, channel, selected, false, false, false, profile, None, none, false,
+            None, channel, selected, false, false, false, profile, None, false,
         );
         let gate = if fresh {
             "postgres_unavailable;pairs=0"
@@ -257,10 +256,8 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let profile = DispatchProfile::Full;
     let pg = Some(&pool);
-    let none = None::<&()>;
-    let recent = load_channel_recent_context(
-        pg, channel, None, false, false, false, profile, None, none, false,
-    );
+    let recent =
+        load_channel_recent_context(pg, channel, None, false, false, false, profile, None, false);
     let recent = recent.await.unwrap();
     let prompt = super::super::turn_context::TurnContext {
         provider: &Claude,

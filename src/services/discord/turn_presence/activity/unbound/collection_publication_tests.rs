@@ -123,7 +123,7 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         unrelated + FALLBACK,
     ] {
         if elapsed == unrelated {
-            inflight::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
+            crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
             notified(&mut wake).await;
         }
         let (dispatch, acquires) = acquire_census();
@@ -291,7 +291,7 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
     );
     let execution = record(&owner, "hold-skip-execution", HostedState::Pending);
     let pool: &sqlx::PgPool = rig.shared.pg_pool.as_ref().unwrap();
-    crate::services::discord::inflight::seed_session_row_hashed(
+    crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
         pool,
         &key,
         id,

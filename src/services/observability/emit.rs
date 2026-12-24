@@ -16,31 +16,6 @@ use super::{
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
-pub fn emit_turn_started(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-) {
-    // #1070: lightweight atomic counter for turn_bridge attempt entry.
-    metrics::record_attempt(channel_id, provider);
-    emit_event(
-        "turn_started",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        Some("started"),
-        CounterDelta {
-            turn_attempts: 1,
-            ..CounterDelta::default()
-        },
-        json!({}),
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn emit_turn_finished_with_dispatch_kind(
     provider: &str,
@@ -158,64 +133,6 @@ pub fn emit_turn_cancelled(
         Some("cancelled"),
         CounterDelta::default(),
         payload,
-    );
-}
-
-/// Inflight lifecycle observability: pair-tracking events so external monitors
-/// can detect cleanup leaks. `kind` is the lifecycle phase identifier:
-/// `"delegated_to_watcher"`, `"delegated_to_standby_relay"`,
-/// `"cleared_by_bridge"`, `"cleared_by_watcher"`, `"cleared_by_standby_relay"`,
-/// `"leak_detected_completed_stale"`. Delegated/cleared events should pair
-/// 1:1 per owner; a sustained drift between counters indicates the bridge
-/// handed off cleanup but the delegated relay never executed it.
-/// `leak_detected_completed_stale` fires from the stall-watchdog when an
-/// inflight is healthy/synced but the mailbox is idle past the staleness
-/// threshold — the smoking-gun signal for the deadlock-manager alarm pattern.
-pub fn emit_inflight_lifecycle_event(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    kind: &str,
-    extra: Value,
-) {
-    emit_event(
-        "inflight_lifecycle",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        normalize_string(kind).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "kind": normalize_string(kind),
-            "extra": extra,
-        }),
-    );
-}
-
-/// Persist one relay root-cause counter increment. The hot-path atomic counter
-/// remains in `metrics`; this event gives operators a restart-safe stream they
-/// can aggregate across deploys (#2878).
-pub(super) fn emit_relay_root_cause_counter(provider: &str, channel_id: u64, counter: &str) {
-    let Some(counter) = normalize_string(counter) else {
-        return;
-    };
-    emit_event(
-        "relay_root_cause_counter",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        None,
-        Some(counter.as_str()),
-        CounterDelta::default(),
-        json!({
-            "counter": counter,
-            "delta": 1,
-        }),
     );
 }
 
@@ -455,20 +372,10 @@ pub fn emit_intake_placeholder_post_failed(
     );
 }
 
-/// #3813 Phase 1a: record the intake-side latency spans (observation-only) so
-/// the `claim → placeholder → prep → input` durations are PG-queryable and the
-/// downstream fast-lane tuning (Phase 2) can be made data-backed. `outcome`
-/// is `submitted` (input handed to the turn bridge) or `deferred_busy` (a
-/// pre-submission defer), and each `*_ms` is `None` when its milestone was not
-/// reached — a partial span, never a bogus zero. Emitted at most once per turn
-/// on the intake path (same non-blocking family as `emit_intake_placeholder_post_failed`).
-#[allow(clippy::too_many_arguments)]
 pub fn emit_intake_latency_spans(
     provider: &str,
     channel_id: u64,
     outcome: &str,
-    accept_to_placeholder_ms: Option<u64>,
-    placeholder_to_prep_ms: Option<u64>,
     prep_to_input_ms: Option<u64>,
     accept_to_input_ms: Option<u64>,
 ) {
@@ -483,108 +390,12 @@ pub fn emit_intake_latency_spans(
         CounterDelta::default(),
         json!({
             "outcome": normalize_string(outcome),
-            "accept_to_placeholder_ms": accept_to_placeholder_ms,
-            "placeholder_to_prep_ms": placeholder_to_prep_ms,
             "prep_to_input_ms": prep_to_input_ms,
             "accept_to_input_ms": accept_to_input_ms,
         }),
     );
 }
 
-/// #3813 AC#1 tail: record the bridge-side latency spans (observation-only) so
-/// the trailing half of acceptance criterion #1 — first provider output observed
-/// and first Discord relay delivered — is PG-queryable alongside the intake
-/// spans (`emit_intake_latency_spans`). Both `*_ms` are measured from the
-/// bridge-entry `turn_start` anchor and are `None` when their waypoint was not
-/// reached on the bridge-owned relay path (a partial span, never a bogus zero).
-/// Emitted at most once per turn on the bridge streaming loop's exit; the caller
-/// suppresses the emit when neither waypoint was reached (e.g. a watcher-owned
-/// relay), so this is never an all-`None` row.
-pub fn emit_bridge_latency_spans(
-    provider: &str,
-    channel_id: u64,
-    turn_start_to_first_output_ms: Option<u64>,
-    turn_start_to_first_relay_ms: Option<u64>,
-    turn_id: Option<&str>,
-) {
-    emit_event(
-        "bridge_latency_spans",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        turn_id,
-        None,
-        CounterDelta::default(),
-        json!({
-            "turn_start_to_first_output_ms": turn_start_to_first_output_ms,
-            "turn_start_to_first_relay_ms": turn_start_to_first_relay_ms,
-        }),
-    );
-}
-
-/// #2838 (relay-stability P0-1): record a structured event at each terminal
-/// relay delivery decision so the duplicate-emit (root cause #1) and
-/// missing-answer (root cause #4) vectors are PG-queryable and attributable to
-/// a specific owner. `owner` is one of `turn_bridge` | `watcher_direct` |
-/// `session_relay_sink` | `standby` | `recovery`; `op` is `edit` | `post` |
-/// `skip`; `committed` reflects whether the answer actually reached Discord.
-/// The bridge-side delivery decision is NOT covered by the watcher-side
-/// `relay_flight_recorder` tracing, so this closes that observability gap
-/// before the delivery-lease consolidation touches the hot path.
-#[allow(clippy::too_many_arguments)]
-pub fn emit_relay_delivery(
-    provider: &str,
-    channel_id: u64,
-    dispatch_id: Option<&str>,
-    session_key: Option<&str>,
-    turn_id: Option<&str>,
-    msg_id: Option<u64>,
-    owner: &str,
-    op: &str,
-    byte_range_start: Option<u64>,
-    byte_range_end: Option<u64>,
-    committed: bool,
-    detail: Option<&str>,
-) {
-    emit_event(
-        "relay_delivery",
-        Some(provider),
-        Some(channel_id),
-        dispatch_id,
-        session_key,
-        turn_id,
-        Some(if committed {
-            "committed"
-        } else {
-            "uncommitted"
-        }),
-        CounterDelta::default(),
-        json!({
-            "owner": normalize_string(owner),
-            "op": normalize_string(op),
-            "msg_id": msg_id,
-            "byte_range_start": byte_range_start,
-            "byte_range_end": byte_range_end,
-            "committed": committed,
-            "detail": detail.and_then(normalize_string),
-        }),
-    );
-}
-
-/// #3607 durable delete observability: record a structured event at each wired
-/// relay-message *delete* decision so terminal-anchor protections and orphan /
-/// panel / replay-prefix cleanups are PG-queryable and attributable. Mirrors
-/// [`emit_relay_delivery`] (which covers the answer-delivery side) for the
-/// destructive side: `source` is the call site (`turn_bridge_watcher_orphan_…`,
-/// `full_terminal_replay_prefix`, `placeholder_sweeper`, …), `operation_kind`
-/// reuses the `PlaceholderCleanupOperation` vocab (`delete_terminal` /
-/// `delete_nonterminal` / `edit_terminal` / `edit_preserve`) or a site-specific
-/// descriptive verb, and `outcome` is one of `committed` | `already_gone` |
-/// `failed` | `skipped_committed_terminal` | `skipped_terminal_retry_pending`.
-/// The outcome doubles as the event
-/// `status` (correlation column) so a query can split committed deletes from
-/// guard-skips without parsing the payload.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_relay_delete(
     provider: &str,
@@ -801,10 +612,7 @@ pub mod test_support;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::test_support::{
-        ROOT_CAUSE_ACTIONS, every_emit_surface_records_one_recent_event_scenario,
-        relay_root_cause_metric_wrappers_record_persistent_events_scenario,
-    };
+    use super::test_support::every_emit_surface_records_one_recent_event_scenario;
     use super::*;
 
     #[test]
@@ -993,15 +801,5 @@ pub(crate) mod tests {
     #[test]
     fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
         super::test_support::invariant_severity_routes_to_exact_log_level_and_suffix_4422();
-    }
-
-    #[test]
-    fn relay_root_cause_metric_wrappers_record_persistent_events() {
-        let _ = crate::services::observability::events::test_capture::capture_sync(|| {
-            relay_root_cause_metric_wrappers_record_persistent_events_scenario(
-                &ROOT_CAUSE_ACTIONS,
-                || {},
-            )
-        });
     }
 }

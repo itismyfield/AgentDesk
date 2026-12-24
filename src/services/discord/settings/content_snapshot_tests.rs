@@ -40,10 +40,6 @@ fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
             }],
         };
         assert!(peer.render().unwrap().text.contains("{{peer.label}}: peer"));
-        let sanitize = crate::services::discord::response_sanitizer::sanitize_hidden_context;
-        assert_eq!(sanitize(&format!("{edited}\n\n답변")), "답변");
-        let quote = format!("```\n{edited}\n```");
-        assert_eq!(sanitize(&quote), quote);
         fs::write(&config, "{{#each peers}}{{peer.unregistered}}{{/each}}").unwrap();
         assert!(render_peer_agent_guidance("self").is_none());
         fs::write(&config, replacement).unwrap();

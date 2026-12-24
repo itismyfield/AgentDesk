@@ -3,14 +3,9 @@ use std::time::Duration;
 #[cfg(unix)]
 pub mod compact;
 mod preparation_hold;
-mod user_receipt;
 #[cfg(unix)]
 pub use preparation_hold::EffectPhase;
 pub use preparation_hold::PreparationHold;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use user_receipt::native_read_byte_total;
-pub use user_receipt::revalidate_native_pin;
-pub use user_receipt::{ReceiptSourceIdentity, UserReceipt};
 
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
@@ -21,7 +16,6 @@ pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200)
 
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
-const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
 pub const PROMPT_READY_CANCELLED_ERROR: &str = super::host_input::LegacyInput::Claude.cancelled();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReadinessKind {
@@ -70,10 +64,6 @@ impl PromptReadinessKind {
             }
         }
     }
-}
-
-pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
-    error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
 }
 
 pub(super) fn literal_action_needs_post_settle(

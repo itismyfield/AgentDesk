@@ -1,5 +1,5 @@
 use super::native_redesign_red::{r3_keyed, r3_reserve};
-use super::{Fixture, SupplyCapture, b2b_active, b2b_row, b2b_shared, supply_rows};
+use super::{Fixture, SupplyCapture, b2b_active, b2b_shared, supply_rows};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::{
@@ -86,7 +86,6 @@ impl Rig {
         };
         supply_rows(&fixture, withdraw, true);
         b2b_active(&fixture, shared).await;
-        b2b_row(&fixture);
         let capture = SupplyCapture::new(&fixture, &root.join(format!("capture-{channel}")), true);
         let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
         Self {
@@ -391,7 +390,6 @@ mod ticketless_run {
     use super::super::*;
     use super::OwnedRuntimeRoot;
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::inflight;
     use adk_runtime::services::transcript_view::{
         TranscriptCursor, TranscriptEventsMode, TranscriptListOptions, list_transcripts_page_pg,
     };
@@ -608,13 +606,21 @@ mod ticketless_run {
         .await
         .unwrap();
         let path = root.join(format!("{channel}.json"));
-        let (fixture, _, _) =
-            effect_fixture_on_transcript(shared, &path, channel, message, true, target, None).await;
+        let mut context = b2b_context(channel, message);
+        context.user_text = "original".into();
+        context.session_key = Some(key);
+        let (fixture, _, _) = effect_fixture_on_transcript(
+            shared,
+            &path,
+            channel,
+            message,
+            true,
+            target,
+            Some(context.stored()),
+        )
+        .await;
         b2b_active(&fixture, shared).await;
-        let mut row = b2b_row(&fixture);
-        row.session_key = Some(key);
-        inflight::save_inflight_state(&row).unwrap();
-        let turn = crate::db::turns::discord_turn_id(channel, row.user_msg_id);
+        let turn = crate::db::turns::discord_turn_id(channel, message);
         (fixture, script, turn)
     }
 

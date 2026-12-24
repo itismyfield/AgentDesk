@@ -149,6 +149,7 @@ impl Owner {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waiting {
     Accepted,
+    Running { message_id: u64 },
     Owed(OwedDrop),
 }
 
@@ -200,6 +201,15 @@ pub fn waiting_origin(
         let mut owed = snapshot.owed_drop_receipts.iter();
         if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
             return Ok(Some(Waiting::Owed(owed.clone())));
+        }
+        let sent = snapshot.binds().find_map(|bind| match &bind.at {
+            BindAt::Attempt { attempt, .. } if origins_of(bind).any(|id| id == origin) => {
+                snapshot.sent_message(attempt)
+            }
+            _ => None,
+        });
+        if let Some(message_id) = sent {
+            return Ok(Some(Waiting::Running { message_id }));
         }
         let waits = snapshot.binds().any(|b| {
             let live = match b.at {

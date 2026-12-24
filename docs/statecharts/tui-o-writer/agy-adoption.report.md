@@ -1,4 +1,6 @@
 # Antigravity 채널 writer 채택과 한 턴 종료 (#8274)
+<!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/guarded_persist.rs -->
 
 코드 기준 `881cc5c5d5933cdffc7db87eeb35075d846064a9`. 스레드 계약 기준 `78353d7d49e94b088f5e2ee344739bdeeb0dffb8` (#8118 리뷰 head). [설계와 코드 진입점](../../design/i8274/tui-o-agy.design.md#1-진입점-전수표)
 
@@ -120,7 +122,7 @@ TLC 1.7.4와 저장소 검사기로 `WriterAdoption`, `WriterAgy`, `WriterThread
 
 | 진입점 | 코드 좌표 | 전송 또는 읽기 |
 |---|---|---|
-| 원본 접수와 조각 준비 | `src/services/cluster/intake_router_hook/owner_record/input_start.rs:90`, `src/services/tui_o/writer/agy_delivery/plan.rs:57,92,96,120` | 원본 `Origin`으로 분할된 본문과 말미 조각의 각 payload를 봉인한다. |
+| 원본 접수와 조각 준비 | `src/services/cluster/intake_router_hook/owner_record/input_start.rs`, `src/services/tui_o/writer/agy_delivery/plan.rs:57,92,96,120` | 원본 `Origin`으로 분할된 본문과 말미 조각의 각 payload를 봉인한다. |
 | 최초 POST 및 전송 전 보류 이후 재시도 | `src/services/tui_o/writer/agy_delivery/mod.rs:91,140,171,177,212,235`, `src/services/discord/outbound/o_writer_io/agy.rs:35,58` | `Replay::open` → `advance` → `Prepared` → `Transport::post`. 같은 전송 경계를 본문과 말미가 공유한다. |
 | DB 검증 및 HTTP | `src/services/discord/outbound/o_writer_io.rs:117,186,215`, `src/services/cluster/intake_router_hook/owner_record/output.rs:80,106,110,161` | `post_origin` → `owner_guarded` → `Scope::acquire`. 관리 채널은 원본 증표를 요구한다. 비관리 채널은 증표 없이 게시할 수 있다. PG scope가 있으면 POST가 끝날 때까지 custody 잠금을 유지한다. |
 | DB 소유권 교체 | `src/services/cluster/intake_router_hook/owner_record/custody.rs:133,154,202`, `src/services/cluster/intake_router_hook/owner_record.rs:363,414,430` | `promote`가 같은 custody 잠금 아래 이전 세대를 supersede하고 새 세대를 만든다. PG 회귀는 동일한 transfer를 `src/services/cluster/intake_router_hook/owner_record/output_fixture_tests.rs:180`에서 호출한다. |

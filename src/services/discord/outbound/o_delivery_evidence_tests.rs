@@ -1,6 +1,4 @@
 use super::*;
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::o_delivery_manifest as manifest;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::{
@@ -132,10 +130,24 @@ impl AlarmSink for Alarms {
     }
 }
 
+#[derive(Clone)]
+pub struct RecordedTurn {
+    pub channel_id: u64,
+    pub user_msg_id: u64,
+    pub source_message_ids: Vec<u64>,
+    pub turn_nonce: Option<String>,
+    pub output_path: std::path::PathBuf,
+    pub file: (u64, u64),
+    pub turn_start_offset: u64,
+    pub last_offset: u64,
+    pub body: String,
+}
+
 pub struct Fixture {
     pub root: std::path::PathBuf,
+    pub provider: ProviderKind,
     pub source: SourceId,
-    pub row: InflightTurnState,
+    pub turn: RecordedTurn,
     pub body: String,
     pub port: Arc<Port>,
     pub writer: ChannelWriter<Port, Lease, Alarms>,
@@ -412,35 +424,22 @@ impl Fixture {
                 .collect();
             std::fs::write(ledger, legacy).unwrap();
         }
-        let kind = if provider == ProviderKind::Claude {
-            RuntimeHandoffKind::ClaudeTui
-        } else {
-            RuntimeHandoffKind::CodexTui
+        let turn = RecordedTurn {
+            channel_id: channel,
+            user_msg_id: snowflake(400),
+            source_message_ids: Vec::new(),
+            turn_nonce: Some(format!("nonce-{channel}")),
+            output_path: path,
+            file: (source.dev, source.ino),
+            turn_start_offset: delivery_start,
+            last_offset: raw.len() as u64,
+            body: body.clone(),
         };
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            channel,
-            None,
-            7,
-            snowflake(400),
-            snowflake(395),
-            "input".into(),
-            Some("native-session".into()),
-            Some(format!("test-{channel}")),
-            Some(path.display().to_string()),
-            None,
-            0,
-        );
-        row.runtime_kind = Some(kind);
-        row.turn_start_offset = Some(delivery_start);
-        row.last_offset = raw.len() as u64;
-        row.full_response = body.clone();
-        row.turn_nonce = Some(format!("nonce-{channel}"));
-        row.tui_terminal_source_file_identity = Some((source.dev, source.ino));
         Self {
             root,
+            provider,
             source,
-            row,
+            turn,
             body,
             port,
             writer,
@@ -452,7 +451,7 @@ impl Fixture {
         let path = self
             .root
             .join("o_store")
-            .join(self.row.channel_id.to_string())
+            .join(self.turn.channel_id.to_string())
             .join("ledger.jsonl");
         let bytes = std::fs::read(&path).unwrap();
         let cut = bytes[..bytes.len() - 1]
@@ -463,7 +462,7 @@ impl Fixture {
         std::fs::write(&path, &bytes[..cut]).unwrap();
         let store = OStore::existing(&self.root).unwrap();
         let channel = store
-            .open_channel(&store.read_era().unwrap().unwrap(), self.row.channel_id)
+            .open_channel(&store.read_era().unwrap().unwrap(), self.turn.channel_id)
             .unwrap()
             .unwrap();
         assert!(channel.ledger().unresolved().is_some());
@@ -475,11 +474,11 @@ impl Fixture {
         manifest::build(
             &self.root,
             manifest::Query {
-                provider: &self.row.provider_kind().unwrap(),
-                channel: self.row.channel_id,
+                provider: &self.provider,
+                channel: self.turn.channel_id,
                 path: &self.source.path,
                 file: (self.source.dev, self.source.ino),
-                range: (0, self.row.last_offset),
+                range: (0, self.turn.last_offset),
             },
             Instant::now() + std::time::Duration::from_secs(10),
         )
@@ -497,7 +496,7 @@ impl Fixture {
             response::IntoResponse,
         };
         let port = self.port.clone();
-        let channel = self.row.channel_id;
+        let channel = self.turn.channel_id;
         let calls = self.get_calls.clone();
         let sends = self.sends.clone();
         let seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
@@ -725,7 +724,7 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
     let proof = snowflake(380);
     let observed = |id, content: String| ObservedMessage {
         id,
-        channel_id: f.row.channel_id,
+        channel_id: f.turn.channel_id,
         author_id: 42,
         content,
         rich_embeds: 0,
@@ -740,7 +739,7 @@ async fn i7441b_mixed_local_and_pg_receipts_cover_all_pieces_pg() {
     let mut runner = Runner::new(pool.clone(), 42, run("mixed"));
     runner
         .tick_for_test(
-            f.row.channel_id,
+            f.turn.channel_id,
             &reader,
             &[proof],
             Instant::now() - std::time::Duration::from_secs(60),
@@ -796,10 +795,10 @@ async fn i7441b_aborted_or_changed_native_episode_cannot_complete_an_input() {
                 &f.root,
                 manifest::Query {
                     provider: &ProviderKind::Codex,
-                    channel: f.row.channel_id,
+                    channel: f.turn.channel_id,
                     path: &f.source.path,
                     file: (f.source.dev, f.source.ino),
-                    range: (0, f.row.last_offset)
+                    range: (0, f.turn.last_offset)
                 },
                 Instant::now() + std::time::Duration::from_secs(1)
             )
@@ -813,7 +812,7 @@ fn fixture_local(f: &Fixture) -> Option<delivery_evidence::LocalEvidence> {
     let plan = f.plan();
     delivery_evidence::local(
         &f.root,
-        f.row.channel_id,
+        f.turn.channel_id,
         &plan
             .pieces
             .iter()
@@ -919,7 +918,7 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
     );
     assert_eq!(f.port.reads.load(Ordering::SeqCst), 0);
     assert_eq!(f.get_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(content_transforms(f.row.channel_id), 0);
+    assert_eq!(content_transforms(f.turn.channel_id), 0);
 
     let changed = Fixture::confirmed_with_prefix(852901, &["original body"], 0, true).await;
     let plan = changed.plan();
@@ -944,7 +943,7 @@ async fn i8529_trimmed_post_response_confirms_split_pieces() {
         Some(PieceOutcome::Posted(id))
     );
     assert_eq!(local.confirmed_post(&piece.key, piece.index, 42), None);
-    assert_eq!(content_transforms(changed.row.channel_id), 1);
+    assert_eq!(content_transforms(changed.turn.channel_id), 1);
 }
 
 #[cfg(test)]
@@ -959,7 +958,7 @@ async fn i7441c3_streaming_reader_legacy_limits_and_latest_attempt() {
     let path = f
         .root
         .join("o_store")
-        .join(f.row.channel_id.to_string())
+        .join(f.turn.channel_id.to_string())
         .join("ledger.jsonl");
     let original = std::fs::read_to_string(&path).unwrap();
     let mut lines: Vec<serde_json::Value> = original
@@ -983,11 +982,11 @@ async fn i7441c3_streaming_reader_legacy_limits_and_latest_attempt() {
     ));
     let query = vec![(key.key.clone(), key.index)];
     let expired = Instant::now();
-    assert!(delivery_evidence::local(&f.root, f.row.channel_id, &query, expired).is_none());
+    assert!(delivery_evidence::local(&f.root, f.turn.channel_id, &query, expired).is_none());
     assert!(
         delivery_evidence::local(
             &f.root,
-            f.row.channel_id,
+            f.turn.channel_id,
             &vec![query[0].clone(); 257],
             expired + std::time::Duration::from_secs(5)
         )
@@ -1035,14 +1034,14 @@ async fn i7441c3_streaming_reader_legacy_limits_and_latest_attempt() {
     }
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     let subset =
-        delivery_evidence::local(&f.root, f.row.channel_id, &budget_keys[..2], deadline).unwrap();
+        delivery_evidence::local(&f.root, f.turn.channel_id, &budget_keys[..2], deadline).unwrap();
     assert_eq!(subset.retained_payload_bytes, 1_600_000);
     assert!(subset.max_line_bytes < 1024 * 1024);
-    assert!(delivery_evidence::local(&f.root, f.row.channel_id, &budget_keys, deadline).is_none());
+    assert!(delivery_evidence::local(&f.root, f.turn.channel_id, &budget_keys, deadline).is_none());
     let mut large_key = key.key.clone();
     large_key.native_key = "x".repeat(64 * 1024 + 1);
     assert!(
-        delivery_evidence::local(&f.root, f.row.channel_id, &[(large_key, 0)], deadline).is_none()
+        delivery_evidence::local(&f.root, f.turn.channel_id, &[(large_key, 0)], deadline).is_none()
     );
     drop(file);
     std::fs::write(&path, &legacy).unwrap();
@@ -1093,7 +1092,7 @@ async fn i7441c3_streaming_reader_append_snapshot_and_replacement() {
     let path = f
         .root
         .join("o_store")
-        .join(f.row.channel_id.to_string())
+        .join(f.turn.channel_id.to_string())
         .join("ledger.jsonl");
     let original = std::fs::read(&path).unwrap();
     let write_path = path.clone();
@@ -1143,17 +1142,17 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     let live = || file_identity(&std::fs::metadata(&f.source.path).unwrap());
     let query = |file| manifest::Query {
         provider: &ProviderKind::Claude,
-        channel: f.row.channel_id,
+        channel: f.turn.channel_id,
         path: &f.source.path,
         file,
-        range: (f.row.turn_start_offset.unwrap(), f.row.last_offset),
+        range: (f.turn.turn_start_offset, f.turn.last_offset),
     };
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     let _reboot = renumber::shift(&f.source.path, 1 << 40);
     let renumbered = live();
     assert_eq!(renumbered, (f.source.dev ^ (1 << 40), f.source.ino));
     let cursor =
-        delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, renumbered).unwrap();
+        delivery_evidence::source(&f.root, f.turn.channel_id, &f.source.path, renumbered).unwrap();
     assert_eq!(cursor.source, f.source);
     let plan = manifest::build(&f.root, query(renumbered), deadline).unwrap();
     assert_eq!((plan.source, plan.body), (f.source.clone(), f.body.clone()));
@@ -1165,7 +1164,7 @@ async fn renumbered_source_keeps_its_terminal_manifest_but_a_replacement_does_no
     let replaced = live();
     assert_ne!(replaced.1, f.source.ino);
     assert!(
-        delivery_evidence::source(&f.root, f.row.channel_id, &f.source.path, replaced).is_none()
+        delivery_evidence::source(&f.root, f.turn.channel_id, &f.source.path, replaced).is_none()
     );
     assert!(manifest::build(&f.root, query(replaced), deadline).is_none());
 }
@@ -1253,7 +1252,7 @@ async fn i7441d5_durable_post_confirmation_rejects_foreign_or_changed_identity()
         let ledger = f
             .root
             .join("o_store")
-            .join(f.row.channel_id.to_string())
+            .join(f.turn.channel_id.to_string())
             .join("ledger.jsonl");
         let raw = std::fs::read_to_string(&ledger).unwrap();
         let changed: String = raw
@@ -1286,7 +1285,7 @@ async fn i7441d5_durable_post_confirmation_rejects_foreign_or_changed_identity()
         std::fs::write(&ledger, changed).unwrap();
         let observed = delivery_evidence::local(
             &f.root,
-            f.row.channel_id,
+            f.turn.channel_id,
             &[(piece.key.clone(), piece.index)],
             Instant::now() + std::time::Duration::from_secs(1),
         )

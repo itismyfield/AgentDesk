@@ -1,6 +1,3 @@
-//! Hook-announced Claude prompts through the real relay and a mock Discord: the
-//! idle scanner's row matches by `prompt_id` only once the announcement was sent.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,7 +7,6 @@ use axum::http::{Method, Request};
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 
-use super::discord_mock::NoteAnswer;
 use super::{PROVIDER_KEY, RelayE2eHarness, wait_until};
 use crate::services::claude_tui::hook_server::{
     HookEvent, HookEventKind, HookServerState, hook_receiver_router_with_state,
@@ -37,7 +33,6 @@ impl super::discord_mock::DiscordMockState {
 
 const PROMPT: &str = "턴 도중에 입력한 질문";
 const PROMPT_ID: &str = "7d4a7a0e-d052-488b-9a89-d0f3aac426bb";
-const ROW_UUID: &str = "5845e2e0-0000-0000-0000-00000000a001";
 const QUIET: Duration = Duration::from_millis(1500);
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -72,7 +67,6 @@ async fn start_with_probe(
 ) -> (RelayE2eHarness, Arc<AtomicUsize>) {
     let harness = RelayE2eHarness::start_with_health_registry().await;
     harness.cache_relay_transport();
-    harness.answer_placeholders_immediately();
     if let Some(timeout) = setup.provider_timeout {
         harness.use_mock_provider_bot(timeout).await;
     }
@@ -105,7 +99,6 @@ fn observe_hooks(
                     relay_observed_prompt_injected_prompt_decision, synthetic_start_wiring,
                     task_notification_prompt,
                 };
-                let _unannounced = synthetic_start_wiring::UnannouncedPromptIdGuard(&prompt);
                 let _unowned = synthetic_start_wiring::UnownedNativeTurnGuard(&prompt);
                 if let Some(owner) =
                     dedupe::owner_channel_for_tmux_session(&prompt.tmux_session_name)
@@ -113,7 +106,6 @@ fn observe_hooks(
                     let channel = poise::serenity_prelude::ChannelId::new(owner);
                     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
                     let observation = task_notification_prompt::observe(
-                        &shared,
                         &prompt,
                         channel,
                         decision.injected_class,
@@ -233,42 +225,6 @@ async fn wait_for_announcement_of(harness: &RelayE2eHarness, prompt: &str) {
     );
 }
 
-/// Returns once the relay has POSTed `attempts` announcements and dropped its lease.
-async fn wait_for_failed_announcement(harness: &RelayE2eHarness, tmux: &str, attempts: usize) {
-    let posts = harness.mock.local_note_posts.clone();
-    let posted = wait_until(WAIT, move || {
-        let posts = posts.clone();
-        Box::pin(async move { posts.load(Ordering::SeqCst) >= attempts })
-    })
-    .await;
-    assert!(posted, "the announcement POST never reached the mock");
-    let tmux = tmux.to_string();
-    let released = wait_until(WAIT, move || {
-        let released =
-            !dedupe::external_input_relay_lease_present(PROVIDER_KEY, &tmux, super::CHANNEL_ID);
-        Box::pin(async move { released })
-    })
-    .await;
-    assert!(released, "the failed relay kept its lease");
-}
-
-/// The idle scanner's call for the prompt's transcript row, after the 30s content window.
-fn scanner_sees_the_row(tmux: &str) -> dedupe::PromptObservation {
-    dedupe::age_observed_prompt_records_for_tests(PROVIDER_KEY, tmux, Duration::from_secs(31));
-    scanner_reads_the_row_now(tmux)
-}
-
-fn scanner_reads_the_row_now(tmux: &str) -> dedupe::PromptObservation {
-    dedupe::observe_prompt_by_tmux_with_row_ids_at(
-        PROVIDER_KEY,
-        tmux,
-        PROMPT,
-        Some(ROW_UUID),
-        Some(PROMPT_ID),
-        chrono::Utc::now(),
-    )
-}
-
 /// After a quiet window: POSTs made, announcements created, `...` placeholders.
 async fn settled_counts(harness: &RelayE2eHarness) -> (usize, usize, usize) {
     tokio::time::sleep(QUIET).await;
@@ -315,10 +271,6 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     );
     assert_eq!(probe.alias_dequeued.load(Ordering::SeqCst), 0);
     assert_eq!(probe.dequeued.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        scanner_sees_the_row(tmux),
-        dedupe::PromptObservation::SuppressedReplayedEntry
-    );
     probe.pause_after_first.store(false, Ordering::SeqCst);
     probe.release.notify_one();
     let witness = probe.clone();
@@ -336,31 +288,6 @@ async fn an_aliased_hook_broadcast_twice_is_announced_once() {
     drop(hooks);
 }
 
-/// Discord refused the first announcement, so the scanner's row 31s later is announced.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_announcement_leaves_the_prompt_to_the_idle_scanner() {
-    let tmux = "AgentDesk-claude-5845-refused-hook";
-    let session = "5845e2e0-0000-0000-0000-0000000000c4";
-    let (hook_tx, hook_rx) = broadcast::channel(8);
-    let (harness, _) = start(tmux, &[session], hook_rx, READY).await;
-    harness.answer_notes_with(NoteAnswer::Refuse);
-    hook_tx
-        .send(hook_event(session))
-        .expect("observer subscribed");
-    wait_for_failed_announcement(&harness, tmux, 1).await;
-
-    harness.answer_notes_with(NoteAnswer::Create);
-    assert_eq!(
-        scanner_sees_the_row(tmux),
-        dedupe::PromptObservation::PublishedSshDirect
-    );
-    wait_for_announcement(&harness).await;
-    assert_eq!(settled_counts(&harness).await, (2, 1, 0));
-    drop(hook_tx);
-}
-
-/// A relay that returned before its POST leaves no id behind, so the same hook sent
-/// again once the owner is back can suppress the scanner's row after its announcement.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
     let tmux = "AgentDesk-claude-5845-resent-hook";
@@ -382,10 +309,6 @@ async fn a_hook_resent_after_a_relay_without_a_post_is_announced_once() {
         .send(hook_event(session))
         .expect("observer subscribed");
     wait_for_announcement(&harness).await;
-    assert_eq!(
-        scanner_sees_the_row(tmux),
-        dedupe::PromptObservation::SuppressedReplayedEntry
-    );
     assert_eq!(settled_counts(&harness).await, (1, 1, 0));
     drop(hook_tx);
 }

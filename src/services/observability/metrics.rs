@@ -63,48 +63,6 @@ pub struct AtomicCounters {
     /// one occurrence where the legacy code would have silently dropped the
     /// watcher; the runtime now keeps the live watcher attached and observable.
     pub watcher_db_fallback_resolve_failed: AtomicU64,
-    /// #2838 (relay-stability P0-1): the watcher's 10s session-bound terminal
-    /// delivery ACK timed out AND the watcher proceeded to direct-send anyway.
-    /// This is the primary duplicate-emit vector (root cause #1a): the
-    /// StreamRelay sink may have actually posted but lagged the committed
-    /// sequence metric, so the watcher re-sends the same answer. Rising counts
-    /// here mean the dual-authority terminal-delivery lease is overdue.
-    pub relay_terminal_ack_timeout: AtomicU64,
-    /// #2838: finalization cleared inflight while `full_response` was non-empty
-    /// and terminal delivery was NOT committed — i.e. a generated answer was
-    /// destroyed with no retry path (root causes #1b / #4, the missing-answer
-    /// vector). Any non-zero value is a leaked answer.
-    pub relay_uncommitted_inflight_cleared: AtomicU64,
-    /// #2838: a turn started relay with `RelayOwnerKind::Unknown` (ownership not
-    /// cleanly assigned across the three relay-launch paths, root cause #3). A
-    /// phantom/unknown owner can make the bridge skip its own delivery.
-    pub relay_owner_unknown: AtomicU64,
-    /// #5175: a terminal frame ended with NO delivery owner — the session-bound
-    /// sink did not acknowledge delivery AND the soft terminal failed the
-    /// watcher's turn-authority contract, so neither actor posted the body. Any
-    /// non-zero value is a silently dropped answer plus a frozen delivery
-    /// frontier (redrive then re-publishes the previous answer). This is the
-    /// ADMITTED subset: it rises only once a body is actually owed a dead-letter
-    /// row. The failing conjunct is named by `relay_terminal_denial_cause`, which
-    /// is UNGATED (#5941) and so counts EVERY denial — including the ones that
-    /// lost nothing — so the two are not comparable per-event.
-    pub relay_terminal_authority_denied: AtomicU64,
-    /// #5948: source bytes the session-bound relay parser refused to fold into
-    /// the open turn a second time, because a watcher rewind re-sent a byte range
-    /// the turn already contains. The counter rises once per FRAME whose payload
-    /// was trimmed — whether the overlap covered the whole payload or only a
-    /// prefix — never once per suppressed byte, so it counts suppression events,
-    /// not the volume of prose they held back.
-    /// A rising count means the upstream rewind paths
-    /// (`tmux_watcher` terminal-delivery rewind, `loop_poll_prologue` redrive
-    /// resume) are re-sending often enough to inspect; a count that goes to zero
-    /// after a rewind change is how the suppression proves it is still needed.
-    pub relay_resend_suppressed: AtomicU64,
-    /// Frames the sink parser refused because an older watcher read them from a
-    /// file the open turn had already left.
-    pub relay_stale_source_frame_dropped: AtomicU64,
-    /// Times the sink parser moved an open turn onto another read file.
-    pub relay_read_source_switched: AtomicU64,
     /// #4794: observed prompt-notification emissions that hit an authoritative
     /// tmux-owner registry miss and were still pending when bounded three-state
     /// probing definitively reported `DeadOrAbsent`. Poll misses are excluded;
@@ -141,19 +99,6 @@ impl AtomicCounters {
             watcher_db_fallback_resolve_failed: self
                 .watcher_db_fallback_resolve_failed
                 .load(Ordering::Relaxed),
-            relay_terminal_ack_timeout: self.relay_terminal_ack_timeout.load(Ordering::Relaxed),
-            relay_uncommitted_inflight_cleared: self
-                .relay_uncommitted_inflight_cleared
-                .load(Ordering::Relaxed),
-            relay_owner_unknown: self.relay_owner_unknown.load(Ordering::Relaxed),
-            relay_terminal_authority_denied: self
-                .relay_terminal_authority_denied
-                .load(Ordering::Relaxed),
-            relay_resend_suppressed: self.relay_resend_suppressed.load(Ordering::Relaxed),
-            relay_stale_source_frame_dropped: self
-                .relay_stale_source_frame_dropped
-                .load(Ordering::Relaxed),
-            relay_read_source_switched: self.relay_read_source_switched.load(Ordering::Relaxed),
             relay_permanent_loss: self.relay_permanent_loss.load(Ordering::Relaxed),
             relay_permanent_loss_drift_state_ttl_expired: self
                 .relay_permanent_loss_drift_state_ttl_expired
@@ -195,20 +140,6 @@ pub struct AtomicCountersSnapshot {
     pub session_new: u64,
     /// #1136: see [`AtomicCounters::watcher_db_fallback_resolve_failed`].
     pub watcher_db_fallback_resolve_failed: u64,
-    /// #2838: see [`AtomicCounters::relay_terminal_ack_timeout`].
-    pub relay_terminal_ack_timeout: u64,
-    /// #2838: see [`AtomicCounters::relay_uncommitted_inflight_cleared`].
-    pub relay_uncommitted_inflight_cleared: u64,
-    /// #2838: see [`AtomicCounters::relay_owner_unknown`].
-    pub relay_owner_unknown: u64,
-    /// #5175: see [`AtomicCounters::relay_terminal_authority_denied`].
-    pub relay_terminal_authority_denied: u64,
-    /// #5948: see [`AtomicCounters::relay_resend_suppressed`].
-    pub relay_resend_suppressed: u64,
-    /// See [`AtomicCounters::relay_stale_source_frame_dropped`].
-    pub relay_stale_source_frame_dropped: u64,
-    /// See [`AtomicCounters::relay_read_source_switched`].
-    pub relay_read_source_switched: u64,
     /// #4794: confirmed lost observed-prompt emissions; see
     /// [`AtomicCounters::relay_permanent_loss`] for exact inclusion rules.
     pub relay_permanent_loss: u64,
@@ -244,25 +175,6 @@ pub struct CounterSnapshotRow {
     /// #1136: cumulative count of watcher DB-dispatch-fallback resolve failures
     /// for which the live watcher was kept attached instead of silently dropping.
     pub watcher_db_fallback_resolve_failed: u64,
-    /// #2838: watcher 10s terminal-delivery ACK timed out then direct-sent (the
-    /// duplicate-emit vector). See [`AtomicCounters::relay_terminal_ack_timeout`].
-    pub relay_terminal_ack_timeout: u64,
-    /// #2838: inflight cleared with a non-empty undelivered `full_response` (the
-    /// missing-answer vector). See [`AtomicCounters::relay_uncommitted_inflight_cleared`].
-    pub relay_uncommitted_inflight_cleared: u64,
-    /// #2838: turns that began relay with an Unknown owner kind. See
-    /// [`AtomicCounters::relay_owner_unknown`].
-    pub relay_owner_unknown: u64,
-    /// #5175: terminal frames that ended with no delivery owner at all. See
-    /// [`AtomicCounters::relay_terminal_authority_denied`].
-    pub relay_terminal_authority_denied: u64,
-    /// #5948: resent source byte ranges the sink parser refused to fold twice.
-    /// See [`AtomicCounters::relay_resend_suppressed`].
-    pub relay_resend_suppressed: u64,
-    /// See [`AtomicCounters::relay_stale_source_frame_dropped`].
-    pub relay_stale_source_frame_dropped: u64,
-    /// See [`AtomicCounters::relay_read_source_switched`].
-    pub relay_read_source_switched: u64,
     /// #4794: confirmed lost observed-prompt emissions; see
     /// [`AtomicCounters::relay_permanent_loss`] for exact inclusion rules.
     pub relay_permanent_loss: u64,
@@ -336,57 +248,6 @@ impl ObservabilityCounters {
     pub fn record_watcher_db_fallback_resolve_failed(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .watcher_db_fallback_resolve_failed
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #2838: the watcher's 10s session-bound terminal-delivery ACK timed out
-    /// and it proceeded to direct-send (the duplicate-emit vector).
-    pub fn record_relay_terminal_ack_timeout(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_terminal_ack_timeout
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #2838: finalization cleared inflight while a non-empty `full_response`
-    /// had not been committed to Discord (the missing-answer vector).
-    pub fn record_relay_uncommitted_inflight_cleared(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_uncommitted_inflight_cleared
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #5175: a terminal frame ended with no delivery owner (sink unacknowledged
-    /// AND soft-terminal watcher authority denied).
-    pub fn record_relay_terminal_authority_denied(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_terminal_authority_denied
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #5948: the sink parser dropped a re-sent source byte range instead of
-    /// folding it into the open turn twice.
-    pub fn record_relay_resend_suppressed(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_resend_suppressed
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_relay_stale_source_frame_dropped(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_stale_source_frame_dropped
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_relay_read_source_switched(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_read_source_switched
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// #2838: a turn began relay with `RelayOwnerKind::Unknown`.
-    pub fn record_relay_owner_unknown(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .relay_owner_unknown
             .fetch_add(1, Ordering::Relaxed);
     }
 
@@ -491,13 +352,6 @@ impl ObservabilityCounters {
                     session_new: snap.session_new,
                     session_reuse_rate,
                     watcher_db_fallback_resolve_failed: snap.watcher_db_fallback_resolve_failed,
-                    relay_terminal_ack_timeout: snap.relay_terminal_ack_timeout,
-                    relay_uncommitted_inflight_cleared: snap.relay_uncommitted_inflight_cleared,
-                    relay_owner_unknown: snap.relay_owner_unknown,
-                    relay_terminal_authority_denied: snap.relay_terminal_authority_denied,
-                    relay_resend_suppressed: snap.relay_resend_suppressed,
-                    relay_stale_source_frame_dropped: snap.relay_stale_source_frame_dropped,
-                    relay_read_source_switched: snap.relay_read_source_switched,
                     relay_permanent_loss: snap.relay_permanent_loss,
                     relay_permanent_loss_drift_state_ttl_expired: snap
                         .relay_permanent_loss_drift_state_ttl_expired,
@@ -535,11 +389,6 @@ pub fn global() -> Arc<ObservabilityCounters> {
         .clone()
 }
 
-/// Convenience wrappers so call-sites don't have to pull `global()` each time.
-pub fn record_attempt(channel_id: u64, provider: &str) {
-    global().record_attempt(channel_id, provider);
-}
-
 pub fn record_watcher_replacement(channel_id: u64, provider: &str) {
     global().record_watcher_replacement(channel_id, provider);
 }
@@ -568,65 +417,6 @@ pub fn record_session_identity_conflict(
     kind: crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind,
 ) {
     global().record_session_identity_conflict(channel_id, provider, kind);
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_terminal_ack_timeout`.
-pub fn record_relay_terminal_ack_timeout(channel_id: u64, provider: &str) {
-    global().record_relay_terminal_ack_timeout(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_terminal_ack_timeout");
-}
-
-/// #5175: convenience wrapper for
-/// `ObservabilityCounters::record_relay_terminal_authority_denied`.
-///
-/// The AGGREGATE denial signal. #5941 gave it a threshold-1 alert row, which is
-/// safe only because its caller fires it on ADMITTED losses; the cause counter
-/// that used to ride along moved to [`record_relay_terminal_denial_cause`].
-pub fn record_relay_terminal_authority_denied(channel_id: u64, provider: &str) {
-    global().record_relay_terminal_authority_denied(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(
-        provider,
-        channel_id,
-        "relay_terminal_authority_denied",
-    );
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_uncommitted_inflight_cleared`.
-pub fn record_relay_uncommitted_inflight_cleared(channel_id: u64, provider: &str) {
-    global().record_relay_uncommitted_inflight_cleared(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(
-        provider,
-        channel_id,
-        "relay_uncommitted_inflight_cleared",
-    );
-}
-
-/// #2838: convenience wrapper for `ObservabilityCounters::record_relay_owner_unknown`.
-pub fn record_relay_owner_unknown(channel_id: u64, provider: &str) {
-    global().record_relay_owner_unknown(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_owner_unknown");
-}
-
-/// #5948: convenience wrapper for
-/// `ObservabilityCounters::record_relay_resend_suppressed`.
-///
-/// Emitting the root-cause counter — not just bumping the atomic — is what gives
-/// the suppression a consumer: the atomics reset on restart, while
-/// `observability_events` is the restart-safe stream the #3561 operator alert job
-/// reads (`RELAY_SIGNAL_DEFINITIONS`).
-pub fn record_relay_resend_suppressed(channel_id: u64, provider: &str) {
-    global().record_relay_resend_suppressed(channel_id, provider);
-    super::emit::emit_relay_root_cause_counter(provider, channel_id, "relay_resend_suppressed");
-}
-
-/// See `ObservabilityCounters::record_relay_stale_source_frame_dropped`.
-pub fn record_relay_stale_source_frame_dropped(channel_id: u64, provider: &str) {
-    global().record_relay_stale_source_frame_dropped(channel_id, provider);
-}
-
-/// See `ObservabilityCounters::record_relay_read_source_switched`.
-pub fn record_relay_read_source_switched(channel_id: u64, provider: &str) {
-    global().record_relay_read_source_switched(channel_id, provider);
 }
 
 /// #4794: record confirmed permanent relay loss as an additive emission count.
@@ -681,21 +471,6 @@ mod tests {
         assert_eq!(rows[0].relay_permanent_loss, 11);
         assert_eq!(rows[0].relay_permanent_loss_drift_state_ttl_expired, 9);
         assert_eq!(rows[0].relay_permanent_loss_dead_pane, 2);
-    }
-
-    /// #5948: the suppression counter has to reach a snapshot row, otherwise the
-    /// parser increments an atomic nobody can read.
-    #[test]
-    fn resend_suppression_reaches_the_snapshot_row() {
-        let counters = ObservabilityCounters::new();
-        counters.record_relay_resend_suppressed(5948, "Claude");
-        counters.record_relay_resend_suppressed(5948, "claude");
-
-        let rows = counters.snapshot();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].channel_id, 5948);
-        assert_eq!(rows[0].provider, "claude");
-        assert_eq!(rows[0].relay_resend_suppressed, 2);
     }
 
     #[test]

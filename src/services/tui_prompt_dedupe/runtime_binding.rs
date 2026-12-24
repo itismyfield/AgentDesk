@@ -13,7 +13,7 @@ pub use codex_policy::{
     codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
     codex_verified_events_allowed, codex_verified_input_blocked, codex_verified_o_source_allowed,
     codex_verified_requires_proof, codex_verified_requires_proof_under_source_authority,
-    codex_verified_source_allowed, codex_verified_source_allowed_under_source_authority,
+    codex_verified_source_allowed_under_source_authority,
 };
 mod codex_hook;
 #[cfg(unix)]
@@ -21,17 +21,16 @@ pub use binding_access::evict_tmux_mirror_if_current_under_source_authority;
 pub use binding_access::register_provider_session;
 use binding_access::same_runtime_source;
 pub use binding_access::{
-    RuntimeObservation, codex_verified_marker_metadata, codex_verified_publication_allowed,
-    runtime_binding_for_tmux_session, runtime_binding_for_tmux_session_under_source_authority,
-    runtime_bindings_for_kind, runtime_observation_under_source_authority,
+    RuntimeObservation, codex_verified_marker_metadata, runtime_binding_for_tmux_session,
+    runtime_binding_for_tmux_session_under_source_authority, runtime_bindings_for_kind,
+    runtime_observation_under_source_authority,
 };
 pub mod codex_verified;
 #[cfg(test)]
 pub(crate) use codex_hook::SHADOW_IO_CALLS;
 pub use codex_hook::{
-    codex_tail_source_retired, codex_tui_binding_is_subagent, observe_codex_herdr_hook,
-    observe_codex_hook, observe_codex_shadow, register_codex_herdr_placeholder,
-    register_launched_tmux_runtime_binding,
+    codex_tui_binding_is_subagent, observe_codex_herdr_hook, observe_codex_hook,
+    observe_codex_shadow, register_codex_herdr_placeholder, register_launched_tmux_runtime_binding,
     register_launched_tmux_runtime_binding_under_source_authority,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -46,7 +45,6 @@ pub use codex_verified::{
 };
 pub mod pane_registration;
 pub use adopt_skip::*;
-pub use pane_registration::register_rehydrated_tmux_runtime_binding_under_source_authority;
 struct RuntimeBindingPublication<'a, 'b> {
     target: &'a mut TuiPromptDedupeState,
     staged: TuiPromptDedupeState,
@@ -225,12 +223,14 @@ pub fn register_tmux_channel_under_source_authority(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
         register_tmux_runtime_binding_under_source_authority(authority, binding)
     });
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_tmux_runtime_binding_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
@@ -338,15 +338,20 @@ fn publish_runtime_binding(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn register_rehydrated_tmux_runtime_binding(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,
 ) -> bool {
-    #[rustfmt::skip]
-    let registered = with_tmux_source_authority(tmux_session_name, |authority| register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding));
-    registered
+    with_tmux_source_authority(tmux_session_name, |authority| {
+        let (record, cause) = (Record::Stat, CauseSource::Observed);
+        register_rehydrated_under_source_authority(
+            authority, provider, channel_id, binding, record, cause,
+        )
+        .is_some_and(Persisted::published)
+    })
 }
 
 /// `None` when nothing was published; otherwise what the record left, published only if it says so.
@@ -414,39 +419,6 @@ fn register_rehydrated_under_source_authority(
     Some(persisted)
 }
 
-/// Resolve and optionally replace one binding while its source authority stays held.
-#[rustfmt::skip]
-pub fn reconcile_rehydrated_tmux_runtime_binding(
-    provider: &str, tmux_session_name: &str, channel_id: u64,
-    observe_before_replace: impl FnOnce(),
-    decide: impl FnOnce(Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
-) -> Option<TuiRuntimeBinding> {
-    reconcile_rehydrated_tmux_runtime_binding_with_authority(
-        provider, tmux_session_name, channel_id, observe_before_replace,
-        |_, existing| decide(existing),
-    )
-}
-
-#[rustfmt::skip]
-pub fn reconcile_rehydrated_tmux_runtime_binding_with_authority(
-    provider: &str, tmux_session_name: &str, channel_id: u64,
-    observe_before_replace: impl FnOnce(),
-    decide: impl FnOnce(&TmuxSourceAuthority<'_>, Option<TuiRuntimeBinding>) -> Option<(TuiRuntimeBinding, bool)>,
-) -> Option<TuiRuntimeBinding> {
-    with_tmux_source_authority(tmux_session_name, |authority| {
-        let (binding, replace) = decide(authority, runtime_binding_for_tmux_session_under_source_authority(authority))?;
-        if replace {
-            observe_before_replace();
-            // An unpublished binding reports none; a published one reports what restore stored.
-            if !register_rehydrated_tmux_runtime_binding_under_source_authority(authority, provider, channel_id, binding.clone()) {
-                return None;
-            }
-            return runtime_binding_for_tmux_session_under_source_authority(authority);
-        }
-        codex_verified::consumer_allowed(authority, &binding).then_some(binding)
-    })
-}
-
 /// Return the expiry-based channel mirror for diagnostics and rehydration hints.
 /// Relay routing uses the authoritative watcher registry instead of this cache.
 pub fn owner_channel_for_tmux_session(tmux_session_name: &str) -> Option<u64> {
@@ -478,216 +450,6 @@ pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<
         .runtime_by_tmux
         .get(tmux_session_name)
         .map(|entry| entry.recorded_at)
-}
-
-/// Records an aged anchor using a forward-moving test clock, preserving other records' ages.
-#[cfg(any(test, feature = "test-support"))]
-pub fn record_prompt_anchor_aged_for_tests(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    message_id: u64,
-    age: Duration,
-) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 || message_id == 0 {
-        return;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let recorded_at = state.aged_stamp_for_tests(age);
-    state.prompt_anchor_by_tmux.insert(
-        PromptKey::new(&provider, tmux_session_name),
-        TimedValue {
-            value: TuiPromptAnchor {
-                channel_id,
-                message_id,
-            },
-            recorded_at,
-        },
-    );
-}
-
-pub fn record_prompt_anchor(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    message_id: u64,
-) {
-    if message_id == 0 {
-        return;
-    }
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        state.prompt_anchor_by_tmux.insert(
-            key,
-            TimedValue {
-                value: TuiPromptAnchor {
-                    channel_id,
-                    message_id,
-                },
-                recorded_at: Instant::now(),
-            },
-        );
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn take_prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> Option<TuiPromptAnchor> {
-    let anchor = prompt_anchor_for_response(provider, tmux_session_name, channel_id)?;
-    clear_prompt_anchor_for_response(provider, tmux_session_name, anchor);
-    Some(anchor)
-}
-
-pub fn prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> Option<TuiPromptAnchor> {
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        let anchor = state.prompt_anchor_by_tmux.get(&key)?.value;
-        if anchor.channel_id != channel_id {
-            return None;
-        }
-        Some(anchor)
-    })
-}
-
-pub fn clear_prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    anchor: TuiPromptAnchor,
-) -> bool {
-    let removed = with_dedupe_key(provider, tmux_session_name, |state, key| {
-        if state
-            .prompt_anchor_by_tmux
-            .get(&key)
-            .is_none_or(|entry| entry.value != anchor)
-        {
-            return false;
-        }
-        state.prompt_anchor_by_tmux.remove(&key);
-        true
-    });
-    if removed {
-        clear_ssh_direct_observation_pending(provider, tmux_session_name);
-    }
-    removed
-}
-
-/// Refresh only a live matching-channel submit anchor, without creating an anchor or purging other maps.
-/// An expired matching anchor is removed; unrelated relay ledgers remain untouched on this hot path.
-pub fn touch_prompt_anchor_on_activity(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> bool {
-    if channel_id == 0 {
-        return false;
-    }
-    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
-        return false;
-    };
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(entry) = state.prompt_anchor_by_tmux.get_mut(&key) else {
-        return false;
-    };
-    if entry.value.channel_id != channel_id {
-        return false;
-    }
-    if entry.recorded_at.elapsed() < PROMPT_ANCHOR_SUBMIT_TTL {
-        // Live turn: re-stamp this one entry so the stream's anchor stays fresh.
-        entry.recorded_at = Instant::now();
-        return true;
-    }
-    // The matching anchor is already past the 4h ceiling — a long-dead turn's
-    // anchor. Do NOT refresh it (no-resurrection guarantee); evict just this one
-    // entry so it cannot linger, without scanning or mutating any other map.
-    state.prompt_anchor_by_tmux.remove(&key);
-    false
-}
-
-/// Remember completion until the matching submitted anchor appears, scoped to the nonzero turn generation.
-/// A later turn cannot drain an older completion; recording the matching anchor drains it.
-pub fn record_deferred_anchor_completion(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    turn_lease_generation: u64,
-) {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return;
-    }
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        state.deferred_anchor_completion_by_tmux.insert(
-            key,
-            TimedValue {
-                value: turn_lease_generation,
-                recorded_at: Instant::now(),
-            },
-        );
-    })
-}
-
-/// #3174: peek (read, do NOT clear) whether a deferred ⏳-completion marker for
-/// `(provider, tmux)` matching `turn_lease_generation` is present. Returns `true`
-/// iff a non-expired marker stamped with EXACTLY this turn's generation exists.
-///
-/// #3174 codex P2 (HTTP fail-open): the relay peeks BEFORE attempting the
-/// ⏳ → ✅ delivery, so it can decide whether a swap is owed WITHOUT consuming the
-/// marker. The marker is only removed via [`take_deferred_anchor_completion`]
-/// once the swap can actually be delivered; if command_http is unavailable the
-/// marker is left in place (mirrors the #3164 ⏳-add fail-open: never strand
-/// worse than before).
-pub fn deferred_anchor_completion_present_for_turn(
-    provider: &str,
-    tmux_session_name: &str,
-    turn_lease_generation: u64,
-) -> bool {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        state
-            .deferred_anchor_completion_by_tmux
-            .get(&key)
-            .is_some_and(|entry| entry.value == turn_lease_generation)
-    })
-}
-
-/// #3174: drain (read-and-clear) a deferred ⏳-completion marker for
-/// `(provider, tmux)` IFF it is stamped with THIS turn's
-/// `turn_lease_generation`. Returns `true` iff such a marker was present and was
-/// removed.
-///
-/// Called by [`record_prompt_anchor`]'s site in the relay immediately after the
-/// anchor is recorded (and ⏳ added). Turn-identity safe by construction: the
-/// marker stores the `generation` of the lease the watcher completion was gated
-/// on, and the relay passes the `generation` of the lease THIS same invocation
-/// recorded. A marker set by a DIFFERENT turn (older or newer) on the same
-/// `(provider, tmux)` carries a different generation and is left untouched — it
-/// can never cross-complete the wrong turn's ⏳.
-pub fn take_deferred_anchor_completion(
-    provider: &str,
-    tmux_session_name: &str,
-    turn_lease_generation: u64,
-) -> bool {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        let matches = state
-            .deferred_anchor_completion_by_tmux
-            .get(&key)
-            .is_some_and(|entry| entry.value == turn_lease_generation);
-        if matches {
-            state.deferred_anchor_completion_by_tmux.remove(&key);
-        }
-        matches
-    })
 }
 
 /// Adopt the actual Claude session UUID reported inside a hook payload while
@@ -843,41 +605,18 @@ fn adopt_continuation(
     Some((tmux_session_name, new_output_path))
 }
 
-pub fn refresh_tmux_runtime_binding_activity(tmux_session_name: &str, output_path: &str) -> bool {
-    let tmux_session_name = tmux_session_name.trim();
-    let output_path = output_path.trim();
-    if tmux_session_name.is_empty() || output_path.is_empty() {
-        return false;
-    }
-    with_runtime_binding_authority(tmux_session_name, |state| {
-        let Some(entry) = state.runtime_by_tmux.get_mut(tmux_session_name) else {
-            return false;
-        };
-        if entry.value.output_path == output_path
-            || entry.value.relay_output_path.as_deref() == Some(output_path)
-        {
-            entry.recorded_at = Instant::now();
-            return true;
-        }
-        false
-    })
-}
-
 pub fn clear_tmux_runtime_binding(tmux_session_name: &str) -> bool {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() {
         return false;
     }
-    let removed = with_runtime_binding_authority(tmux_session_name, |state| {
+    with_runtime_binding_authority(tmux_session_name, |state| {
         let removed_runtime = state.runtime_by_tmux.remove(tmux_session_name).is_some();
         pane_registration::forget_restore_scope(state, tmux_session_name);
         let removed_provider_sessions =
             state.remove_provider_session_mappings_for_tmux(tmux_session_name);
         removed_runtime || removed_provider_sessions
-    });
-    crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
-    crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-    removed
+    })
 }
 
 /// Forget both runtime and channel mirrors for an independently judged dead pane.
@@ -887,11 +626,9 @@ pub fn evict_dead_tmux_mirror(tmux_session_name: &str) -> bool {
     if tmux_session_name.is_empty() {
         return false;
     }
-    let removed = with_runtime_binding_authority(tmux_session_name, |state| {
+    with_runtime_binding_authority(tmux_session_name, |state| {
         remove_tmux_mirror(state, tmux_session_name)
-    });
-    clear_evicted_mirror_compact_state(tmux_session_name);
-    removed
+    })
 }
 
 fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str) -> bool {
@@ -902,11 +639,7 @@ fn remove_tmux_mirror(state: &mut TuiPromptDedupeState, tmux_session_name: &str)
     runtime || channel || sessions
 }
 
-fn clear_evicted_mirror_compact_state(tmux_session_name: &str) {
-    crate::services::claude_compact_context::clear_launch_provenance_for_tmux(tmux_session_name);
-    crate::services::claude_compact_trigger::clear_for_tmux(tmux_session_name);
-}
-
+#[cfg(any(test, feature = "test-support"))]
 pub fn advance_tmux_runtime_binding_offset(
     tmux_session_name: &str,
     output_path: &str,

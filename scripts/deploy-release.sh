@@ -704,10 +704,9 @@ if [ -n "${PARALLEL_PEER:-}" ]; then IFS= read -r <&7 || true; fi
 # binary cannot restart because SQLx rejects a database migration newer than its
 # embedded manifest. From this point onward failures must fail forward with the
 # staged 0100-aware binary; do not claim that the old runtime can be preserved.
-# Fence new relay admissions and let dcserver atomically persist each in-flight
-# delivery frontier before launchd is allowed to stop it. The runtime consumes
-# restart_pending only after queue/checkpoint state and DrainRestart markers are
-# durable; the replacement watcher then resumes from those committed offsets.
+# Fence new admissions and let dcserver persist its queue and checkpoint state
+# before launchd is allowed to stop it. The runtime consumes restart_pending only
+# after that state is durable; the next process resumes from the stored records.
 _capture_deploy_preexisting_reader_alarms
 # A peer runtime restarted while this leg built (another node's restart can hand
 # it the gateway) acknowledges restart_pending only after it boots.

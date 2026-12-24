@@ -511,12 +511,8 @@ class SharedSkipRuleTests(unittest.TestCase):
         self.assertFalse(hasattr(guard._SKIP_PIN, "PINNED_BASENAME_TEST_FILES"))
 
     def run_both_skip_gates(self, root, pinned):
-        names = ("EXPECTED_CALL_SITES", "EXPECTED_RAW_ATOMIC_MUTATIONS",
-                 "EXPECTED_BARE_REFERENCES", "EXPECTED_PINNED_USE_ALIASES",
-                 "EXPECTED_DEFINITION_FILE_COUNTS")
-        expected = {name: {} for name in names}
-        expected["EXPECTED_CALL_SITES"] = {symbol: {} for symbol in durable.EXPECTED_CALL_SITES}
-        with patch.multiple(durable, **expected):
+        zero = {symbol: {} for symbol in durable.EXPECTED_CALL_SITES}
+        with patch.object(durable, "EXPECTED_CALL_SITES", zero):
             return (durable.check(root, pinned_test_only_files=pinned),
                     guard.check(root, {}, pinned_test_only_files=pinned))
 
@@ -525,7 +521,7 @@ class SharedSkipRuleTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         write(root, "src/main.rs", "#[cfg(test)] mod new_tests;\nfn main() {}\n")
         body = (
-            "fn probe() { crate::write_delivered_frontier(); "
+            "fn probe() { crate::record_merged_alias(); "
             "crate::db::intake_outbox::mark_done(); }\n"
         )
         for rel in ("src/new_tests.rs", "src/nested/tests.rs"):

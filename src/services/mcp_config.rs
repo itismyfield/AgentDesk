@@ -57,11 +57,6 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
     }
 }
 
-pub(crate) fn claude_mcp_config_arg() -> Option<String> {
-    let servers = load_runtime_mcp_servers();
-    claude_mcp_config_arg_from_servers(&servers)
-}
-
 pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     let runtime_root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
@@ -117,51 +112,6 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
         .map_err(|error| format!("Failed to serialize Codex MCP sync state: {error}"))?;
     atomic_write(&sync_state_path, &serialized)?;
     Ok(())
-}
-
-fn claude_mcp_config_arg_from_servers(
-    servers: &BTreeMap<String, ResolvedMcpServer>,
-) -> Option<String> {
-    if servers.is_empty() {
-        return None;
-    }
-
-    let mut mcp_servers = Map::new();
-    for server in servers.values() {
-        let mut entry = Map::new();
-        entry.insert("type".to_string(), Value::String("http".to_string()));
-        entry.insert("url".to_string(), Value::String(server.url.clone()));
-        if let Some(token_env_var) = server
-            .bearer_token_env_var
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            // Claude Code SDK does not expand ${VAR} in --mcp-config HTTP
-            // headers, so resolve the env var here and emit the literal token.
-            // If the env var is unset, omit the header so the SDK can still
-            // attempt connection (useful for OAuth-protected servers).
-            if let Some(token_value) = std::env::var(token_env_var)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-            {
-                let mut headers = Map::new();
-                headers.insert(
-                    "Authorization".to_string(),
-                    Value::String(format!("Bearer {token_value}")),
-                );
-                entry.insert("headers".to_string(), Value::Object(headers));
-            }
-        }
-        mcp_servers.insert(server.name.clone(), Value::Object(entry));
-    }
-
-    serde_json::to_string(&Value::Object(Map::from_iter([(
-        "mcpServers".to_string(),
-        Value::Object(mcp_servers),
-    )])))
-    .ok()
 }
 
 fn resolved_mcp_servers(config: &Config) -> BTreeMap<String, ResolvedMcpServer> {
@@ -247,32 +197,6 @@ fn memento_writer_hook_identity_uses_managed_url_and_requires_configured_auth() 
 
 fn runtime_config_contains_server(server_name: &str) -> bool {
     load_runtime_mcp_servers().contains_key(server_name)
-}
-
-#[cfg(test)]
-mod review_slim_tests {
-    use super::*;
-
-    #[test]
-    fn claude_mcp_config_arg_keeps_full_catalog_for_non_review_dispatches() {
-        let mut config = Config::default();
-        config.review_mcp_allowlist.push("memento".to_string());
-        for name in ["memento", "github", "family-morning-briefing"] {
-            config.mcp_servers.insert(
-                name.to_string(),
-                McpServerConfig {
-                    url: format!("http://localhost/{name}"),
-                    auth: None,
-                },
-            );
-        }
-        let rendered =
-            claude_mcp_config_arg_from_servers(&resolved_mcp_servers(&config)).expect("config");
-        let value: Value = serde_json::from_str(&rendered).expect("mcp config json");
-        assert!(value["mcpServers"]["memento"].is_object());
-        assert!(value["mcpServers"]["github"].is_object());
-        assert!(value["mcpServers"]["family-morning-briefing"].is_object());
-    }
 }
 
 fn load_runtime_config() -> Option<Config> {
@@ -362,10 +286,6 @@ fn run_codex_command_vec(codex_bin: &str, args: &[String]) -> Result<(), String>
         )
     })
 }
-
-#[cfg(test)]
-#[path = "mcp_config_snapshot_tests.rs"]
-mod snapshot_tests;
 
 #[cfg(test)]
 #[path = "mcp_config_retirement_tests.rs"]

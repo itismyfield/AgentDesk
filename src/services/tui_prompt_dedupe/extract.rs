@@ -820,7 +820,7 @@ pub fn prompts_match(expected: &str, observed: &str) -> bool {
     false
 }
 
-pub(super) fn normalize_line_endings(value: &str) -> String {
+fn normalize_line_endings(value: &str) -> String {
     value.replace("\r\n", "\n").replace('\r', "\n")
 }
 

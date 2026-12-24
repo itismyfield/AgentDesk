@@ -82,7 +82,7 @@ fn a_verified_pane_accepts_one_front_with_an_undecided_compaction_tail_pg() {
             dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
         let holder = async {
             tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-            intake.install_holder(&fx, &started).await;
+            intake.install_holder(&fx).await;
             resume.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(tokio::time::timeout(LIMIT, start), holder);

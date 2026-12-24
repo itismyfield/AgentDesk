@@ -111,8 +111,8 @@ fn a_fresh_writer_sends_no_key_once_a_stop_took_its_gate() {
             .target(&idle.row)
             .unwrap();
         let token = Arc::new(CancelToken::new());
-        let sink = token.native_stop.receipt_sink();
-        sink.arm_first_key();
+        let first_key = token.native_stop.first_key();
+        first_key.arm();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = {
             let token = token.clone();
@@ -141,8 +141,8 @@ fn a_fresh_writer_sends_no_key_once_a_stop_took_its_gate() {
             assert!(stopped.load(Ordering::Acquire));
             assert_eq!(result, InputRun::Cancelled { confirmed: 0 });
             assert!(rig.sends().is_empty());
-            assert!(sink.stopped_before_key());
-            assert!(!sink.writer_first_key_for_test());
+            assert!(first_key.stopped_before_key());
+            assert!(!first_key.write_for_test());
         } else {
             assert_eq!(result, InputRun::Applied);
             stop();
@@ -150,7 +150,7 @@ fn a_fresh_writer_sends_no_key_once_a_stop_took_its_gate() {
             assert_eq!(sends.len(), 2);
             assert_eq!(sends[0]["text"], "first original");
             assert_eq!(sends[1]["keys"], serde_json::json!(["enter"]));
-            assert!(sink.may_have_written() && !sink.stopped_before_key());
+            assert!(first_key.may_have_written() && !first_key.stopped_before_key());
         }
     }
 }

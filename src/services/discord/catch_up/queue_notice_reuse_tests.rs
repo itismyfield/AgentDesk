@@ -291,7 +291,6 @@ async fn recovered_delivery_ids(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
-    use discord::inflight::{InflightTurnState, save_inflight_state};
     use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
     use discord::shared_state::RestartWork;
     use tokio::sync::oneshot;
@@ -321,26 +320,6 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         serde_json::json!([{"id":"recent-boot", "name":"Recent boot", "provider":"claude",
             "channels":{"claude":{"id":recent.to_string()}}}]),
     );
-    let mut inflight = InflightTurnState::new(
-        fx.provider.clone(),
-        active.get(),
-        None,
-        HUMAN_ID,
-        active_checkpoint.get(),
-        0,
-        "inflight during shutdown".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    inflight.born_generation = 7;
-    save_inflight_state(&inflight).unwrap();
-    assert!(discord::inflight::inflight_state_file_exists(
-        &fx.provider,
-        active.get()
-    ));
 
     let (_rest_log, _rest) =
         discord::shared_state::test_rest::recording_mock(7_800_200, active.get()).await;
@@ -562,10 +541,6 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
             owners.channel(active.get()).await.unwrap();
         }
         assert!(fx.shared.restart.native_channel_owners.set(owners).is_ok());
-        assert!(!discord::inflight::inflight_state_file_exists(
-            &provider,
-            active.get()
-        ));
         let api = StrictApi::new(&fx.shared);
         let shared = fx.shared.clone();
         *api.before_fetch.lock().unwrap() = Some((

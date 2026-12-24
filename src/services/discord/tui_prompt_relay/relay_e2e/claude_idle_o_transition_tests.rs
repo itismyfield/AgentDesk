@@ -47,7 +47,6 @@ fn spool_versions(f: &Fixture, relabel: Option<u32>) -> Vec<u32> {
 fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
     run(async |f| {
         use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
-        use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
         let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
             f.pane.channel.get(),
             RuntimeHandoffKind::ClaudeTui,
@@ -159,24 +158,13 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             "native Herdr body order"
         );
         assert_eq!(
-            crate::services::discord::recovery_engine::extract_response_from_output_pub(
-                f.pane.path.to_str().unwrap(),
-                branch_start
+            crate::services::tui_o::cutover::o_owns_tui_output_for_channel(
+                f.pane.channel.get(),
+                Some(RuntimeHandoffKind::ClaudeTui),
             ),
-            "BRANCH_THOUGHTBRANCH_TEXT",
-            "recovery body order"
+            Ok(true),
+            "a second relay must not publish an O-owned body"
         );
-        for _body in std::iter::once(response).chain(idle_bodies) {
-            let sent = claim_then_send(
-                Some(BodyClaim::new(
-                    f.pane.channel.get(),
-                    Some(RuntimeHandoffKind::ClaudeTui),
-                )),
-                || async { panic!("a second relay must not publish an O-owned body") },
-            )
-            .await;
-            assert!(matches!(sent, Ok(BodySend::<()>::OwnedByO)));
-        }
         drop(recovered);
         let mut restarted = f.engine();
         restarted.capture().unwrap();
@@ -286,15 +274,6 @@ fn running_host_discovers_unknown_b_during_a_post_and_posts_each_piece_once() {
         );
         f.assert_posted("A", &a);
         f.assert_posted("B", &b);
-        assert_eq!(
-            crate::services::discord::inflight::load_inflight_state_read_only(
-                &crate::services::provider::ProviderKind::Claude,
-                f.pane.channel.get()
-            )
-            .unwrap()
-            .output_path,
-            f.pane.row().output_path
-        );
         assert!(
             !f.io
                 .base

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::turn_view_reconciler::{
     TurnViewDelivery, TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
-    note_intake_turn_completed_via_shared,
+    note_intake_turn_completed,
 };
 use poise::serenity_prelude::MessageId;
 
@@ -70,10 +70,7 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
     let anchor = target(a, 1515631448300000010);
     let queued = target(a, 1515631448300000011);
     let queued_running = target(a, 1515631448300000012);
-    let synthetic = TurnViewTarget::tui_direct_bot_anchor(
-        ChannelId::new(a),
-        MessageId::new(1515631448300000013),
-    );
+    let synthetic = target(a, 1515631448300000013);
     let reconciler = &shared.turn_view_reconciler;
     let owner = TurnViewOwner::for_message(anchor.channel_id, anchor.message_id, 1);
     for item in [anchor, synthetic] {
@@ -150,8 +147,9 @@ async fn idle_completes_only_its_injections_and_preserves_anchor_and_queue_lifec
         "idle must touch only this channel's listed message ids"
     );
     assert!(
-        note_intake_turn_completed_via_shared(
+        note_intake_turn_completed(
             &shared,
+            &Arc::new(poise::serenity_prelude::Http::new("test-token")),
             anchor.channel_id,
             anchor.message_id,
             1,

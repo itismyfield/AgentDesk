@@ -15,16 +15,9 @@ async fn seed_bigint_receipt(
     let clean = event.payload.render(count_u64);
     assert_ne!(rich, clean);
     let hash = content_hash(&rich);
-    let claim = store::claim_card(
-        Some(pool),
-        &event.scope,
-        "notify",
-        &rich,
-        &hash,
-        StoreIntent::Observation,
-    )
-    .await
-    .expect("claim new PG fixture card");
+    let claim = store::claim_card(Some(pool), &event.scope, "notify", &rich, &hash)
+        .await
+        .expect("claim new PG fixture card");
     let CardClaim::Owned(claim) = claim else {
         panic!("PG fixture must own the initial card POST")
     };
@@ -103,16 +96,9 @@ async fn known_receipt_metadata_cleanup_decodes_bigint_count_pg() {
     let clients = clients();
     let transport = Transport::default();
     let (id, count, rich, clean) = seed_bigint_receipt(&pool, &event, &clients, &transport).await;
-    let result = ensure_card_with_metadata(
-        Some(&pool),
-        &clients,
-        &transport,
-        &event,
-        EnsureIntent::Promotion,
-        None,
-    )
-    .await
-    .expect("canonical metadata cleanup must decode the BIGINT count");
+    let result = ensure_card_with_metadata(Some(&pool), &clients, &transport, &event, None)
+        .await
+        .expect("canonical metadata cleanup must decode the BIGINT count");
     assert_eq!(result.message_id, id);
     let calls = transport.calls.lock().unwrap().clone();
     assert!(

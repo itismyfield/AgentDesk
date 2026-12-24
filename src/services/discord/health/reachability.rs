@@ -7,8 +7,6 @@
 //! * [`discovery`] — registry transcript resolution, fail-closed to
 //!   `Unknown{TranscriptUnresolved}`.
 //!
-//! I14: nothing here may reach the inflight row — enforced by
-//! `scripts/check_reachability_row_independence.py` (lint, not a type proof).
 //! I15: no destructive action (cancel/kill/force-clean) — convention only,
 //! not a sealed capability.
 

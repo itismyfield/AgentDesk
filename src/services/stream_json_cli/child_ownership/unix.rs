@@ -77,7 +77,6 @@ struct Turns {
     closed: bool,
     restart_fences: usize,
     active: HashMap<Uuid, Arc<CancelToken>>,
-    unsettled: bool,
 }
 
 impl Turns {
@@ -88,13 +87,11 @@ impl Turns {
 
 pub(super) struct Admission {
     id: Uuid,
-    pub(super) unsettled: bool,
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
         let mut turns = FENCE.turns.lock().unwrap();
-        turns.unsettled |= turns.is_closed() && self.unsettled;
         turns.active.remove(&self.id);
         if turns.active.is_empty() {
             FENCE.drained.notify_waiters();
@@ -106,10 +103,7 @@ impl Turns {
     fn admit(&mut self, token: &Arc<CancelToken>) -> Admission {
         let id = Uuid::new_v4();
         self.active.insert(id, token.clone());
-        Admission {
-            id,
-            unsettled: false,
-        }
+        Admission { id }
     }
 }
 
@@ -164,7 +158,7 @@ async fn cancel_and_drain(source: &str) -> io::Result<()> {
             let turns = FENCE.turns.lock().unwrap();
             if turns.active.is_empty() {
                 let held = matches!(RUNTIME.get(), Some(Ok(runtime)) if runtime.held.load(Ordering::Acquire));
-                if held || turns.unsettled {
+                if held {
                     return Err(io::Error::other(
                         "agy --print shutdown settlement unconfirmed",
                     ));

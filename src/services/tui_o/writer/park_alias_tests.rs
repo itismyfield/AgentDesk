@@ -80,10 +80,6 @@ impl HostIo for AliasIo {
         std::future::ready(false)
     }
 
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
-
     fn repost(&self, _: u64, _: &Arc<FakePort>) -> Option<host::RepostTurn<Self>> {
         self.boots.fetch_add(1, Ordering::SeqCst);
         None

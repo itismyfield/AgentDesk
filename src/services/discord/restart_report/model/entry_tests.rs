@@ -1,87 +1,4 @@
 use super::*;
-use crate::services::discord::inflight::{InflightEpisodePin, InflightTurnState};
-use crate::services::provider::ProviderKind;
-
-fn row() -> InflightTurnState {
-    let mut state = InflightTurnState::new(
-        ProviderKind::Claude,
-        42,
-        None,
-        7,
-        0,
-        0,
-        "prompt".into(),
-        None,
-        None,
-        None,
-        None,
-        42,
-    );
-    state.turn_nonce = Some("nonce-a".into());
-    state.turn_start_offset = Some(42);
-    state.terminal_delivery_committed = true;
-    state
-}
-
-fn capture(state: &InflightTurnState) -> RowBinding<InflightEpisodePin> {
-    RowBinding::capture(
-        InflightEpisodePin::from_state(state),
-        state.save_generation,
-        RowContext {
-            nonce: state.turn_nonce.clone(),
-            actor_cutoff: Some((7, 90)),
-            turn_id: state.user_msg_id,
-            turn_start_offset: state.turn_start_offset,
-        },
-    )
-    .unwrap()
-}
-
-#[test]
-fn real_full_pin_protects_successor_without_liveness_input() {
-    let state = row();
-    assert!(state.terminal_delivery_completed());
-    let expected = ReportPin {
-        provider: state.provider.clone(),
-        channel_id: state.channel_id,
-        attempt: RestartAttempt("a".into()),
-        association: Association::RowEpisode(capture(&state)),
-        state: RestartReportState::Awaiting,
-    };
-    assert_eq!(
-        decide(
-            &expected,
-            &expected,
-            Evidence::RowCompleted(capture(&state))
-        ),
-        Decision::ConsumeRowReport
-    );
-    let mut successors = Vec::new();
-    let mut next = state.clone();
-    next.turn_nonce = Some("nonce-b".into());
-    successors.push(next);
-    let mut next = state.clone();
-    next.save_generation += 1;
-    successors.push(next);
-    let mut next = state.clone();
-    next.turn_start_offset = Some(43);
-    successors.push(next);
-    let mut next = state.clone();
-    next.request_owner_user_id += 1;
-    successors.push(next);
-    let mut next = state.clone();
-    next.born_generation += 1;
-    successors.push(next);
-    let mut next = state.clone();
-    next.started_at.push('x');
-    successors.push(next);
-    for next in successors {
-        assert_eq!(
-            decide(&expected, &expected, Evidence::RowCompleted(capture(&next))),
-            Decision::Preserve
-        );
-    }
-}
 
 #[test]
 fn old_format_and_existing_entry_are_unchanged() {
@@ -98,7 +15,7 @@ fn old_format_and_existing_entry_are_unchanged() {
     let handoff_before = std::fs::read(&handoff_path).unwrap();
     assert_eq!(decision_count(), decisions_before);
     let original = std::fs::read(&path).unwrap();
-    let pin: ReportPin<InflightEpisodePin> = ReportPin {
+    let pin: ReportPin<[u64; 8]> = ReportPin {
         provider: report.provider,
         channel_id: report.channel_id,
         attempt: report.attempt,

@@ -425,23 +425,11 @@ pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
         // #1671 — observability fields lifted from the watcher-state
         // endpoint so a single `diag` call surfaces stall fingerprints.
         "relay_stall_state",
-        "inflight_age_secs",
         "pending_queue_depth",
-        "task_notification_kind",
     ] {
         if let Some(value) = value.get(key).filter(|value| !value.is_null()) {
             println!("{key}: {}", render_diag_value(value));
         }
-    }
-
-    if let Some(last_tool) = value.get("last_tool").filter(|value| !value.is_null()) {
-        println!("last_tool: {}", render_diag_value(last_tool));
-    }
-    if let Some(loop_suspicion) = value.get("recent_loop_suspicion") {
-        println!(
-            "recent_loop_suspicion: {}",
-            render_diag_value(loop_suspicion)
-        );
     }
 
     Ok(())

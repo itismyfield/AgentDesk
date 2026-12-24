@@ -529,7 +529,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, endpoint: str
             runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
             persisted_queues=detail.get("persisted_queues"),
         ))
-    clearable = {"inflight_state_present=true", "queue_holds_input=true"}
+    clearable = {"queue_holds_input=true"}
     if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
     sessions = cell_driver._read_api_json(base_url, "/api/sessions")[1]

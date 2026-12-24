@@ -1,10 +1,24 @@
 # Multinode Transition
 <!-- doc-path-refs: removed src/server/routes/dispatches/thread_reuse.rs src/services/discord/commands/voice.rs src/services/discord/health/stall_liveness.rs src/services/discord/recovery_engine/runtime.rs -->
 <!-- doc-path-refs: removed src/services/discord/voice_barge_in/progress_playback.rs src/services/dispatches/discord_delivery/thread_reuse.rs src/voice/tts/edge.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/model.rs src/services/discord/relay_owner_observability.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_banner.rs src/services/discord/session_relay_sink.rs src/services/discord/tui_direct_abort_marker/deferred_claim.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_direct_abort_marker/sweep.rs src/services/discord/tui_prompt_relay/synthetic_start.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/activity_heartbeat.rs src/services/discord/turn_bridge/bridge_latency_spans.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/cancel_finalize_policy.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/panel_lifecycle.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/streaming_edit_text.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/thinking.rs src/services/discord/turn_bridge/two_message_panel.rs src/services/discord/turn_bridge/watcher_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/watcher_orphan_cleanup.rs -->
 
-> Last refreshed: 2026-12-22 (against #8705 T3 managed session host retirement).
+> Last refreshed: 2026-12-24 (against #7651 old relay removal).
 
 ### Audited touches
+- 2026-12-24 (#7651) The old Discord relay was removed: the turn bridge, the per-channel
+  inflight row file, the live bridge, the session relay sink and the node-local stream
+  relay registries (`registry_adapter_sink`, `relay_producer_registry`, `session_registry`
+  and `watcher_supervisor` under `src/services/cluster/`). No PG lease, leader gate, claim
+  or routing rule changed. The input owner and the output owner of a channel keep their
+  fences. Entries below that name those files are history.
 - 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
 - 2026-08-15 (#5071 T2-W S-W3): framework setup is per bot, but an active-task latch permits one process sweep and resets on task exit; per-tick panic containment lets the same loop continue after a tick panic. The latch reset permits a later bootstrap call to restart a dead loop, but there is no task-exit detector or automatic respawn. The first sweep waits two minutes so startup recovery and session restoration can publish their state. The sweep is PG-lease-free: `FOR UPDATE SKIP LOCKED` plus terminal CAS gives dispatched one winner, and spawned uses the same CAS property. Leader-only is a load recommendation, not a correctness requirement. Before settlement it checks every channel-matching durable session whose status is `turn_active`, regardless of `active_dispatch_id`: a heartbeat fresh within 30 seconds is live, while a NULL heartbeat or one whose absence has not exceeded the state cutoff is ambiguous. Both results defer. The settlement transaction then locks the intake row followed by every existing durable session row for its channel with `FOR SHARE`, re-evaluates freshness under those locks, and only then performs the terminal CAS. Existing-row heartbeat/status writers therefore serialize with the terminal decision through commit. PostgreSQL cannot row-lock a missing session row: a turn with no durable row, or an existing active shape whose status is not `turn_active`, is read as Absent and may settle. Both state cutoffs therefore mean heartbeat-absence time. Both open stamp-debt states restart the sweep after downgrade/restart. §6.1의 미회수·오회수 창: (1) `dispatched_at IS NULL` 인 `dispatched` 행, `spawned_at IS NULL` 인 `spawned` 행 → operator CLI 전용. (2) cutoff 이전 구간 → 자동 회수 없음. cutoff 를 줄이면 진행 중인 긴 턴을 `unknown` 으로 오종결한다. 이 트레이드오프는 제거되지 않는다. (3) sweep 루프가 뜨지 않은 상태(스키마 결함으로 probe 실패 + debt 존재) → sweep 은 뜨되 매 틱 SQL 실패 → `error!`. operator CLI 가 유일한 탈출구. (4) `PreservedForRetry` 로 열어 둔 행 중 재배달이 끝내 실패한 것 → cutoff 후 sweep 이 `unknown` 으로 종결. (5) sweep 배치 한도(`normalize_limit` 1..=500)를 초과하는 백로그 → 다음 틱으로 이월. 실제 `warn!` 으로 잘린 수를 남긴다. (6) 세션 행이 `turn_active` 이고 heartbeat가 NULL이면 ambiguous로 보류되어 session GC TTL까지 회수가 늦어질 수 있다. (7) sweep task가 루프 자체에서 종료되면 다음 bootstrap spawn 시도까지 미회수 상태가 지속된다. (8) durable 행 부재 턴과 비-`turn_active` 활성 형태는 Absent 로 읽혀 cutoff 후 오정산될 수 있다. 행 부재 상태에서는 잠글 대상도 없으므로 이 창은 닫히지 않는다. (9) writer 장기 트랜잭션이 sessions 행 배타락을 보유하면 해당 행 정산은 3초 `lock_timeout`으로 bounded 지연되고 ambiguous로 건너뛴다; writer가 반복해서 오래 점유하면 그 행은 매 tick skip되고 다른 후보는 계속 처리된다. Restore 열거는 captured-full-response, ordinary output-completed, worktree-failure 두 경로와 completed-during-downtime을 포함한 실측이며 완전성 증명이 아니다; 미열거 경로의 최종 회수자는 상태 sweep이다. Production O-payload의 `intake_outbox_id` binding writer는 0건이라 journal 판정은 사실상 `Unknown`이다. `Unknown`은 배달 실패의 증거가 아니다.
 - 2026-08-15 (#5071 T2-W S-W1 r2): Discord bootstrap owns one
@@ -218,8 +232,7 @@
   `src/services/discord/runtime_bootstrap.rs` gateway startup order plus
   `src/services/discord/runtime_bootstrap/gateway_runtime.rs`,
   `src/services/discord/runtime_bootstrap/gateway_lease.rs`, and
-  `src/services/discord/runtime_bootstrap/shutdown.rs` lease/shutdown paths,
-  especially watcher cancellation on gateway lease loss.
+  `src/services/discord/runtime_bootstrap/shutdown.rs` lease/shutdown paths.
 - active_callsite_coverage: single-node runtime with an existing gateway lease.
   It does not yet define cluster role discovery, worker heartbeats, or a
   capability registry for non-gateway workers.
@@ -228,11 +241,6 @@
   instead of looping back through the internal HTTP cleanup route. The singleton
   assumption remains unchanged: the task is still spawned from the leased
   gateway runtime.
-- 2026-06-12 audit note (#3089 S0; updated #3560): `runtime_bootstrap` only
-  initializes the `single_message_panel` flag for startup logging. Since #3560
-  the flag is default-ON (opt-out via `AGENTDESK_SINGLE_MESSAGE_PANEL=0|false`).
-  Gateway lease, startup order, worker ownership, and singleton assumptions are
-  unchanged.
 - invariants: `singleton_on_leader`,
   `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix` only before #876/#877. New gateway, reconnect,
@@ -392,21 +400,13 @@ A nonterminal provider runs as a process rather than starting a terminal session
   `src/server/worker_registry.rs` (`WORKER_SPECS`) runs them on every node. Their run
   records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
   defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
-- Provider TUI launch in tmux: `execute_streaming_local_tui_tmux` in
-  `src/services/claude.rs` and `src/services/codex.rs`.
+- Provider TUI launch: `src/services/claude/herdr_turn/` and
+  `src/services/codex/herdr_turn.rs`.
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`).
 - Local telemetry capture and cache state: `src/services/observability/mod.rs`
   (`OBSERVABILITY_RUNTIME`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`).
-- #3262 Claude auto-compact `/compact` injection trigger state:
-  `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
-  is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
-  and the injection drives the node-local tmux pane via
-  `claude_tui::input::compact::Target::send`. A channel's live tmux session is
-  pinned to a single worker (see `tmux_provider_sessions`), so the per-channel
-  latch never needs cross-node coordination; a worker restart simply re-arms the
-  channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).
 
 ## Required Invariants
 
