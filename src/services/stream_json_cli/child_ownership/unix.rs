@@ -25,8 +25,6 @@ use crate::services::provider::{CancelToken, cancel_requested};
 
 const EXIT_CAP: Duration = Duration::from_secs(3);
 
-// The guardian is the group leader and stays in that group until it dies.
-// EOF before activation means the daemon never admitted a provider to the group.
 const GUARDIAN: &str = r#"
 exec 3<>"$1"
 printf R
@@ -364,7 +362,6 @@ fn stop_group(path: &Path, record: &Record) -> io::Result<()> {
     if !group_is_live(record.pgid)? {
         return Ok(());
     }
-    // Only the guardian may signal its own group. The persisted PGID is a probe, not a target.
     let fifo = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -381,7 +378,6 @@ fn stop_group(path: &Path, record: &Record) -> io::Result<()> {
     {
         return Err(io::Error::other("agy --print FIFO identity mismatch"));
     }
-    // A UUID plus newline fits in one atomic FIFO write.
     fifo.write_all(format!("{}\n", record.nonce).as_bytes())?;
     wait_for_group_exit(EXIT_CAP, Duration::from_millis(25), || {
         group_is_live(record.pgid)
@@ -396,7 +392,6 @@ fn group_is_live(pgid: i32) -> io::Result<bool> {
         }
         ProcessGroupProbe::Live => {}
     }
-    // A killed orphan may remain a zombie until its new parent reaps it.
     let listing = command_output("/bin/ps", &["-ax", "-o", "pgid=,stat="])?;
     let pgid = pgid.to_string();
     Ok(listing.lines().any(|line| {
@@ -467,7 +462,6 @@ impl Guardian {
             .spawn_reaping()?;
 
         Self::activate(runtime, stage.path(), nonce, &info, child).inspect_err(|_| {
-            // The guardian's group exists and its exit has not been confirmed.
             runtime.held.store(true, Ordering::Release);
         })
     }
