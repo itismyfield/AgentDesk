@@ -171,8 +171,8 @@ class E4ProviderBodyWait(unittest.TestCase):
         return result
 
     def test_notice_quoting_the_expected_text_does_not_satisfy_the_body_wait(self):
-        for cell, notice_bot in (("claude-pipe", None), ("codex-pipe", None),
-                                 ("claude-pipe", assertions.provider_bot_id("claude"))):
+        for cell, notice_bot in (("claude-tui", None), ("codex-tui", None),
+                                 ("claude-tui", assertions.provider_bot_id("claude"))):
             with self.subTest(cell=cell, notice_bot=notice_bot):
                 if notice_bot:
                     self.NOTICE_BOT = notice_bot
@@ -182,14 +182,14 @@ class E4ProviderBodyWait(unittest.TestCase):
 
     def test_response_bot_body_satisfies_the_wait_and_other_bots_do_not(self):
         claude, codex = (assertions.provider_bot_id(p) for p in ("claude", "codex"))
-        for cell, author, status in (("claude-pipe", claude, "pass"), ("codex-pipe", codex, "pass"),
-                                     ("codex-pipe", claude, "fail"), ("claude-pipe", "999", "fail")):
+        for cell, author, status in (("claude-tui", claude, "pass"), ("codex-tui", codex, "pass"),
+                                     ("codex-tui", claude, "fail"), ("claude-tui", "999", "fail")):
             with self.subTest(cell=cell, author=author):
                 self.assertEqual(self.run_e4(cell, [author])["status"], status)
 
     def test_final_assertion_needs_the_provider_body_after_post_idle_refetch(self):
         claude = assertions.provider_bot_id("claude")
-        result = self.run_e4("claude-pipe", [claude], delete_bodies_after_first_fetch=True)
+        result = self.run_e4("claude-tui", [claude], delete_bodies_after_first_fetch=True)
         self.assertEqual(result["status"], "fail", result)
         self.assertIn("provider bot", result["reason"])
         window = _window({"id": "12", "content": "-# ⌨️ DIRECT_E4_OK",
@@ -273,58 +273,6 @@ def _scenario(scenario_id):
     scenario = driver.yaml.safe_load(path.read_text())
     driver.validate_scenario_schema(scenario)
     return scenario
-
-
-class E6CompactRecapOracle(unittest.TestCase):
-    """E-6 must go red on the real /compact recap, not on a literal the product never emits."""
-
-    SOURCE = ROOT / "src/services/discord/session_notice/injected_prompt_policy.rs"
-    # Claude Code's compact summary as it lands in the transcript, old and current wording.
-    RECAPS = (
-        "This session is being continued from a previous conversation that ran out of context. "
-        "The summary below covers the earlier portion of the conversation.\n\nSummary:\n"
-        "1. Primary Request and Intent:\n   Reply with exactly [E2E:E6:BEFORE]\n\n"
-        "Please continue the conversation from where we left it off without asking the user any further "
-        "questions. Continue with the last task that you were asked to work on.",
-        "This session is being continued from a previous conversation that ran out of context. "
-        "The conversation is summarized below:\nAnalysis:\n... summary body ...",
-    )
-
-    def source_openings(self):
-        source = self.SOURCE.read_text(encoding="utf-8")
-        block = source[source.index("const SYSTEM_CONTINUATION_OPENINGS"):]
-        return re.findall(r'"([^"]+)"', block[:block.index("];")])
-
-    def oracle(self):
-        return [spec for spec in _scenario("E-6")["assertions"] if "raw_text_absent" in spec]
-
-    def test_oracle_needles_are_the_source_continuation_openings(self):
-        openings = self.source_openings()
-        self.assertEqual(len(openings), 2)
-        self.assertEqual(sorted(spec["raw_text_absent"] for spec in self.oracle()), sorted(openings))
-
-    def test_real_recap_text_turns_e6_red_on_every_surface(self):
-        provider = {"id": assertions.provider_bot_id("claude"), "bot": True}
-        for recap in self.RECAPS:
-            first, rest = recap.split("\n", 1)
-            # session_notice::subtext: first line, then the remaining line count.
-            surfaces = {"direct-input notice": f"-# ⌨️ {first} (+{len(rest.splitlines())}줄)",
-                        "relayed body": recap, "tail chunk": rest}
-            for label, content in surfaces.items():
-                if label == "tail chunk" and "Please continue" not in rest:
-                    continue
-                window = _window({"id": "101", "content": content, "author": provider, "type": 0})
-                with self.subTest(recap=recap[90:120], surface=label):
-                    failures = 0
-                    for spec in self.oracle():
-                        try:
-                            driver.run_assertion(spec, window=window)
-                        except assertions.AssertionError:
-                            failures += 1
-                    self.assertGreaterEqual(failures, 1, f"E-6 stayed green on the {label}")
-        clean = _window({"id": "101", "content": "[E2E:E6:AFTER]", "author": provider, "type": 0})
-        for spec in self.oracle():
-            driver.run_assertion(spec, window=clean)
 
 
 class Utf16ChunkIntegrity(unittest.TestCase):
@@ -1195,12 +1143,12 @@ class ScenarioFilterFailClosed(unittest.TestCase):
         for raw in ("E-999", "E-1,E-999", "E-1-extra", " , ", "E-29", "E-1,E-29"):
             with self.subTest(raw=raw):
                 args = Namespace(
-                    base_url="http://agentdesk.test", cell="claude-pipe", channel_id="222",
+                    base_url="http://agentdesk.test", cell="claude-herdr", channel_id="222",
                     thread_channel_id=None, scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
                     filter=raw, output="/unused/direct-filter-output", dry_run=False,
                     allow_destructive=False, reset_before_each=True,
                     queue_runtime_root="/unused/runtime",
-                    handoff_to_agent=None, handoff_from_agent="e2e-orchestrator",
+                    handoff_to_agent=None, handoff_from_agent=driver.discord.E2E_SOURCE,
                     restart_script=None, restart_target_override=None,
                     turn_start_timeout_s=1, phase_deadline_s=None,
                     required_agent_mode=None, required_coverage_class=None,
@@ -1230,7 +1178,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
                     args = Namespace(
                         base_url="http://agentdesk.test", config="/unused/config.yaml",
                         scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                        cells="claude-pipe", filter=raw, output=str(Path(tmp) / "sentinel"),
+                        cells="claude-herdr", filter=raw, output=str(Path(tmp) / "sentinel"),
                         twice=False, dry_run=True, allow_destructive=False,
                         reset_before_each=True, queue_runtime_root="/unused/runtime",
                         turn_start_timeout_s=1,
@@ -1240,7 +1188,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
                     stderr = io.StringIO()
                     with (
                         patch.object(matrix, "parse_args", return_value=args),
-                        patch.object(matrix, "load_channel_ids", return_value={"claude-pipe": "222"}) as config,
+                        patch.object(matrix, "load_channel_ids", return_value={"claude-herdr": "222"}) as config,
                         patch.object(matrix, "load_cross_channel_scenarios", return_value=[]) as cross,
                         patch.object(matrix, "load_restart_guard_scenarios", return_value=[]) as restart,
                         patch("pathlib.Path.mkdir") as mkdir,
@@ -1259,8 +1207,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = root / "channels.yaml"
-            agents = (("adk-claude-pipe-e2e", "claude", "111"), ("adk-claude-tui-e2e", "claude", "222"),
-                      ("adk-codex-pipe-e2e", "codex", "444"),
+            agents = (("adk-claude-tui-e2e", "claude", "222"),
                       ("adk-codex-tui-e2e", "codex", "555"))
             config.write_text("agents:\n" + "".join(
                 f"  - {{id: {agent}, channels: {{{provider}: {{id: '{channel}'}}}}}}\n"
@@ -1302,7 +1249,7 @@ class TargetHealthContract(unittest.TestCase):
         detail.update(counters or {"global_active": 1, "global_finalizing": 1})
         public = {"status": "healthy", "ok": True, "fully_recovered": True, **(health or {})}
         params = options or {}
-        binding = {"channel_id": "42", "cell": "codex-pipe", **target}
+        binding = {"channel_id": "42", "cell": "codex-herdr", **target}
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, public)], "/api/health/detail": [(200, detail)],
         })):
@@ -1380,7 +1327,7 @@ class TargetHealthContract(unittest.TestCase):
                     consumers.append((scenario["id"], step))
         self.assertTrue(consumers)
         for sid, step in consumers:
-            for cell in (c for c in driver.SUPPORTED_CELLS if not c.endswith("-herdr")):
+            for cell in driver.SUPPORTED_CELLS:
                 with self.subTest(scenario=sid, cell=cell):
                     provider = driver.cell_provider(cell)
                     foreign = "claude" if provider == "codex" else "codex"
@@ -1398,8 +1345,8 @@ class TargetHealthContract(unittest.TestCase):
                         "/api/health": [(200, {"status": "healthy", "ok": True, "fully_recovered": True})],
                         "/api/health/detail": [(200, detail)],
                     })), patch.object(driver.time, "sleep"), patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}):
-                        result = driver.run_scenario(scenario, args=args, run_id="target-binding", client=client)
-                    self.assertEqual(result["status"], "pass", result)
+                        result = driver.run_one_cell(scenario=scenario, args=args, run_id="target-binding", client=client,
+                                                     cell=cell, channel_id=driver.scenario_channel_id(scenario, args), dry_run=False)
                     evidence = result["health_assertions"][0]
                     self.assertNotIn("global_active", evidence)
                     self.assertEqual((evidence["target_mailbox_idle"]["channel_id"], evidence["target_mailbox_idle"]["provider"]), ("84", provider))
@@ -1421,14 +1368,18 @@ class TargetHealthR2Contract(unittest.TestCase):
         client.fetch_messages.return_value = []
         scenario = {"id": "offline-health-r2", "agent_mode": "controlled", "coverage_class": "live",
                     "requires_thread_channel": True, "steps": [{"assert_health": options}], "assertions": []}
-        args = Namespace(cell="codex-pipe", channel_id="42", thread_channel_id="84", dry_run=False,
+        args = Namespace(cell="codex-herdr", channel_id="42", thread_channel_id="84", dry_run=False,
                          reset_before_each=False, allow_destructive=False, queue_runtime_root="unused")
         with patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({
             "/api/health": [(200, {"status": "healthy", "ok": True, "fully_recovered": True})],
             "/api/health/detail": [(200, detail)],
         })), patch.object(driver.time, "sleep"), patch.object(driver, "_runtime_queue_violations", return_value=[]):
-            # Keep the real post-scenario assert_cell_idle, as in the independent counterexample.
-            return driver.run_scenario(scenario, args=args, run_id="identity-and-bounds", client=client)
+            try:
+                result = driver.run_one_cell(scenario=scenario, args=args, run_id="identity-and-bounds", client=client,
+                                             cell=args.cell, channel_id=driver.scenario_channel_id(scenario, args), dry_run=False)
+            except assertions.AssertionError as error:
+                return {"status": "fail", "reason": str(error)}
+            return {**result, "status": "pass", "reason": None}
 
     def test_nested_serialized_identity_must_match_resolved_thread_and_provider(self):
         options = {}
@@ -1524,7 +1475,7 @@ class UnknownCellAdmission(unittest.TestCase):
             side_effect.assert_not_called()
 
     def test_matrix_cli_rejects_unknown_cell_before_side_effects(self):
-        for cells in ("obsolete-cell", "claude-pipe,obsolete-cell"):
+        for cells in ("obsolete-cell", "claude-herdr,obsolete-cell"):
             with (
                 self.subTest(cells=cells),
                 patch.object(sys, "argv", ["matrix", "--cells", cells, "--scenarios",
@@ -1625,7 +1576,7 @@ class RequiredCompletionWait(unittest.TestCase):
             patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}),
         ):
             try:
-                record = driver.run_one_cell(scenario=scenario, cell="claude-pipe", channel_id="offline",
+                record = driver.run_one_cell(scenario=scenario, cell="claude-herdr", channel_id="offline",
                     client=client, run_id=self.RUN, dry_run=False,
                     args=Namespace(base_url=client.base_url, queue_runtime_root="/offline-denied"))
             except driver.ScenarioStepAssertionError as error:
@@ -1923,7 +1874,7 @@ class DeliverHarnessContract(unittest.TestCase):
             driver.deliver_step(client, step, cell='claude-herdr', run_id='run', channel_id='41', record=record)
             with self.assertRaisesRegex(assertions.AssertionError, 'unsupported deliver options'):
                 driver.deliver_step(client, {'deliver_prompt': {'text': 'hello', 'author': '999'}}, cell='claude-herdr', run_id='run', channel_id='41', record=record)
-        client.deliver.assert_called_once_with('adk-claude-tui-e2e', '[E2E:DELIVER:run-scenario-deliver-0]\nmarker run', '123', 'adk-e2e-orchestrator', 'run-scenario-deliver-0')
+        client.deliver.assert_called_once_with('adk-claude-tui-e2e', '[E2E:DELIVER:run-scenario-deliver-0]\nmarker run', '123', 'adk-claude-tui-e2e', 'run-scenario-deliver-0')
         self.assertEqual(record['deliver_results'][0]['delivery'], 'injected')
         driver.run_assertion({'deliver_result': {'delivery': ['injected'], 'inject_veto': [None]}}, window=assertions.Window('1'), record=record)
         for spec in ({'delivery': ['queued']}, {'inject_veto': ['not_busy']}, {'delivery': []}, {}):
@@ -1957,11 +1908,11 @@ class DeliverHarnessContract(unittest.TestCase):
         no_placeholder.assert_called_once_with(window)
         completion.assert_called_once_with(window, exact=2, marker='run-body')
 
-    def test_deliver_dispatch_in_legacy_and_herdr_runner(self):
+    def test_deliver_dispatch_for_both_herdr_workers(self):
         scenario = {'id': 'deliver-test', 'agent_mode': 'real_live', 'coverage_class': 'live',
                     'steps': [{'deliver_prompt': 'test {run_id}', 'post_send_sleep_s': 0.5}],
                     'assertions': [{'deliver_result': {'delivery': ['queued'], 'inject_veto': [None]}}]}
-        for cell in ('claude-pipe', 'claude-herdr'):
+        for cell in driver.SUPPORTED_CELLS:
             client = MagicMock()
             client.send_control.return_value = {'id': '100'}
             client.fetch_messages.return_value = []
@@ -2055,8 +2006,8 @@ class HerdrReviewRepairs(unittest.TestCase):
 
     def test_matrix_rejects_cross_provider_actual_channel_alias(self):
         with self.assertRaisesRegex(ValueError, 'same actual channel'):
-            matrix.validate_channel_bindings({'claude-pipe': '41', 'codex-herdr': '41'})
-        matrix.validate_channel_bindings({'claude-pipe': '41', 'codex-herdr': '42'})
+            matrix.validate_channel_bindings({'claude-herdr': '41', 'codex-herdr': '41'})
+        matrix.validate_channel_bindings({'claude-herdr': '41', 'codex-herdr': '42'})
 
     def test_e22_excludes_codex_without_shell_capability(self):
         scenarios = driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='codex-herdr')

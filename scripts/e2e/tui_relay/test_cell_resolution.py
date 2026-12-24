@@ -203,34 +203,34 @@ class CellHelpers(unittest.TestCase):
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),
-            {"claude-pipe", "codex-pipe", "claude-herdr", "codex-herdr"},
+            {"claude-herdr", "codex-herdr"},
         )
 
     def test_cell_provider(self):
-        self.assertEqual(driver.cell_provider("claude-pipe"), "claude")
-        self.assertEqual(driver.cell_provider("codex-pipe"), "codex")
+        self.assertEqual(driver.cell_provider("claude-herdr"), "claude")
+        self.assertEqual(driver.cell_provider("codex-herdr"), "codex")
 
     def test_cell_runtime(self):
-        self.assertEqual(driver.cell_runtime("claude-pipe"), "pipe")
-        self.assertEqual(driver.cell_runtime("codex-pipe"), "pipe")
+        self.assertEqual(driver.cell_runtime("claude-herdr"), "herdr")
+        self.assertEqual(driver.cell_runtime("codex-herdr"), "herdr")
 
     def test_session_name_uses_cell_workspace(self):
         self.assertEqual(
-            driver.cell_session_name("claude-pipe"),
-            "AgentDesk-claude-adk-claude-pipe-e2e",
+            driver.cell_session_name("claude-herdr"),
+            "AgentDesk-claude-adk-claude-tui-e2e",
         )
         self.assertEqual(
-            driver.cell_session_name("codex-pipe"),
-            "AgentDesk-codex-adk-codex-pipe-e2e",
+            driver.cell_session_name("codex-herdr"),
+            "AgentDesk-codex-adk-codex-tui-e2e",
         )
 
     def test_default_agent_id(self):
-        self.assertEqual(driver.cell_default_agent("claude-pipe"), "adk-claude-pipe-e2e")
-        self.assertEqual(driver.cell_default_agent("codex-pipe"), "adk-codex-pipe-e2e")
+        self.assertEqual(driver.cell_default_agent("claude-herdr"), "adk-claude-tui-e2e")
+        self.assertEqual(driver.cell_default_agent("codex-herdr"), "adk-codex-tui-e2e")
 
     def test_channel_kind_matches_provider(self):
-        self.assertEqual(driver.cell_channel_kind("claude-pipe"), "cc")
-        self.assertEqual(driver.cell_channel_kind("codex-pipe"), "cdx")
+        self.assertEqual(driver.cell_channel_kind("claude-herdr"), "cc")
+        self.assertEqual(driver.cell_channel_kind("codex-herdr"), "cdx")
 
     def test_workspace_substring_safety(self):
         for cell in driver.SUPPORTED_CELLS:
@@ -249,32 +249,13 @@ class ScenarioFilter(unittest.TestCase):
     def setUp(self):
         self.scenarios_dir = ROOT / "tests" / "e2e" / "tui_relay" / "scenarios"
 
-    def test_claude_pipe_scenarios(self):
-        scenarios = driver.load_scenarios(self.scenarios_dir, cell="claude-pipe")
-        ids = {str(s.get("id")) for s in scenarios}
-        self.assertNotIn("E-1", ids)
-        self.assertIn("E-6", ids)
-        self.assertIn("E-13", ids)
-        self.assertNotIn("E-8", ids)
-        self.assertIn("E-18", ids)
-        self.assertNotIn("E-20", ids)
-        self.assertIn("E-22", ids)
-        self.assertNotIn("E-23", ids)
-        self.assertIn("E-24", ids)
-        self.assertNotIn("E-4", ids)
-        self.assertNotIn("E-10", ids)
-        self.assertNotIn("E-12", ids)
-        # codex-only scenario excluded
-        self.assertNotIn("E-7", ids)
-
     def test_interrupted_tool_result_live_selection_preserves_synthetic_observation(self):
         draft = (self.scenarios_dir / "drafts" / "8322-interrupted-tool-result.md").read_text(encoding="utf-8")
         observed = next(line for line in draft.splitlines() if "SealOutcome::Conflict" in line)
         self.assertTrue("900000000000008322" in observed, "draft observation does not cite the synthetic channel")
         self.assertIn("09:54 KST", draft)
         self.assertIn("WriterAlarm::SchemaBlocked", observed)
-        ids = {str(s.get("id")) for s in driver.load_scenarios(self.scenarios_dir, cell="claude-pipe")}
-        self.assertNotIn("E-8322", ids)
+        self.assertNotIn("E-8322", {s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell="codex-herdr")})
         scenarios = [s for s in driver.load_scenarios(self.scenarios_dir, cell="claude-herdr")
                      if s["id"] == "E-8322"]
         self.assertEqual(len(scenarios), 1)
@@ -305,6 +286,42 @@ class ScenarioFilter(unittest.TestCase):
             ids = {s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell=cell)}
             self.assertEqual(ids & expected, expected if cell.endswith("-herdr") else set())
 
+    def test_local_cron_replay_has_no_live_cell(self):
+        path = next(self.scenarios_dir.glob("E-24-*.yaml"))
+        spec = driver.yaml.safe_load(path.read_text())
+        self.assertTrue(driver.is_local_fixture_scenario(spec))
+        self.assertEqual(spec["cells"], [])
+        for cell in driver.SUPPORTED_CELLS:
+            self.assertNotIn("E-24", {s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell=cell)})
+
+    def test_retired_channel_scenarios_are_not_selectable(self):
+        retired = {"E-6", "E-7", "E-13", "E-26", "E-37", "E-60", "E-61", "E-62"}
+        for cell in driver.SUPPORTED_CELLS:
+            self.assertTrue(retired.isdisjoint(s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell=cell)))
+        for scenario in retired:
+            with self.subTest(scenario=scenario), self.assertRaisesRegex(ValueError, "unknown scenario"):
+                driver.validate_scenario_filter(scenario, self.scenarios_dir)
+
+    def test_provisioner_and_example_bind_only_active_workers(self):
+        import json
+        import subprocess
+        import os
+
+        provisioner = ROOT / "scripts/setup-multi-provider-e2e.sh"
+        result = subprocess.run(["bash", str(provisioner), "--dry-run"], capture_output=True, text=True,
+                                check=True, env={**os.environ, "AGENTDESK_BIN": "/usr/bin/false",
+                                                 "CATEGORY_NAME": "fixture"})
+        resources = [json.loads(line) for line in result.stdout.splitlines()]
+        expected = {driver.cell_default_agent(cell) for cell in driver.SUPPORTED_CELLS}
+        self.assertEqual(resources[0]["kind"], "category")
+        self.assertEqual(resources[0]["name"], "fixture")
+        self.assertEqual(len(resources), len(expected) + 1)
+        self.assertEqual({resource["name"] for resource in resources[1:]}, expected)
+        examples = driver.yaml.safe_load((ROOT / "agentdesk.example.yaml").read_text())
+        example_workers = {agent["id"] for agent in examples["agents"]
+                           if any(channel.get("e2e_cell") for channel in agent.get("channels", {}).values())}
+        self.assertEqual(example_workers, expected)
+
     def test_all_scenario_cells_are_supported(self):
         paths = sorted(self.scenarios_dir.glob("*.yaml"))
         self.assertTrue(paths)
@@ -312,18 +329,6 @@ class ScenarioFilter(unittest.TestCase):
             with self.subTest(path=path.name):
                 scenario = driver.yaml.safe_load(path.read_text(encoding="utf-8"))
                 self.assertLessEqual(set(scenario["cells"]), set(driver.SUPPORTED_CELLS))
-
-    def test_codex_pipe_scenarios(self):
-        scenarios = driver.load_scenarios(self.scenarios_dir, cell="codex-pipe")
-        ids = {str(s.get("id")) for s in scenarios}
-        self.assertIn("E-7", ids)
-        self.assertIn("E-18", ids)
-        self.assertNotIn("E-20", ids)
-        self.assertNotIn("E-22", ids)
-        self.assertNotIn("E-23", ids)
-        self.assertNotIn("E-13", ids)
-        self.assertNotIn("E-6", ids)
-        self.assertNotIn("E-4", ids)
 
     def test_e18_is_unskipped_and_uses_provider_hold_fixture(self):
         for cell in driver.SUPPORTED_CELLS:
@@ -426,7 +431,7 @@ class ScenarioFilter(unittest.TestCase):
         for cell in driver.SUPPORTED_CELLS:
             scenarios = driver.load_scenarios(self.scenarios_dir, cell=cell)
             ids = {str(s.get("id")) for s in scenarios}
-            if cell not in {"claude-pipe", "claude-herdr"}:
+            if cell != "claude-herdr":
                 self.assertNotIn("E-22", ids)
                 continue
             e22 = next(s for s in scenarios if s.get("id") == "E-22")
@@ -483,32 +488,8 @@ class ScenarioFilter(unittest.TestCase):
                               if "wait_for_discord_text" in step], ["provider"] * 3)
             self.assertEqual(sum("completion_per_turn" in spec for spec in scenario["assertions"]), 3)
 
-    def test_e24_croncreate_fixture_scope_and_contract(self):
-        for cell in driver.SUPPORTED_CELLS:
-            scenarios = driver.load_scenarios(self.scenarios_dir, cell=cell)
-            ids = {str(s.get("id")) for s in scenarios}
-            if cell == "claude-pipe":
-                self.assertIn("E-24", ids)
-                e24 = next(s for s in scenarios if s.get("id") == "E-24")
-                self.assertEqual(e24.get("execution"), "fixture")
-                self.assertEqual(e24.get("coverage_class"), "fixture")
-                self.assertIn(
-                    {
-                        "fixture_task_notification": {
-                            "kind": "Background",
-                            "source": "CronCreate",
-                            "status": "completed",
-                        }
-                    },
-                    e24["assertions"],
-                )
-                self.assertTrue(driver.is_local_fixture_scenario(e24))
-            else:
-                self.assertNotIn("E-24", ids)
-
     def test_known_gap_rows_are_machine_readable_and_non_live(self):
         expected = {
-            "E-26": {"claude-pipe"},
             "E-27": {"codex-herdr"},
             "E-28": {"codex-herdr"},
         }
@@ -768,7 +749,7 @@ class HerdrCells(unittest.TestCase):
         client.send.side_effect = send
         client.wait_for_message.side_effect = lambda channel, **k: (next((r for r in rows if k['predicate'](r)), None), list(rows))
         client.fetch_messages.side_effect = lambda *a, **k: list(rows)
-        with patch.object(driver.herdr, 'observe', return_value={'herdr': {}}):
+        with patch.object(driver.herdr, 'observe', return_value={'herdr': {}}), patch.object(driver.time, 'sleep'):
             result = driver.run_scenario(scenario, args=args, client=client, run_id='phase')
         return result, client
 

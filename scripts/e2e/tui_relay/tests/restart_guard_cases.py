@@ -60,9 +60,9 @@ class RestartObservationGuard(unittest.TestCase):
                 if restart:
                     driver.restart_dcserver_for_e2e(
                         target="release", args=Namespace(restart_script=None),
-                        base_url="http://agentdesk.test", cell="codex-pipe", channel_id="42")
+                        base_url="http://agentdesk.test", cell="codex-herdr", channel_id="42")
                 else:
-                    driver._guard_no_foreign_active_turns("http://agentdesk.test", "42", "codex-pipe")
+                    driver._guard_no_foreign_active_turns("http://agentdesk.test", "42", "codex-herdr")
             finally:
                 process.assert_not_called()
         return calls

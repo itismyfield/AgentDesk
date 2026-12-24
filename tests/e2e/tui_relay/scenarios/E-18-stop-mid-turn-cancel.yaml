@@ -3,7 +3,7 @@ title: cancel_turn 중단 후 late marker 미전송 보장
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, codex-pipe, claude-herdr, codex-herdr]
+cells: [claude-herdr, codex-herdr]
 herdr_text_stop: true  # Separate mid-turn !stop subcase; never an HTTP substitute.
 isolation: required
 feature_coverage:

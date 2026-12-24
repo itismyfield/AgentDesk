@@ -350,8 +350,8 @@ Single cell:
 
 ```bash
 scripts/e2e/run_tui_relay.py \
-    --cell claude-pipe \
-    --channel-id <id of adk-claude-pipe-e2e> \
+    --cell claude-herdr --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
+    --channel-id <id of adk-claude-tui-e2e> \
     [--base-url http://127.0.0.1:8791] \
     [--scenarios tests/e2e/tui_relay/scenarios] \
     [--filter E-1,E-5] \
@@ -360,8 +360,7 @@ scripts/e2e/run_tui_relay.py \
     [--dry-run]
 ```
 
-The driver writes `report.<cell>.json` so an orchestrator that aims all 4 cells
-at one `--output` directory does not overwrite sibling reports. Per-cell lease
+The driver writes `report.<cell>.json` so both cells can share one `--output` directory without overwriting each other’s reports. Per-cell lease
 files (`/tmp/agentdesk-e2e-relay.<cell>.lease`) let cells run in parallel from
 separate operator sessions. The top-level report includes `agent_mode_totals`
 `coverage_class_totals`, `coverage_class_violations`, and
@@ -528,23 +527,9 @@ with no row or a pane reported missing/exited/replaced). Any other tmux error,
 an unreadable or duplicate row, or an unverified pane is unevaluable. The Herdr
 runner wires the reaction assertions but not the host probes. Historical E-14 used these checks for its old tmux thread; it is not fresh-thread Herdr evidence.
 
-## Orchestrator (`adk-e2e-orchestrator`)
+## Running the matrix
 
-The orchestrator agent owns the dedicated channel and parses natural-language
-commands:
-
-- `전체 e2e 시작` → runs all 4 cells sequentially (claude-pipe → codex-pipe →
-  claude-herdr → codex-herdr).
-- `claude의 herdr 테스트 시작`, `codex의 pipe 테스트 시작`, ... → single cell.
-- `claude-pipe 시작` (explicit cell name) → single cell.
-
-The orchestrator creates a result thread on the orchestrator channel (named
-`<KST-ISO-short>-<cell>` for single-cell or `<KST-ISO-short>-all-e2e` for
-matrix), runs `scripts/e2e/run_multi_provider_matrix.py` or the single-cell
-driver from `/Users/example/.adk/release/workspaces/agentdesk`, and writes
-a one-line status per cell into the thread.
-
-The orchestrator drives worker channels from outside the workers. Workers must
+Run the matrix from outside the two worker channels. Workers must
 not run `run_tui_relay.py` against their own channel; doing so makes their
 mailbox busy and can recursively start nested E2E runs.
 
@@ -597,11 +582,8 @@ release.
    invocations by parent/name. Forum and media parents require `--message`;
    pass repeatable `--tag-id <ID>` values when the parent requires or accepts
    forum tags. News parents create announcement (`NewsThread`) threads.
-2. Confirm the operator's configured prompt source has a prompt file for each
-   worker (`adk-claude-pipe-e2e.prompt.md` ...) and
-   `adk-e2e-orchestrator.prompt.md` under `$AGENTDESK_OBSIDIAN_AGENTS_SRC/`. Re-run
-   `scripts/deploy-release.sh` if the release `config/agents/` mirror is
-   missing them.
+2. Confirm the release prompt mirror has `adk-claude-tui-e2e.prompt.md` and
+   `adk-codex-tui-e2e.prompt.md` from the configured operator prompt source.
 3. Provision the Discord side:
 
    ```bash
@@ -623,11 +605,11 @@ release.
 
    ```bash
    scripts/e2e/run_tui_relay.py \
-       --cell claude-pipe \
+       --cell claude-herdr --herdr-endpoint "$E2E_HERDR_ENDPOINT" \
        --channel-id <id from step 4>
    ```
 
-   Expect `report.claude-pipe.json` under `out/e2e/tui_relay/claude-pipe/<run-id>/`
+   Expect `report.claude-herdr.json` under `out/e2e/tui_relay/claude-herdr/<run-id>/`
    with no failed scenarios.
 
 ## Channel id lookup
@@ -636,12 +618,11 @@ After step 4, fetch ids from the running config when scripts/skills need
 them:
 
 ```bash
-yq '.agents[] | select(.id == "adk-claude-pipe-e2e") | .channels.claude.id' \
+yq '.agents[] | select(.id == "adk-claude-tui-e2e") | .channels.claude.id' \
     ~/.adk/release/config/agentdesk.yaml
 ```
 
-Substitute the cell's worker agent id: `adk-<cell>-e2e` for a pipe cell and
-`adk-<provider>-tui-e2e` for a Herdr cell. The orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
+Use the matching `adk-<provider>-tui-e2e` worker and provider binding for each Herdr cell.
 
 ## Health check after restart
 
