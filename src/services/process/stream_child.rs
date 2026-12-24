@@ -33,7 +33,6 @@ impl StreamChild {
         Self {
             pid,
             #[cfg(unix)]
-            // The unreaped group leader reserves this PID until cleanup completes.
             group: UnreapedChild::new(pid, false),
             status: None,
             exited_at: None,
@@ -170,7 +169,6 @@ pub fn spawn_reader<T: Send + 'static>(
     rx
 }
 
-// Called only after child exit/termination; escaped descendants cannot hold up finalization.
 pub fn finish_reader<T: Default>(rx: &mpsc::Receiver<T>) -> T {
     rx.recv_timeout(EXIT_DRAIN).unwrap_or_default()
 }
