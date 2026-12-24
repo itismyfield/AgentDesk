@@ -35,10 +35,7 @@ pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) ->
     is_actionable_ops_alert(source, reason_code)
         || (source == "routine-runtime" && reason_code == Some("routine_run_attention"))
         || (source == "lifecycle_notifier" && reason_code == Some("stale_replay_withheld"))
-        || matches!(
-            source,
-            "stall_watchdog" | "queue_overflow_notice" | "tui_o_alarm"
-        )
+        || matches!(source, "queue_overflow_notice" | "tui_o_alarm")
         || (source == "auto-queue-monitor"
             && reason_code.is_some_and(|reason| reason.starts_with("auto_queue.monitor_")))
 }

@@ -47,12 +47,7 @@ fn actionable_ops_alert_registry_is_exact_and_excludes_recovery_noise() {
 fn operational_alert_registry_includes_notify_only_alerts() {
     for (source, reason) in [
         ("auto-queue-monitor", "auto_queue.monitor_review_long"),
-        ("stall_watchdog", "stall_watchdog_suspected_stall"),
         ("queue_overflow_notice", "queue_overflow.evict"),
-        (
-            "stall_watchdog",
-            "relay_reattach_circuit_open:discord:channel-42",
-        ),
         ("auto-queue-monitor", "auto_queue.monitor_recovery"),
     ] {
         assert!(

@@ -703,6 +703,7 @@ pub async fn sync_repo(
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;
+    github::sync::sync_projects(pool, Some(&repo_id)).await;
 
     Ok(respond::ok(json!({
         "synced": true,

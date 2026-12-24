@@ -306,7 +306,7 @@ pub(super) fn resumed_cards(
     changes: &mut CardChanges,
 ) -> (Vec<VisibleCard>, Vec<ThoughtPiece>) {
     let terminal = prompt.terminal.as_ref();
-    let mut cards = visible_cards(root, channel, &prompt.output, terminal);
+    let mut cards = visible_cards(root, channel, &prompt.output, terminal, changes.posted());
     let mut thoughts = Vec::new();
     cards.retain_mut(|card| {
         let changed = changes.retain(card);
