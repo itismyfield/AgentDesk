@@ -44,6 +44,16 @@ impl TurnViewReconciler {
         }
     }
 
+    pub(in crate::services::discord) async fn confirm_stopped(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> TurnViewDelivery {
+        self.native_marker(shared, channel, message, TurnViewState::Stopped)
+            .await
+    }
+
     pub(in crate::services::discord) async fn confirm_consumed(
         &self,
         shared: &SharedData,
@@ -66,9 +76,12 @@ impl TurnViewReconciler {
         let result = 'marker: {
             let _guard = lock.lock().await;
             let generation = shared.restart.current_generation;
-            if state == TurnViewState::Joined
-                && self.recently_finalized_state(target, generation).is_some()
-            {
+            let finalized = self.recently_finalized_state(target, generation);
+            if match state {
+                TurnViewState::Joined => finalized.is_some(),
+                TurnViewState::Stopped => finalized.is_some_and(TurnViewState::terminal),
+                _ => false,
+            } {
                 break 'marker TurnViewDelivery::Delivered;
             }
             let Some(identity) = self.resolve_identity(
@@ -80,10 +93,10 @@ impl TurnViewReconciler {
                 break 'marker TurnViewDelivery::Failed;
             };
             let desired = reaction_set::for_state(state)[0];
-            let reactions: &[char] = if state == TurnViewState::Joined {
-                &['➕', '📬', '⏳', '🔄']
-            } else {
-                &['✅', '📬', '⏳', '➕', '🔄']
+            let reactions: &[char] = match state {
+                TurnViewState::Joined => &['➕', '📬', '⏳', '🔄'],
+                TurnViewState::Stopped => &['🛑', '📬', '⏳', '➕', '🔄'],
+                _ => &['✅', '📬', '⏳', '➕', '🔄'],
             };
             for &emoji in reactions {
                 let delivery = self
@@ -253,8 +266,9 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let mut delivery = TurnViewDelivery::Delivered;
         for emoji in TURN_VIEW_REACTIONS {
-            // An untracked human input may already have completed before a replay or restart.
-            if target.kind == TurnViewTargetKind::IntakeUserMessage && emoji == '✅' {
+            if target.kind == TurnViewTargetKind::IntakeUserMessage
+                && FINAL_INTAKE_REACTIONS.contains(&emoji)
+            {
                 continue;
             }
             delivery = delivery.merge(
@@ -310,17 +324,14 @@ impl TurnViewReconciler {
                 .cached_serenity_ctx
                 .get()
                 .map_or(http, |ctx| &ctx.http),
-            route => {
+            _ => {
                 tokio::task::yield_now().await;
-                let delivery = if route.is_some() {
-                    TurnViewDelivery::Delivered
-                } else {
-                    self.test_deliveries
-                        .lock()
-                        .expect("turn view test delivery lock")
-                        .pop_front()
-                        .unwrap_or(TurnViewDelivery::Delivered)
-                };
+                let delivery = self
+                    .test_deliveries
+                    .lock()
+                    .expect("turn view test delivery lock")
+                    .pop_front()
+                    .unwrap_or(TurnViewDelivery::Delivered);
                 self.record_reaction_op(target, emoji, add, identity);
                 return delivery;
             }
