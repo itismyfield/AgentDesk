@@ -5,6 +5,67 @@ use super::*;
 use crate::services::tui_o::writer::reply_anchor::{RunAnchor, anchor_of};
 
 impl Projection {
+    pub(super) fn assign_transcript_ranges(
+        &self,
+        registrations: &[Registration],
+        raw: Option<&terminal::RawWitness>,
+        evidence: &mut [Evidence],
+    ) -> Result<(), String> {
+        let eligible = |e: &Evidence| {
+            e.disposition == Disposition::Executed
+                && e.run.is_some()
+                && e.ticket.owning_episode.is_none()
+                && e.ticket.key.primary().is_some_and(
+                    crate::services::tui_input::input_key::is_real_discord_message_id_value,
+                )
+        };
+        if !evidence.iter().any(eligible) {
+            return Ok(());
+        }
+        let mut all = registrations.to_vec();
+        for reg in &mut all {
+            if !reg.candidate && !reg.not_sent && !reg.receipts.is_empty() {
+                std::sync::Arc::make_mut(reg).candidate = true;
+            }
+        }
+        let mut closed = self.analyze_closed(&all, raw)?;
+        closed.evidence.retain(|p| {
+            p.membership_row.as_ref().is_some_and(|row| {
+                all.iter().any(|r| {
+                    r.namespace == p.namespace && r.ticket == p.ticket && r.receipts.contains(row)
+                })
+            })
+        });
+        for e in evidence.iter_mut().filter(|e| eligible(e)) {
+            let peers = closed.evidence.iter().filter(|p| {
+                p.namespace == e.namespace
+                    && p.run == e.run
+                    && p.closer_range == e.closer_range
+                    && p.disposition == Disposition::Executed
+                    && p.ticket.source.as_ref().map(|s| &s.target)
+                        == e.ticket.source.as_ref().map(|s| &s.target)
+            });
+            if !peers
+                .clone()
+                .any(|p| p.ticket == e.ticket && p.membership_row == e.membership_row)
+                || peers
+                    .clone()
+                    .any(|p| p.ticket.owning_episode.is_some() && p.range.0 <= e.range.0)
+            {
+                continue;
+            }
+            e.transcript_end = Some(
+                peers
+                    .filter_map(|p| p.membership_range)
+                    .map(|r| r.0)
+                    .filter(|start| *start >= e.range.0)
+                    .min()
+                    .unwrap_or(e.range.1),
+            );
+        }
+        Ok(())
+    }
+
     /// Every run so far with its opener and joined anchors, as the reduction's uniqueness rules
     /// place them; a member needs exact evidence, and a repeated body binds nothing.
     pub(crate) fn memberships(

@@ -25,13 +25,17 @@ struct RunRecords {
     failed: bool,
 }
 
-fn digest(parts: &Value) -> Option<String> {
+pub(super) fn message_text(parts: &Value) -> Option<String> {
     let texts = parts
         .as_array()?
         .iter()
         .filter_map(|p| p["text"].as_str())
         .collect::<Vec<_>>();
-    (!texts.is_empty()).then(|| format!("{:x}", Sha256::digest(texts.join("\n"))))
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+fn digest(parts: &Value) -> Option<String> {
+    message_text(parts).map(|text| format!("{:x}", Sha256::digest(text)))
 }
 
 impl Rollout {
@@ -238,6 +242,7 @@ impl Rollout {
                 membership_row: Some(fact.row.clone()),
                 closer_range: Some(*end),
                 disposition: disposition.clone(),
+                transcript_end: None,
                 supersedes: None,
                 raw: None,
             });

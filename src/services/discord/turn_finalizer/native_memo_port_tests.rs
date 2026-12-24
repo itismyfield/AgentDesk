@@ -922,6 +922,140 @@ mod ticketless_run {
         rig.close().await;
     }
 
+    async fn follower(
+        shared: &Arc<SharedData>,
+        fixture: &Fixture,
+        msg: u64,
+        text: &str,
+        nonce: &str,
+    ) -> String {
+        let source = fixture.ticket.source.clone().unwrap();
+        let channel = fixture.ticket.channel_id;
+        let (id, key) = r3_reserve_at(
+            shared,
+            channel,
+            (msg, text, None),
+            nonce,
+            &source,
+            false,
+            true,
+        )
+        .await;
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .bind_source_for_tests(channel, &id, source, 1)
+            .await
+            .unwrap();
+        r3_keyed(shared, channel, &id, &key).await;
+        crate::db::turns::discord_turn_id(channel, msg)
+    }
+
+    #[tokio::test]
+    async fn queued_unowned_answer_is_stored_but_a_join_covered_by_the_owner_is_not_duplicated_pg()
+    {
+        let rig = Rig::new().await;
+        let shared = rig.boot(1);
+        let channel = 10_376_022;
+        let (fixture, mut script, owner) =
+            joined_turn(&shared, &rig.pool, &rig.root, (channel, channel + 1)).await;
+        let joined = follower(
+            &shared,
+            &fixture,
+            1_585_470_000_000_000_002,
+            JOINED,
+            "joined",
+        )
+        .await;
+        let next = follower(
+            &shared,
+            &fixture,
+            1_585_470_000_000_000_003,
+            "next prompt",
+            "next",
+        )
+        .await;
+        script.queue("enqueue", json!({"content": FRAME}));
+        script.queue("dequeue", json!({}));
+        script.row(json!({"type":"user", "uuid":"owner", "message":{"content":FRAME}}));
+        script.queue("enqueue", json!({"content":JOINED}));
+        script.queue("enqueue", json!({"content":"next prompt"}));
+        script.queue(
+            "remove",
+            json!({"content":JOINED,"reason":"absorbed_mid_turn"}),
+        );
+        script.command("joined", JOINED);
+        script.answer("first-answer", "joined answer");
+        script.close();
+        script.queue("dequeue", json!({}));
+        script
+            .row(json!({"type":"user", "uuid":"standalone", "message":{"content":"next prompt"}}));
+        script.answer("second-answer", "independent answer");
+        script.close();
+        let mut capture = SupplyCapture::new(&fixture, &rig.root.join("writer"), true);
+        poll_until_stored(&mut capture, &shared, &rig.pool, &owner).await;
+        poll_until_stored(&mut capture, &shared, &rig.pool, &next).await;
+        let rows = stored(&rig.pool).await;
+        assert_eq!(rows.len(), 2);
+        assert!(!rows.iter().any(|r| r.0 == joined));
+        assert_eq!(
+            rows.iter().find(|r| r.0 == owner).unwrap().2,
+            "joined answer"
+        );
+        let independent = rows.iter().find(|r| r.0 == next).unwrap();
+        assert_eq!(
+            (&*independent.1, &*independent.2),
+            ("next prompt", "independent answer")
+        );
+        capture.poll(&shared).await;
+        assert_eq!(stored(&rig.pool).await, rows);
+        rig.close().await;
+    }
+
+    #[tokio::test]
+    async fn notification_prefix_and_unowned_discord_suffix_each_have_their_own_answer_pg() {
+        let rig = Rig::new().await;
+        let shared = rig.boot(1);
+        let channel = 10_376_023;
+        let (fixture, mut script, owner) =
+            joined_turn(&shared, &rig.pool, &rig.root, (channel, channel + 1)).await;
+        let joined = follower(
+            &shared,
+            &fixture,
+            1_585_470_000_000_000_004,
+            JOINED,
+            "join-notice",
+        )
+        .await;
+        script.own();
+        script.notice("notice");
+        script.answer("front", "notification prefix");
+        script.queue("enqueue", json!({"content":JOINED}));
+        script.queue(
+            "remove",
+            json!({"content":JOINED,"reason":"absorbed_mid_turn"}),
+        );
+        script.command("incoming", JOINED);
+        script.answer("back", "discord suffix");
+        script.close();
+        let mut capture = SupplyCapture::new(&fixture, &rig.root.join("writer"), true);
+        let notice = format!("claude-run:{channel}:notice");
+        for turn in [&owner, &notice, &joined] {
+            poll_until_stored(&mut capture, &shared, &rig.pool, turn).await;
+        }
+        let rows = stored(&rig.pool).await;
+        assert_eq!(rows.len(), 3);
+        let front = rows.iter().find(|r| r.0 == notice).unwrap();
+        let back = rows.iter().find(|r| r.0 == joined).unwrap();
+        assert_eq!((&*front.1, &*front.2), ("", "notification prefix"));
+        assert_eq!((&*back.1, &*back.2), (JOINED, "discord suffix"));
+        capture.poll(&shared).await;
+        assert_eq!(stored(&rig.pool).await, rows);
+        rig.close().await;
+    }
+
     async fn answered_once_after_a_resume(
         first: u64,
         joined: Option<&str>,
@@ -934,16 +1068,7 @@ mod ticketless_run {
         let (fixture, mut script, first_turn) =
             joined_turn(&shared, &pool, &dir, (first, first + 1)).await;
         if let Some(text) = joined {
-            let source = fixture.ticket.source.clone().unwrap();
-            let input = (first + 2, text, None);
-            let (id, key) =
-                r3_reserve_at(&shared, first, input, "joined", &source, false, true).await;
-            let owners = shared.restart.native_channel_owners.get().unwrap();
-            owners
-                .bind_source_for_tests(first, &id, source, 1)
-                .await
-                .unwrap();
-            r3_keyed(&shared, first, &id, &key).await;
+            follower(&shared, &fixture, first + 2, text, "joined").await;
         }
         write(&mut script);
         let noticed = format!("claude-run:{first}:notice");
