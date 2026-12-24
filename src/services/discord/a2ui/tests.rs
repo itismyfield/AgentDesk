@@ -292,7 +292,7 @@ fn modal_select_fields_become_card_menus() {
         }
         kinds
     };
-    let row = json!({"id":"root","component":"Row","children":["go","ask"]});
+    let row = json!({"id":"root","component":"Row","children":["ask","go"]});
     let list =
         json!({"id":"root","component":"List","items":["first",{"text":"second","action":"ask"}]});
     for (parent, mixed, only) in [
