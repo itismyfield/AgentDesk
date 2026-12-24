@@ -20,7 +20,7 @@ stateDiagram-v2
 
 | 모델 전이 | 코드 | 진입점 |
 |---|---|---|
-| Place | `src/services/discord/agent_handoff/thread_worker.rs:132` `place`, 기록 `src/services/agents/delegation.rs:571` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs:895` |
+| Place | `src/services/discord/agent_handoff/thread_worker.rs` `place`, 기록 `src/services/agents/delegation.rs:571` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs:895` |
 | Retry | `src/services/agents/delegation/thread_worker.rs:19` `reuse_thread_worker` | 같은 `origin_id`의 같은 요청 |
 | Start | `src/services/discord/agent_handoff/thread_worker.rs:102` `HttpStart::start` | 기록 커밋 뒤에만 도달 |
 | Run · Finish | 기존 스레드 턴 경로 (변경 없음) | 자식 스레드의 actor |
