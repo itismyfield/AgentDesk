@@ -297,7 +297,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
 
     let health_registry = if with_health_registry {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        registry.init_bot_tokens().await;
+        registry.init_bot_tokens(&config).await;
         Some(registry)
     } else {
         None
