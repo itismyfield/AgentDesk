@@ -7,7 +7,7 @@ use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
 use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef, HostStatusObservation, SubmitAck, TerminateOutcome,
+    HostSessionRef, SubmitAck, TerminateOutcome,
 };
 use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
@@ -243,11 +243,6 @@ impl CoreExecution {
 
     pub fn presence(&self) -> HostPresence {
         self.liveness().into()
-    }
-
-    pub fn at_rest(&self) -> bool {
-        matches!(self.host().observe_status(self.session()),
-            HostStatusObservation::Reported(now) if now.rests())
     }
 
     pub fn working_dir(&self) -> Option<PathBuf> {

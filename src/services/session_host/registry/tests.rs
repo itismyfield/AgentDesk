@@ -1,6 +1,7 @@
 use super::session_core_rig_tests::FakeCore;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+use crate::services::session_host::hosted_run::HostedRun;
 
 fn each(check: impl Fn(&FakeCore, &CoreExecution)) {
     each_record(|core, record| check(core, &CoreExecution::of(record).unwrap()));
@@ -17,20 +18,20 @@ fn each_record(check: impl Fn(&FakeCore, &HostedExecution)) {
 }
 
 #[test]
-fn a_session_rests_only_while_its_program_says_so() {
+fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
     each(|core, running| {
         for (status, rests) in [
-            (None, false),
+            (None, true),
             (Some("working"), false),
             (Some("blocked"), false),
             (Some("idle"), true),
             (Some("done"), true),
         ] {
             core.world().sessions[0].status = status;
-            assert_eq!(running.at_rest(), rests, "{:?} {status:?}", core.kind());
+            assert_eq!(running.rests(), rests, "{:?} {status:?}", core.kind());
         }
         core.world().sessions[0].live = false;
-        assert!(!running.at_rest(), "{:?}", core.kind());
+        assert!(!running.rests(), "{:?}", core.kind());
     });
 }
 
