@@ -834,7 +834,7 @@ class Load:
         users = (await self.call(self.nodes[1], "GET", "/api/users"))["users"]
         roles = [user["role"] for user in users if user["id"] == "u_owner"]
         kept = reply.status >= 400 and roles == ["owner"]
-        self.check("the owner role cannot be changed", kept, status=reply.status, roles=roles)
+        self.check("a request without the owner session cannot change the owner role", kept, status=reply.status, roles=roles)
 
 
 def is_busy(reply):
