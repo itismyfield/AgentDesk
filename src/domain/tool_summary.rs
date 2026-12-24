@@ -1,4 +1,3 @@
-//! Allowlisted, fail-closed details for the existing tool activity surface.
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -62,8 +61,6 @@ fn field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find_map(|key| value.get(*key).and_then(Value::as_str))
 }
 
-// A whole shell word includes adjacent quoted/unquoted fragments. Matching a
-// single quoted fragment would leave the tail of PASSWORD='head'"tail" visible.
 const WORD: &str = r#"(?:'[^']*'|"[^"]*"|[^\s'"\\;&|<>])+"#;
 
 fn credential_command(input: &str) -> bool {
@@ -189,7 +186,6 @@ fn credential_command_mode(input: &str, strict: bool) -> bool {
     false
 }
 
-/// One leading list or checklist marker (`-`, `[ ]`, `[x]`, `[-]`, `1.`, tool glyphs).
 const LIST_MARKER: &str = r"(?:[-*+•└▶✓✗?]|\[[ xX✓-]\]|\d+[.)])";
 
 fn credential_executable_line(line: &str) -> bool {
@@ -303,8 +299,6 @@ fn redact_credentials(input: &str) -> String {
         ))
         .expect("credential words")
     });
-    // Whole-word replacement also covers `echo "token=head tail"`, where the
-    // opening quote occurs before the key rather than before its value.
     let masked = WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
         let word = captures.get(0).expect("whole word").as_str();
         if ASSIGNED
@@ -337,8 +331,6 @@ fn redact_urls(input: &str) -> String {
 
 pub fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
-        // Only match at a token boundary (start, or after a char that is not
-        // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
         Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
     let masked = redact_extra_tokens(input);
@@ -395,26 +387,20 @@ fn anonymize_accounts(input: &str) -> String {
     static LABEL: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r"(?i)((?:\b(?:username|user|login|owner)[ \t]*[:=][ \t]*|--(?:owner|username)(?:=|[ \t]+)))({WORD})")).ok()
     });
-    // Account operands of `sudo -u` and `ssh -l`/`-oUser=`, scanning only the options before them.
     static SWITCH_USER: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r#"(?i)((?:^|[\s;&|('"])(?:\S*/)?(?:sudo(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*?[ \t]+(?:-[a-z]*u[ \t]*|--user(?:=|[ \t]+))|ssh(?:[ \t]+-\S+(?:[ \t]+[^\s-]\S*)?)*?[ \t]+(?:(?-i:-l)[ \t]*|-o[ \t]*user[ \t]*=[ \t]*)))({WORD})"#)).ok()
     });
-    // Account operands of `su` and `chown` at a line start (after list markers) or after a
-    // command separator, so prose mentions stay readable.
     static OWNER_ARG: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(&format!(r#"(?im)((?:^[ \t]*(?:{LIST_MARKER}[ \t]+)*|[;&|('"`]|\b(?:sudo|doas)\b[^\n;&|]*?[ \t])[ \t]*(?:\S*/)?(?:su(?:[ \t]+(?:-[cs]|--command|--shell)[ \t]+{WORD}|[ \t]+-\S*)*|chown(?:[ \t]+-\S+)*)[ \t]+)({WORD})"#)).ok()
     });
     static ADDRESS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:^|[\s'"])([a-z0-9_.+-]+)@([a-z0-9][a-z0-9.-]*)"#).ok()
     });
-    // Numeric versions cannot be host names; tags and `v`-versions can, so they need a package command.
     static VERSION: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"(?i)^\d+(?:\.(?:\d+|x)){0,2}(?:[-+][0-9a-z.-]*)?$").ok());
     static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:v\d+(?:\.(?:\d+|x)){0,2}(?:[-+][0-9a-z.-]*)?|latest|next|beta|alpha|canary|rc|stable|nightly|lts|main|master|experimental|insiders|edge|dev|preview)$").ok()
     });
-    // The nearest command word in the address's own command (after the last newline or `;&|`)
-    // decides whether it names a login or a package.
     static CONTEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)(?:^|[\s;&|(])(?:\S*/)?(?:(ssh|scp|sftp|rsync|mosh|sshfs|ssh-copy-id)|(npm|npx|pnpm|pnpx|yarn|bun|bunx|uv|uvx|pip|pip3|pipx|cargo|go|deno|gem|brew|corepack|volta|nvm|fnm|asdf|mise))\b").ok()
     });
@@ -469,8 +455,6 @@ fn anonymize_accounts(input: &str) -> String {
 }
 
 fn sanitized(raw: &str) -> Option<String> {
-    // Existing sections have already escaped e.g. `ghp_` into `ghp\_`.
-    // Inspect an unescaped probe and drop ambiguous escaped sensitive material.
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
     let env_key = credential_env_key(&probe);
@@ -487,7 +471,6 @@ fn sanitized(raw: &str) -> Option<String> {
     .iter()
     .any(|key| lower.contains(key))
         || env_key.is_some();
-    // Encoded or incomplete secret-bearing syntax cannot be safely summarized.
     if raw.as_bytes().windows(3).any(|bytes| {
         bytes[0] == b'%' && bytes[1].is_ascii_hexdigit() && bytes[2].is_ascii_hexdigit()
     }) || raw.contains('\0')
@@ -517,8 +500,6 @@ fn sanitized(raw: &str) -> Option<String> {
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
     let masked = anonymize_accounts(&anonymize_home(&masked));
-    // Recheck without quotes: quoted key/prefix fragments can hide sensitive
-    // material. New matches after masking are ambiguous, so omit the detail.
     let dequoted = masked.replace(['\'', '"'], "");
     if dequoted != masked
         && (redact_credentials(&dequoted) != dequoted
@@ -536,8 +517,6 @@ fn sanitized(raw: &str) -> Option<String> {
     Some(suppress_links(&masked))
 }
 
-/// Existing generated sections already escape Markdown; retain that structure
-/// while applying the same credential and mention boundary to every line.
 pub fn safe_section(raw: &str) -> Option<String> {
     for line in raw.lines() {
         if credential_executable_line(line) {
@@ -569,7 +548,6 @@ fn text_masked(masked: &str, limit: usize) -> Option<String> {
         return None;
     }
     let mut output = String::new();
-    // Escape before truncating, keeping each escape pair and @-neutralizer whole.
     for ch in first.chars() {
         let unit = match ch {
             '@' => "@\u{200b}".to_string(),
@@ -973,13 +951,10 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
     }
 }
 
-/// Executables whose bare name may prefix a described Bash card row.
 const CARD_EXECUTABLES: &[&str] = &[
     "cargo", "curl", "gh", "git", "grep", "ls", "make", "npm", "python3", "rg", "sed", "wc",
 ];
 
-/// Card-only extras: a validated skill name and a richer row detail. They stay apart from
-/// `safe_tool_summary` because card boundaries and keys are measured on that summary.
 pub fn tool_card_extras(
     name: &str,
     input: &str,
@@ -1000,7 +975,6 @@ pub fn tool_card_extras(
     };
     let key = tool_key(name);
     if key == "skill" {
-        // Only the skill name is displayed, so only it needs the secret-shaped checks.
         let skill = field(&value, &["skill"]).filter(|skill| {
             identifier(skill, &[])
                 && redact_tokens(skill) == *skill
@@ -1016,7 +990,6 @@ pub fn tool_card_extras(
         return (None, count);
     }
     let detail = summary.and_then(|summary| match class(name).as_str() {
-        // Only a description-backed summary gets a prefix; a rejected one stays absent.
         "Bash" if field(&value, &["description"]).is_some() => {
             let command = field(&value, &["command", "cmd"])?;
             let first = command.split_whitespace().next()?;

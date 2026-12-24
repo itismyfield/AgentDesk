@@ -1,5 +1,3 @@
-//! Structured management evidence; a display name never supplies identity fields.
-
 use serde::{Deserialize, Serialize};
 
 pub const IDENTITY_ENV: &str = "AGENTDESK_IDENTITY";

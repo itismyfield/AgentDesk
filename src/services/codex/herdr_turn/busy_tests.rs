@@ -190,6 +190,35 @@ fn native_busy_modal_and_full_ledger_refuse_without_sending() {
 }
 
 #[test]
+fn an_action_required_title_alone_holds_a_read_only_run_but_not_a_default_run() {
+    use crate::services::codex::CodexLaunchOptions;
+
+    for (index, (readonly, asked, outcome, sends)) in [
+        (false, false, Outcome::Injected, 2),
+        (false, true, Outcome::NotSent(Veto::Modal), 0),
+        (true, false, Outcome::NotSent(Veto::Modal), 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rig = rig();
+        super::super::record_launch_for_test(
+            &rig.idle.row.owner.logical_key,
+            &rig.idle.row.execution_nonce,
+            CodexLaunchOptions::new("").with_readonly_mode(readonly),
+        )
+        .unwrap();
+        rig.rig.show_titles(&[Some("[ ! ] Action Required | work")]);
+        if asked {
+            super::super::composer_tests::ask_permission(&rig.idle);
+        }
+        let (seen, _) = attempt(&rig, 270 + index, &Registered);
+        assert_eq!(seen, outcome, "readonly={readonly} asked={asked}");
+        assert_eq!(rig.rig.sends().len(), sends);
+    }
+}
+
+#[test]
 fn native_busy_missing_receipt_and_unacknowledged_writes_never_repeat_enter() {
     use crate::services::codex_tui::busy_inject::{Ledger, Unconfirmed};
     use std::cell::Cell;

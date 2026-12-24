@@ -172,7 +172,22 @@ export type WSEventType =
   | "dispatched_session_new"
   | "dispatched_session_update"
   | "dispatched_session_disconnect"
+  | "dashboard_changed"
+  | "dashboard_resync"
   | "connected";
+
+export interface DashboardChangedPayload {
+  topic: string;
+  id: string;
+  project_id: string | null;
+  op: "created" | "updated" | "deleted";
+  revision: number | null;
+  hint: { board_stage: string } | { working: boolean } | null;
+}
+
+export interface DashboardResyncPayload {
+  reason: "client_lagged" | "history_gap" | "server_restarted" | "listener_reconnected";
+}
 
 export interface WSEvent {
   type: WSEventType;

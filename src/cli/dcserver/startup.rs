@@ -88,7 +88,7 @@ pub(super) fn raise_fd_soft_limit(_desired: u64) {}
 
 pub(super) fn recover_worktree_branch_workspaces() {
     let workspaces: std::collections::HashSet<_> =
-        crate::services::discord::agentdesk_config::configured_workspaces()
+        crate::services::channel_roles::config_projection::configured_workspaces()
             .into_iter()
             .collect();
     for ws in &workspaces {

@@ -38,7 +38,6 @@ fn pr_closer(number: i64) -> Value {
     json!({"__typename": "PullRequest", "number": number, "url": pr_url(number), "merged": true})
 }
 
-/// A closed issue whose latest ClosedEvent happened `event_offset_secs` after `closedAt`.
 fn closed(
     number: i64,
     reason: &str,
@@ -58,7 +57,6 @@ fn reopened(number: i64) -> Value {
            "timelineItems": {"nodes": []}})
 }
 
-/// A row of the `gh issue list` window, with the linked pull requests GitHub reports.
 fn listed(
     number: i64,
     state: &str,
@@ -83,8 +81,6 @@ fn listed(
     }
 }
 
-/// Stands in for GitHub's GraphQL endpoint: answers the issues a query names from a script.
-/// A query that does not ask for the fields the closer evidence needs is refused.
 #[derive(Default)]
 struct ScriptedGitHub {
     issues: std::sync::Mutex<HashMap<i64, Value>>,
@@ -112,7 +108,6 @@ impl ScriptedGitHub {
         github
     }
 
-    /// Answers stop before returning until `release` is notified; `entered` fires first.
     fn gated(issues: impl IntoIterator<Item = Value>) -> (Arc<Self>, Arc<Notify>, Arc<Notify>) {
         let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let github = Self {
@@ -214,8 +209,6 @@ async fn sync(pool: &sqlx::PgPool, issues: &[GhIssue], github: &ScriptedGitHub) 
         .expect("github sync");
 }
 
-/// Reads the campaign and edits one node the way the coordinator helper does: the whole
-/// document read back, one node changed, saved against the revision just read.
 async fn put_node(
     pool: &sqlx::PgPool,
     campaign: &str,
@@ -253,7 +246,6 @@ fn last_evidence(node: &Node) -> &campaigns::EvidenceRecord {
 async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_closer_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    // #1's card already finished before the issue closed; the other issues have no card.
     sqlx::query(
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
          VALUES ('card-1', 'card-1', 'done', $1, 1)",
@@ -276,7 +268,6 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         ],
     )
     .await;
-    // The first linked PR of #1 and #2 is an open one that did not close anything.
     let window = [
         listed(1, "CLOSED", Some(at(0)), &[901]),
         listed(2, "CLOSED", Some(at(1)), &[901]),
@@ -287,7 +278,6 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         closed(2, "NOT_PLANNED", at(1), Value::Null, 0),
         closed(3, "COMPLETED", at(3), pr_closer(903), 30),
         closed(4, "DUPLICATE", at(4), Value::Null, -60),
-        // The latest closing event is two hours older than closedAt: not this closing.
         closed(5, "COMPLETED", at(5), pr_closer(905), -7200),
     ]);
     sync(&pool, &window, &github).await;
@@ -357,7 +347,6 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
     assert!(unconfirmed.auto_closed_from.is_none());
     assert_eq!(by_id["unlinked"].input.status, NodeStatus::Pending);
 
-    // Next cycle GitHub reports the event of this closing, so the node completes with it.
     github.script([closed(5, "COMPLETED", at(5), pr_closer(905), 0)]);
     sync(&pool, &window, &github).await;
     let unconfirmed = stored(&pool, "close", "unconfirmed").await;
@@ -398,7 +387,6 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
             .is_some()
     );
 
-    // While GitHub cannot be read the node keeps its state.
     github.script([reopened(7)]);
     github.fail.store(true, Ordering::SeqCst);
     sync(&pool, &[], &github).await;
@@ -457,7 +445,6 @@ async fn postgres_reopen_keeps_a_hand_changed_node_and_reports_drift_pg() {
     })
     .await
     .unwrap();
-    // Status away and back to the value the sync wrote; stage untouched throughout.
     put_node(&pool, "hand", "status-round-trip", |node| {
         node["status"] = json!("running")
     })
@@ -614,8 +601,6 @@ async fn postgres_issue_sync_and_a_concurrent_put_keep_every_node_change_pg() {
         closed(32, "COMPLETED", at(0), pr_closer(932), 0),
     ]));
 
-    // A coordinator read the document, then the sync wrote: the stale save is refused,
-    // and the reload-and-reapply keeps both changes.
     seed(
         &pool,
         "stale-put",
@@ -648,7 +633,6 @@ async fn postgres_issue_sync_and_a_concurrent_put_keep_every_node_change_pg() {
         Some("write the handoff note")
     );
 
-    // A save holding the row when the sync arrives: the sync plans on what that save wrote.
     let held = seed(
         &pool,
         "locked-put",
@@ -738,7 +722,6 @@ async fn postgres_a_node_reopened_by_hand_is_not_closed_again_for_the_same_closi
         NodeStatus::Running
     );
 
-    // Reopened and closed again between two syncs: a new closing completes it again.
     github.script([closed(41, "COMPLETED", at(90), pr_closer(942), 0)]);
     sync(&pool, &[], &github).await;
     let closed_again = stored(&pool, "again", "a").await;
@@ -754,7 +737,6 @@ async fn postgres_a_node_reopened_by_hand_is_not_closed_again_for_the_same_closi
     fixture.drop().await;
 }
 
-/// Runs a sync whose GitHub answer is held back, returning once it has asked.
 async fn start_gated_sync(
     pool: &sqlx::PgPool,
     answer: Value,
@@ -762,7 +744,6 @@ async fn start_gated_sync(
     let (github, entered, release) = ScriptedGitHub::gated([answer]);
     let pool = pool.clone();
     let task = tokio::spawn(async move { sync(&pool, &[], &github).await });
-    // Without a GitHub read there is nothing to hold back; fail rather than wait forever.
     tokio::time::timeout(std::time::Duration::from_secs(30), entered.notified())
         .await
         .expect("the sync never read the linked issue from GitHub");
@@ -787,7 +768,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
     let closing_51 = closed(51, "COMPLETED", at(0), pr_closer(951), 0);
     sync(&pool, &[], &ScriptedGitHub::new([closing_51.clone()])).await;
 
-    // A read CLOSED, then the issue reopened and B restored the node before A applied.
     let (a, release) = start_gated_sync(&pool, closing_51).await;
     sync(&pool, &[], &ScriptedGitHub::new([reopened(51)])).await;
     release.notify_one();
@@ -796,8 +776,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
     assert_eq!(restored.input.status, NodeStatus::Running);
     assert!(restored.auto_closed_from.is_none());
 
-    // A read OPEN, then the issue closed, B completed the node and a person reopened it.
-    // A's old OPEN must not consume the record that keeps the node open for this closing.
     let closing_52 = closed(52, "COMPLETED", at(0), pr_closer(952), 0);
     let (a, release) = start_gated_sync(&pool, reopened(52)).await;
     sync(&pool, &[], &ScriptedGitHub::new([closing_52.clone()])).await;
@@ -823,8 +801,6 @@ async fn postgres_a_stale_github_observation_does_not_undo_a_newer_write_pg() {
         NodeStatus::Running
     );
 
-    // A person set the node running; A read the old CLOSED, then B saw the reopen and
-    // consumed the record without restoring. That consumption is newer than A's read.
     let closing_53 = closed(53, "COMPLETED", at(0), pr_closer(953), 0);
     sync(&pool, &[], &ScriptedGitHub::new([closing_53.clone()])).await;
     put_node(&pool, "stale", "running-by-hand", |node| {
@@ -871,8 +847,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
         Some(DriftReason::ChangedAfterAutoClose)
     );
 
-    // An older list still shows the closing: without a fresh read it cannot clear the report,
-    // and a fresh read finds the issue open.
     sync(&pool, &old_window, &ScriptedGitHub::default()).await;
     sync(&pool, &old_window, &github).await;
     sync(&pool, &[], &github).await;
@@ -880,7 +854,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
     assert_eq!(kept.input.status, NodeStatus::Skipped);
     assert_eq!(reason(&kept), Some(DriftReason::ChangedAfterAutoClose));
 
-    // A real new closing, read by number, ends the report.
     github.script([closed(71, "COMPLETED", at(120), pr_closer(972), 0)]);
     sync(&pool, &[listed(71, "CLOSED", Some(at(120)), &[])], &github).await;
     let resolved = stored(&pool, "report", "a").await;
