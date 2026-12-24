@@ -2,8 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rename, writeFile, unlink } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -46,55 +45,12 @@ async function until(check, message) {
   }
   assert.fail(message)
 }
-async function extraServices() {
-  const home = await mkdtemp(join(tmpdir(), 'adk-oheasy-')),
-    bin = join(home, 'fake-oheasy'),
-    key = 'routine-' + randomUUID()
-  await writeFile(
-    bin,
-    `#!${process.execPath}
-const fs = require('node:fs'), path = require('node:path')
-const home = process.env.OHEASY_HOME, argv = process.argv.slice(2)
-fs.appendFileSync(path.join(home, 'calls.jsonl'), JSON.stringify({ argv, env: process.env, pid: process.pid }) + '\\n')
-if (argv[0] === 'send') {
-  if (fs.existsSync(path.join(home, 'hang'))) setInterval(() => {}, 1000)
-  else console.log(JSON.stringify({ sent: true, status: 200 }))
-} else {
-  const file = path.join(home, 'wait.json')
-  setInterval(() => {
-    if (!fs.existsSync(file)) return
-    const result = fs.readFileSync(file, 'utf8')
-    fs.unlinkSync(file)
-    console.log(result)
-    process.exit(0)
-  }, 10)
-}
-`,
-    { mode: 0o700 },
-  )
-  const calls = async () => {
-    const log = join(home, 'calls.jsonl')
-    return existsSync(log) ? (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)) : []
-  }
+function grokEnv() {
   return {
-    key,
-    home,
-    calls,
-    count: async (command) => (await calls()).filter(({ argv }) => argv[0] === command).length,
-    answer: async (status, ...texts) => {
-      const file = join(home, 'wait.json')
-      await writeFile(file + '.new', JSON.stringify({ status, replies: texts.map((text) => ({ kind: 'reply', text })) }))
-      await rename(file + '.new', file)
-    },
-    taken: () => !existsSync(join(home, 'wait.json')),
-    env: {
-      ADK_MAILBOX_GROK_URL: 'https://routine.example.invalid/hooks/private-route',
-      ADK_MAILBOX_GROK_KEY: key,
-      ADK_MAILBOX_GROK_OWNER: 'test-subject',
-      ADK_MAILBOX_GROK_CLIENT_ID: 'grok-client',
-      ADK_MAILBOX_PICKLE_BIN: bin,
-      ADK_MAILBOX_PICKLE_HOME: home,
-    },
+    ADK_MAILBOX_GROK_URL: 'https://routine.example.invalid/hooks/private-route',
+    ADK_MAILBOX_GROK_KEY: 'routine-' + randomUUID(),
+    ADK_MAILBOX_GROK_OWNER: 'test-subject',
+    ADK_MAILBOX_GROK_CLIENT_ID: 'grok-client',
   }
 }
 async function fixture(t, { version = '2025-11-25', verificationMs = 0, extraEnv = {} } = {}) {
@@ -1104,44 +1060,37 @@ test(
   },
 )
 
-test('each service wakes once through its own path and answers only its own request across restart', { timeout: 60000 }, async (t) => {
-  const extra = await extraServices(),
-    f = await fixture(t, { extraEnv: extra.env }),
+test('Dot and GrokBot each wake once and can answer only their own requests across restart', { timeout: 60000 }, async (t) => {
+  const extraEnv = grokEnv(),
+    f = await fixture(t, { extraEnv }),
     dot = randomUUID(),
-    grok = randomUUID(),
-    pickle = randomUUID()
+    grok = randomUUID()
   f.claims.client_id = 'dot-client'
   await f.subscribe()
   f.setRoutine(0)
   assert.equal((await f.register(dot, 'dot question')).status, 202)
   assert.equal((await f.register(grok, 'grok question', 'grokbot')).status, 202)
-  assert.equal((await f.register(pickle, 'pickle question', 'pickle')).status, 202)
+  assert.equal((await f.register(randomUUID(), 'unsupported', 'pickle')).status, 403)
   await f.flush()
-  await until(() => extra.count('wait'), 'the sent Pickle request must be awaited')
   delete f.claims.client_id
   assert.equal((await f.rpc('tools/list')).status, 403)
   f.claims.client_id = 'dot-client'
-  const waits = await extra.count('wait')
   await f.restart()
   f.advance(10_000)
   await f.flush()
-  await until(async () => (await extra.count('wait')) > waits, 'waiting must resume after restart')
   assert.deepEqual(f.routines, [
     {
-      url: extra.env.ADK_MAILBOX_GROK_URL,
+      url: extraEnv.ADK_MAILBOX_GROK_URL,
       body: JSON.stringify({ request_id: grok }),
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + extra.key },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + extraEnv.ADK_MAILBOX_GROK_KEY },
     },
   ])
-  assert.equal(await extra.count('send'), 1)
   assert.equal(f.wire.filter((m) => m.request_id === grok && m.kind === 'progress').length, 1)
   assert.deepEqual(f.events.map((e) => e.data.data), [{ request_id: dot }])
 
   for (const [id, bearer] of [
     [dot, f.grokToken],
-    [pickle, f.grokToken],
     [grok, f.token],
-    [pickle, f.token],
   ]) {
     assert.equal((await f.call('read_request', { request_id: id }, bearer)).content[0].text, 'not open')
     assert.match((await f.call('reply', { request_id: id, text: 'stolen' }, bearer)).content[0].text, /404/)
@@ -1157,27 +1106,7 @@ test('each service wakes once through its own path and answers only its own requ
   assert.equal((await f.call('reply', { request_id: grok, text: 'grok answer' }, f.grokToken)).isError, false)
   assert.equal((await f.call('reply', { request_id: dot, text: 'dot answer' })).isError, false)
 
-  const advanceUntil = (check, message) =>
-    until(async () => {
-      f.advance(1000)
-      await f.flush()
-      return check()
-    }, message)
-  await extra.answer('completed', 'late answer to an earlier conversation')
-  await until(extra.taken, 'the unmarked reply must be consumed')
-  const consumed = await extra.count('wait')
-  await advanceUntil(async () => (await extra.count('wait')) > consumed, 'waiting must continue')
-  assert.equal(f.committed.has(pickle), false)
-  const mark = '[ADK-' + pickle.slice(0, 8) + ']',
-    long = '🙂'.repeat(1000) + 'end'
-  await extra.answer('completed', 'unrelated chat', mark + '\n' + long)
-  await advanceUntil(() => f.committed.has(pickle), 'the marked reply must become final')
-  const answered = f.delivered.filter((m) => m.request_id === pickle)
-  assert.deepEqual(answered.map((m) => m.kind), ['progress', 'final'])
-  assert.ok(answered.every((m) => m.text.length <= 1600 && m.text.isWellFormed()))
-  assert.equal(answered.map((m) => m.text.replace(/^\(\d\/\d\)\n/, '')).join(''), long)
-  assert.equal(await extra.count('send'), 1)
-  assert.deepEqual([...f.committed.keys()].sort(), [dot, grok, pickle].sort())
+  assert.deepEqual([...f.committed.keys()].sort(), [dot, grok].sort())
 
   f.setRoutine(401)
   assert.equal((await f.register(randomUUID(), 'refused', 'grokbot')).status, 202)
@@ -1185,23 +1114,16 @@ test('each service wakes once through its own path and answers only its own requ
   assert.equal((await f.register(randomUUID(), 'disabled', 'grokbot')).status, 403)
   assert.equal(f.routines.length, 2)
   const stored = await readFile(join(f.dir, 'mailbox.sqlite'))
-  for (const secret of [extra.key, extra.env.ADK_MAILBOX_GROK_URL, f.grokToken, f.token])
+  for (const secret of [extraEnv.ADK_MAILBOX_GROK_KEY, extraEnv.ADK_MAILBOX_GROK_URL, f.grokToken, f.token])
     assert.equal(stored.includes(secret), false)
-  for (const { argv, env } of await extra.calls()) {
-    assert.equal(JSON.stringify([argv, env]).includes(extra.key), false)
-    assert.deepEqual(Object.keys(env).filter((name) => name.startsWith('ADK_')), [])
-  }
   await f.restart({ grok: { ...f.cfg.grok, key: 'rotated-' + randomUUID() } })
   assert.equal((await f.register(randomUUID(), 'rotated', 'grokbot')).status, 202)
-  for (const name of Object.keys(extra.env)) assert.throws(() => config({ ...f.env, [name]: undefined }))
+  for (const name of Object.keys(extraEnv)) assert.throws(() => config({ ...f.env, [name]: undefined }))
 })
 
-test('a killed process never repeats an uncertain routine POST or Pickle send', { timeout: 30000 }, async (t) => {
-  const extra = await extraServices(),
-    f = await fixture(t, { extraEnv: extra.env }),
-    grok = randomUUID(),
-    pickle = randomUUID()
-  await writeFile(join(extra.home, 'hang'), '')
+test('a killed process never repeats an uncertain routine POST', { timeout: 30000 }, async (t) => {
+  const f = await fixture(t, { extraEnv: grokEnv() }),
+    grok = randomUUID()
   const env = {
     ...f.env,
     ...await mailboxAddresses(),
@@ -1234,37 +1156,25 @@ test('a killed process never repeats an uncertain routine POST or Pickle send', 
     child.kill('SIGKILL')
     await exit
   }
-  const strays = new Set()
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) await kill()
-    for (const pid of strays) process.kill(pid, 'SIGKILL')
   })
   const now = Date.now()
   await start(now)
-  for (const [id, service] of [
-    [grok, 'grokbot'],
-    [pickle, 'pickle'],
-  ])
-    assert.equal(
-      (await f.post(env.ADK_MAILBOX_REGISTER, '/requests', { request_id: id, service, text: 'once' })).status,
-      202,
-    )
-  await until(async () => routines && (await extra.count('send')), 'both wakes must be in flight')
-  for (const { pid } of await extra.calls()) strays.add(pid)
+  assert.equal(
+    (await f.post(env.ADK_MAILBOX_REGISTER, '/requests', { request_id: grok, service: 'grokbot', text: 'once' })).status,
+    202,
+  )
+  await until(() => routines === 1, 'the routine wake must be in flight')
   await kill()
   await start(now + 60_000)
-  await until(() => new Set(f.wire.map((m) => m.request_id)).size === 2, 'both uncertain wakes must be reported')
+  await until(() => f.wire.length, 'the uncertain wake must be reported')
   assert.equal(routines, 1)
-  assert.deepEqual((await extra.calls()).map(({ argv }) => argv[0]), ['send'])
-  assert.deepEqual(f.wire.map((m) => [m.kind, m.request_id]).sort(), [
-    ['progress', grok],
-    ['progress', pickle],
-  ].sort())
+  assert.deepEqual(f.wire.map((m) => [m.kind, m.request_id]), [['progress', grok]])
 })
 
 test('a refused routine key stays disabled across URL changes and transient failures never replay', async (t) => {
-  const { env } = await extraServices(),
-    f = await fixture(t, { extraEnv: env }),
+  const f = await fixture(t, { extraEnv: grokEnv() }),
     ids = []
   for (const status of [200, 429, 503, 403]) {
     const id = randomUUID()
@@ -1279,70 +1189,4 @@ test('a refused routine key stays disabled across URL changes and transient fail
   assert.deepEqual(f.wire.map(({ request_id, kind }) => [request_id, kind]), ids.slice(1).map((id) => [id, 'progress']))
   await f.restart({ grok: { ...f.cfg.grok, url: 'https://routine.example.invalid/another' } })
   assert.equal((await f.register(randomUUID(), 'disabled', 'grokbot')).status, 403)
-})
-
-test('Pickle resumes a split answer after a 503 and restart without another CLI reply', { timeout: 10000 }, async (t) => {
-  const extra = await extraServices(),
-    f = await fixture(t, { extraEnv: { ...extra.env, HOME: extra.home, PATH: '/usr/bin:/bin' } }),
-    id = randomUUID(),
-    mark = '[ADK-' + id.slice(0, 8) + ']',
-    text = 'a'.repeat(1579) + '🙂'.repeat(1000)
-  assert.equal((await f.register(id, 'first', 'pickle')).status, 202)
-  await until(() => extra.count('wait'), 'Pickle must wait for the first answer')
-  const calls = await extra.calls()
-  assert.ok(calls[0].argv[1].startsWith(mark))
-  assert.deepEqual(calls[0].argv.slice(-2), ['--to', 'pickle'])
-  for (const { env } of calls) {
-    assert.equal(env.OHEASY_HOME, extra.home)
-    assert.deepEqual(Object.keys(env).sort(), ['HOME', 'OHEASY_HOME', 'OHEASY_NO_DOWNLOAD', 'OHEASY_WAIT_CAP', 'PATH'])
-  }
-  f.setReply(503)
-  await extra.answer('completed', mark + '\n' + text)
-  await until(() => f.wire.length, 'first part must reach AgentDesk')
-  await f.flush()
-  assert.deepEqual(f.wire.map((m) => m.kind), ['progress'])
-  await f.restart()
-  f.setReply(204)
-  f.advance(5000)
-  await f.flush()
-  await until(() => f.committed.has(id), 'all remaining parts must survive restart')
-  assert.deepEqual(f.delivered.map((m) => m.kind), ['progress', 'progress', 'final'])
-  assert.deepEqual(f.wire[0], f.delivered[0])
-  assert.ok(f.delivered.every((m) => m.text.isWellFormed() && m.text.length <= 1600))
-  assert.equal(f.delivered.map((m) => m.text.replace(/^\(\d\/\d\)\n/, '')).join(''), text)
-  assert.deepEqual((await extra.calls()).map(({ argv }) => argv[0]), ['send', 'wait'])
-})
-
-test('Pickle waits for app input once, queues the next request and stops a blocked send on shutdown', { timeout: 10000 }, async (t) => {
-  const extra = await extraServices(),
-    f = await fixture(t, { extraEnv: extra.env }),
-    first = randomUUID(),
-    next = randomUUID()
-  assert.equal((await f.register(first, 'first', 'pickle')).status, 202)
-  await until(() => extra.count('wait'), 'first wait must start')
-  assert.equal((await f.register(next, 'next', 'pickle')).status, 202)
-  for (let i = 1; i <= 2; i++) {
-    await extra.answer('input_required')
-    await until(async () => {
-      f.advance(1000)
-      await f.flush()
-      return (await extra.count('wait')) > i
-    }, 'waiting must continue without answering the approval card')
-  }
-  assert.deepEqual(f.wire, [{ request_id: first, kind: 'progress', text: '피클 앱에서 확인이 필요합니다.' }])
-  assert.deepEqual((await extra.calls()).map(({ argv }) => argv[0]), ['send', 'wait', 'wait', 'wait'])
-  await writeFile(join(extra.home, 'hang'), '')
-  f.setReply(400)
-  await extra.answer('completed', '[ADK-' + first.slice(0, 8) + '] ' + 'x'.repeat(3200))
-  await until(async () => (await extra.count('send')) === 2 && f.wire.length >= 2, 'next send must start')
-  await f.flush()
-  f.setReply(204)
-  await f.restart()
-  await until(() => f.delivered.some((m) => m.request_id === next), 'interrupted send must report uncertainty')
-  assert.deepEqual(f.wire.map((m) => [m.request_id, m.kind]), [
-    [first, 'progress'],
-    [first, 'progress'],
-    [next, 'progress'],
-  ])
-  assert.equal(await extra.count('send'), 2)
 })

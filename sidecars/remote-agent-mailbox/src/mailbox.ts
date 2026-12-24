@@ -1,6 +1,5 @@
 import { Store, type Box, type Job, unknown } from './store.js'
 import { DotEvents, Locks } from './events.js'
-import { OhEasy } from './oheasy.js'
 import { wakeRoutine } from './routine.js'
 import { replyPost, type Hooks } from './transport.js'
 import { timeout } from './config.js'
@@ -10,7 +9,6 @@ const delays = [1000, 4000]
 export class Mailbox {
   readonly events: DotEvents
   readonly locks = new Locks()
-  private readonly pickle?: OhEasy
   private timer?: NodeJS.Timeout
   private cleaning?: Promise<void>
   private stopped = false
@@ -19,14 +17,12 @@ export class Mailbox {
     readonly hooks: Hooks,
   ) {
     this.events = new DotEvents(s, hooks)
-    const { pickle } = s.cfg
-    if (pickle) this.pickle = new OhEasy(pickle, s.principals.get('pickle')!, s, hooks, this)
   }
   private notice(rid: string) {
     const b = this.s.activeBox(rid)
     if (b) this.s.intent(b.owner, rid, 'progress', pendingNotice, this.hooks.now())
   }
-  finish(j: Job, code: number, notify: boolean) {
+  private finish(j: Job, code: number, notify: boolean) {
     this.s.atom(() => {
       this.s.settle(j, code)
       if (notify) this.notice(j.rid)
@@ -92,9 +88,9 @@ export class Mailbox {
     }
     return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
   }
-  async write(principal: string, rid: string, kind: 'progress' | 'final', text: string, leading?: string[]) {
+  async write(principal: string, rid: string, kind: 'progress' | 'final', text: string) {
     return this.locks.run(rid, async () => {
-      const intent = this.s.atom(() => this.s.intent(principal, rid, kind, text, this.hooks.now(), leading))
+      const intent = this.s.atom(() => this.s.intent(principal, rid, kind, text, this.hooks.now()))
       const result = typeof intent === 'number' ? intent : await this.send(intent.id)
       this.kick()
       return result
@@ -108,7 +104,7 @@ export class Mailbox {
     const pending: Promise<number>[] = []
     const jobs = this.s.db.prepare(
       `SELECT j.id,j.rid,j.due FROM ready j JOIN boxes b ON b.id=j.rid
-       WHERE b.owner IN (SELECT value FROM json_each(?)) AND NOT (j.kind='wake' AND b.service='pickle')
+       WHERE b.owner IN (SELECT value FROM json_each(?))
        ORDER BY j.due,j.seq`,
     )
     let due = this.s.one<{ at: number | null }>(
@@ -124,7 +120,6 @@ export class Mailbox {
       }
       pending.push(this.locks.run(rid, () => this.send(String(j.id))).finally(() => this.kick()))
     }
-    due = Math.min(due, this.pickle?.advance(now) ?? due)
     this.kick(Math.max(1, Math.min(60_000, due - now)))
     await Promise.all([this.cleaning, ...pending])
   }
@@ -143,7 +138,6 @@ export class Mailbox {
   async close() {
     this.stopped = true
     clearTimeout(this.timer)
-    await this.pickle?.close()
     await this.cleaning
     await this.locks.idle()
     this.s.db.close()
