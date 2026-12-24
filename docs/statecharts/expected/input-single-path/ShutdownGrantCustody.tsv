@@ -1,4 +1,6 @@
+input-single-path/ShutdownGrantCustodyBeforeDrain.cfg	ShutdownGrantCustody	BootDrainsSettledMarker	SettledMarkerClears
 input-single-path/ShutdownGrantCustodyBeforeGrant.cfg	ShutdownGrantCustody	NoLateGrant,WaitingRemainsItems	-
 input-single-path/ShutdownGrantCustodyBeforeRollback.cfg	ShutdownGrantCustody	NoLateGrant,NoTerminalReopen	-
+input-single-path/ShutdownGrantCustodyBeforeSend.cfg	ShutdownGrantCustody	NoLateSend	-
 input-single-path/ShutdownGrantCustodyBeforeSweep.cfg	ShutdownGrantCustody	NativeMarkerPreserved	KeyedExplained
 input-single-path/ShutdownGrantCustodyFixed.cfg	ShutdownGrantCustody	-	-
