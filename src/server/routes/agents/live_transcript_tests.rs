@@ -7,8 +7,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::super::queue_api::forwarding_tests::app_with;
+use super::{LiveTurns, agent_live_transcripts};
+use crate::app_state::AppState;
+use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
 use crate::test_support::wait::{WAIT_CAP, await_within};
+use adk_runtime::services::transcript_view::{LiveTranscriptView, TranscriptView};
 
 const AGENT: &str = "live-agent";
 const NODE: &str = "session-node";
@@ -150,6 +154,68 @@ async fn storing_a_turn_announces_its_end_once_without_its_text_pg() {
     let second = await_within(listener.recv(), WAIT_CAP).await.unwrap();
     assert_eq!(second.payload(), "end");
     drop(listener);
+    pool.close().await;
+    db.drop().await;
+}
+
+struct SharedChannel;
+
+impl LiveTurns for SharedChannel {
+    async fn live_turns(
+        &self,
+        _: &ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> (Vec<LiveTranscriptView>, Option<String>) {
+        let turn = |message: u64, agent_id: Option<&str>| {
+            let turn = TranscriptView {
+                turn_id: format!("discord:{channel}:{message}"),
+                agent_id: agent_id.map(str::to_owned),
+                ..TranscriptView::default()
+            };
+            LiveTranscriptView::new(turn, after.unwrap_or(1), None)
+        };
+        let turns = [(43, Some(AGENT)), (44, None), (45, Some("other-agent"))];
+        (turns.map(|(id, agent)| turn(id, agent)).into(), None)
+    }
+}
+
+#[tokio::test]
+async fn a_shared_channel_shows_only_turns_recorded_for_the_agent_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ($1, 'Live agent')")
+        .bind(AGENT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (session_key, agent_id, provider, status, channel_id)
+         VALUES ('host:live', $1, 'claude', 'idle', '42')",
+    )
+    .bind(AGENT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = AppState {
+        pg_pool: Some(pool.clone()),
+        config: Arc::new(crate::config::Config::default()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(Arc::new(SharedChannel)),
+        cluster_instance_id: Some("http-node".into()),
+    };
+    let app = Router::new()
+        .route("/agents/{id}/transcripts/live", get(agent_live_transcripts))
+        .with_state(state);
+    let (status, body) = call(&app, &format!("/agents/{AGENT}/transcripts/live")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown: Vec<_> = (body["turns"].as_array().unwrap().iter())
+        .map(|turn| turn["turn_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, ["discord:42:43"]);
     pool.close().await;
     db.drop().await;
 }
