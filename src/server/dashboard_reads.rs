@@ -52,8 +52,7 @@ impl Topic {
 }
 
 struct Kept {
-    changes: u64,
-    started: Instant,
+    started: Arrival,
     headers: HeaderMap,
     etag: String,
     body: Bytes,
@@ -133,16 +132,32 @@ impl DashboardReads {
         }
     }
 
+    fn arrival(&self, topics: Topics) -> Arrival {
+        Arrival {
+            topics,
+            changes: self.changes(topics),
+            at: Instant::now(),
+        }
+    }
+
+    fn serves(&self, Kept { started, .. }: &Kept, arrival: Arrival) -> bool {
+        started.changes >= arrival.changes
+            && started.at + self.max_age(started.topics) >= arrival.at
+    }
+
     fn current(&self, key: &str, arrival: Arrival) -> Option<Arc<Kept>> {
-        let max_age = self.max_age(arrival.topics);
-        let kept = self.kept().get(key).cloned()?;
-        (kept.changes >= arrival.changes && kept.started + max_age >= arrival.at).then_some(kept)
+        let kept = self.kept().get(key).cloned();
+        kept.filter(|kept| self.serves(kept, arrival))
     }
 
     fn keep(&self, key: String, answer: Arc<Kept>) {
+        if self.changes(answer.started.topics) != answer.started.changes {
+            return;
+        }
         let mut kept = self.kept();
+        kept.retain(|_, kept| self.serves(kept, self.arrival(kept.started.topics)));
         if kept.len() >= MAX_KEPT && !kept.contains_key(&key) {
-            let oldest = kept.iter().min_by_key(|(_, kept)| kept.started);
+            let oldest = kept.iter().min_by_key(|(_, kept)| kept.started.at);
             if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
                 kept.remove(&oldest);
             }
@@ -164,11 +179,7 @@ impl DashboardReads {
         mut request: Request,
         next: Next,
     ) -> Response {
-        let arrival = Arrival {
-            topics,
-            changes: self.changes(topics),
-            at: Instant::now(),
-        };
+        let arrival = self.arrival(topics);
         let mut query: Vec<_> = request.uri().query().unwrap_or("").split('&').collect();
         query.sort_unstable();
         let key = format!("{viewer} {}?{}", request.uri().path(), query.join("&"));
@@ -204,7 +215,7 @@ impl DashboardReads {
         next: Next,
     ) -> Result<Arc<Kept>, Response> {
         let _seat = self.seat(arrival.at).await?;
-        let (changes, started) = (self.changes(arrival.topics), Instant::now());
+        let started = self.arrival(arrival.topics);
         let (parts, body) = next.run(request).await.into_parts();
         if parts.status != StatusCode::OK || parts.headers.contains_key(header::SET_COOKIE) {
             return Err(Response::from_parts(parts, body));
@@ -218,7 +229,6 @@ impl DashboardReads {
             .entry(header::CACHE_CONTROL)
             .or_insert(HeaderValue::from_static("no-cache"));
         let answer = Arc::new(Kept {
-            changes,
             started,
             etag: json_etag(&String::from_utf8_lossy(&body)),
             headers,

@@ -145,13 +145,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
             .route("/decision", post(decision_api::decide))
-            .route(
-                "/decisions",
-                post(decisions::ask).layer(axum::extract::DefaultBodyLimit::max(12 << 20)),
-            )
-            .route("/decisions/{id}", get(decisions::show))
-            .route("/decisions/{id}/reply", post(decisions::reply))
-            .route("/decisions/{id}/close", post(decisions::close))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))
             .route("/agents/{id}/anchors", get(prompt_audit::anchors))
             .route(
@@ -164,6 +157,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/internal/node-probe/readiness",
                 post(cluster::probe_local_readiness),
             )
+            .merge(decision_routes())
             .merge(decision_inbox_routes().with_state(dashboard.clone()))
             .merge(user_session_routes().with_state(dashboard.clone()))
             .merge(user_routes().with_state(dashboard))
@@ -223,6 +217,18 @@ pub(crate) fn project_runs(state: AppState) -> ApiRouter {
     protected_api_domain(routes.with_state(projects::Site::from(&state)), state)
 }
 
+fn decision_routes() -> ApiRouter {
+    Router::new()
+        .route(
+            "/decisions",
+            post(decisions::ask).layer(axum::extract::DefaultBodyLimit::max(12 << 20)),
+        )
+        .route("/decisions/{id}", get(decisions::show))
+        .route("/decisions/{id}/reply", post(decisions::reply))
+        .route("/decisions/{id}/close", post(decisions::close))
+        .route_layer(from_fn(count_own_writes))
+}
+
 fn decision_inbox_routes() -> Router<DashboardState> {
     Router::new()
         .route(
@@ -264,7 +270,10 @@ fn user_session_routes() -> Router<DashboardState> {
                 .post(user_session::issue)
                 .delete(user_session::revoke),
         )
-        .route("/user-session/pairings", post(user_session::open_pairing))
+        .route(
+            "/user-session/pairings",
+            post(user_session::open_pairing).layer(from_fn(count_own_writes)),
+        )
         .route(
             "/user-session/pairings/{pairing_id}",
             get(user_session::pairing),

@@ -40,7 +40,9 @@ fn release_notes_router() -> ApiRouter {
     Router::new()
         .route(
             "/release-notes",
-            get(release_notes::list).put(release_notes::put),
+            get(release_notes::list)
+                .put(release_notes::put)
+                .layer(from_fn(count_own_writes)),
         )
         .route("/release-notes/{id}", get(release_notes::get))
         .layer(DefaultBodyLimit::max(release_notes::BODY_LIMIT_BYTES))
