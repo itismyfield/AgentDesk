@@ -138,7 +138,6 @@ async fn provider_fixture_exits_when_stdout_is_blocked() {
     let (_reader, mut writer) = io::pipe().unwrap();
     let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
     assert!(capacity > 0);
-    // Block the first print, before the provider can spawn a descendant.
     writer.write_all(&vec![0; capacity as usize]).unwrap();
     let mut child = Command::new(&fixture.cli)
         .stdout(writer)
