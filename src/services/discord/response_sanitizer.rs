@@ -23,7 +23,6 @@ pub enum PromptSection {
     Memory,
     Peers,
     ReviewRules,
-    ReviewTuning,
     LiteChannelRules,
     SharedAgentRules,
     RoleBinding,
@@ -44,7 +43,6 @@ impl PromptSection {
             Self::Memory => memory_guidance::BOUNDARY,
             Self::Peers => ("<adk:peers>", "</adk:peers>"),
             Self::ReviewRules => ("<adk:review-rules>", "</adk:review-rules>"),
-            Self::ReviewTuning => ("<adk:review-tuning>", "</adk:review-tuning>"),
             Self::LiteChannelRules => ("<adk:lite-channel-rules>", "</adk:lite-channel-rules>"),
             Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
             Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
@@ -66,7 +64,7 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Base,
         Self::Compression,
         Self::Rules,
@@ -74,7 +72,6 @@ impl PromptSection {
         Self::Memory,
         Self::Peers,
         Self::ReviewRules,
-        Self::ReviewTuning,
         Self::LiteChannelRules,
         Self::SharedAgentRules,
         Self::RoleBinding,

@@ -8,7 +8,6 @@ pub mod agy_delivery;
 pub mod binding;
 pub mod boot;
 pub mod codex_adoption;
-pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;

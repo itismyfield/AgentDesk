@@ -306,8 +306,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // Turn mode is fixed before the relay restores pending starts for the channels it confirms.
     let tui_o =
         crate::services::tui_o::shadow::tap::TuiOConfig::or_default(boot_config.tui_o.as_ref());
-    let confirmed =
-        super::tui_direct_pending_start::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
+    let confirmed = super::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
     super::turn_presence::supervisor::register(&provider, &confirmed);
     super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 

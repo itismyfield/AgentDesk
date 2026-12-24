@@ -161,6 +161,9 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             .unwrap();
     }
     drop(channel);
+    if matches!(pending, Pending::LocalRetry) {
+        fresh_process_tests::age_saved_retry(fixture.root.path(), Duration::from_secs(18));
+    }
     if matches!(pending, Pending::Approval | Pending::Prepared) {
         store
             .record_operator_resume(

@@ -776,14 +776,6 @@ impl UnitDeriver {
         self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.tool_card_debt() > 0
-            || self
-                .summary
-                .as_ref()
-                .is_some_and(|run| run.has_pending_projection_probe())
-    }
-
     pub(super) fn notice_can_owe(&self, record: &CapturedRecord) -> bool {
         self.notices.enabled() && needs_origin(record)
     }

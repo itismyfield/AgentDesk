@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
-use crate::services::tui_o::store::delivery_evidence;
+use crate::services::tui_o::store::ledger::confirmed_post;
 use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
 use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
 use crate::services::tui_o::store::spool::source_key;
@@ -632,19 +632,12 @@ async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
         let store = harness.channel();
         assert_eq!(store.ledger().violation(), None);
         assert_eq!(store.ledger().next_serial(), bodies.len() as u64);
-        let evidence = delivery_evidence::local(
-            harness._runtime.path(),
-            CHANNEL,
-            &requested,
-            tokio::time::Instant::now() + WAIT_CAP,
-        )
-        .unwrap();
-        for ((key, piece_index), message) in requested
+        for (piece, message) in requested
             .iter()
             .zip(harness.port.history.lock().unwrap().iter())
         {
             assert_eq!(
-                evidence.confirmed_post(key, *piece_index, BOT),
+                confirmed_post(harness._runtime.path(), CHANNEL, piece, BOT),
                 Some(message.id)
             );
         }

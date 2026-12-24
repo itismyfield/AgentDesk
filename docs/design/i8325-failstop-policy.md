@@ -1,4 +1,6 @@
 # #8325 / #8962: 정지·격리·재시도 결정표
+
+<!-- doc-path-refs: removed src/services/discord/outbound/o_delivery_manifest.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/crash_resume_guard.rs src/services/discord/recovery_engine/herdr_before_start_restart.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/herdr_row_end_tests.rs -->
@@ -66,7 +68,7 @@
 | (a) | `src/services/discord/recovery_engine/restore_persist_outcome.rs:15` · `src/services/discord/recovery_engine/routing_orphan.rs:156` · `src/services/discord/recovery_engine/herdr_before_start_restart.rs:191` · `src/services/discord/recovery_engine/crash_resume_guard.rs:157` | canary·원본 증명·pane·종료 영수증 및 재생 마커 불명 → 해당 행/감시자 실패를 드러내고 부적절한 원본을 붙이지 않는다. 기존 행과 증거 보존, 명명 가능한 실패만 다루는 기존 dead-letter 유지. | 0건 |
 | (b) | `src/services/discord/recovery_engine/restore_inflight.rs:198` · `src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs:21` | 저장된 실행 형식이 구동 가능한 형식이 아님 → 정확한 행의 기존 실패 정산·재요청 안내만 수행, 다른 채널이나 형식을 추측해 재시작하지 않는다. 형제 노드가 이미 담당하거나 운영자가 rebind한 경우는 오류로 바꾸지 않는다. | 0건 |
 
-| (a) | `src/services/session_host/resolve.rs:239` · `src/services/session_host/resolve.rs:452` · `src/services/discord/recovery_engine/host_reconcile.rs:50` | source/host 증거가 충돌하거나 정확한 로컬 Herdr endpoint가 없음 → 그 엔드포인트의 입력·전환 불허. 권위 판정은 읽기 전용으로 유지하며 별도 기본 소켓·레코드로 폴백하지 않는다. 위 실행 증명 호출부에서 경보. | 로그 문자열 없음 |
+| (a) | `src/services/session_host/resolve.rs` · `src/services/session_host/resolve.rs` · `src/services/discord/recovery_engine/host_reconcile.rs:50` | source/host 증거가 충돌하거나 정확한 로컬 Herdr endpoint가 없음 → 그 엔드포인트의 입력·전환 불허. 권위 판정은 읽기 전용으로 유지하며 별도 기본 소켓·레코드로 폴백하지 않는다. 위 실행 증명 호출부에서 경보. | 로그 문자열 없음 |
 | (a) | `src/services/discord/recovery_engine/restore_inflight/replay_hold.rs:37` · `src/services/discord/recovery_engine/restore_inflight.rs:1413` · `src/services/discord/startup_reclaim.rs:307` | projection·입수의 신원 또는 재시작 cleanup anchor 불명 → 해당 replay/cleanup만 차단. 진짜 busy/다른 정본의 anchor는 보존이 정상, 미완료 재생을 완료로 바꾸지 않는다. | 로그 문자열 없음 |
 
 운영 관측 열은 `~/.adk/release/logs`의 dcserver 운영 로그(`dcserver.stdout.log`와 순환본 `.1`~`.10`, 2026-12-10 10:08 ~ 12-17 23:59 KST)에서 해당 계기의 로그 문자열이 나온 줄 수와 마지막 시각(KST)이다. (c) 행에 상한을 따로 적지 않았으면 상한 도달 문자열 기준이다. 행별 검색 문자열은 문서가 아니라 PR 본문에 있다. `로그 문자열 없음`은 그 계기가 운영 로그 수준(INFO 이상)의 고유 문자열을 남기지 않는다는 뜻이다. writer 경보는 같은 사유가 해제될 때까지 한 번만 로그에 남으므로 건수는 발생 횟수의 하한이다.

@@ -477,12 +477,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
     let shared = crate::runtime_layout::shared_prompt_path(root);
     fs::create_dir_all(shared.parent().unwrap()).unwrap();
     fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: headless -->\nSynthetic shared for headless.\n<!-- /profile -->").unwrap();
-    fs::create_dir_all(root.join("runtime")).unwrap();
-    fs::write(
-        root.join("runtime/review-tuning-guidance.txt"),
-        "Synthetic review guidance.",
-    )
-    .unwrap();
     let full = PromptProfiles::foreground(DispatchProfile::Full);
     let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
     for (provider, name, thread, profile, snapshot) in [
@@ -505,7 +499,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             None,
             false,
             PromptProfiles::headless(DispatchProfile::ReviewLite),
-            "review_rules review_tuning shared_agent_rules role_binding_contract",
+            "review_rules shared_agent_rules role_binding_contract",
         ),
         (ProviderKind::Codex, Some("topic"), true, full, foreground),
         (
@@ -549,7 +543,6 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
                 matches!(
                     *name,
                     "review_rules"
-                        | "review_tuning"
                         | "lite_channel_rules"
                         | "shared_agent_rules"
                         | "role_binding_contract"
@@ -606,14 +599,6 @@ fn moved_rule_templates_match_pre_move_bodies() {
                     "Leave review results as comments on the GitHub issue.",
                 ),
             ][..],
-        ),
-        (
-            PromptSection::ReviewTuning,
-            "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\nSynthetic review guidance.",
-            &[(
-                "과거 리뷰 정확도 기반 가이던스",
-                "Guidance Based on Past Review Accuracy",
-            )],
         ),
         (
             PromptSection::LiteChannelRules,

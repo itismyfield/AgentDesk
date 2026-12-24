@@ -30,7 +30,6 @@ mod retry {
     use super::{ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, task_supervisor};
 
-    const NOTICE_AFTER: Duration = Duration::from_secs(30);
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     const RECHECK: Duration = Duration::from_secs(2);
@@ -369,7 +368,8 @@ mod retry {
                                 .saturating_sub(notice.first_held_ms)
                                 .max(0) as u64;
                             deadline = Some(
-                                now + NOTICE_AFTER.saturating_sub(Duration::from_millis(elapsed)),
+                                now + super::super::custody_notice_delay::of(channel)
+                                    .saturating_sub(Duration::from_millis(elapsed)),
                             );
                             noticed = notice.delivery.settled()
                                 || matches!(notice.delivery, Delivery::Posted(_));

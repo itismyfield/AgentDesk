@@ -243,9 +243,6 @@ mod notice_work;
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-#[cfg(test)]
-#[path = "actor/codex_history.rs"]
-mod codex_history;
 pub mod codex_retention;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]

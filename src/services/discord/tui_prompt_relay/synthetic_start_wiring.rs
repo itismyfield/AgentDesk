@@ -82,15 +82,6 @@ pub(super) async fn post_passive_prompt_notice(
         decision.injected_class,
         InjectedPromptClass::TaskNotificationEvent
     );
-    if !status_only {
-        // A confirmed direct turn owns no Legacy lease; release the one its observation recorded.
-        crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_generation_matches(
-            &prompt.provider,
-            &prompt.tmux_session_name,
-            channel.get(),
-            prompt.external_input_lease_generation,
-        );
-    }
     let Some(notify_http) = task_notification_prompt::resolve_gate(
         shared,
         prompt,

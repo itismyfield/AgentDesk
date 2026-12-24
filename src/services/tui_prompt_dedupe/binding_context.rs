@@ -1,8 +1,5 @@
 //! Immutable launch evidence; binding authority remains with the runtime binding.
 
-#[cfg(unix)]
-pub mod registration;
-
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 use crate::services::session_host;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -22,7 +19,7 @@ pub use herdr_resume::ResumeStart;
 #[cfg(unix)]
 pub use herdr_resume::current_transcript_pin;
 use inventory::read_hook_context;
-pub use inventory::{inventory, verified_codex_execution_root};
+pub use inventory::verified_codex_execution_root;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingContext {
@@ -450,11 +447,9 @@ impl PreparedIncarnation {
     }
 
     pub fn finish_spawn(&self, result: io::Result<String>) -> Result<(), String> {
-        result.map_err(|error| format!("publish binding context: {error}"))?;
-        #[cfg(unix)]
-        registration::complete(&self.context)
-            .map_err(|error| format!("Held(registration_refused): {error}"))?;
-        Ok(())
+        result
+            .map(drop)
+            .map_err(|error| format!("publish binding context: {error}"))
     }
 
     pub(crate) fn validate(&self, tmux: &str) -> io::Result<()> {
