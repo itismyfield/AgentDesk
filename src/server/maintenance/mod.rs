@@ -224,11 +224,12 @@ async fn prompt_manifest_retention(
     let report = crate::db::prompt_manifests::apply_retention_policy(&pool, &config, false)
         .await
         .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
-    if report.trimmed_full_content > 0 {
+    if report.trimmed_full_content > 0 || report.deleted_manifests > 0 {
         tracing::info!(
             trimmed = report.trimmed_full_content,
+            deleted_manifests = report.deleted_manifests,
             horizon_at = ?report.horizon_at,
-            "[maintenance] prompt_manifest_retention trimmed full content"
+            "[maintenance] prompt_manifest_retention applied"
         );
     }
     Ok(())
