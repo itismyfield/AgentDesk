@@ -205,7 +205,7 @@ async fn dashboard_reads_share_one_query_and_take_at_most_four_connections_pg() 
         (Method::GET, "/user-session"),
         (Method::POST, "/projects/p/items"),
         (Method::POST, "/my-tasks"),
-        (Method::PATCH, "/users/u_owner"),
+        (Method::PATCH, "/users/user"),
         (Method::POST, "/decision-inbox/d/opinions"),
     ];
     let refused = asked.map(|(method, path)| {
