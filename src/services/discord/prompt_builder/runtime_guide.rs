@@ -15,9 +15,9 @@ use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
-pub(super) use templates::render_section_body;
 use templates::{GUIDE_FILE, TOOL_OUTPUT_FILE, profile_template};
 pub(in crate::services::discord) use templates::{Rendered, render_section};
+pub(super) use templates::{render_secretary_policy, render_section_body};
 
 static BINDING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([^{}\r\n]*)\}\}").expect("valid prompt binding regex"));
@@ -181,6 +181,9 @@ pub(super) fn append_tool_output_efficiency(
 
 #[cfg(test)]
 pub(in crate::services::discord) mod template_fixtures {
+    pub(in crate::services::discord::prompt_builder) use super::templates::{
+        SECRETARY_ACK, SECRETARY_POLICY,
+    };
     use super::{Bindings, PromptSection, render_section};
     use crate::config::TestRuntimeRootGuard;
     use crate::db::prompt_manifests::PromptContentVisibility;
@@ -195,7 +198,9 @@ pub(in crate::services::discord) mod template_fixtures {
             .into_iter()
             .filter(|section| !matches!(section, PromptSection::RuntimeGuide))
         {
-            let (file, _) = super::templates::section_template(section);
+            let Some((file, _)) = super::templates::section_template(section) else {
+                continue;
+            };
             fs::copy(source.join(file), target.join(file)).unwrap();
         }
     }

@@ -1540,6 +1540,7 @@ fn write_agentdesk_config(
         } else {
             config.agents.push(crate::config::AgentDef {
                 id: mapping.role_id.clone(),
+                kind: None,
                 name: mapping.role_id.clone(),
                 name_ko: None,
                 provider: provider.to_string(),
