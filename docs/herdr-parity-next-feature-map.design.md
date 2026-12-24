@@ -101,3 +101,5 @@ git grep -n -E 'feature_id:|coverage_claims|feature_contract' cd9951d3ca -- docs
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
+
+<!-- doc-path-refs: removed tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml -->

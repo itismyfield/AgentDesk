@@ -216,10 +216,8 @@ def evidence_status(totals):
 
 
 def validate_channel_bindings(channel_ids):
-    for cell, channel in channel_ids.items():
-        if cell.endswith("-herdr") and any(not other.endswith("-herdr") and str(value) == str(channel)
-                                         for other, value in channel_ids.items()):
-            raise ValueError("Herdr and non-Herdr cells resolve to the same actual channel ID")
+    if len(set(map(str, channel_ids.values()))) != len(channel_ids):
+        raise ValueError("Multiple cells resolve to the same actual channel ID")
 
 
 def run_cell(
@@ -826,7 +824,7 @@ def run_cross_channel_scenario(
             base_url=args.base_url,
             timeout_s=args.turn_start_timeout_s,
             handoff_to_agent=participant["handoff_to_agent"],
-            handoff_from_agent="adk-e2e-orchestrator",
+            handoff_from_agent=cell_driver.discord.E2E_SOURCE,
         )
         for participant in participants
     }
@@ -1408,7 +1406,7 @@ def run_foreign_active_restart_guard_scenario(
         base_url=args.base_url,
         timeout_s=args.turn_start_timeout_s,
         handoff_to_agent=foreign["handoff_to_agent"],
-        handoff_from_agent="adk-e2e-orchestrator",
+        handoff_from_agent=cell_driver.discord.E2E_SOURCE,
     )
     hold_released = False
     hold_attempted = False
