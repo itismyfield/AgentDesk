@@ -275,7 +275,7 @@ pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::Re
 }
 
 /// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
-fn claimed_child_input(channel: u64) -> Result<(), String> {
+pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
@@ -499,6 +499,19 @@ pub mod test_override {
     /// Selected channels as a node other than the O home `home` sees them.
     pub fn force_foreign(channels: &[(u64, RuntimeHandoffKind)], home: &str) -> ChannelsGuard {
         force_snapshot(unadopted(channels).foreign(home))
+    }
+
+    pub fn bind_and_retire_child(
+        boot: &BootChannels,
+        mut store: crate::services::tui_o::store::ChannelStore,
+    ) {
+        let channel = store.init().channel;
+        let rotation = store.rotation().unwrap();
+        store.commit_binding(&rotation, 1, None, None).unwrap();
+        drop(store);
+        let ticket = boot.child_retirement_ticket(channel).unwrap();
+        assert!(boot.begin_child_retirement(&ticket));
+        assert!(boot.commit_child_retirement(&ticket).unwrap());
     }
 
     /// Installs a booted snapshot, as `channel_policy::install` would leave it.

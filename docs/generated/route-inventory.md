@@ -165,9 +165,9 @@
 | `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:552` | `src/server/routes/domains/ops.rs:42` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:239` | `src/server/routes/domains/ops.rs:38` |
 | `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:564` | `src/server/routes/domains/runtime.rs:149` |
-| `GET` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::list` | `src/server/routes/herdr_terminate.rs:269` | `src/server/routes/domains/runtime.rs:216` |
-| `POST` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::adopt` | `src/server/routes/herdr_terminate.rs:227` | `src/server/routes/domains/runtime.rs:216` |
-| `DELETE` | `/api/sessions/adopt-external/{thread_id}` | `super::super::herdr_terminate::unbind` | `src/server/routes/herdr_terminate.rs:288` | `src/server/routes/domains/runtime.rs:220` |
+| `GET` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::list` | `src/server/routes/herdr_terminate.rs:283` | `src/server/routes/domains/runtime.rs:216` |
+| `POST` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::adopt` | `src/server/routes/herdr_terminate.rs:241` | `src/server/routes/domains/runtime.rs:216` |
+| `DELETE` | `/api/sessions/adopt-external/{thread_id}` | `super::super::herdr_terminate::unbind` | `src/server/routes/herdr_terminate.rs:302` | `src/server/routes/domains/runtime.rs:220` |
 | `POST` | `/api/sessions/idle-cleanup-candidates` | `dispatched_sessions::idle_cleanup_candidates` | `src/server/routes/dispatched_sessions.rs:158` | `src/server/routes/domains/runtime.rs:69` |
 | `GET` | `/api/sessions/{id}/output` | `dispatched_sessions::session_output` | `src/server/routes/dispatched_sessions.rs:106` | `src/server/routes/domains/runtime.rs:81` |
 | `GET` | `/api/sessions/{key}/rotation-handoff` | `transcript_rotation::status` | `src/server/routes/transcript_rotation.rs:38` | `src/server/routes/domains/runtime.rs:145` |
