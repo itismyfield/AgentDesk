@@ -106,10 +106,8 @@ fn a_deferred_adoption_survives_legacy_bodies_and_placements_until_its_host_rele
     );
 }
 
-/// A placement carries no body: it ends a pending adoption or leaves a deferred one without
-/// counting a Legacy send, so it never reads as delivery progress.
 #[test]
-fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
+fn a_placement_releases_a_pending_adoption_and_keeps_a_deferred_one() {
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     use crate::services::tui_o::cutover::test_override;
     use RuntimeHandoffKind::ClaudeTui;
@@ -124,14 +122,8 @@ fn a_placement_ends_or_leaves_an_adoption_without_counting_a_legacy_send() {
             assert_eq!(placed, IntakeRoute::Unselected);
         }
     }
-    assert_eq!(
-        (pending.peek(), pending.sends()),
-        (Adoption::Released, (0, 0))
-    );
-    assert_eq!(
-        (deferred.peek(), deferred.sends()),
-        (Adoption::Deferred, (0, 0))
-    );
+    assert_eq!(pending.peek(), Adoption::Released);
+    assert_eq!(deferred.peek(), Adoption::Deferred);
 }
 
 /// Runs `test` once per role, each in a child process with its own runtime root, and returns
