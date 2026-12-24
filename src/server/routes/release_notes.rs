@@ -662,14 +662,30 @@ mod tests {
         let pool = fixture.connect_and_migrate().await;
         let owner = Secret::generate();
         let member = Secret::generate();
-        let credentials = tempfile::tempdir().unwrap();
+        let credentials = tempfile::NamedTempFile::new().unwrap();
+        let credential = Secret::generate().token;
+        std::fs::write(credentials.path(), json!(credential).to_string()).unwrap();
+        let logs = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(Arc::new(logs.reopen().unwrap()))
+                .finish(),
+        );
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some(TOKEN.into());
         config.discord.owner_id = Some(42);
         config.integrations.google_calendar = Some(GoogleCalendarConfig {
             owner_id: "42".into(),
             calendar_id: "primary".into(),
-            credentials_file: credentials.path().join("absent.json"),
+            credentials_file: credentials.path().to_owned(),
+        });
+        config.integrations.reminders = Some(crate::config::RemindersConfig {
+            owner_id: "42".into(),
+            worker_instance_id: "fixture-mac".into(),
+            bridge_path: "/nothing-running/reminders".into(),
+            command_marker_verified: false,
         });
         sqlx::query("INSERT INTO dashboard_users(id,name,color,role,discord_user_id) VALUES('u_member','fixture','#404040','member','43')")
             .execute(&pool).await.unwrap();
@@ -708,13 +724,33 @@ mod tests {
                 .await
                 .unwrap()
         };
+        let (status, _, saved) = personal_request(
+            &app,
+            Method::POST,
+            "/calendar/entries",
+            Some(&owner.token),
+            None,
+            Some(json!({"title":"manual fixture","start_date":"2026-12-24","end_date":"2026-12-25","idempotency_key":"manual"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{saved}");
+        let (status, saved) =
+            put_note(&app, note("2026-12-24", "2026-12-24", "note fixture")).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let titles = |view: &Value| -> Vec<String> {
+            let entries = view["entries"].as_array().unwrap();
+            entries
+                .iter()
+                .map(|entry| entry["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
         assert_eq!(count().await, 0);
         for cookie in [None, Some(member.token.as_str())] {
             let (status, _, result) =
                 personal_request(&app, Method::GET, range, cookie, None, None).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(result["sources"]["google"]["status"], "restricted");
-            assert!(result["entries"].as_array().unwrap().is_empty());
+            assert_eq!(titles(&result), ["manual fixture", "note fixture"]);
             assert!(!result.to_string().contains("device-meeting"));
             assert_eq!(
                 personal_request(&app, Method::GET, "/my-tasks", cookie, None, None)
@@ -771,7 +807,35 @@ mod tests {
         let (_, headers, stale) =
             personal_request(&app, Method::GET, range, Some(&owner.token), None, None).await;
         assert_eq!(stale["sources"]["google"]["status"], "stale");
-        assert_eq!(stale["entries"][0]["title"], "owner-only fixture");
+        let expected = ["owner-only fixture", "manual fixture", "note fixture"];
+        assert_eq!(titles(&stale), expected);
+        assert_eq!(
+            stale["sources"]["google"]["error"]["reason"],
+            "google_auth_unavailable"
+        );
+        let (status, _, tasks) = personal_request(
+            &app,
+            Method::GET,
+            "/my-tasks",
+            Some(&owner.token),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tasks}");
+        assert_eq!(tasks["sources"]["reminders"]["status"], "unavailable");
+        let stored: String = sqlx::query_scalar(
+            "SELECT string_agg(to_jsonb(s)::text,'') FROM google_calendar_sync s",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        tracing::warn!("credential log probe");
+        let logged = std::fs::read_to_string(logs.path()).unwrap();
+        assert!(logged.contains("credential log probe"));
+        for output in [stale.to_string(), stored, logged] {
+            assert!(!output.contains(&credential));
+        }
         let (status, _, foreign) = personal_request(
             &app,
             Method::GET,
