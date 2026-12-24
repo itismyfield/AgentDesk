@@ -38,8 +38,7 @@
     },
     "process_kill": {
       "files": {
-        "src/services/discord/sidecar_interaction.rs": 1,
-        "src/services/discord/turn_stop/process_backend_cancel.rs": 1
+        "src/services/discord/sidecar_interaction.rs": 1
       }
     },
     "registry_remove": {
