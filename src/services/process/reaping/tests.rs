@@ -20,12 +20,16 @@ fn command(script: &str) -> Command {
     command
 }
 
+fn is_reaped_proc_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
 async fn assert_reaped(pid: u32) {
     let path = format!("/proc/{pid}/stat");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match std::fs::read_to_string(&path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(error) if is_reaped_proc_error(&error) => break,
                 Err(error) => panic!("read {path}: {error}"),
                 Ok(_) => tokio::time::sleep(POLL).await,
             }
@@ -33,6 +37,26 @@ async fn assert_reaped(pid: u32) {
     })
     .await
     .unwrap_or_else(|_| panic!("child not reaped: {:?}", std::fs::read_to_string(path)));
+}
+
+#[test]
+fn proc_stat_opened_before_reaping_reports_a_reaped_child() {
+    let mut child = command("read line").spawn_reaping().unwrap();
+    let path = format!("/proc/{}/stat", child.id());
+    let mut opened_while_live = std::fs::File::open(&path).unwrap();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    let read_error = opened_while_live
+        .read_to_string(&mut String::new())
+        .unwrap_err();
+    assert_eq!(read_error.raw_os_error(), Some(libc::ESRCH));
+    assert!(is_reaped_proc_error(&read_error));
+    assert!(is_reaped_proc_error(
+        &std::fs::File::open(&path).unwrap_err()
+    ));
+    assert!(!is_reaped_proc_error(
+        &io::ErrorKind::PermissionDenied.into()
+    ));
 }
 
 #[tokio::test(flavor = "current_thread")]
