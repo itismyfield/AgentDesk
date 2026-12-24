@@ -119,7 +119,6 @@ pub fn settles(state: &HerdrInterruptState, transcript: &str, start: u64, read_t
         && read(&mut file, submitted_at, read_to).is_some_and(|turn| turn.start == start)
 }
 
-/// A stop admission settled: the transcript file's (dev, ino) and the settled range's end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settlement {
     pub file: (u64, u64),

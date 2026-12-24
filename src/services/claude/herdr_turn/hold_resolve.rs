@@ -14,7 +14,6 @@ pub(crate) const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 
-/// What a resolver pass may touch: execution identity and this hold's notice row.
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
@@ -239,7 +238,6 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
     }
 }
 
-/// A prompt or a question's answer after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
     transcript_matches(record, |line| {
         let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
