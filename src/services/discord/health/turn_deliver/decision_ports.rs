@@ -53,7 +53,11 @@ impl DecisionRuntime for HealthRegistry {
                 }
             };
             for (id, text) in &pending {
-                deliver_once(self, pool, (*id, text), provider, thread.as_ref()).await?;
+                let input = (*id, text.as_str());
+                let attempt = deliver_once(self, pool, input, provider, thread.as_ref()).await?;
+                if let FirstAttempt::Unready(reason) = attempt {
+                    return Err(reason.into());
+                }
             }
             Ok(())
         })
