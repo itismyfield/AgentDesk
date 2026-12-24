@@ -1,6 +1,3 @@
-//! A parsed file read is reused only while the file still holds the very same bytes, so an
-//! unchanged file is parsed once and any rewrite, by any writer or process, parses again.
-//! The bytes are named by their length and a 64-bit digest, so no copy of them is kept.
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +11,6 @@ struct Kept {
     used: u64,
 }
 
-/// Production keeps a few dozen files (history, binding logs, launch scripts); tests read many
-/// temporary ones, so a full map drops its least recently used file.
 const KEPT_LIMIT: usize = 128;
 static TICK: AtomicU64 = AtomicU64::new(0);
 
@@ -24,7 +19,6 @@ static KEPT: LazyLock<Mutex<HashMap<(PathBuf, TypeId), Kept>>> =
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Builds run on this thread, for the parse-count tests.
     pub static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -34,7 +28,6 @@ fn digest(raw: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
-/// `build`'s value for `raw`, the bytes just read from `path`; a failed build is never kept.
 pub fn reuse<T: Any + Send + Sync>(
     path: &Path,
     raw: Vec<u8>,
@@ -76,7 +69,6 @@ pub fn reuse<T: Any + Send + Sync>(
     Ok(value)
 }
 
-/// Forgets every value kept for `path`, as a restart would.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget(path: &Path) {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);

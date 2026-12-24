@@ -5,7 +5,6 @@ thread_local! {
     static CURRENT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Installs a deadline on this thread and restores the previous (outer) one on drop.
 pub struct ScopedBridgeDeadline {
     previous: Option<Instant>,
 }
@@ -24,12 +23,10 @@ impl Drop for ScopedBridgeDeadline {
     }
 }
 
-/// The armed deadline, or `None` when no bounded eval is in flight and callers keep their defaults.
 pub fn current() -> Option<Instant> {
     CURRENT.with(Cell::get)
 }
 
-/// The remaining budget: `Some(Duration::ZERO)` once the deadline has passed, `None` when unarmed.
 pub fn remaining() -> Option<Duration> {
     current().map(|deadline| {
         deadline
