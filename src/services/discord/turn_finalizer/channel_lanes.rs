@@ -35,12 +35,6 @@ impl ChannelLanes {
         }
     }
 
-    pub(super) fn send_if_open(&self, channel: ChannelId, msg: FinalizeMsg) -> bool {
-        self.lanes
-            .get(&channel)
-            .is_some_and(|lane| lane.send(msg).is_ok())
-    }
-
     #[cfg(unix)]
     pub(super) async fn pending_channels(&self) -> Option<std::collections::HashSet<ChannelId>> {
         self.runtime.as_ref()?;
