@@ -81,6 +81,7 @@ pub struct World {
     pub crash: bool,
     pub down: bool,
     pub restarts: usize,
+    pub starting: usize,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -211,6 +212,10 @@ impl World {
                 .ok_or("not_found"),
             "terminal.send" => {
                 let index = live?;
+                if let Some(left) = self.starting.checked_sub(1) {
+                    self.starting = left;
+                    return Err("unavailable");
+                }
                 let ready = self.sessions[index].status.is_some();
                 let text = params["text"].as_str().unwrap_or_default().to_owned();
                 self.sessions[index].typed.push(text);
@@ -278,6 +283,10 @@ impl World {
                 let key = &input["idempotency_key"];
                 let earlier = self.sessions.iter().position(|it| it.key == *key);
                 let index = earlier.unwrap_or_else(|| self.open(&input["label"], key, options));
+                if earlier.is_none() {
+                    self.sessions[index].labels =
+                        input["initial_windows"][0]["window_label"].clone();
+                }
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
             }
@@ -290,11 +299,10 @@ impl World {
             }
             "session.view" => {
                 let index = session(field("session_id"))?;
-                if self.sessions[index].argv.is_null() {
-                    return Ok(json!({"windows": []}));
-                }
-                let layout = json!({"block": {"block_id": format!("block:{index}")}});
-                Ok(json!({"windows": [{"window_id": "window:0", "layout": layout}]}))
+                let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
+                let layout = json!({"rect": [0, 0, 1, 1], "block_id": format!("block:{index}")});
+                Ok(json!({"windows": [{"window_id": "window:0", "label": label,
+                    "layers": [{"kind": "tiled", "layout": layout}]}]}))
             }
             "session.destroy" => {
                 let index = session(field("session_id"))?;
@@ -655,8 +663,18 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
         });
         let reply = match answer {
             Ok(result) => json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
-            Err(kind) => json!({"jsonrpc": "2.0", "id": request["id"],
-                "error": {"code": -32000, "message": kind, "data": {"kind": kind, "hint": ""}}}),
+            Err(kind) => {
+                let (message, hint) = match kind {
+                    "unavailable" => (
+                        "t0 is still starting: its output has not settled",
+                        "nothing was typed; check hc read t0, then retry",
+                    ),
+                    kind => (kind, ""),
+                };
+                json!({"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32000, "message": message,
+                        "data": {"kind": kind, "hint": hint}}})
+            }
         };
         let subscription = session.map(|session| Subscription::new(&world, session));
         (reply, subscription)

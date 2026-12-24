@@ -73,6 +73,7 @@ pub struct Rig {
     home: PathBuf,
     opens_early: bool,
     model: Option<&'static str>,
+    effort: Option<&'static str>,
     resumes: Mutex<Option<EffortResume>>,
     locks: SessionTransitionLocks,
     hooks: broadcast::Sender<HookEvent>,
@@ -153,6 +154,7 @@ impl Rig {
             home,
             opens_early: false,
             model: None,
+            effort: None,
             resumes: Mutex::default(),
             locks: SessionTransitionLocks::default(),
             hooks: broadcast::channel(16).0,
@@ -220,6 +222,16 @@ impl Rig {
             let starts = Program::of(self);
             core.world()
                 .program(move |session| starts.start(session), |_| {});
+        }
+    }
+
+    fn lose_temp_files(&self) {
+        let known = PathBuf::from(session_temp_path(&self.owner.logical_key, "any"));
+        for file in std::fs::read_dir(known.parent().unwrap()).unwrap() {
+            let file = file.unwrap();
+            if (file.file_name().to_string_lossy()).contains(&self.owner.logical_key) {
+                std::fs::remove_file(file.path()).unwrap();
+            }
         }
     }
 
@@ -326,7 +338,7 @@ impl Rig {
             force_fresh: false,
             system_prompt: None,
             model: self.model,
-            effort: None,
+            effort: self.effort,
             fast_mode: None,
             hook_endpoint: Some("http://127.0.0.1:9".into()),
             cancel: cancel.clone(),
@@ -814,6 +826,7 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         );
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
+        rig.lose_temp_files();
         rig.core(kind).world().down = false;
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(
@@ -833,12 +846,14 @@ async fn a_recovery_leaves_the_session_another_launch_opened_under_the_same_labe
     assert!(rig.turn().is_err(), "its core is down");
     rex.world().down = false;
     rex.world().sessions[0].key = "foreign".into();
+    rex.world().sessions[0].labels = json!("foreign");
     assert_eq!(rig.turn(), Ok(()));
     assert!(rex.world().sessions[0].live, "another launch's session");
     let world = rex.world();
     let ours = (world.sessions.iter()).filter(|it| it.live && it.key != "foreign");
     let typed: Vec<_> = ours.map(|it| it.typed.clone()).collect();
     assert_eq!(typed, [[PROMPT]]);
+    assert_eq!(world.sessions.len(), 2, "looking for it opened a session");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1001,6 +1016,33 @@ async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of
             sessions,
             "{case}: the same model"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_ultra_effort_chosen_on_a_resting_session_restarts_its_conversation() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_261..) {
+        let mut rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        let _writer = rig.ready_writer();
+        rig.answers();
+        rig.effort = Some("high");
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        for (effort, sessions) in [
+            ("ultra", vec![(false, 1), (true, 1)]),
+            ("ultra", vec![(false, 1), (true, 2)]),
+            ("high", vec![(false, 1), (false, 2), (true, 1)]),
+            ("max", vec![(false, 1), (false, 2), (true, 2)]),
+        ] {
+            rig.effort = Some(effort);
+            assert_eq!(rig.turn(), Ok(()), "{kind:?} {effort}");
+            assert_eq!(
+                taken(&rig.core(kind).world()),
+                sessions,
+                "{kind:?} {effort}"
+            );
+            assert_eq!(rig.conversation(), conversation, "{kind:?} {effort}");
+        }
     }
 }
 

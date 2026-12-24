@@ -363,6 +363,38 @@ fn a_question_that_follows_the_first_input_is_not_its_turn() {
 }
 
 #[test]
+fn a_first_input_refused_while_the_program_starts_is_typed_once_in_the_same_session() {
+    let core = FakeCore::start(HostKind::HerdrCore);
+    core.world()
+        .program(|_| {}, |session| session.report("working"));
+    let (host, created) = open(&core);
+    core.world().sessions[0].report("idle");
+    core.world().starting = 2;
+    let outcome = first_input(&*host, &created, "첫 입력", waits(5_000, 700));
+    assert_eq!(outcome, FirstSubmitOutcome::Started);
+    assert_eq!(core.world().sessions[0].typed, ["첫 입력"]);
+}
+
+#[test]
+fn a_working_report_a_reconnect_repeats_is_not_a_started_turn() {
+    each(|core| {
+        let (host, created) = open(core);
+        core.world().sessions[0].report("working");
+        core.world().lose_reply = true;
+        let world = core.shared_world();
+        let lost = std::thread::spawn(move || {
+            while world.lock().unwrap().sessions[0].typed.is_empty() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            world.lock().unwrap().restarts += 1;
+        });
+        let outcome = first_input(&*host, &created, "잃은 입력", waits(5_000, 1_500));
+        assert_ne!(outcome, FirstSubmitOutcome::Started, "{:?}", core.kind());
+        join_within(lost, WAIT_CAP);
+    });
+}
+
+#[test]
 fn a_cancel_after_the_first_input_is_not_a_started_turn() {
     each(|core| {
         let (host, created) = open(core);

@@ -555,6 +555,17 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
                 self.assertEqual({row["rule"] for row in rows if row["path"] == owner}, {"herdr_endpoints"})
                 self.write(owner, "")
 
+    def test_the_host_registry_and_a_changed_kind_are_not_exempt(self):
+        path = "src/services/session_host/registry.rs"
+        self.write("src/lib.rs", "mod services { mod session_host { mod registry; } }\nmod consumer;\n")
+        self.write("src/consumer.rs", "")
+        rows = self.scan("fn read() { herdr_endpoints(); }", path=path)
+        self.assertEqual([row["rule"] for row in rows], ["herdr_endpoints"])
+        self.write(path, "")
+        herdr, rex = (self.scan(f"fn pick(host: HostKind) -> bool {{ host == HostKind::{kind} }}")
+                      for kind in ("Herdr", "Rex"))
+        self.assertTrue(self.check.compare(herdr, rex))
+
     def test_the_registry_behind_its_reexport_is_the_same_accessor(self):
         self.write("src/lib.rs", "mod services { mod session_host; } mod consumer;")
         self.write("src/services/session_host.rs",

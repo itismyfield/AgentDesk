@@ -313,6 +313,42 @@ async fn migration_to_from_and_between_session_cores_waits_for_the_live_executio
     }
 }
 
+#[tokio::test]
+async fn a_core_a_channel_was_moved_to_keeps_its_socket_while_the_session_lives() {
+    let hosts = |rex: &str| {
+        let core = |socket: &str| serde_json::json!({"one": {"execution_node": "test-node", "socket_path": socket}});
+        let hosts = serde_json::json!({
+            "herdr_core": {"endpoints": core("/fixture/core.sock"), "channels": {"41": "one"}},
+            "rex": {"endpoints": core(rex)}
+        });
+        let hosts = serde_json::from_value(hosts).unwrap();
+        let local_node = Some("test-node".into());
+        Projection { hosts, local_node }.into_hosts().unwrap()
+    };
+    let (old, new) = (
+        hosts("/fixture/rex-old.sock"),
+        hosts("/fixture/rex-new.sock"),
+    );
+    for (state, refuses) in [(HostedState::Bound, true), (HostedState::Retired, false)] {
+        let mut moved = located(state);
+        let HostedRecord::Known(record) = &mut moved else {
+            unreachable!();
+        };
+        let at = record.location.as_mut().unwrap();
+        (at.host, at.endpoint_config_key) = ("rex".into(), "one".into());
+        at.socket_addr = "/fixture/rex-old.sock".into();
+        let (store, rows) = (Store::new(Some(old.clone())), Rows::new(vec![row(moved)]));
+        let selected = select(new.clone(), &store, &rows, false).await.into_hosts();
+        let refused = refuses.then_some("session_hosts_migration_refused");
+        assert_eq!(reason(&selected), refused, "{state:?}");
+        assert_eq!(
+            *selected,
+            if refuses { old.clone() } else { new.clone() },
+            "{state:?}"
+        );
+    }
+}
+
 fn unmapped(hosts: &mut BootSessionHosts) {
     hosts.channels.clear();
     hosts.config.herdr.channels.clear();
