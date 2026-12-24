@@ -431,7 +431,7 @@ mod retired_native {
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
     use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort, Snapshot};
     use crate::services::tui_o::writer::input_facts::native::{
-        Observation,
+        Observation, Registration,
         tests::{
             Fixture, close,
             terminal_tests::{MARK, owned, stop, stored},
@@ -621,6 +621,102 @@ mod retired_native {
                 expected.insert(0, "inherited");
             }
             assert_eq!(h.port.posts(), expected);
+        }
+    }
+
+    #[derive(Default)]
+    struct Unsaved {
+        undelivered: std::sync::Mutex<Vec<Registration>>,
+        offered: std::sync::Mutex<Vec<(u64, u64)>>,
+        saved: std::sync::atomic::AtomicBool,
+    }
+
+    impl EvidencePort for Unsaved {
+        fn snapshot(&self, origin: NoticeOrigin) -> Reply<'_, Snapshot> {
+            Box::pin(async move {
+                let mut snapshot = Unregistered::default().snapshot(origin).await?;
+                snapshot.registrations = self.undelivered.lock().unwrap().clone().into();
+                Ok(snapshot)
+            })
+        }
+
+        fn offer(
+            &self,
+            _: Observation,
+            _: Observation,
+            _: usize,
+            _: NoticeOrigin,
+        ) -> Reply<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn save_ticketless(
+            &self,
+            origin: &NoticeOrigin,
+            runs: Vec<(u64, u64)>,
+            _: &Arc<tokio::sync::Mutex<u64>>,
+        ) -> bool {
+            if origin.record.source.session_id == "s1" {
+                self.offered.lock().unwrap().extend(runs);
+            }
+            self.saved.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn retry(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_source_stays_open_until_its_ticketless_run_is_saved() {
+        use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+        let run = |id: &str| {
+            let notice = json!({"type":"user", "uuid":id, "turnOrigin":"task_notification",
+                "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{
+                "content":"<task-notification><task-id>bg</task-id></task-notification>"}});
+            let mut bytes = format!("{notice}\n").into_bytes();
+            bytes.extend(row(&format!("{id}-answer"), "notice reply"));
+            bytes.extend(format!("{}\n", close()).into_bytes());
+            bytes
+        };
+        let mut body = run("old");
+        let cut = body.len() as u64;
+        body.extend(run("new"));
+        let whole = [(0, cut), (cut, body.len() as u64)];
+        let (h, path, parent, bindings) = started(&body);
+        let (_, child) = transcript(&path, "next.jsonl", "s2", &row("next", "next reply"));
+        bindings.commit(rotate(2, &parent, &child, BindingCause::Clear));
+
+        let f = Fixture::new();
+        f.register("own", "own prompt");
+        let mut undelivered = f.history.native_evidence_registrations().unwrap().remove(0);
+        let own = Arc::make_mut(&mut undelivered);
+        (own.ticket.source, own.candidate) = (None, true);
+        let port = Arc::new(Unsaved::default());
+        let native = NativePort {
+            inner: port.clone(),
+        };
+        for (waiting, saved) in [(true, true), (false, false), (false, false), (false, true)] {
+            let offered = if waiting { &[][..] } else { &whole[..] };
+            *port.undelivered.lock().unwrap() = vec![undelivered.clone(); usize::from(waiting)];
+            port.offered.lock().unwrap().clear();
+            port.saved.store(saved, std::sync::atomic::Ordering::SeqCst);
+            let mut writer = h.writer();
+            let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
+                .with_native_inputs(true);
+            let mut units = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            let mut owed = VecDeque::new();
+            sources.resume(&mut writer, &mut units, &mut owed).unwrap();
+            sources.follow(&mut writer).unwrap();
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            sources.offer_native(&native).await;
+            let case = format!("waiting={waiting} saved={saved}");
+            assert_eq!(*port.offered.lock().unwrap(), offered, "{case}");
+            sources.tend(&mut writer).unwrap();
+            tokio::time::advance(RETIRE_QUIET).await;
+            sources.tend(&mut writer).unwrap();
+            let retired = writer.store().cursor(&parent).unwrap().retired;
+            assert_eq!(retired, saved && !waiting, "{case}");
         }
     }
 
