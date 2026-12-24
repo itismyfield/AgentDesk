@@ -2312,3 +2312,97 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
+    use crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg;
+    use SessionIdentityConflictKind::{EvidenceDivergence, OwnershipMismatch};
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = |n: u64| 1_111_111_111_111_117_000 + n;
+    let key = |host: &str, n: u64| format!("claude/{TOKEN}/{host}:AgentDesk-claude-batch-{n}");
+    let raw = |n: u64, state| wire(&record(&owner(&channel(n).to_string()), "n-batch", state));
+    let legacy = async |host: &str, n: u64, status: &'static str| {
+        let (key, id) = (key(host, n), channel(n).to_string());
+        let mut row = params(&key, &id);
+        row.status = status;
+        upsert_legacy_hook_session_pg(&pool, row).await.unwrap();
+    };
+    let canonical = async |n: u64, status: &'static str, raw: Option<Value>| {
+        let (key, id) = (key("mac-mini", n), channel(n).to_string());
+        let mut row = params(&key, &id);
+        row.status = status;
+        upsert_hook_session_with_identity_pg(&pool, row, Some(identity(&id)))
+            .await
+            .unwrap();
+        set_raw(&pool, &key, raw).await;
+    };
+    canonical(2, "idle", None).await;
+    canonical(3, "idle", Some(raw(3, HostedState::Bound))).await;
+    canonical(4, "disconnected", Some(raw(4, HostedState::Retired))).await;
+    canonical(
+        5,
+        "idle",
+        Some(wire(&record(&owner_other(), "n-batch", HostedState::Bound))),
+    )
+    .await;
+    canonical(
+        6,
+        "idle",
+        Some(future_schema(&owner(&channel(6).to_string()))),
+    )
+    .await;
+    legacy("mac-mini", 7, "idle").await;
+    legacy("mac-book", 7, "idle").await;
+    legacy("mac-book", 8, "idle").await;
+    canonical(9, "disconnected", None).await;
+    legacy("mac-book", 9, "idle").await;
+    canonical(10, "idle", None).await;
+    legacy("mac-book", 10, "idle").await;
+    canonical(11, "disconnected", Some(raw(11, HostedState::Retired))).await;
+    legacy("mac-book", 11, "idle").await;
+    legacy("mac-book", 12, "disconnected").await;
+    canonical(13, "disconnected", None).await;
+    legacy("mac-mini.local", 13, "idle").await;
+
+    let rows = async || -> Vec<Value> {
+        sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let before = rows().await;
+    let channels: Vec<u64> = (1..=13).map(channel).collect();
+    let batch = load_channel_hosted_executions_pg(&pool, "claude", TOKEN, &channels).await;
+    assert_eq!(rows().await, before);
+    assert_eq!(batch.len(), channels.len());
+    for n in 1..=13 {
+        let id = channel(n).to_string();
+        let single = HostedLookupKey::Canonical {
+            provider: "claude",
+            identity: identity(&id),
+        };
+        let lookup = &batch[&channel(n)];
+        assert_eq!(
+            lookup,
+            &load_hosted_execution_pg(&pool, single).await,
+            "{n}"
+        );
+        let expected = match n {
+            1 | 12 => matches!(lookup, HostedLookup::Missing),
+            5 => *lookup == HostedLookup::Conflict(OwnershipMismatch),
+            7 | 10 | 11 | 13 => *lookup == HostedLookup::Conflict(EvidenceDivergence),
+            _ => matches!(lookup, HostedLookup::Found(_)),
+        };
+        assert!(expected, "{n}: {lookup:?}");
+    }
+    pool.close().await;
+    let failed = load_channel_hosted_executions_pg(&pool, "claude", TOKEN, &channels).await;
+    assert_eq!(failed.len(), channels.len());
+    assert!(
+        failed
+            .values()
+            .all(|lookup| matches!(lookup, HostedLookup::Unknown(_)))
+    );
+    db.drop().await;
+}

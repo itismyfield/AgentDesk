@@ -160,14 +160,14 @@ unmarked groups.
 | Model action | Runtime path |
 | --- | --- |
 | `Boot`, `Accept`, `Hold` | `dcserver::startup::initialize_agy_ownership` runs after singleton acquisition and before intake. `child_ownership::unix::recover` holds agy print admission if it cannot confirm a selected group's exit. |
-| `Record`, `Spawn` | `Guardian::start` durably publishes the owner and FIFO identity before `child_ownership::unix::spawn` admits the provider to the group. The standard, routine and recorded agy dialects share the runner. |
+| `Record`, `Spawn` | `Guardian::start` durably publishes the owner and FIFO identity before `child_ownership::unix::spawn` admits the provider to the group. The standard and routine agy dialects share the runner. |
 | `Request`, `GroupExits` | `stop_group` verifies the FIFO identity and writes the run nonce. The guardian sends the signal to its own process group. |
 | `Confirm`, `Retire` | `group_is_live` checks for surviving members before `retire` removes the record. The ACP child path shares the bounded wait helper and retains its PID identity probe. |
 
 `agy_print_restart_reclaims_the_previous_group_before_running_a_turn`
 launches a real provider fixture and its tool, kills its runtime, and boots
 under the same root. It also keeps an unmarked orphan and a live second runtime
-as controls, then cancels a recorded turn and checks its terminal spool entry.
+as controls, then cancels the new turn and checks that its group is gone.
 
 Boot logs include PPID-1 agy print counts before and after recovery and counts
 for unmarked, retired and held cases. The PPID-1 count on deployed nodes remains

@@ -30,6 +30,25 @@ macro_rules! retired_revival_fence {
 }
 pub(super) use retired_revival_fence;
 
+macro_rules! ordinary_legacy_row {
+    () => {
+        "identity_kind IS NULL
+           AND discord_token_hash IS NULL
+           AND provider = $1
+           AND agentdesk_legacy_discord_locator_is_ordinary(session_key, $1, $3)"
+    };
+}
+pub(super) use ordinary_legacy_row;
+
+macro_rules! open_operational_row {
+    () => {
+        "(closed_at IS NULL
+               AND btrim(COALESCE(status, '')) <> ''
+               AND lower(status) NOT IN ('disconnected', 'aborted'))"
+    };
+}
+pub(super) use open_operational_row;
+
 const DISCORD_CHANNEL_KIND: &str = "discord_channel";
 const SCHEDULED_SNAPSHOT_KIND: &str = "scheduled_snapshot";
 const ADVISORY_LOCK_NAMESPACE: i32 = 4913;
@@ -591,16 +610,7 @@ async fn load_canonical_for_update(
         .fetch_one(&mut **tx)
         .await
         .map_err(database_error)?;
-        // A different host or, on the same host, a renamed tmux session is a distinct
-        // terminal; two spellings of one host:tmux pair are not.
-        let terminals = [owner.session_key.as_str(), candidate.session_key.as_str()].map(|key| {
-            crate::domain::session_identity::SessionIdentity::parse(key).map(|parsed| {
-                let host = parsed.host.to_ascii_lowercase();
-                (host.trim_end_matches(".local").to_owned(), parsed.tmux_name)
-            })
-        });
-        let moved = matches!(&terminals, [Some(old), Some(live)] if old != live);
-        if !disconnected || !moved {
+        if !disconnected || !moved_terminal(&owner.session_key, &candidate.session_key) {
             return Err(conflict(
                 SessionIdentityConflictKind::EvidenceDivergence,
                 "canonical and legacy rows lack a disconnected handoff to another terminal",
@@ -627,6 +637,16 @@ async fn load_canonical_for_update(
     Ok(Some(candidate))
 }
 
+pub(super) fn moved_terminal(old_key: &str, live_key: &str) -> bool {
+    let terminals = [old_key, live_key].map(|key| {
+        crate::domain::session_identity::SessionIdentity::parse(key).map(|parsed| {
+            let host = parsed.host.to_ascii_lowercase();
+            (host.trim_end_matches(".local").to_owned(), parsed.tmux_name)
+        })
+    });
+    matches!(&terminals, [Some(old), Some(live)] if old != live)
+}
+
 fn canonical_candidate_error(error: HookSessionUpsertError) -> HookSessionUpsertError {
     match error.conflict_kind() {
         Some(SessionIdentityConflictKind::AmbiguousLegacy) => conflict(
@@ -651,22 +671,19 @@ async fn load_unique_legacy_candidate(
     operational_only: bool,
     lock_rows: bool,
 ) -> Result<Option<SessionEvidence>, HookSessionUpsertError> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(concat!(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
                 (lower(COALESCE(status, '')) NOT IN ('disconnected', 'aborted')
                  OR active_dispatch_id IS NOT NULL
                  OR raw_provider_session_id IS NOT NULL
                  OR claude_session_id IS NOT NULL) AS operational
          FROM sessions
-         WHERE identity_kind IS NULL
-           AND discord_token_hash IS NULL
-           AND provider = $1
-           AND channel_id = $2
-           AND agentdesk_legacy_discord_locator_is_ordinary(session_key, $1, $3)
-           AND (NOT $4 OR (closed_at IS NULL
-               AND btrim(COALESCE(status, '')) <> ''
-               AND lower(status) NOT IN ('disconnected', 'aborted')))",
-    );
+         WHERE channel_id = $2 AND ",
+        ordinary_legacy_row!(),
+        " AND (NOT $4 OR ",
+        open_operational_row!(),
+        ")",
+    ));
     if lock_rows {
         query.push(" FOR UPDATE");
     }

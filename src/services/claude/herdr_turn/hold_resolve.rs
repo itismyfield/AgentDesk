@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const RECEIPT: Duration = Duration::from_secs(15);
+pub(crate) const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 
@@ -148,7 +148,10 @@ pub(crate) fn judge_with(
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
-    let emptied = ports.clear();
+    let emptied = match record.submitted() {
+        true => InputRun::Applied,
+        false => ports.clear(),
+    };
     if emptied != InputRun::Applied {
         tracing::warn!(
             logical,

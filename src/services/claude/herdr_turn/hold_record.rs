@@ -78,6 +78,12 @@ pub struct HoldRecord {
     pub(crate) notice_enqueued_at: Option<String>,
 }
 
+impl HoldRecord {
+    pub(crate) fn submitted(&self) -> bool {
+        self.outcome_at.is_some() && self.send_outcome == SendOutcome::InFlight
+    }
+}
+
 /// A hold as read: a pre-deploy v1 file holds only a time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {

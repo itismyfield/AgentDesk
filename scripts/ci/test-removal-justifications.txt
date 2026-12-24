@@ -735,6 +735,7 @@ adk-runtime services::agent_recovery::wakeup::tests::wake_before_sleep_is_retain
 adk-runtime services::agy_acp::lifecycle_tests::* | removed | #8339: Retired the 17 direct-child actor cases. All nine recorded transport cases retain their bodies under services::agy_acp::relay::lifecycle_tests::recorded_relay.
 adk-runtime services::agy_acp::protocol::tests::agy_native_command_terminal_output | removed | #8339: The direct stream-event adapter is gone; the recorded card decoder owns native command updates.
 adk-runtime services::agy_acp::protocol::tests::native_questions_read_their_choices_and_answer_with_an_option_id | removed | #10161: 제품 호출 0인 함수 삭제에 따른 전용 시험
+adk-runtime services::agy_acp::retention::retention_tests::pins_verified_unsettled_discord_and_imessage_conversation_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::agy_acp::session_files::tests::a_meta_sidecar_decides_ownership_by_its_exact_cwd | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::a_non_utf8_profile_path_removes_the_files_it_names | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
 adk-runtime services::agy_acp::session_files::tests::linked_profile_directories_are_never_followed | removed | #10161: 제품 호출 0인 세션 파일 소유 판정·삭제 함수 삭제에 따른 전용 시험
@@ -970,6 +971,14 @@ adk-runtime services::session_host::herdr_gate::hold_bound_capture::tests::rollo
 adk-runtime services::session_host::resolve::tests::a_retired_herdr_record_is_a_legacy_row_only_once_its_marker_names_tmux | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::resolve::tests::durable_tmux_with_registry_hit_is_a_conflict | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::submit::tests::bounded_timeout_keeps_uncertainty_and_original_cleanup_evidence | removed | #8705 T3: Retired agent-session tmux transport; preserve active Herdr writer and native-proof tests.
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_nonzero_child_exit_cannot_commit_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_spawn_failure_settles_the_reservation | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::an_unsynced_segment_does_not_advance_the_frontier | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::empty_or_conflicting_authoritative_results_are_protocol_failures | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::legacy_headless_uses_delta_done_and_never_creates_a_spool | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::records_a_terminal_after_the_legacy_receiver_disconnects | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::same_imessage_origin_cannot_reserve_two_execution_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::agy_recording_tests::stores_authoritative_body_and_preserves_the_legacy_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::tmux_common::rotation_gate_tests::a_rotation_does_not_disturb_the_files_quiescence_clock | removed | #8705 T3: The tmux relay JSONL rotation and the dead-pane marker are deleted.
 adk-runtime services::tmux_common::rotation_gate_tests::a_rotation_the_gate_authorised_always_shrinks_past_the_readers_offset | removed | #8705 T3: The tmux relay JSONL rotation and the dead-pane marker are deleted.
 adk-runtime services::tmux_common::rotation_gate_tests::a_witness_that_is_not_at_the_measured_length_refuses_the_rotation | removed | #8705 T3: The tmux relay JSONL rotation and the dead-pane marker are deleted.

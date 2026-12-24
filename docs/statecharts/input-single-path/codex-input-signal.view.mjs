@@ -31,6 +31,7 @@ const steps = {
   ReadEnds: "the reader finds the text, or its read ends",
   Restart: "dcserver restarts",
   NextFinds: "the next input finds the text",
+  NextSettles: "15 s without the text: one not-delivered notice, the hold ends",
   Refuse: "the wait times out: refused with a reason",
 };
 export const step = (action) => (action === "Wait" ? null : steps[action] ?? action);
