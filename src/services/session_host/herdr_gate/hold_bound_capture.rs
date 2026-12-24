@@ -301,7 +301,7 @@ impl HerdrTarget {
                 require(idle, ForegroundBusy)?;
                 require(claude, RuntimeKind)?;
             }
-            Some(_) if claude => match activity::observe(session).background {
+            Some(_) if claude => match activity::background_for_idle_cleanup(session) {
                 Background::Clear => {}
                 Background::Unknown => return Err(ClaudeBackgroundUnknown),
                 Background::ChildPending => return Err(ClaudeChildPending),
@@ -613,15 +613,6 @@ mod tests {
                         let last = chrono::DateTime::from_timestamp_nanos(last);
                         (chrono::Utc::now() - last).num_minutes().to_string()
                     });
-                let background = if claude {
-                    let seen = (0..64).map(|_| activity::observe(session).background);
-                    let read = seen
-                        .into_iter()
-                        .find(|background| *background != activity::Background::Unknown);
-                    format!("{:?}", read.unwrap_or(activity::Background::Unknown))
-                } else {
-                    "-".to_owned()
-                };
                 let mut owner = owner(&channel.to_string());
                 owner.provider = context.provider.clone();
                 owner.logical_key = session.clone();
@@ -642,6 +633,11 @@ mod tests {
                 )
                 .unwrap();
                 let proven = target.idle_cleanup_proven(&row, minutes);
+                let background = if claude {
+                    format!("{:?}", activity::background_for_idle_cleanup(session))
+                } else {
+                    "-".to_owned()
+                };
                 let verdict = proven.err().map_or("OK", |why| why.as_str());
                 println!(
                     "{session} | {} | {quiet} | {background} | {verdict}",
