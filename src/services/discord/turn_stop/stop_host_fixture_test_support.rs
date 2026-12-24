@@ -149,6 +149,10 @@ impl Fixture {
         self.codex.id()
     }
 
+    pub fn child_running(&mut self) -> bool {
+        self.codex.try_wait().expect("poll fixture child").is_none()
+    }
+
     pub fn calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.path().join("calls"))
             .unwrap_or_default()
