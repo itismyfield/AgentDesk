@@ -34,6 +34,7 @@ mod store;
 
 const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
+const FINAL_INTAKE_REACTIONS: [char; 2] = ['✅', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
 const INJECTION_REACTIONS: [char; 3] = ['⏳', '➕', '❓'];

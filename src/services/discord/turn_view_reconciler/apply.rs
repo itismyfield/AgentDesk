@@ -47,18 +47,11 @@ impl TurnViewReconciler {
     pub(in crate::services::discord) async fn confirm_stopped(
         &self,
         shared: &SharedData,
-        channel: u64,
-        message: u64,
-    ) {
-        if reaction_lifecycle::is_real_discord_message_id_value(message) {
-            self.native_marker(
-                shared,
-                ChannelId::new(channel),
-                MessageId::new(message),
-                TurnViewState::Stopped,
-            )
-            .await;
-        }
+        channel: ChannelId,
+        message: MessageId,
+    ) -> TurnViewDelivery {
+        self.native_marker(shared, channel, message, TurnViewState::Stopped)
+            .await
     }
 
     pub(in crate::services::discord) async fn confirm_consumed(
@@ -83,9 +76,12 @@ impl TurnViewReconciler {
         let result = 'marker: {
             let _guard = lock.lock().await;
             let generation = shared.restart.current_generation;
-            if matches!(state, TurnViewState::Joined | TurnViewState::Stopped)
-                && self.recently_finalized_state(target, generation).is_some()
-            {
+            let finalized = self.recently_finalized_state(target, generation);
+            if match state {
+                TurnViewState::Joined => finalized.is_some(),
+                TurnViewState::Stopped => finalized.is_some_and(TurnViewState::terminal),
+                _ => false,
+            } {
                 break 'marker TurnViewDelivery::Delivered;
             }
             let Some(identity) = self.resolve_identity(
@@ -270,8 +266,9 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let mut delivery = TurnViewDelivery::Delivered;
         for emoji in TURN_VIEW_REACTIONS {
-            // An untracked human input may already have completed before a replay or restart.
-            if target.kind == TurnViewTargetKind::IntakeUserMessage && emoji == '✅' {
+            if target.kind == TurnViewTargetKind::IntakeUserMessage
+                && FINAL_INTAKE_REACTIONS.contains(&emoji)
+            {
                 continue;
             }
             delivery = delivery.merge(

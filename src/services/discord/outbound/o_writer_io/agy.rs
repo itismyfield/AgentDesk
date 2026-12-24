@@ -416,10 +416,11 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
+            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
-                    outcome == crate::db::turns::TerminalOutcome::Completed
+                    (stopped || outcome == crate::db::turns::TerminalOutcome::Completed)
                         && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
                 })
                 .collect();
@@ -429,6 +430,7 @@ pub mod projection {
                 execution: execution.to_string(),
                 evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
                 messages,
+                stopped,
             };
             let owners = (self.0.restart.native_channel_owners.get())
                 .ok_or("native delivery owner missing")?;
@@ -447,12 +449,6 @@ pub mod projection {
             .await
             .map_err(|error| error.to_string())?;
             owner.receipt_committed(&self.0, delivery).await?;
-            if outcome == crate::db::turns::TerminalOutcome::Cancelled {
-                self.0
-                    .turn_view_reconciler
-                    .confirm_stopped(&self.0, channel, id)
-                    .await;
-            }
             Ok(())
         }
 
