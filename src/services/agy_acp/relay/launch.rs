@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::journal::{check_socket, invalid, open_private};
-use super::{Controller, Header, Relay, Retention};
+use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, unset_herdr_env};
@@ -71,7 +71,7 @@ pub struct CreateView<'a> {
 pub fn retention_status(
     base: &Path,
     protected: &std::collections::HashSet<uuid::Uuid>,
-) -> io::Result<(u64, Retention)> {
+) -> io::Result<(u64, bool)> {
     super::journal::check_directory(base)?;
     let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
     let header = &spec.header;
@@ -84,8 +84,10 @@ pub fn retention_status(
     {
         return Err(invalid("invalid relay retention identity"));
     }
-    let status = Relay::retention(&spec.dir, header, protected).unwrap_or_default();
-    Ok((header.destination, status))
+    let base_lock = fs::File::open(base)?;
+    let released = base_lock.try_lock().is_ok()
+        && Relay::released(&spec.dir, header, protected).unwrap_or(false);
+    Ok((header.destination, released))
 }
 
 impl RelayLaunch {
@@ -108,6 +110,8 @@ impl RelayLaunch {
         let mut header = Header::new(destination, plan.execution_nonce, config_id);
         header.owner_node = Some(plan.owner.owner_node.clone());
         fs::create_dir_all(root)?;
+        let publication = fs::File::open(root.join(".."))?;
+        publication.lock_shared()?;
         let base = root.join(nonce);
         fs::DirBuilder::new().mode(0o700).create(&base)?;
         let spec_path = base.join(SPEC);
@@ -132,6 +136,7 @@ impl RelayLaunch {
             .open(&spec_path)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
         file.sync_all()?;
+        drop(publication);
         let quote = |path: &Path| crate::services::process::shell_escape(&path.to_string_lossy());
         // Herdr can inspect the child shell before it execs. Publish the binding
         // only in the relay's exec environment, after removing the pane variables.
@@ -358,10 +363,15 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
 /// The relay process: reads its private spec, claims the fresh relay directory, starts the
 /// provider in its own process group and serves until the provider exits.
 pub async fn serve(spec_path: &Path) -> io::Result<()> {
+    let base = spec_path
+        .parent()
+        .ok_or_else(|| invalid("missing relay base"))?;
+    let lifetime = fs::File::open(base)?;
+    lifetime.lock_shared()?;
     let mut body = Vec::new();
     open_private(spec_path)?.read_to_end(&mut body)?;
     let spec: Spec = serde_json::from_slice(&body).map_err(|_| invalid("invalid relay spec"))?;
-    if spec_path.parent().map(|base| base.join(RELAY)) != Some(spec.dir.clone()) {
+    if base.join(RELAY) != spec.dir {
         return Err(invalid("relay spec names another directory"));
     }
     let relay = Relay::create(&spec.dir, spec.header)?;

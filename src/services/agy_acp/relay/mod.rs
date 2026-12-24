@@ -279,12 +279,6 @@ fn seal_spawn_failure(log: &mut Journal) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-pub struct Retention {
-    pub sealed: bool,
-    pub released: bool,
-}
-
 fn names_protected(record: &Record, protected: &HashSet<uuid::Uuid>) -> bool {
     let raw = match record {
         Record::Accepted { action, .. } => &action.raw,
@@ -295,9 +289,12 @@ fn names_protected(record: &Record, protected: &HashSet<uuid::Uuid>) -> bool {
         return true;
     };
     ["params", "result"].iter().any(|key| {
-        frame[*key]["sessionId"]
-            .as_str()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).map_or(true, |id| protected.contains(&id)))
+        frame[*key].get("sessionId").is_some_and(|value| {
+            value
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .is_none_or(|id| id.is_nil() || protected.contains(&id))
+        })
     })
 }
 
@@ -309,25 +306,16 @@ impl Relay {
         Err(error)
     }
 
-    fn retention(
-        dir: &Path,
-        header: &Header,
-        protected: &HashSet<uuid::Uuid>,
-    ) -> io::Result<Retention> {
+    fn released(dir: &Path, header: &Header, protected: &HashSet<uuid::Uuid>) -> io::Result<bool> {
         let mut prefix = Prefix::open(dir, header)?;
         let end = prefix.durable_end()?;
         let whole = fs::symlink_metadata(dir.join(LOG))?.len() == end;
-        let mut sealed = false;
         let mut named =
             protected.contains(&header.log_id) || protected.contains(&header.execution_nonce);
         let quiet = idle::inactive(prefix, end, false, true, |record| {
-            sealed |= matches!(record, Record::Seal);
             named |= names_protected(record, protected);
         })?;
-        Ok(Retention {
-            sealed: whole && sealed,
-            released: whole && quiet && !named,
-        })
+        Ok(whole && quiet && !named)
     }
 
     fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
