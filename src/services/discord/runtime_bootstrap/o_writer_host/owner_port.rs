@@ -1,6 +1,7 @@
 //! REST and first-init facts derive from the pinned channel execution permit.
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
+use adk_runtime::services::discord_http::{admitted, within};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
@@ -30,11 +31,11 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
     {
         return Ok(bot);
     }
-    let lookup = tokio::time::timeout(Duration::from_secs(3), http.get_current_user());
-    let result = match adk_runtime::services::discord_http::admitted(lookup).await {
-        Ok(Ok(user)) => Ok(user.id.get()),
-        Ok(Err(error)) => Err(format!("owner REST identity: {error}")),
-        Err(_) => Err("owner REST identity timed out".to_string()),
+    let lookup = within(Duration::from_secs(3), admitted(http.get_current_user()));
+    let result = match lookup.await {
+        Some(Ok(user)) => Ok(user.id.get()),
+        Some(Err(error)) => Err(format!("owner REST identity: {error}")),
+        None => Err("owner REST identity timed out".to_string()),
     };
     *proof = result.as_ref().ok().map(|bot| (*bot, Instant::now()));
     result
