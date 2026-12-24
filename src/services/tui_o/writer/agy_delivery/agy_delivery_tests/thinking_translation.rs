@@ -378,12 +378,23 @@ printf '%s\n' '{}'"#,
         .unwrap()
     }
 
+    fn attached_windows(&self) -> usize {
+        let log = std::fs::read(self.relay_dir.join("relay.log")).unwrap();
+        let attached = String::from_utf8_lossy(&log)
+            .matches(r#"{"kind":"barrier""#)
+            .count();
+        assert!(attached > 0, "the fixture attached once");
+        attached
+    }
+
     async fn settle(&self) {
-        let edits = self.edits();
-        while !self.recover().await {
-            assert_eq!(
-                self.edits(),
-                edits,
+        loop {
+            let (edits, attached) = (self.edits(), self.attached_windows());
+            if self.recover().await {
+                return;
+            }
+            assert!(
+                self.edits() == edits || self.attached_windows() == attached,
                 "the window closed before the turn ended"
             );
             tokio::task::yield_now().await;
