@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 
-// Each child starts with empty LIVE and LOCAL cells, independent of other lib tests.
 pub(super) fn isolated() -> Option<PathBuf> {
     const CHILD: &str = "ADK_TEST_CLUSTER_SNAPSHOT_CHILD";
     const ROOT: &str = "ADK_TEST_CLUSTER_SNAPSHOT_ROOT";

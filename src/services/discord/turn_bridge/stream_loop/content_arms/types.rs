@@ -21,6 +21,7 @@ pub(in super::super) enum StreamContentArmMessage {
     },
     Error {
         message: String,
+        recorded_limit: Option<bool>,
         stderr: String,
     },
     ActiveUsageSnapshot {

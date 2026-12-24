@@ -52,8 +52,6 @@ pub(super) async fn bound_pane(
         .flatten()
 }
 
-/// One gated paste and Enter into an empty composer under a live turn, never sent twice; only the
-/// exact frame in the transcript makes it injected, and a refusal before the paste sends nothing.
 pub(in crate::services::discord) fn run(
     pane: &HerdrTarget,
     session: &str,
@@ -67,8 +65,8 @@ pub(in crate::services::discord) fn run(
         return InjectAttempt::NotSent(veto_name(Veto::InvalidInput));
     }
     let locked = composer_lock::try_with_composer_mutation_lock(session, || {
-        if let Err(veto) = judge(pane, transcript) {
-            return InjectAttempt::NotSent(veto);
+        if !crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript).is_busy() {
+            return InjectAttempt::NotSent(veto_name(Veto::NotBusy));
         }
         let Ok(offset) = std::fs::metadata(transcript).map(|meta| meta.len()) else {
             return InjectAttempt::NotSent(veto_name(Veto::TranscriptUnavailable));
@@ -119,18 +117,6 @@ pub(in crate::services::discord) fn run(
         result
     });
     locked.unwrap_or(InjectAttempt::NotSent(veto_name(Veto::LockContended)))
-}
-
-fn judge(pane: &HerdrTarget, transcript: &Path) -> Result<(), &'static str> {
-    let capture = pane.capture(-80).ok_or(veto_name(Veto::PaneUnavailable))?;
-    if busy_inject::modal(&capture) {
-        return Err(veto_name(Veto::Modal));
-    }
-    let turn = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript);
-    if !turn.is_busy() {
-        return Err(veto_name(Veto::NotBusy));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

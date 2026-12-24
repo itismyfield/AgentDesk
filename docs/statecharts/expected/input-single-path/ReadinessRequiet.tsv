@@ -2,14 +2,13 @@ input-single-path/ReadinessRequietColdChurnExhaustHolds.cfg	ReadinessRequiet	-	I
 input-single-path/ReadinessRequietColdChurnNoRoundCap.cfg	ReadinessRequiet	-	InputEventuallyResolves
 input-single-path/ReadinessRequietColdFencedFixed.cfg	ReadinessRequiet	-	-
 input-single-path/ReadinessRequietColdFencedIgnoreRunning.cfg	ReadinessRequiet	NoSettleOverOpenTurn	-
-input-single-path/ReadinessRequietColdKnownGapBefore.cfg	ReadinessRequiet	UnmovedSettleSeesPane	-
-input-single-path/ReadinessRequietColdKnownGapFixed.cfg	ReadinessRequiet	UnmovedSettleSeesPane	-
+input-single-path/ReadinessRequietColdKnownGapBefore.cfg	ReadinessRequiet	SettleSeesUnrecordedTurn	-
+input-single-path/ReadinessRequietColdKnownGapFixed.cfg	ReadinessRequiet	SettleSeesUnrecordedTurn	-
 input-single-path/ReadinessRequietColdMarkerBefore.cfg	ReadinessRequiet	-	InputEventuallyResolves
 input-single-path/ReadinessRequietColdMarkerFixed.cfg	ReadinessRequiet	-	InputEventuallyResolves
 input-single-path/ReadinessRequietColdOnceDeliverSkipsEvidence.cfg	ReadinessRequiet	NoKeyWithoutEvidence	-
 input-single-path/ReadinessRequietColdOnceQuietSendsKey.cfg	ReadinessRequiet	NoKeyWithoutEvidence	-
 input-single-path/ReadinessRequietColdOnceStampOnceKeeps.cfg	ReadinessRequiet	-	InputEventuallyResolves
-input-single-path/ReadinessRequietColdPersonIgnoreScreen.cfg	ReadinessRequiet	NoRequietSettleOverBusyPane	-
 input-single-path/ReadinessRequietColdUnmovedBefore.cfg	ReadinessRequiet	-	-
 input-single-path/ReadinessRequietHerdrChurnFixed.cfg	ReadinessRequiet	-	-
 input-single-path/ReadinessRequietHerdrOnceBefore.cfg	ReadinessRequiet	-	InputEventuallyResolves

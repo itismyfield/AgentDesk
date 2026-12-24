@@ -7,8 +7,8 @@ use crate::services::discord::{
     owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
 };
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
-use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -210,18 +210,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                 channel,
             ))
             .unwrap();
-        let border = "─".repeat(52);
-        rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
-            "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
-            "revision":1,"truncated":false}}));
-        if case == Case::Continuing {
-            rig.answer(
-                "pane.read",
-                json!({"type":"pane_read","read":{"pane_id":PANE,
-                "source":"recent_unwrapped","text":"✻ Working… (esc to interrupt)",
-                "revision":2,"truncated":false}}),
-            );
-        }
         let (_, target) = bound_target(&rig, &logical, 1);
         let attached = Attached::for_test(
             NONCE.into(),
@@ -234,7 +222,6 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         );
         let session = logical.clone();
         let leaf = effect::created(
-            true,
             Box::new(move |frame: String| {
                 // The readiness budget runs out on the leaf's own thread.
                 let budget = Some(Duration::from_millis(450));
@@ -361,227 +348,4 @@ fn owner_outcome(cases: &[(Case, u64)]) {
         drop(dedupe_guard);
         drop(env_guard);
     }
-}
-
-#[test]
-fn a_restored_front_held_by_a_dialog_wakes_once_the_dialog_clears() {
-    held_front_wakes_once_cleared(true);
-}
-
-#[test]
-fn a_dialog_over_a_running_turn_wakes_on_dismissal_without_a_terminal() {
-    held_front_wakes_once_cleared(false);
-}
-
-const DIALOG: &str = "Effort   low ─ [high]\n←/→ to adjust · Enter to confirm";
-
-fn held_front_wakes_once_cleared(proven: bool) {
-    use crate::services::discord::owner_drive_for_test as drive;
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    readiness::initialize();
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    let logical = format!("i8161-draft-{}", uuid::Uuid::new_v4().simple());
-    let channel = 816_110 + u64::from(!proven);
-    let native = uuid::Uuid::new_v4().to_string();
-    let projects = root.path().join("projects");
-    let path = projects.join("workspace").join(format!("{native}.jsonl"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let old = chrono::Utc::now() - chrono::Duration::hours(6);
-    let append = |rows: &[serde_json::Value]| {
-        use std::io::Write;
-        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
-            .open(&path)
-            .unwrap();
-        for row in rows {
-            let mut row = row.clone();
-            row["sessionId"] = json!(native);
-            writeln!(file, "{row}").unwrap();
-        }
-    };
-    append(&[
-        json!({"type":"user","timestamp":old,"message":{"role":"user","content":"earlier prompt"}}),
-        json!({"type":"assistant","timestamp":old,"message":{"role":"assistant","content":[{"type":"text","text":"earlier answer"}]}}),
-        json!({"type":"system","subtype":"turn_duration","timestamp":old}),
-    ]);
-    if !proven {
-        append(&[
-            json!({"type":"user","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"current prompt"}}),
-        ]);
-    }
-    let context: binding_context::BindingContext = serde_json::from_value(json!({
-        "schema":1,"provider":"claude","created_at":old,"execution_nonce":NONCE,
-        "tmux_session":logical,"channel_id":channel,"owner_runtime_root":"test","host":null,
-        "expected_native_session_id":native,"launch_mode":"resume","provider_root":projects
-    }))
-    .unwrap();
-    let launch = binding_context::PreparedIncarnation::create(context).unwrap();
-    rig.run_provider(&launch.path, false);
-    for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-        let marker = session_host::session_temp_path(&logical, marker);
-        std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
-        std::fs::write(marker, value).unwrap();
-    }
-    let _admission = crate::services::herdr_admission::force_for_test(
-        crate::services::herdr_admission::Admission::new(true, Some(root.path().join("no-stop"))),
-    );
-    tui_prompt_dedupe::register_tmux_runtime_binding(
-        &logical,
-        TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(native.clone()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    readiness::test_support::daemon_restart(&logical);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
-        .enable_all()
-        .build()
-        .unwrap();
-    let _entered = runtime.enter();
-    let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let socket = rig.socket().display().to_string();
-    let attempt = json!({"nonce":"restored-draft-1","provider":"claude",
-        "target":{"host":"herdr","owner":logical,"root":socket,"execution_nonce":NONCE},
-        "source":{"kind":"pre_source","expected_session_id":null,
-            "expected_transcript":null,"binding_watermark":null}});
-    runtime
-        .block_on(v2_cold_fixture(
-            &mailbox,
-            root.path().join("restored-draft.json"),
-            attempt.clone(),
-            "one original".into(),
-            channel,
-        ))
-        .unwrap();
-    let border = "─".repeat(52);
-    let screen = |draft: &str| {
-        json!({"type":"pane_read","read":{"pane_id":PANE,
-        "source":"recent_unwrapped","text":format!("✻ Baked for 2s\n\n{border}\n❯ {draft}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"),
-        "revision":1,"truncated":false}})
-    };
-    let held_screen = json!({"type":"pane_read","read":{"pane_id":PANE,
-        "source":"recent_unwrapped","text":DIALOG,"revision":1,"truncated":false}});
-    rig.answer("pane.read", held_screen);
-    let attached = |target: HerdrTarget| {
-        Attached::for_test(
-            NONCE.into(),
-            native.clone(),
-            path.clone(),
-            target,
-            true,
-            false,
-            None,
-        )
-    };
-    let (_, target) = bound_target(&rig, &logical, 1);
-    let first = attached(target.clone());
-    let writer = format!("{socket}#{PANE}");
-    let session = logical.clone();
-    let leaf = effect::created(
-        true,
-        Box::new(move |frame: String| {
-            guarded_outcome::capture_preparation(|| {
-                let (sender, _receiver) = std::sync::mpsc::channel();
-                write_for_test(&session, None, first, &frame, &sender, None).map(drop)
-            })
-        }),
-        Some(writer.clone()),
-    );
-    let held = runtime
-        .block_on(effect::run(&mailbox, Arc::new(|| 10_000), leaf))
-        .unwrap();
-    assert!(matches!(held, effect::Completion::NotSent(_)), "{held:?}");
-    assert!(rig.sends().is_empty(), "the hold takes no key");
-    let snapshot = runtime
-        .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
-        .unwrap();
-    assert_eq!(
-        snapshot["items"].as_array().unwrap().len(),
-        1,
-        "the front stays"
-    );
-    assert!(snapshot["retained_inputs"].as_array().unwrap().is_empty());
-    let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
-    rig.answer("pane.read", screen(""));
-    let (completed, completion) = tokio::sync::oneshot::channel();
-    let completed = Arc::new(std::sync::Mutex::new(Some(completed)));
-    let second = Arc::new(std::sync::Mutex::new(Some(attached(target))));
-    let (m, a, session) = (mailbox.clone(), attempt, logical.clone());
-    let drive = Arc::new(drive::Drive {
-        notice: None,
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: Arc::new(move |front| {
-            assert_eq!(front.1.text, "one original");
-            let (m, mut a, attached, done, writer, session) = (
-                m.clone(),
-                a.clone(),
-                second.lock().unwrap().take().unwrap(),
-                completed.clone(),
-                writer.clone(),
-                session.clone(),
-            );
-            Box::pin(async move {
-                a["nonce"] = "restored-draft-2".into();
-                m.v2_request(move |slot| {
-                    slot.as_mut()
-                        .unwrap()
-                        .reserve(
-                            serde_json::from_value(a).unwrap(),
-                            serde_json::from_value(
-                                json!({"frame":"one original","digest":"fixture","attribution":{}}),
-                            )
-                            .unwrap(),
-                        )
-                        .map(drop)
-                })
-                .await?;
-                let leaf = effect::created(
-                    true,
-                    Box::new(move |frame| {
-                        guarded_outcome::capture_preparation(|| {
-                            let (sender, _receiver) = std::sync::mpsc::channel();
-                            write_for_test(&session, None, attached, &frame, &sender, None)
-                                .map(drop)
-                        })
-                    }),
-                    Some(writer),
-                );
-                let result = effect::run(&m, Arc::new(|| 10_001), leaf).await?;
-                done.lock().unwrap().take().unwrap().send(result).unwrap();
-                Ok(())
-            })
-        }),
-        settled: None,
-    });
-    let observed = runtime.block_on(async {
-        let (_, read) = held_watch::watch_observed(drive, message);
-        tokio::time::timeout(Duration::from_secs(5), read)
-            .await
-            .unwrap()
-            .unwrap()
-    });
-    assert_eq!(
-        observed.verdict,
-        held_watch::Verdict::Wake,
-        "the restart-aware watch wakes the front once the dialog clears"
-    );
-    let result = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), completion)
-            .await
-            .unwrap()
-            .unwrap()
-    });
-    assert_eq!(result, effect::Completion::Submitted);
-    assert_eq!(rig.sends().len(), 2, "one paste and one Enter");
-    tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
 }

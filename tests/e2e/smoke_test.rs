@@ -1054,13 +1054,38 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
-        herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("claude").await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
-        herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs("codex").await;
+    async fn fake_discord_herdr_restart_mid_turn_joins_each_input_once_pg() {
+        await_within(
+            async {
+                let markers = ["first9379", "second9379", "third9379"];
+                let mut test = Scenario::start(
+                    "restart",
+                    json!({"first9379":{"answer":"finished9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379"},"join",{"stream":"joined9379"},"join",{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]}}),
+                )
+                .await;
+                let first = test.send(markers[0]);
+                test.visible("working9379").await;
+                let second = test.send(markers[1]);
+                test.visible("joined9379").await;
+                test.restart().await;
+                let third = test.send(markers[2]);
+                test.until("input joined after restart", || {
+                    test.receipts("inputs").len() == markers.len()
+                })
+                .await;
+                test.release();
+                test.visible("finished9379").await;
+                test.completed(&first).await;
+                test.assert_inputs(&markers);
+                test.assert_injection_delay(&second, markers[1]);
+                test.assert_injection_delay(&third, markers[2]);
+                for answer in ["working9379", "joined9379", "finished9379"] {
+                    assert_eq!(test.count(answer), 1, "{answer}");
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1068,20 +1093,21 @@ mod fake_discord {
         await_within(Scenario::restart_with_changed_worktree(), WAIT_CAP).await;
     }
 
-    async fn herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs(provider: &'static str) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         await_within(
             async {
                 let markers = ["first9379", "second9379", "third9379"];
-                let mut test = Scenario::start_for(provider,
+                let mut test = Scenario::start_for("codex",
                     "restart",
                     json!({
-                        "first9379":{"answer":"result-one9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379","modal":if provider == "claude" { "effort" } else { "approval" }},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                        "first9379":{"answer":"result-one9379","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9379","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
                     }),
                 )
                 .await;
-                let first=test.send(markers[0]);
+                test.send(markers[0]);
                 test.visible("working9379").await;
                 for marker in &markers[1..] {
                     let event=test.send(marker);
@@ -1095,9 +1121,6 @@ mod fake_discord {
                     test.count("result-three9379") > 0 && test.summaries() == test.receipts("inputs").len()
                 })
                 .await;
-                if provider=="claude" {
-                    test.completed(&first).await;
-                }
                 test.assert_inputs(&markers);
                 for answer in ["working9379", "result-one9379", "result-two9379", "result-three9379"] {
                     assert_eq!(test.count(answer), 1, "{answer}");
@@ -1111,28 +1134,19 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_background_9884_three_inputs_pg() {
-        background_inputs_9884(&["second9884", "third9884"], false).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_background_9884_idle_after_modal_wake_pg() {
-        background_inputs_9884(&[], true).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_idle_first_http_input_after_restart_pg() {
         await_within(Scenario::idle_first_http_input(), WAIT_CAP).await;
     }
 
-    async fn background_inputs_9884(followups: &[&str], modal: bool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_background_9884_three_inputs_pg() {
         use std::fs;
         await_within(
             async {
                 let t = Scenario::start(
                     "background9884",
                     json!({
-                        "warm9884":{"answer":"ready9884","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready",{"background":{"modal":modal}}]},
+                        "warm9884":{"answer":"ready9884","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready","background"]},
                         "next9884":{"answer":"fresh9884"}
                     }),
                 )
@@ -1141,11 +1155,7 @@ mod fake_discord {
                 t.completed(&warm).await;
                 let streaming = t.evidence.join("streaming.json");
                 fs::write(t.evidence.join("background"), "").unwrap();
-                if modal {
-                    t.blocked().await;
-                } else {
-                    t.until("provider opened background turn", || streaming.exists()).await;
-                }
+                t.until("provider opened background turn", || streaming.exists()).await;
                 let script: Value = serde_json::from_slice(&fs::read(t.evidence.join("script.json")).unwrap()).unwrap();
                 let response = Client::builder().no_proxy().build().unwrap()
                     .post(format!("{}/api/agents/scenario/turn/start", script["endpoint"].as_str().unwrap()))
@@ -1153,17 +1163,9 @@ mod fake_discord {
                     .send().await.unwrap();
                 let status = response.status();
                 assert!(status.is_success(), "{status} {}", response.text().await.unwrap());
-                if modal {
-                    t.until("wake refused before first key by approval dialog", || {
-                        fs::read_to_string(t.root.path().join("logs/dcserver.stdout.log"))
-                            .is_ok_and(|log| log.contains("NotSent(\"Modal\")"))
-                    }).await;
-                    t.assert_inputs(&["warm9884"]);
-                    t.release();
-                }
                 let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
                 let mut markers = vec!["warm9884", "wake9884"];
-                for marker in std::iter::once("wake9884").chain(followups.iter().copied()) {
+                for marker in ["wake9884", "second9884", "third9884"] {
                     let event = (marker != "wake9884").then(|| t.send(marker));
                     t.until(marker, || {
                         t.receipts("inputs").iter().any(|input| {
@@ -1228,28 +1230,67 @@ mod fake_discord {
     }
 
     async fn resume_and_busy_replay_deliver_once(provider: &'static str) {
-        await_within(async{
-            let t=Scenario::start_for(provider,"duplicate",json!({
-                "repeat9379":{"answer":"original9379","events":["user",{"hook":"UserPromptSubmit"},{"tool":{"duplicate":true}},{"stream":"running","modal":if provider == "claude" { "effort" } else { "approval" }},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
-                "busy9379":{"answer":"finished9379"}
-            })).await;
-            let event=t.send("repeat9379");
-            t.mock.dispatch.send(event.clone()).unwrap();
-            t.until("streaming",||t.evidence.join("streaming.json").is_file()).await;
-            t.mock.dispatch.send(json!({"op":7,"d":null})).unwrap();
-            t.until("Gateway RESUMED",||t.mock.resumed.load(Ordering::SeqCst)).await;
-            t.mock.dispatch.send(event.clone()).unwrap();
-            let busy=t.send("busy9379");
-            t.mock.dispatch.send(busy.clone()).unwrap();
-            t.queued(&busy).await;
-            t.assert_inputs(&["repeat9379"]);
-            t.release();
-            t.visible("finished9379").await;
-            t.until("both turns completed",|| t.summaries()>=2).await;
-            t.completed(&event).await;
-            t.assert_inputs(&["repeat9379","busy9379"]);
-            t.assert_injection_delay(&busy,"busy9379");
-        },WAIT_CAP).await;
+        let joins = provider == "claude";
+        let mut events = vec![
+            json!("user"),
+            json!({"hook":"UserPromptSubmit"}),
+            json!({"tool":{"duplicate":true}}),
+        ];
+        events.extend(if joins {
+            vec![json!({"stream":"running"}), json!("join")]
+        } else {
+            vec![json!({"stream":"running","modal":true})]
+        });
+        events.extend([
+            json!({"wait":"release","modal":true}),
+            json!("answer"),
+            json!({"hook":"Stop"}),
+            json!("ready"),
+        ]);
+        let (answer, turns) = if joins {
+            ("original9379", 1)
+        } else {
+            ("finished9379", 2)
+        };
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    provider,
+                    "duplicate",
+                    json!({
+                        "repeat9379":{"answer":"original9379","events":events},
+                        "busy9379":{"answer":"finished9379"}
+                    }),
+                )
+                .await;
+                let event = t.send("repeat9379");
+                t.mock.dispatch.send(event.clone()).unwrap();
+                t.until("streaming", || t.evidence.join("streaming.json").is_file())
+                    .await;
+                t.mock.dispatch.send(json!({"op":7,"d":null})).unwrap();
+                t.until("Gateway RESUMED", || t.mock.resumed.load(Ordering::SeqCst))
+                    .await;
+                t.mock.dispatch.send(event.clone()).unwrap();
+                let busy = t.send("busy9379");
+                t.mock.dispatch.send(busy.clone()).unwrap();
+                if joins {
+                    t.until("joined input", || t.receipts("inputs").len() == 2)
+                        .await;
+                } else {
+                    t.queued(&busy).await;
+                    t.assert_inputs(&["repeat9379"]);
+                }
+                t.release();
+                t.visible(answer).await;
+                t.until("every turn completed", || t.summaries() >= turns)
+                    .await;
+                t.completed(&event).await;
+                t.assert_inputs(&["repeat9379", "busy9379"]);
+                t.assert_injection_delay(&busy, "busy9379");
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

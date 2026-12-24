@@ -1,9 +1,7 @@
-//! Input fallback selection settings; off stops new selection only.
 use super::intake_routing_config::{IntakeRoutingMode, effective_intake_routing_config};
 use crate::config::ClusterIntakeRoutingConfig;
 use crate::config::runtime_profile::InputFallbackScope;
 
-/// Stored custody, fences, deferred cleanup and undelivered events keep resolving while off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InputFallback {
     Off,
@@ -50,7 +48,6 @@ impl InputFallback {
         (active, None)
     }
 
-    /// A thread follows its policy parent; the raw channel identity is never replaced.
     pub(crate) fn pair_for(&self, raw_channel: &str, policy_channel: &str) -> Option<&[String; 2]> {
         let Self::Active { scope, pilot, pair } = self else {
             return None;
@@ -63,7 +60,6 @@ impl InputFallback {
     }
 }
 
-/// An unloaded config is treated as off; the routing snapshot already reports that state.
 pub(crate) fn current() -> (InputFallback, Option<&'static str>) {
     let Some(config) = crate::config::snapshot() else {
         return (InputFallback::Off, None);

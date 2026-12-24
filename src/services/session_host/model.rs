@@ -49,13 +49,8 @@ impl From<SessionPresence> for HostPresence {
 pub enum HostKey {
     Enter,
     Escape,
+    CtrlS,
     CtrlU,
-    CtrlE,
-    Left,
-    Right,
-    Up,
-    Down,
-    Backspace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

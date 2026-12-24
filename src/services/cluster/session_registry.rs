@@ -1,29 +1,3 @@
-//! `SessionRegistry` — per-process source of truth for the set of currently
-//! matched `(tmux session → channel/agent/provider)` bindings.
-//!
-//! Epic #2285 / E2 (issue #2344). Builds on the pure
-//! [`super::session_matcher::MatchedChannel`] type (E1) and feeds into the
-//! upcoming `WatcherSupervisor` (E3) and `StreamRelay` (E4) layers.
-//!
-//! ## Design constraints
-//!
-//! - **Single source of truth (per process)**: each dcserver process owns
-//!   exactly one registry, exposed via [`global_session_registry`]. Discovery
-//!   runs on every node (worker-local — tmux is host-scoped) and writes only
-//!   to its own `instance_id` slice via [`SessionRegistry::reconcile_for_node`].
-//!   Multiple readers (HTTP diagnostic endpoint, future supervisor) share the
-//!   same in-memory state.
-//! - **Lock-free reads**: the registry stores its state behind a `RwLock`
-//!   so the supervisor / API readers do not block discovery.
-//! - **Change notifications**: every registry mutation publishes a
-//!   [`RegistryChange`] event on a `broadcast` channel. The `WatcherSupervisor`
-//!   (E3) subscribes to this stream so it can spawn / shut down watchers in
-//!   reaction to discovery results without polling. Lagging subscribers
-//!   recover via [`SessionRegistry::list_matched`] (idempotent reconcile).
-//!
-//! No tmux / Discord / DB access lives here — discovery does all of that and
-//! pushes results into the registry. This keeps the registry trivial to test.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -31,41 +5,21 @@ use tokio::sync::broadcast;
 
 use super::session_matcher::MatchedChannel;
 
-/// Default capacity for the change-notification broadcast channel. Generous
-/// enough that the `WatcherSupervisor` (E3) won't normally lag behind a single
-/// discovery sweep, but bounded so a stuck consumer cannot exhaust memory —
-/// `tokio::broadcast` drops the oldest events with a `Lagged` error, which the
-/// consumer treats as "do a full reconcile via `list_matched`".
 const CHANGE_CHANNEL_CAPACITY: usize = 256;
 
-/// `instance_id` is the cluster instance whose dcserver process observed this
-/// session via its local `tmux list-sessions`. Discovery runs on every node
-/// (worker-local) so the supervisor can match watcher placement to host —
-/// tmux is host-scoped and a leader on machine A cannot drive a session on
-/// machine B. The field is `Option<String>` only to keep legacy / test
-/// fixtures simple; production callers always set it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisteredSession {
     pub matched: MatchedChannel,
     pub instance_id: Option<String>,
 }
 
-/// Mutation events published on the registry's broadcast channel. The E3
-/// supervisor will use these to know when to spawn or stop a watcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryChange {
-    /// A previously-unknown matched session appeared.
     Added(RegisteredSession),
-    /// A known matched session was rebound (e.g. channel binding changed).
-    /// Includes the new state; the supervisor should treat this as a watcher
-    /// re-target rather than a fresh spawn.
     Updated(RegisteredSession),
-    /// A previously-matched session is no longer present. The supervisor must
-    /// gracefully shut down any watcher attached to it.
     Removed { session_name: String },
 }
 
-/// Thread-safe, in-process registry of matched sessions.
 pub struct SessionRegistry {
     inner: RwLock<BTreeMap<String, RegisteredSession>>,
     changes: broadcast::Sender<RegistryChange>,
@@ -86,17 +40,10 @@ impl SessionRegistry {
         }
     }
 
-    /// Subscribe to mutation events. Subscribers that fall behind by more than
-    /// [`CHANGE_CHANNEL_CAPACITY`] events receive a `Lagged` error and must
-    /// reconcile via [`Self::list_matched`].
     pub fn subscribe(&self) -> broadcast::Receiver<RegistryChange> {
         self.changes.subscribe()
     }
 
-    /// Insert or update a matched session for the given node. Returns the
-    /// change that was published (or `None` if the entry was identical and no
-    /// event was sent — idempotent reconciles do not spam the broadcast
-    /// channel).
     pub fn upsert(
         &self,
         matched: MatchedChannel,
@@ -129,13 +76,10 @@ impl SessionRegistry {
             }
         };
         drop(guard);
-        // Broadcast errors (no subscribers) are not fatal — the next subscriber
-        // will reconcile via `list_matched`.
         let _ = self.changes.send(change.clone());
         Some(change)
     }
 
-    /// Remove a session by name. Returns `Some(change)` iff the entry existed.
     pub fn remove(&self, session_name: &str) -> Option<RegistryChange> {
         let mut guard = self.inner.write().expect("session registry write lock");
         if guard.remove(session_name).is_some() {
@@ -150,9 +94,6 @@ impl SessionRegistry {
         }
     }
 
-    /// Snapshot of all matched sessions, sorted by session name (BTreeMap key).
-    /// Cheap clone — used by the supervisor for full reconcile and by the
-    /// diagnostic endpoint.
     pub fn list_matched(&self) -> Vec<RegisteredSession> {
         self.inner
             .read()
@@ -166,21 +107,6 @@ impl SessionRegistry {
         self.inner.read().expect("session registry read lock").len()
     }
 
-    /// Replace the *node-scoped* slice of the registry with `current_matches`.
-    /// Entries owned by `instance_id` that aren't in the set are removed;
-    /// entries owned by other nodes are left untouched. This is crucial for
-    /// multi-node clusters where every node runs its own discovery (tmux is
-    /// host-local) and must not stomp on its peers' entries.
-    ///
-    /// `preserve_present` is the set of session names whose enumeration
-    /// surfaced a *retryable* rejection (e.g. an empty pane_current_command
-    /// that the matcher will re-evaluate next tick). These sessions are still
-    /// physically present in tmux, so we must not remove them from the
-    /// registry — that would falsely tell the supervisor to tear down a live
-    /// watcher.
-    ///
-    /// Returns the ordered list of changes that were broadcast (handy for
-    /// tests and for tracing).
     pub fn reconcile_for_node(
         &self,
         instance_id: Option<&str>,
@@ -188,7 +114,6 @@ impl SessionRegistry {
         preserve_present: &[String],
     ) -> Vec<RegistryChange> {
         let owned_instance = instance_id.map(|s| s.to_string());
-        // Collect names we expect to be present after reconcile.
         let mut keep: BTreeMap<String, MatchedChannel> = BTreeMap::new();
         for matched in current_matches {
             keep.insert(matched.expected_session_name.clone(), matched);
@@ -238,9 +163,6 @@ impl std::fmt::Debug for SessionRegistry {
 
 static GLOBAL_REGISTRY: OnceLock<Arc<SessionRegistry>> = OnceLock::new();
 
-/// Returns the process-wide [`SessionRegistry`]. Lazily initialised on first
-/// access so test binaries that never touch cluster discovery don't pay any
-/// cost.
 pub fn global_session_registry() -> Arc<SessionRegistry> {
     GLOBAL_REGISTRY
         .get_or_init(|| Arc::new(SessionRegistry::new()))

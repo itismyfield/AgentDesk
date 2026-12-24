@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::claude_tui::busy_inject;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
 
@@ -116,43 +115,6 @@ fn send_proof_and_hold_are_independent_of_display_text() {
 }
 
 #[test]
-fn claude_busy_waiting_for_the_modal_uses_the_dialog_hold() {
-    use super::super::ingress::Hold;
-    use crate::services::claude_tui::host_input::{BusyOperation, InputRefusal, InputTarget};
-    use crate::services::claude_tui::readiness::WaitCause;
-
-    let operation = BusyOperation::new_for_test(
-        InputTarget::Refused(InputRefusal::Waits(WaitCause::Modal)),
-        std::path::PathBuf::new(),
-        &busy_inject::TIMING,
-        false,
-        Arc::new(crate::services::provider::CancelToken::new()),
-        None,
-    )
-    .unwrap();
-    let leaf = BusyClaude {
-        operation,
-        probe_guard: None,
-        session: "busy-dialog".into(),
-        transcript: std::path::PathBuf::new(),
-        channel: 8_459_232,
-        source: "discord".into(),
-        author: "7".into(),
-        name: "tester".into(),
-        nonce: "busy-dialog".into(),
-        text: "input".into(),
-    }
-    .leaf();
-    let frame = busy_inject::frame("discord", "7", "tester", "busy-dialog", "input");
-    let refusal = leaf(frame).unwrap().for_handoff().unwrap_err();
-    assert_eq!(Hold::from_refusal(refusal.proof()), Some(Hold::Dialog));
-    assert_eq!(
-        refusal.as_str(),
-        "NotSent(\"input_target_refused: Waits(Modal)\")"
-    );
-}
-
-#[test]
 fn an_error_description_cannot_grant_or_change_send_proof() {
     use super::super::ingress::Hold;
     use super::super::refusal::Refusal;
@@ -165,8 +127,8 @@ fn an_error_description_cannot_grant_or_change_send_proof() {
         assert_eq!(Failure::from(wire).proof(), Refusal::Unknown);
     }
 
-    let dialog = Failure::veto(NoKey::new(Cause::Dialog, "unrelated display text"));
-    assert_eq!(Hold::from_refusal(dialog.proof()), Some(Hold::Dialog));
+    let modal = Failure::veto(NoKey::new(Cause::Modal, "unrelated display text"));
+    assert_eq!(Hold::from_refusal(modal.proof()), Some(Hold::Modal));
     let opaque = Failure::before_key("input_target_refused: Waits(Modal)");
     assert_eq!(Hold::from_refusal(opaque.proof()), None);
 }
