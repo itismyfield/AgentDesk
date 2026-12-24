@@ -28,22 +28,38 @@ pub async fn complete(
     service::complete(&state, body.0).await
 }
 
-pub use service::draft_delete;
-
-macro_rules! json_handlers {
-    ($($name:ident($input:ident) -> $reply:ty;)+) => {
-        $(pub async fn $name(Json(body): Json<service::$input>) -> $reply {
-            service::$name(body).await
-        })+
-    };
+pub async fn draft_put(
+    Json(body): Json<service::OnboardingDraft>,
+) -> AppResult<Reply<service::OnboardingDraftSavedResponse>> {
+    service::draft_put(body).await
 }
 
-json_handlers! {
-    draft_put(OnboardingDraft) -> AppResult<Reply<service::OnboardingDraftSavedResponse>>;
-    validate_token(ValidateTokenBody) -> Reply<service::OnboardingValidateTokenResponse>;
-    channels_post(ChannelsBody) -> AppResult<Reply<service::OnboardingChannelsResponse>>;
-    check_provider(CheckProviderBody) -> Reply<service::OnboardingProviderCheckResponse>;
-    generate_prompt(GeneratePromptBody) -> Reply<service::OnboardingPromptResponse>;
+pub async fn draft_delete() -> AppResult<Reply<service::OnboardingDraftDeletedResponse>> {
+    service::draft_delete().await
+}
+
+pub async fn validate_token(
+    Json(body): Json<service::ValidateTokenBody>,
+) -> Reply<service::OnboardingValidateTokenResponse> {
+    service::validate_token(body).await
+}
+
+pub async fn channels_post(
+    Json(body): Json<service::ChannelsBody>,
+) -> AppResult<Reply<service::OnboardingChannelsResponse>> {
+    service::channels_post(body).await
+}
+
+pub async fn check_provider(
+    Json(body): Json<service::CheckProviderBody>,
+) -> Reply<service::OnboardingProviderCheckResponse> {
+    service::check_provider(body).await
+}
+
+pub async fn generate_prompt(
+    Json(body): Json<service::GeneratePromptBody>,
+) -> Reply<service::OnboardingPromptResponse> {
+    service::generate_prompt(body).await
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

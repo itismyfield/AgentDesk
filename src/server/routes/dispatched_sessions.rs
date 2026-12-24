@@ -5,14 +5,13 @@ use axum::{
 };
 
 use super::AppState;
-use super::respond::{POOL_UNAVAILABLE, error, ok};
+use super::respond::{POOL_UNAVAILABLE, Reply, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
-pub(crate) use crate::services::dispatched_sessions::idle_cleanup_candidates;
+use crate::services::dispatched_sessions as service;
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, IdleCleanupOptions,
-    ListDispatchedSessionsQuery, SessionOutputQuery, cleanup_idle_session, clear_stale_session_id,
-    delete_session, get_claude_session_id, hook_session_with_query as hook_session, session_output,
+    ListDispatchedSessionsQuery, SessionOutputQuery,
 };
 
 /// GET /api/dispatched-sessions
@@ -26,6 +25,61 @@ pub async fn list_dispatched_sessions(
         crate::services::discord::health::turn_busy,
     )
     .await
+}
+
+pub async fn hook_session(
+    state: State<AppState>,
+    query: Query<HookSessionQuery>,
+    body: Json<HookSessionBody>,
+) -> AppResult<Reply> {
+    service::hook_session_with_query(state, query, body).await
+}
+
+pub async fn delete_session(
+    state: State<AppState>,
+    query: Query<DeleteSessionQuery>,
+) -> AppResult<Reply> {
+    service::delete_session(state, query).await
+}
+
+pub async fn get_claude_session_id(
+    state: State<AppState>,
+    query: Query<DeleteSessionQuery>,
+) -> AppResult<Reply> {
+    service::get_claude_session_id(state, query).await
+}
+
+pub async fn clear_stale_session_id(
+    state: State<AppState>,
+    body: Json<serde_json::Value>,
+) -> AppResult<Reply> {
+    service::clear_stale_session_id(state, body).await
+}
+
+pub async fn session_output(
+    state: State<AppState>,
+    headers: HeaderMap,
+    id: Path<i64>,
+    query: Query<SessionOutputQuery>,
+) -> Reply {
+    service::session_output(state, headers, id, query).await
+}
+
+pub(crate) async fn idle_cleanup_candidates(
+    state: State<AppState>,
+    headers: HeaderMap,
+    page: Json<service::CandidatePage>,
+) -> Result<Json<service::CandidateReply>, Reply> {
+    service::idle_cleanup_candidates(state, headers, page).await
+}
+
+pub async fn cleanup_idle_session(
+    state: State<AppState>,
+    headers: HeaderMap,
+    session_key: Path<String>,
+    body: Json<IdleCleanupOptions>,
+) -> Reply {
+    service::cleanup_idle_session(state, headers, session_key, body).await
 }
 
 /// POST /api/dispatched-sessions/clear-session-id
