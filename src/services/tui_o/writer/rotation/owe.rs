@@ -586,7 +586,7 @@ impl NativeSources {
                 .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
                 .collect()
         })?;
-        let (evidence, barriers, receipts) =
+        let (evidence, running, barriers, receipts) =
             seed.analyzed(|| &stamp.registrations, stamp.spelled, raw)?;
         Ok((
             Observation {
@@ -599,6 +599,7 @@ impl NativeSources {
                 registrations_fingerprint: stamp.fingerprint,
                 terminal: raw.cloned(),
                 evidence,
+                running,
                 receipts,
             },
             barriers,
@@ -937,6 +938,7 @@ impl<B: BindingEvents> Sources<B> {
                 unsettled.insert(source.clone());
                 continue;
             };
+            port.inner.running(&observed);
             let settle = |snapshot: &super::super::actor::native_input::Snapshot| {
                 let registrations = &snapshot.registrations;
                 let generation = (registrations, snapshot.registry_revisions.as_slice());
@@ -1073,6 +1075,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue 'sources;
                 }
                 (observed, barriers) = fresh;
+                port.inner.running(&observed);
             }
             if settle(&kept) == Some(false)
                 || !observed.evidence.is_empty()
