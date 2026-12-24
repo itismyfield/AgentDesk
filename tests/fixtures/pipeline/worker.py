@@ -150,7 +150,111 @@ def quota_contract() -> None:
     print(len(cases) + 1)
 
 
+LANE_HELPER = """import subprocess
+from pathlib import Path
+HOME = Path(__file__).parent
+RECORDS = {"claude": ["{}.jsonl"]}
+def records(native, provider):
+    return [path for path in [HOME / f"{native}.jsonl"] if path.exists()]
+def checkout(clone, tree, branch, base):
+    subprocess.run(["git", "-C", clone, "worktree", "add", "--detach", tree, base], check=True)
+"""
+
+
+def engine() -> None:
+    import uuid
+
+    result, args = pathlib.Path(sys.argv[5]), dict(zip(sys.argv[7::2], sys.argv[8::2]))
+    root = result.parents[3]
+    plan = (root / "plan").read_text(encoding="utf-8")
+    with (root / "launches").open("a", encoding="utf-8") as launches:
+        launches.write(json.dumps([args["--acct"], args.get("--resume")]) + "\n")
+    if plan == "silent":
+        sys.exit(1)
+    native = args.get("--resume") or str(uuid.uuid4())
+    pathlib.Path(args["--log"]).write_text(
+        f"# session={native} acct={args['--acct']} model={args['--model']} effort={args['--effort']}\n", encoding="utf-8")
+    asked, answered = str(uuid.uuid4()), str(uuid.uuid4())
+    row = dict(sessionId=native, isSidechain=False, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    limit = [{"type": "text", "text": "You've hit your 5 hour usage limit"}]
+    rows = [dict(row, type="user", uuid=asked, message={"role": "user", "content": "one task"}),
+            dict(row, type="assistant", uuid=answered, parentUuid=asked, isApiErrorMessage=True, error="rate_limit",
+                 message={"role": "assistant", "model": "<synthetic>", "content": limit})]
+    with (root / f"{native}.jsonl").open("a", encoding="utf-8") as transcript:
+        transcript.writelines(json.dumps(each) + "\n" for each in rows)
+    if plan == "unproven":
+        sys.exit(255)
+    if args["--acct"] == "first":
+        sys.exit(1)
+    result.write_text('{"status": "ok"}', encoding="utf-8")
+
+
+def adapter_contract() -> None:
+    import subprocess
+    import tempfile
+    import uuid
+
+    with tempfile.TemporaryDirectory(dir=HERE) as directory:
+        root = pathlib.Path(directory)
+        clone = root / "clones" / "repo"
+        for command in (["init", "-q", clone], ["-C", clone, "remote", "add", "origin", "https://github.com/lab/repo"],
+                        ["-C", clone, "-c", "user.name=lab", "-c", "user.email=lab@example.invalid",
+                         "commit", "-q", "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", *command], check=True)
+        (root / "helper.py").write_text(LANE_HELPER, encoding="utf-8")
+        (root / "engine.sh").write_text(f"exec python3 {HERE / 'worker.py'} engine \"$@\"\n", encoding="utf-8")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        reset = (now + datetime.timedelta(days=3)).isoformat()
+        accounts = [dict(id=name, kind="subscription", enabled=True, relogin=False, work=False, weekly_pct=50,
+                         session_pct=88, weekly_reset_at=reset, session_reset_at=reset) for name in ("first", "second")]
+        (root / "snapshot.json").write_text(json.dumps(
+            {"observed_at": now.isoformat(), "available": True, "accounts": accounts}), encoding="utf-8")
+        lane = [HERE / "lane_run.sh", "mac", HERE / "worker.py", root / "state", "adapter", "--machine", "mac",
+                "--engine", root / "engine.sh", "--host-helper", root / "helper.py", "--clone-root", root / "clones",
+                "--snapshot-file", root / "snapshot.json", "--workspace-root", root / "trees"]
+
+        def call(run: str, mode: str, **previous: object) -> dict:
+            job = {"mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run}],
+                   "assignment": dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD", **previous)}
+            done = subprocess.run(lane, input=json.dumps(job), capture_output=True, text=True, check=True)
+            return json.loads(done.stdout)["results"].get(run, {"status": "unknown"})
+
+        def follow(run: str, plan: str, **previous: object) -> dict:
+            (root / "plan").write_text(plan, encoding="utf-8")
+            until = time.monotonic() + 20
+            while (reply := call(run, "run", **previous))["status"] == "pending" and time.monotonic() < until:
+                time.sleep(0.02)
+            return reply
+
+        limited, silent, retry, unproven = [str(uuid.uuid4()) for _ in range(4)]
+        reached = follow(limited, "limit")
+        launches = [json.loads(line) for line in (root / "launches").read_text(encoding="utf-8").splitlines()]
+        assert reached["status"] == "ok" and list(reached["handle"]["blocked"]) == ["first"], reached
+        assert [by[0] for by in launches] == ["first", "second"] and launches[1][1], launches
+        failed = follow(silent, "silent")
+        assert failed["status"] == "errored", failed
+        again = follow(retry, "limit", previous_run_id=silent, previous_handle=failed["handle"])
+        assert again["status"] == "ok", again
+        doubted = follow(unproven, "unproven")
+        assert doubted["status"] == "unknown", doubted
+        stopped = call(unproven, "cancel")
+        assert stopped["status"] == "cancelled", stopped
+    print(3)
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["adapter"]:
+        import lane_host_adapter
+
+        lane_host_adapter.physical_host = lambda: "mac"
+        del sys.argv[1]
+        sys.exit(lane_host_adapter.main())
+    if sys.argv[1:2] == ["engine"]:
+        engine()
+        return
+    if sys.argv[1:] == ["adapter-contract"]:
+        adapter_contract()
+        return
     if sys.argv[1:] == ["quota-contract"]:
         quota_contract()
         return

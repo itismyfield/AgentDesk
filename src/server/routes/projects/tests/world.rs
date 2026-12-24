@@ -324,6 +324,10 @@ pub(super) async fn registered_lanes() -> World {
                 "lane_quota.py",
                 include_str!("../../../../../scripts/lane_quota.py"),
             ),
+            (
+                "lane_host_adapter.py",
+                include_str!("../../../../../scripts/lane_host_adapter.py"),
+            ),
         ] {
             let path = root.join(name);
             std::fs::write(&path, contents).unwrap();
@@ -341,7 +345,11 @@ pub(super) async fn registered_lanes() -> World {
         source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
     })
     .await;
-    for (mode, expected) in [("account-contract", "12\n"), ("quota-contract", "8\n")] {
+    for (mode, expected) in [
+        ("adapter-contract", "3\n"),
+        ("account-contract", "12\n"),
+        ("quota-contract", "8\n"),
+    ] {
         let contract = std::process::Command::new(world.tools.path().join("worker.py"))
             .arg(mode)
             .output()

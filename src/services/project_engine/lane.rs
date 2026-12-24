@@ -281,7 +281,7 @@ mod tests {
     fn lane_handle_keeps_pin_and_longest_block_across_partial_reports() {
         let mut run = Run {
             handle: Some(json!({"session": "old", "account": "first", "blocked": {
-                "first": "2026-12-24T05:00:00.000Z"
+                "first": "2026-12-24T05:00:00Z"
             }})),
             ..Run::default()
         };
@@ -293,8 +293,8 @@ mod tests {
         ));
         let handle = run.handle.as_ref().unwrap();
         assert_eq!(handle["session"], "old");
-        assert_eq!(handle["blocked"]["first"], "2026-12-24T05:00:00.000Z");
-        assert_eq!(handle["blocked"]["second"], "2026-12-24T06:00:00.000Z");
+        assert_eq!(handle["blocked"]["first"], "2026-12-24T05:00:00Z");
+        assert_eq!(handle["blocked"]["second"], "2026-12-24T06:00:00Z");
         assert!(keep_handle(
             &mut run,
             &json!({"handle": {"account": "third"}})
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(
             run.handle.unwrap(),
             json!({"session": "old", "account": "third",
-            "blocked": {"first": "2026-12-24T05:00:00.000Z", "second": "2026-12-24T06:00:00.000Z"}})
+            "blocked": {"first": "2026-12-24T05:00:00Z", "second": "2026-12-24T06:00:00Z"}})
         );
     }
 
