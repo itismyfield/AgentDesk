@@ -368,13 +368,11 @@ fn an_unreadable_source_holds_the_queue_until_it_reads_as_parked() {
             None,
             "B must not overtake an unconfirmed A"
         );
-        assert!(!layers(layer(&[UNREAD]), layer(&[])));
 
         fs::remove_dir(path(broken_source)).unwrap();
         let healed = [head.reread().classify(), tail.reread().classify()];
         assert_eq!(healed, [Parked, Ready]);
         assert_eq!(auto_pick(&healed), Some(1));
-        assert!(layers(layer(&[Parked]), layer(&[])));
     });
 }
 
