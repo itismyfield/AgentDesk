@@ -597,7 +597,7 @@ async fn configured_plan(
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
                 && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
-                    || first_child_launch(channel_id, row.as_ref(), &endpoint)));
+                    || first_child_launch(channel_id, row.as_ref())));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -671,11 +671,7 @@ async fn recorded_turn(
 }
 
 #[cfg(unix)]
-fn first_child_launch(
-    channel: u64,
-    row: Option<&HostedObservation>,
-    endpoint: &ChannelEndpoint,
-) -> bool {
+fn first_child_launch(channel: u64, row: Option<&HostedObservation>) -> bool {
     use crate::services::claude::herdr_turn::unsent_child;
     use crate::services::herdr_launch::ChildLaunchPermit;
     let thread_host::PolicyHost::Hosted {
@@ -686,7 +682,7 @@ fn first_child_launch(
         return false;
     };
     let unsent = |record: &HostedExecution| match record.state {
-        HostedState::Pending => registry::finds_its_launches(endpoint.host),
+        HostedState::Pending => record.launch.is_some(),
         _ => unsent_child(record, parent).is_ok(),
     };
     let row = row

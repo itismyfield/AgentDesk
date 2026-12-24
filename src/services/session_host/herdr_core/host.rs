@@ -76,9 +76,10 @@ impl InteractiveSessionHost for HerdrCoreHost {
 
     fn find_by_idempotency_key(
         &self,
-        spec: &CreateSpec<'_>,
+        _host_name: &str,
+        key: &str,
     ) -> Result<Option<CreatedSession>, HostError> {
-        let params = json!({"labels": {OPERATION_LABEL: spec.idempotency_key}});
+        let params = json!({"labels": {OPERATION_LABEL: key}});
         let reply = self.socket.call("terminal.list", params, READ_WAIT)?;
         match reply["terminals"].as_array().map(Vec::as_slice) {
             Some([]) => Ok(None),

@@ -21,8 +21,9 @@ async fn moved(rig: &Rig, engine: &str) -> Switch {
     let record = rig.record();
     let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
     let host = record.location.unwrap().host;
+    let moving = switch.begin()(resume).await.ok().unwrap();
     rig.end(HostKind::from_persisted(&host).unwrap());
-    switch.begin()(resume).await;
+    moving.settle(true).await;
     switch
 }
 
@@ -211,6 +212,21 @@ async fn a_restart_restores_the_saved_choice() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_before_the_old_session_ended_forgets_the_move() {
+    let channel = 7_583_335;
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let at = (Some(&rig.pool), &rig.provider, channel);
+    let switch = Switch::admit(at, "rex", None).await.ok().unwrap();
+    drop(switch.begin()(None).await.ok().unwrap());
+    restore_choices(&rig.pool).await.unwrap();
+    assert_eq!(switching(channel), None);
+    assert_eq!(rig.turn(), Ok(()));
+    assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_while_the_new_core_creates_goes_on_there_and_leaves_one_session() {
     for (provider, channel) in PROVIDERS.into_iter().zip(7_583_351..) {
         let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
@@ -252,7 +268,8 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
     let switch = Switch::admit(at, "rex", None).await;
-    switch.unwrap_or_else(|why| panic!("{why}")).begin()(None).await;
+    let begun = switch.unwrap_or_else(|why| panic!("{why}")).begin()(None).await;
+    begun.ok().unwrap().settle(true).await;
     end_switch(parent, true);
     assert_eq!(policy_host(parent), Some(HostKind::Rex));
     assert_eq!(rig.turn(), Ok(()));

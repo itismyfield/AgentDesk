@@ -81,7 +81,11 @@ pub trait RowSource {
     fn available(&self) -> bool {
         true
     }
-    async fn rows(&self, channels: &BTreeSet<u64>) -> Result<Vec<MigrationRow>, String>;
+    async fn rows(
+        &self,
+        channels: &BTreeSet<u64>,
+        moved: &[ChannelEndpoint],
+    ) -> Result<Vec<MigrationRow>, String>;
 }
 
 pub struct PgRows<'a>(pub Option<&'a PgPool>);
@@ -89,11 +93,16 @@ impl RowSource for PgRows<'_> {
     fn available(&self) -> bool {
         self.0.is_some()
     }
-    async fn rows(&self, channels: &BTreeSet<u64>) -> Result<Vec<MigrationRow>, String> {
+    async fn rows(
+        &self,
+        channels: &BTreeSet<u64>,
+        moved: &[ChannelEndpoint],
+    ) -> Result<Vec<MigrationRow>, String> {
         let pool = self.0.ok_or("postgres pool unavailable")?;
         let ids: Vec<String> = channels.iter().map(u64::to_string).collect();
-        let rows = sqlx::query("SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) ORDER BY id")
-            .bind(ids).fetch_all(pool).await.map_err(|e| e.to_string())?;
+        let hosts: Vec<_> = moved.iter().map(|core| core.host.as_str()).collect();
+        let rows = sqlx::query("SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution FROM sessions WHERE channel_id = ANY($1) OR COALESCE(hosted_execution#>>'{location,host}', hosted_execution#>>'{launch,host}') = ANY($2) ORDER BY id")
+            .bind(ids).bind(hosts).fetch_all(pool).await.map_err(|e| e.to_string())?;
         rows.into_iter()
             .map(|row| {
                 let channel: String = row.try_get("channel_id").map_err(|e| e.to_string())?;
@@ -153,6 +162,31 @@ fn affected(old: &BootSessionHosts, new: &BootSessionHosts) -> BTreeSet<u64> {
                 || old.local_node != new.local_node
         })
         .collect()
+}
+
+fn moved_cores(old: &BootSessionHosts, new: &BootSessionHosts) -> Vec<ChannelEndpoint> {
+    let now: Vec<_> = new.config.core_endpoints().collect();
+    let kept = |core: &ChannelEndpoint| old.local_node == new.local_node && now.contains(core);
+    let old = old.config.core_endpoints();
+    old.filter(|core| !kept(core)).collect()
+}
+
+fn runs_on(row: &MigrationRow, moved: &[ChannelEndpoint]) -> bool {
+    let HostedRecord::Known(record) = &row.record else {
+        return false;
+    };
+    moved.iter().any(|core| {
+        let (host, key) = (core.host.as_str(), &core.key);
+        match (&record.location, &record.launch) {
+            (Some(at), _) => {
+                at.host == host
+                    && at.endpoint_config_key == *key
+                    && at.execution_node == core.execution_node
+            }
+            (None, Some(launch)) => launch.host == host && launch.endpoint_config_key == *key,
+            (None, None) => false,
+        }
+    })
 }
 
 fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) -> bool {
@@ -276,7 +310,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             Loaded::Known(approved, warning) => (approved, warning),
         };
     let unchanged = Projection::of(&approved) == Projection::of(&candidate);
-    let changes = if unchanged {
+    let mut changes = if unchanged {
         BTreeSet::new()
     } else {
         affected(&approved, &candidate)
@@ -301,7 +335,8 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
             vec![],
         );
     }
-    if !changes.is_empty() {
+    let moved = moved_cores(&approved, &candidate);
+    if !changes.is_empty() || !moved.is_empty() {
         if !rows.available() {
             return selection.diagnose(
                 "session_hosts_migration_unverified",
@@ -309,7 +344,7 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 vec!["postgres pool unavailable".into()],
             );
         }
-        let live = match rows.rows(&changes).await {
+        let live = match rows.rows(&changes, &moved).await {
             Ok(live) => live,
             Err(error) => {
                 return selection.diagnose(
@@ -319,12 +354,15 @@ async fn select_projection<S: ApprovalStore, R: RowSource>(
                 );
             }
         };
-        let blockers: Vec<String> = live
-            .iter()
-            .filter(|row| changes.contains(&row.channel) && blocks(row, &approved, &candidate))
-            .map(|row| format!("channel {} row {}", row.channel, row.id))
+        let blocking: Vec<_> = (live.iter())
+            .filter(|row| changes.contains(&row.channel) || runs_on(row, &moved))
+            .filter(|row| blocks(row, &approved, &candidate))
             .collect();
-        if !blockers.is_empty() {
+        if !blocking.is_empty() {
+            let blockers = (blocking.iter())
+                .map(|row| format!("channel {} row {}", row.channel, row.id))
+                .collect();
+            changes.extend(blocking.iter().map(|row| row.channel));
             return selection.diagnose("session_hosts_migration_refused", &changes, blockers);
         }
     }

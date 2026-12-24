@@ -101,6 +101,7 @@ fn bound(
     };
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.clone(),

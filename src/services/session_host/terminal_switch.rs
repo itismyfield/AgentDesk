@@ -19,7 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, terminal_moves, terminals,
+    TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
 use crate::services::provider::ProviderKind;
 
@@ -32,12 +32,17 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, HostKind::from_persisted(&host)?));
     install_choices(saved.filter_map(known).collect());
+    let live = live_sessions(pool).await?;
     for (channel, moved) in terminal_moves(pool).await? {
-        if let Some(host) = HostKind::from_persisted(&moved.host) {
+        let host = HostKind::from_persisted(&moved.host);
+        let stayed = |(at, now, _): &(u64, HostKind, _)| *at == channel && Some(*now) != host;
+        if live.iter().any(stayed) {
+            end_terminal_move(pool, channel, None).await?;
+        } else if let Some(host) = host {
             begin_switch(channel, host, moved.resume);
         }
     }
-    live_sessions(pool).await.map(drop)
+    Ok(())
 }
 
 async fn live_sessions(
@@ -70,7 +75,27 @@ pub struct Switch {
     begun: Arc<AtomicBool>,
 }
 
-pub type Begin = Box<dyn FnOnce(Option<EffortResume>) -> BoxFuture<'static, ()> + Send>;
+pub type Begin =
+    Box<dyn FnOnce(Option<EffortResume>) -> BoxFuture<'static, Result<Moving, String>> + Send>;
+
+pub struct Moving {
+    channel: u64,
+    host: HostKind,
+    pool: PgPool,
+    resume: Option<EffortResume>,
+    begun: Arc<AtomicBool>,
+}
+
+impl Moving {
+    pub async fn settle(self, ended: bool) {
+        if ended {
+            begin_switch(self.channel, self.host, self.resume);
+            self.begun.store(true, Ordering::Release);
+        } else if let Err(error) = end_terminal_move(&self.pool, self.channel, None).await {
+            tracing::warn!(channel = self.channel, error, "an unmade move is kept");
+        }
+    }
+}
 
 impl Switch {
     pub async fn admit(
@@ -135,11 +160,14 @@ impl Switch {
                     host: host.as_str().into(),
                     resume: resume.clone(),
                 };
-                if let Err(error) = begin_terminal_move(&pool, channel, &moved).await {
-                    tracing::warn!(channel, error, "a restart would forget this terminal move");
-                }
-                begin_switch(channel, host, resume);
-                begun.store(true, Ordering::Release);
+                begin_terminal_move(&pool, channel, &moved).await?;
+                Ok(Moving {
+                    channel,
+                    host,
+                    pool,
+                    resume,
+                    begun,
+                })
             })
         })
     }

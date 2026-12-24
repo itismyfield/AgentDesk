@@ -482,8 +482,8 @@ fn resolve_unplaced_rows(
             .filter(|channel| *channel != 0);
         let endpoint = channel
             .and_then(thread_host::reattach_route)
-            .map(|route| route.endpoint)
-            .filter(|endpoint| !registry::finds_its_launches(endpoint.host));
+            .filter(|_| record.launch.is_none())
+            .map(|route| route.endpoint);
         let (Some(channel), Some(endpoint)) = (channel, endpoint) else {
             continue;
         };

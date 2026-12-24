@@ -125,7 +125,7 @@ fn contract_create_naming_and_korean_channel() {
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
-        let recover = |key| with_spec(key, |spec| host.find_by_idempotency_key(spec));
+        let recover = |key| host.find_by_idempotency_key(&build_hosted_session_name(CHANNEL), key);
         core.world().lose_reply = true;
         let created = with_spec("op-1", |spec| host.create(spec));
         assert!(

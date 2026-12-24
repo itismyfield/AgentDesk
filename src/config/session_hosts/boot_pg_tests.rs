@@ -509,7 +509,7 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
     sqlx::query("UPDATE sessions SET discord_token_hash = 'discord_fedcba9876543210' WHERE channel_id = '44'")
         .execute(&pool).await.unwrap();
     let rows = PgRows(Some(&pool))
-        .rows(&[41, 42, 43, 44].into())
+        .rows(&[41, 42, 43, 44].into(), &[])
         .await
         .unwrap();
     assert_eq!(
@@ -527,6 +527,17 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         matches!(rows[3].record, HostedRecord::Unknown(_)),
         "an internally valid Retired payload with a different row owner must remain protected"
     );
+    let moved = session_hosts::ChannelEndpoint {
+        host: crate::domain::host_observation::HostKind::Herdr,
+        key: "herdr.default".into(),
+        execution_node: "remote-node".into(),
+        socket_path: Default::default(),
+        herdr_home: Default::default(),
+        herdr_session: String::new(),
+    };
+    let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;
+    let placed: Vec<_> = placed.unwrap().iter().map(|row| row.channel).collect();
+    assert_eq!(placed, [42, 44]);
     pool.close().await;
     db.drop().await;
 }

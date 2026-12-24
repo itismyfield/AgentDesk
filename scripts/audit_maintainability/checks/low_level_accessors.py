@@ -21,8 +21,7 @@ HOST_POLICY_OWNED = ("src/services/session_host.rs", "src/services/session_host/
 RULES = {
     "HostKind": {"accessor": "HostKind", "owned_paths": HOST_POLICY_OWNED},
     "is_hosted": {"accessor": "is_hosted", "owned_paths": HOST_POLICY_OWNED},
-    "herdr_endpoints": {"accessor": "herdr_endpoints",
-        "owned_paths": (*INVENTORY, "src/services/session_host/registry.rs")},
+    "herdr_endpoints": {"accessor": "herdr_endpoints", "owned_paths": INVENTORY},
     "herdr_endpoint": {"accessor": "herdr_endpoint", "owned_paths": INVENTORY},
     "herdr_configured_for_tui_launch": {"accessor": "herdr_configured_for_tui_launch",
         "owned_paths": ("src/services/herdr_launch.rs", "src/services/herdr_launch/")},
@@ -105,6 +104,8 @@ def _sites(path, text, production, *, module=(), exports=None):
         opening = call_arguments(values, i)
         end = matched[opening] + 1 if opening is not None else i + 1
         normalized = [("accessor", rule)]
+        if names[-2:-1] == ["HostKind"]:
+            normalized.append(("variant", accessor))
         if method:
             normalized.extend((t.kind, t.value) for t in ts[receiver:start])
         normalized.extend((t.kind, t.value) for t in ts[i + 1:end])

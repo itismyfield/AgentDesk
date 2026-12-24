@@ -11,6 +11,19 @@ pub trait HostOscEventStream: Send {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError>;
 }
 
+pub(super) type Captured = (&'static str, Result<String, HostError>);
+
+pub(super) trait RecordedExecution: Send {
+    #[cfg(unix)]
+    fn retired_ended(&self) -> bool;
+    fn working_dir(&self) -> Option<PathBuf>;
+    fn presence(&self) -> Option<HostPresence>;
+    fn kept_dir(&self) -> Option<Option<PathBuf>>;
+    #[cfg(unix)]
+    fn keeps_turn_target(&self) -> bool;
+    fn capture(&self, history_lines: u32) -> Option<Captured>;
+}
+
 pub trait InteractiveSessionHost: Send + Sync {
     fn kind(&self) -> HostKind;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;
@@ -33,7 +46,8 @@ pub trait InteractiveSessionHost: Send + Sync {
 
     fn find_by_idempotency_key(
         &self,
-        _spec: &CreateSpec<'_>,
+        _host_name: &str,
+        _key: &str,
     ) -> Result<Option<CreatedSession>, HostError> {
         Err(HostError::Unsupported(
             self.kind(),

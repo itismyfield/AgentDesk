@@ -101,7 +101,11 @@ impl Rows {
 }
 
 impl RowSource for Rows {
-    async fn rows(&self, channels: &BTreeSet<u64>) -> Result<Vec<MigrationRow>, String> {
+    async fn rows(
+        &self,
+        channels: &BTreeSet<u64>,
+        _: &[ChannelEndpoint],
+    ) -> Result<Vec<MigrationRow>, String> {
         self.requested.borrow_mut().push(channels.clone());
         self.result
             .replace(Err("unexpected second row lookup".into()))

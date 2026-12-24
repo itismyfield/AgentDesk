@@ -60,7 +60,7 @@ impl RexHost {
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let request = json!({
             "idempotency_key": spec.idempotency_key, "label": spec.host_name,
-            "initial_windows": [{"layout": {"block": {
+            "initial_windows": [{"window_label": spec.idempotency_key, "layout": {"block": {
                 "flavor": "com.superlogical.terminal.shell",
                 "options": {
                     "shell": "none", "login": false, "command": spec.argv,
@@ -86,12 +86,10 @@ impl RexHost {
         Ok(process.map(|_| CreatedSession { handle }))
     }
 
-    fn labels(&self) -> Result<Vec<Value>, CallFailure> {
+    fn sessions(&self) -> Result<Vec<Value>, CallFailure> {
         let mut reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
         match reply["sessions"].take() {
-            Value::Array(sessions) => {
-                Ok(sessions.into_iter().map(|it| it["label"].clone()).collect())
-            }
+            Value::Array(sessions) => Ok(sessions),
             _ => Err(CallFailure::Unknown(
                 "session.list named no sessions".into(),
             )),
@@ -109,7 +107,7 @@ impl InteractiveSessionHost for RexHost {
     }
 
     fn answers(&self) -> Result<(), HostError> {
-        Ok(self.labels().map(drop)?)
+        Ok(self.sessions().map(drop)?)
     }
 
     fn create(&self, spec: &CreateSpec<'_>) -> Result<CreatedSession, CreateError> {
@@ -122,12 +120,28 @@ impl InteractiveSessionHost for RexHost {
 
     fn find_by_idempotency_key(
         &self,
-        spec: &CreateSpec<'_>,
+        host_name: &str,
+        key: &str,
     ) -> Result<Option<CreatedSession>, HostError> {
-        match self.labels()?.iter().any(|label| label == spec.host_name) {
-            true => Ok(self.open(spec)?),
-            false => Ok(None),
+        let sessions = self.sessions()?;
+        for listed in sessions.iter().filter(|it| it["label"] == host_name) {
+            let Some(session) = session_id(listed) else {
+                return Err(HostError::Protocol("session.list named no session".into()));
+            };
+            let view = json!({"session_id": session});
+            let Some(view) = found(self.cli.api("session.view", &view, READ_WAIT))? else {
+                continue;
+            };
+            let mut windows = view["windows"].as_array().into_iter().flatten();
+            let Some(ours) = windows.find(|window| window["label"] == key) else {
+                continue;
+            };
+            let Some(block) = ours["layers"][0]["layout"]["block_id"].as_str() else {
+                return Err(HostError::Protocol("session.view named no terminal".into()));
+            };
+            return Ok(self.living(session, block)?);
         }
+        Ok(None)
     }
 
     fn submit_input(

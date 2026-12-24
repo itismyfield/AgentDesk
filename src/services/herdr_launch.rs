@@ -39,9 +39,9 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
-    HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState, SourceRef,
-    install_pending_pg, load_hosted_execution_pg, record_launch_evidence_pg,
+    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
+    HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState,
+    SourceRef, install_pending_pg, load_hosted_execution_pg, record_launch_evidence_pg,
     record_pane_location_pg, retire_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -643,7 +643,7 @@ fn child_policy(
 }
 
 struct Reservation<'a> {
-    host: &'static str,
+    core: Option<HostedLaunch>,
     identity: SessionIdentityKind,
     relay: &'a RecordedRelay,
     policy: Option<String>,
@@ -665,13 +665,13 @@ pub(crate) async fn reserve_alone(
     launch: HerdrLaunch,
     prepare: Prepare<'_>,
     preparation: Option<ResumePreparation>,
-    host: &'static str,
+    core: HostedLaunch,
 ) -> Result<Reserved, HerdrLaunchError> {
     let open = open(pool, &launch, (CHANNEL_OWNER, &None), preparation.as_ref()).await?;
     vacant(&launch, &open.observed.record).await?;
     let child = child_policy(&launch, &open.endpoint, false)?;
     let how = Reservation {
-        host,
+        core: Some(core),
         identity: CHANNEL_OWNER,
         relay: &None,
         policy: child.map(|(_, policy)| policy),
@@ -741,7 +741,11 @@ async fn reserve(
     }
     let nonce = incarnation.context.execution_nonce.clone();
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
-    let pending = prepared::pending(owner.clone(), &nonce, how.relay);
+    let mut pending = prepared::pending(owner.clone(), &nonce, how.relay);
+    pending.launch = how.core;
+    let host = (pending.launch.as_ref())
+        .map_or(HERDR_HOST, |core| &core.host)
+        .to_owned();
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -771,8 +775,7 @@ async fn reserve(
     }
     // The new execution is held until a reconcile admits it; an earlier admission ends here.
     crate::services::tui_prompt_dedupe::install_herdr_execution(&owner.logical_key, &nonce);
-    let markers =
-        record_host_marker(&owner.logical_key, how.host).map_err(HerdrLaunchError::Marker);
+    let markers = record_host_marker(&owner.logical_key, &host).map_err(HerdrLaunchError::Marker);
     // Hooks and binding events name an execution by its spawn nonce marker, as on tmux.
     #[cfg(unix)]
     let markers = markers.and_then(|()| {
@@ -879,7 +882,7 @@ async fn launch_as(
         .await
         .map_err(HerdrLaunchError::Prepare)?;
     let mut how = Reservation {
-        host: HERDR_HOST,
+        core: None,
         identity,
         relay: &relay,
         policy: None,

@@ -6,7 +6,6 @@ thread_local! {
     static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Whether a configured channel's turn of `provider` runs on Herdr; any other provider never does.
 pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
     match provider {
         ProviderKind::Claude => herdr_turn_switched_on(),
@@ -24,7 +23,6 @@ pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
     }
 }
 
-/// Whether a configured channel's Claude turn runs on Herdr; unset or false keeps it refused.
 pub fn herdr_turn_switched_on() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = FORCED_SWITCH.with(std::cell::Cell::get) {
@@ -36,7 +34,6 @@ pub fn herdr_turn_switched_on() -> bool {
             .unwrap_or(false)
 }
 
-/// Stands in for the live switch on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedSwitch(Option<bool>);
 
@@ -52,7 +49,6 @@ impl Drop for ForcedSwitch {
     }
 }
 
-/// Stands in for the live Codex switch on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedCodexSwitch(Option<bool>);
 

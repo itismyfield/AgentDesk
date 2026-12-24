@@ -144,10 +144,7 @@ enum Waited {
 }
 
 impl FirstInput<'_> {
-    pub fn submit(
-        &self,
-        send: impl FnOnce() -> Result<SubmitAck, HostError>,
-    ) -> FirstSubmitOutcome {
+    pub fn submit(&self, send: impl Fn() -> Result<SubmitAck, HostError>) -> FirstSubmitOutcome {
         self.submit_within(
             FirstInputWaits {
                 ready: FIRST_STATUS_WAIT,
@@ -160,47 +157,64 @@ impl FirstInput<'_> {
     pub(super) fn submit_within(
         &self,
         waits: FirstInputWaits,
-        send: impl FnOnce() -> Result<SubmitAck, HostError>,
+        send: impl Fn() -> Result<SubmitAck, HostError>,
     ) -> FirstSubmitOutcome {
         let started = || (self.recorded)() == Ok(true);
         let mut stream = self.events();
-        let before = match self.wait(&mut stream, waits.ready, |_| true, &|| false) {
-            Waited::Reported(status) => status,
-            Waited::Silent => {
-                tracing::warn!(
+        let mut before = None;
+        let mut waited = self.wait(&mut stream, waits.ready, |_| true, &|| false);
+        let typeable = Instant::now() + waits.ready;
+        let (ack, unclear) = loop {
+            match waited {
+                Waited::Reported(status) => before = status,
+                Waited::Silent if before.is_none() => tracing::warn!(
                     session = self.session.name,
                     "no OSC 7501 before first input"
-                );
-                None
+                ),
+                Waited::Silent => {}
+                Waited::Exited => return FirstSubmitOutcome::NotSent(HostRefusal::TargetMissing),
+                Waited::Cancelled => {
+                    return FirstSubmitOutcome::NotSent(HostRefusal::Precondition(
+                        "cancelled before the first input".into(),
+                    ));
+                }
             }
-            Waited::Exited => return FirstSubmitOutcome::NotSent(HostRefusal::TargetMissing),
-            Waited::Cancelled => {
-                return FirstSubmitOutcome::NotSent(HostRefusal::Precondition(
-                    "cancelled before the first input".into(),
-                ));
+            let ack = match send() {
+                Ok(ack) => ack,
+                Err(error) => {
+                    return FirstSubmitOutcome::NotSent(HostRefusal::Precondition(format!(
+                        "{error:?}"
+                    )));
+                }
+            };
+            match &ack.mutation {
+                HostMutation::Refused(HostRefusal::NotReady(_)) if Instant::now() < typeable => {
+                    waited = self.wait(&mut stream, POLL, |_| true, &|| false);
+                }
+                HostMutation::Refused(why) => return FirstSubmitOutcome::NotSent(why.clone()),
+                HostMutation::Indeterminate(why) => break (ack.clone(), Some(why.clone())),
+                HostMutation::Confirmed => break (ack, None),
             }
         };
-        let ack = match send() {
-            Ok(ack) => ack,
-            Err(error) => {
-                return FirstSubmitOutcome::NotSent(HostRefusal::Precondition(format!(
-                    "{error:?}"
-                )));
-            }
-        };
-        let unclear = match ack.mutation {
-            HostMutation::Refused(why) => return FirstSubmitOutcome::NotSent(why),
-            HostMutation::Indeterminate(why) => Some(why),
-            HostMutation::Confirmed => None,
-        };
-        if ack.started == Some(true) || started() {
+        let busy = before.is_some_and(|before| before.state == Osc7501State::Working);
+        if (ack.started == Some(true) && !busy) || started() {
             return FirstSubmitOutcome::Started;
         }
         let turn = before.and_then(|before| before.turn).or(ack.turn);
-        match self.wait(&mut stream, waits.start, |now| began(turn, now), &started) {
+        let turn = turn.map(|turn| turn + u64::from(busy));
+        let mut rested = !busy;
+        let began = |now: Osc7501Record| {
+            rested |= now.rests();
+            (rested && now.state == Osc7501State::Working)
+                || matches!((turn, now.turn), (Some(old), Some(new)) if new > old)
+        };
+        match self.wait(&mut stream, waits.start, began, &started) {
             Waited::Reported(_) => FirstSubmitOutcome::Started,
             Waited::Cancelled => FirstSubmitOutcome::Indeterminate(
                 "cancelled after the first input was typed".into(),
+            ),
+            Waited::Silent if busy => FirstSubmitOutcome::Indeterminate(
+                "typed while an earlier turn ran; no turn of its own seen".into(),
             ),
             _ => FirstSubmitOutcome::UnconfirmedNotDelivered(
                 unclear.unwrap_or_else(|| "the first input was typed but no turn began".into()),
@@ -219,7 +233,7 @@ impl FirstInput<'_> {
         &self,
         stream: &mut Option<Box<dyn HostOscEventStream>>,
         limit: Duration,
-        wanted: impl Fn(Osc7501Record) -> bool,
+        mut wanted: impl FnMut(Osc7501Record) -> bool,
         settled: &dyn Fn() -> bool,
     ) -> Waited {
         let deadline = Instant::now() + limit;
@@ -257,11 +271,6 @@ impl FirstInput<'_> {
             }
         }
     }
-}
-
-fn began(turn: Option<u64>, now: Osc7501Record) -> bool {
-    now.state == Osc7501State::Working
-        || matches!((turn, now.turn), (Some(old), Some(new)) if new > old)
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use super::herdr::policy::permit::ExistingMutationEvidence;
 use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
 use super::herdr_host::HerdrHost;
 use super::model::{HostError, HostPresence, HostSessionRef};
-use super::traits::InteractiveSessionHost;
+use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 use crate::config::session_hosts::BootSessionHosts;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 
@@ -87,8 +87,65 @@ type TestReads = (
 );
 
 pub fn adopted_pane(record: &HostedExecution) -> Option<Arc<dyn AdoptedPane>> {
-    let target = registry().target(record)?;
+    let target = recorded_target(record)?;
     Some(Arc::new(target))
+}
+
+pub(super) fn recorded_target(record: &HostedExecution) -> Option<HerdrTarget> {
+    registry().target(record)
+}
+
+#[cfg(unix)]
+pub(super) fn recorded_view(record: &HostedExecution) -> Option<HerdrPaneView> {
+    registry().view(record)
+}
+
+pub(super) fn serves_herdr() -> bool {
+    !registry().is_empty()
+}
+
+pub(super) struct HerdrExecution {
+    registry: &'static HerdrRegistry,
+    record: HostedExecution,
+}
+
+impl HerdrExecution {
+    pub(super) fn of(record: &HostedExecution) -> Self {
+        Self {
+            registry: registry(),
+            record: record.clone(),
+        }
+    }
+}
+
+impl RecordedExecution for HerdrExecution {
+    #[cfg(unix)]
+    fn retired_ended(&self) -> bool {
+        let probe = self.registry.retired_probe(&self.record);
+        let proof = probe.and_then(|probe| probe.observe().ok());
+        proof.is_some_and(|proof| proof.matches(&self.record))
+    }
+
+    fn working_dir(&self) -> Option<PathBuf> {
+        self.registry.working_dir(&self.record)
+    }
+
+    fn presence(&self) -> Option<HostPresence> {
+        self.registry.execution_presence(&self.record)
+    }
+
+    fn kept_dir(&self) -> Option<Option<PathBuf>> {
+        self.registry.view(&self.record).map(|_| None)
+    }
+
+    #[cfg(unix)]
+    fn keeps_turn_target(&self) -> bool {
+        self.registry.stale_turn_target_matches(&self.record, None)
+    }
+
+    fn capture(&self, history_lines: u32) -> Option<Captured> {
+        self.registry.capture_execution(&self.record, history_lines)
+    }
 }
 
 pub struct HerdrRegistry {

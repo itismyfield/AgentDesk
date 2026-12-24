@@ -42,6 +42,7 @@ fn bound(rig: &HerdrRig, channel: u64, logical: &str, nonce: &str) -> HostedExec
     };
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),

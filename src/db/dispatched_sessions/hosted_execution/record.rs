@@ -49,6 +49,22 @@ impl HostedLocation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct HostedLaunch {
+    pub host: String,
+    pub endpoint_config_key: String,
+    pub socket_addr: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl HostedLaunch {
+    pub fn starts_ultra(&self) -> bool {
+        self.effort.as_deref() == Some("ultra")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessStamp {
     pub pid: u32,
     pub start: String,
@@ -158,6 +174,8 @@ impl HostedOwnership {
 pub struct HostedExecution {
     #[serde(default, skip_serializing_if = "HostedOwnership::is_managed")]
     pub ownership: HostedOwnership,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<HostedLaunch>,
     pub schema: u32,
     pub state: HostedState,
     pub execution_nonce: String,
@@ -190,6 +208,7 @@ impl HostedExecution {
     pub fn pending(owner: HostedOwner, execution_nonce: String, source_ref: SourceRef) -> Self {
         Self {
             ownership: HostedOwnership::Managed,
+            launch: None,
             schema: HOSTED_EXECUTION_SCHEMA,
             state: HostedState::Pending,
             execution_nonce,
@@ -220,6 +239,10 @@ impl HostedExecution {
                 && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
                 && filled(&[&l.named_session, &l.pane_id])
         });
+        let launch_ok = self.launch.as_ref().is_none_or(|launch| {
+            hosts_sessions(&launch.host)
+                && filled(&[&launch.endpoint_config_key, &launch.socket_addr])
+        });
         let expected_ok = self.expected.as_ref().is_none_or(|e| {
             e.binding_provider == owner.provider
                 && e.binding_nonce == self.execution_nonce
@@ -247,6 +270,7 @@ impl HostedExecution {
                 .as_deref()
                 .is_none_or(|s| filled(&[s]))
             && location_ok
+            && launch_ok
             && expected_ok
             && bound_ok
             && self

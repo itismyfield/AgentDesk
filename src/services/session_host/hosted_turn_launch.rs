@@ -1,18 +1,14 @@
 use std::cell::RefCell;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::session_temp_path;
 use super::thread_host::{end_switch, herdr_parent, switch_resume, switching};
-use super::thread_launch::host_of;
 use super::traits::InteractiveSessionHost;
 use super::{
     CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
@@ -20,8 +16,8 @@ use super::{
 };
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedLookup,
-    HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
+    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
+    HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
     record_launch_evidence_pg,
 };
 use crate::domain::host_observation::EffortResume;
@@ -47,7 +43,7 @@ use crate::services::codex::herdr_turn::{
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::discord::runtime_store::{atomic_write, channel_prefs::end_terminal_move};
+use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 use crate::services::herdr_launch::{
     ChildLaunchPlan, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchError, HerdrLaunchOutcome,
     Prepare, Reserved, ResumePreparation, Start, reserve_alone, retire::Scope, retire_own_pending,
@@ -56,8 +52,6 @@ use crate::services::herdr_launch::{
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
-
-const OPENING_TEMP_EXT: &str = "core_opening";
 
 pub fn claude(
     turn: HerdrTurn<'_>,
@@ -73,7 +67,10 @@ pub fn claude(
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     let source = |turn: &HerdrTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
         let launch = |turn: &HerdrTurn<'_>, child, lineage| {
-            let (child, start) = (turn.launch_child(child)?, place.starter(turn.model)?);
+            let (child, start) = (
+                turn.launch_child(child)?,
+                place.starter(turn.model, turn.effort)?,
+            );
             let attached = handoff::launch_on(turn, runtime, ports, child, &*start)?;
             Ok((attached, lineage))
         };
@@ -90,7 +87,7 @@ pub fn claude(
             launch(&turn, child, lineage)
         };
         if record.state == HostedState::Bound {
-            if !place.retired_for_model(turn, record)? {
+            if !place.retired_for_settings(turn, record)? {
                 return Ok((bound_source(turn, ports, record)?, Lineage::Existing));
             }
             let previous_nonce = record.execution_nonce.clone();
@@ -150,7 +147,7 @@ pub fn codex(
         place.retire(record)?;
         Ok(false)
     };
-    let launcher = || place.starter(None);
+    let launcher = || place.starter(None, None);
     let ran =
         codex_turn::execute_on::<CoreExecution>(turn, child, ports, sender, &launcher, &pending);
     place.settle();
@@ -165,28 +162,6 @@ struct Place<'a> {
     kind: HostKind,
     endpoint: &'a HerdrLaunchEndpoint,
     runtime: Handle,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Opening {
-    nonce: String,
-    cwd: PathBuf,
-    argv: Vec<String>,
-    env: Vec<(String, String)>,
-    model: Option<String>,
-}
-
-impl Opening {
-    fn spec<'s>(&'s self, name: &'s str, labels: &'s [(&'s str, String)]) -> CreateSpec<'s> {
-        CreateSpec {
-            host_name: name,
-            cwd: &self.cwd,
-            argv: &self.argv,
-            env: &self.env,
-            idempotency_key: &self.nonce,
-            labels,
-        }
-    }
 }
 
 enum Made {
@@ -237,14 +212,19 @@ impl<'a> Place<'a> {
         if record.state == HostedState::Retired {
             return Ok(None);
         }
-        match (&record.location, host_of(record)) {
+        let here = |launch: &HostedLaunch| {
+            launch.host == self.kind.as_str()
+                && launch.endpoint_config_key == self.endpoint.config_key
+                && launch.socket_addr == self.endpoint.socket_addr
+        };
+        match (&record.location, &record.launch) {
             (Some(at), _) if !self.holds(record) => Err(format!(
                 "the channel's session still runs on {}; /terminal moves it",
                 at.host
             )),
-            (None, Some(host)) if host != self.kind => Err(format!(
+            (None, launch) if !launch.as_ref().is_some_and(here) => Err(format!(
                 "only {} can tell what the last launch left",
-                host.as_str()
+                launch.as_ref().map_or(HERDR_HOST, |launch| &launch.host)
             )),
             _ => Ok(Some(record)),
         }
@@ -255,34 +235,31 @@ impl<'a> Place<'a> {
         at.is_some_and(|at| *at == self.location(at.pane_id.clone()))
     }
 
-    fn starter(&self, model: Option<&str>) -> Result<Box<Start<'a>>, String> {
-        let (place, host, model) = (self.clone(), self.host()?, model.map(str::to_owned));
+    fn starter(&self, model: Option<&str>, effort: Option<&str>) -> Result<Box<Start<'a>>, String> {
+        let (place, host) = (self.clone(), self.host()?);
+        let core = HostedLaunch {
+            host: self.kind.as_str().to_owned(),
+            endpoint_config_key: self.endpoint.config_key.clone(),
+            socket_addr: self.endpoint.socket_addr.clone(),
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        };
         Ok(Box::new(move |launch, prepare, resume| {
-            place.create((host.as_ref(), &model), launch, prepare, resume)
+            place.create((host.as_ref(), core.clone()), launch, prepare, resume)
         }))
     }
 
-    fn opening_path(&self) -> PathBuf {
-        session_temp_path(&self.owner.logical_key, OPENING_TEMP_EXT).into()
-    }
-
-    fn opening(&self, nonce: &str) -> Result<Option<Opening>, String> {
-        let text = match std::fs::read_to_string(self.opening_path()) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            text => text.map_err(|error| error.to_string())?,
-        };
-        let kept: Opening = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-        Ok(Some(kept).filter(|kept| kept.nonce == nonce))
-    }
-
-    fn retired_for_model(
+    fn retired_for_settings(
         &self,
         turn: &HerdrTurn<'_>,
         record: &HostedExecution,
     ) -> Result<bool, String> {
         let nonce = &record.execution_nonce;
-        let same = |kept: Opening| kept.model.as_deref() == turn.model;
-        if self.opening(nonce)?.is_none_or(same) {
+        let same = |kept: &HostedLaunch| {
+            kept.model.as_deref() == turn.model
+                && kept.starts_ultra() == (turn.effort == Some("ultra"))
+        };
+        if record.launch.as_ref().is_none_or(same) {
             return Ok(false);
         }
         with_composer_mutation_lock(&self.owner.logical_key, || {
@@ -299,7 +276,7 @@ impl<'a> Place<'a> {
 
     fn create(
         &self,
-        (host, model): (&dyn InteractiveSessionHost, &Option<String>),
+        (host, core): (&dyn InteractiveSessionHost, HostedLaunch),
         launch: HerdrLaunch,
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
@@ -315,22 +292,21 @@ impl<'a> Place<'a> {
         let labels: Vec<_> = (labels.into_iter())
             .filter_map(|(name, value)| Some((name, value?)))
             .collect();
-        let reserved = reserve_alone(self.pool, launch, prepare, resume, self.kind.as_str());
+        let reserved = reserve_alone(self.pool, launch, prepare, resume, core);
         let reserved = self.runtime.block_on(reserved)?;
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
-        let opening = Opening {
-            nonce: nonce.clone(),
-            cwd: reserved.command.cwd.clone(),
-            argv: vec!["/bin/sh".into(), "-c".into(), program],
-            env: path.into_iter().collect(),
-            model: model.clone(),
+        let spec = CreateSpec {
+            host_name: &self.endpoint.herdr_session,
+            cwd: &reserved.command.cwd,
+            argv: &["/bin/sh".into(), "-c".into(), program],
+            env: &path.into_iter().collect::<Vec<_>>(),
+            idempotency_key: &nonce,
+            labels: &labels,
         };
-        let kept = serde_json::to_string(&opening).map_err(|error| error.to_string());
-        let kept = kept.and_then(|kept| atomic_write(&self.opening_path(), &kept));
-        let made = match kept.and_then(|()| reserved.checked.begin_effect()) {
-            Ok(_permit) => make(host, &opening.spec(&self.endpoint.herdr_session, &labels)),
+        let made = match reserved.checked.begin_effect() {
+            Ok(_permit) => make(host, &spec),
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
@@ -396,12 +372,7 @@ impl<'a> Place<'a> {
             return Err(format!("launch {nonce} is still being created"));
         }
         let host = self.host()?;
-        let found = match self.opening(nonce)? {
-            Some(kept) => {
-                host.find_by_idempotency_key(&kept.spec(&self.endpoint.herdr_session, &[]))
-            }
-            None => Ok(None),
-        };
+        let found = host.find_by_idempotency_key(&self.endpoint.herdr_session, nonce);
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
             let session = HostSessionRef {
                 kind: self.kind,
@@ -485,10 +456,12 @@ impl<'a> Place<'a> {
 fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     let session = match host.create(spec) {
         Ok(session) => session,
-        Err(CreateError::Indeterminate(why)) => match host.find_by_idempotency_key(spec) {
-            Ok(Some(session)) => session,
-            other => return Made::Unknown(format!("{why}; looked for it again: {other:?}")),
-        },
+        Err(CreateError::Indeterminate(why)) => {
+            match host.find_by_idempotency_key(spec.host_name, spec.idempotency_key) {
+                Ok(Some(session)) => session,
+                other => return Made::Unknown(format!("{why}; looked for it again: {other:?}")),
+            }
+        }
         Err(refused) => return Made::Nothing(format!("{refused:?}")),
     };
     let at = HostSessionRef {

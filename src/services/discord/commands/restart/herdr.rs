@@ -34,6 +34,8 @@ use crate::services::turn_orchestrator::restart_operation::Operation;
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
 const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
+const UNSAVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
@@ -330,11 +332,16 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         }
         _ => Ok(None),
     };
-    let resume = match moved {
-        Ok(resume) => resume,
-        Err(why) => {
+    let moving = match (moved, switch) {
+        (Ok(resume), Some(begin)) => begin(resume).await.map(Some).map_err(|why| (UNSAVED, why)),
+        (Ok(_), None) => Ok(None),
+        (Err(why), _) => Err((UNMOVED, why)),
+    };
+    let moving = match moving {
+        Ok(moving) => moving,
+        Err((said, why)) => {
             tracing::warn!(%why, channel_id = channel.get(), "terminal switch refused");
-            return (UNMOVED.into(), seed.filter(|_| own));
+            return (said.into(), seed.filter(|_| own));
         }
     };
     let ended = match target {
@@ -374,10 +381,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             Applied::Cleared
         }
     });
-    if let Some(switch) = switch
-        && let Ok(Applied::Vacant | Applied::Retired | Applied::Ended) = &ended
-    {
-        switch(resume).await;
+    if let Some(moving) = moving {
+        let ended = matches!(
+            &ended,
+            Ok(Applied::Vacant | Applied::Retired | Applied::Ended)
+        );
+        moving.settle(ended).await;
     }
     match ended {
         Ok(Applied::Cleared) => {

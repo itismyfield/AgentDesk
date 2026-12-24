@@ -65,6 +65,14 @@ pub(in crate::services::discord::commands) async fn dormant(
     }
 }
 
+pub(super) async fn started_ultra(shared: &SharedData, channel: ChannelId) -> bool {
+    let HostedLookup::Found(row) = recorded(shared, &ProviderKind::Claude, channel).await else {
+        return false;
+    };
+    matches!(row.record, HostedRecord::Known(record)
+        if record.launch.as_ref().is_some_and(|launch| launch.starts_ultra()))
+}
+
 async fn identity(
     shared: &SharedData,
     provider: &ProviderKind,

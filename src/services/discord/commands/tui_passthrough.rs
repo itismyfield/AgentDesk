@@ -66,7 +66,9 @@ async fn save_dormant_effort(
 ) -> Option<std::io::Result<bool>> {
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
-    if !herdr_settings::dormant(shared, channel).await {
+    if !herdr_settings::dormant(shared, channel).await
+        && !herdr_settings::started_ultra(shared, channel).await
+    {
         return None;
     }
     let save = super::config::update_channel_effort;
@@ -499,7 +501,7 @@ mod host_guard_tests {
             let mut expected = rig.expected(&nonce);
             expected.binding_provider = provider.as_str().into();
             let record = HostedExecution { ownership: Default::default(),
-                schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
+                launch: None, schema: 1, state: HostedState::Bound, execution_nonce: nonce.clone(),
                 expected: Some(expected),
                 location: Some(HostedLocation {
                     host: "herdr".into(), execution_node: NODE.into(), endpoint_config_key: KEY.into(),

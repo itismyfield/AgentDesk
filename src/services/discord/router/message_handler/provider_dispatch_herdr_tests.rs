@@ -661,6 +661,7 @@ fn pending_on(
 ) -> HostedExecution {
     HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Pending,
         execution_nonce: nonce.into(),

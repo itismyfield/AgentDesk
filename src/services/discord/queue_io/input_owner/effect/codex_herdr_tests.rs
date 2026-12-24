@@ -69,6 +69,7 @@ impl Pane {
         };
         let record = HostedExecution {
             ownership: Default::default(),
+            launch: None,
             schema: 1,
             state: HostedState::Bound,
             execution_nonce: execution.clone(),

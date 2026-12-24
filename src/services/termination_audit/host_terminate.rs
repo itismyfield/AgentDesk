@@ -21,13 +21,13 @@ impl CloseAuthority {
             #[cfg(unix)]
             Self::Replacement(proof) => proof.pane() == Some(target) && self.enabled(),
             #[cfg(unix)]
-            Self::Expired(proof) => &proof.target == target && self.enabled(),
+            Self::Expired(proof) => proof.target.as_ref() == Some(target) && self.enabled(),
             _ => self.enabled(),
         }
     }
 
     #[cfg(unix)]
-    pub fn owns_expired(
+    fn owns_expired(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     ) -> bool {
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -50,7 +50,7 @@ impl CloseAuthority {
     }
 
     #[cfg(unix)]
-    pub fn expiry_enabled() -> bool {
+    fn expiry_enabled() -> bool {
         let config = crate::config_live_reload::current();
         expiry_switch_permits(config.and_then(|config| config.runtime.herdr_terminate_enabled))
             && crate::services::herdr_admission::check().is_ok()
@@ -59,14 +59,18 @@ impl CloseAuthority {
     #[cfg(unix)]
     pub fn for_expired_bound(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    ) -> Option<(Self, crate::services::session_host::HerdrTarget)> {
+    ) -> Option<(Self, crate::services::session_host::registry::Execution)> {
+        use crate::services::session_host::registry::{Execution, execution_host};
         if !Self::owns_expired(record) {
             return None;
         }
-        let target = crate::services::session_host::herdr_endpoints().target(record)?;
+        let target = execution_host(record)?;
         let proof = herdr_terminate::ExpiredBound {
             codex: record.owner.provider == "codex",
-            target: target.clone(),
+            target: match &target {
+                Execution::Core(_) => None,
+                Execution::Herdr(target) => Some(target.clone()),
+            },
         };
         Some((Self::Expired(proof), target))
     }
@@ -93,7 +97,8 @@ impl CloseAuthority {
                     ProviderKind::Claude
                 };
                 Self::expiry_enabled()
-                    && crate::services::turn_host::herdr_turn_switched_on_for(&provider)
+                    && (proof.target.is_none()
+                        || crate::services::turn_host::herdr_turn_switched_on_for(&provider))
             }
         }
     }
@@ -165,7 +170,7 @@ pub mod herdr_terminate {
         let target = match &authority {
             CloseAuthority::Operator => target,
             CloseAuthority::Replacement(proof) if proof.pane() == Some(&target) => target,
-            CloseAuthority::Expired(proof) if proof.target == target => target,
+            CloseAuthority::Expired(proof) if proof.target.as_ref() == Some(&target) => target,
             _ => {
                 return HerdrTerminateResult::Refused(TerminateRefusal::Gate(
                     crate::services::session_host::HerdrGateRefusal::OtherNonce,

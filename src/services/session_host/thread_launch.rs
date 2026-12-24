@@ -2,16 +2,13 @@
 
 use super::host_decision::HoldReason;
 use super::thread_host::{PolicyHost, note_live, parent_policy};
-use super::{HostKindMarker, HostPresence, herdr_endpoints, read_host_kind_marker};
+use super::{HostPresence, herdr_endpoints};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    SpawnNonceMarker, observe_spawn_nonce_marker,
-};
 use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
 #[cfg(unix)]
 use crate::{
@@ -33,11 +30,8 @@ pub enum HerdrLaunchKind {
 pub struct HerdrTurnPlan {
     pub host: HostKind,
     pub endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint,
-    /// `None` while the channel has no sessions row yet.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub row: Option<HostedObservation>,
-    /// The retired canary's launch its blocked writer waits for; the launch reads the old pane's
-    /// vacancy again before its Pending row.
     pub bootstrap: bool,
 }
 
@@ -185,15 +179,9 @@ impl<'a> ThreadLaunchFacts<'a> {
 }
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
-    if let Some(at) = &record.location {
-        return HostKind::from_persisted(&at.host);
-    }
-    let logical = &record.owner.logical_key;
-    let own = SpawnNonceMarker::Known(record.execution_nonce.clone());
-    match read_host_kind_marker(logical) {
-        HostKindMarker::Known(host) if observe_spawn_nonce_marker(logical) == own => Some(host),
-        _ => None,
-    }
+    let at = record.location.as_ref().map(|at| &at.host);
+    let host = at.or(record.launch.as_ref().map(|launch| &launch.host));
+    host.map_or(Some(HostKind::Herdr), |host| HostKind::from_persisted(host))
 }
 
 fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {

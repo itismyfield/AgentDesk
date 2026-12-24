@@ -1326,42 +1326,33 @@ pub(crate) async fn close_execution(
     if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
-    if let Some(core) = CoreExecution::of(record) {
-        let fence = Arc::new(core.fence().map_err(|e| Refused(format!("{e:?}")))?);
-        let unsent = UnsentClose(Some(fence.clone()));
-        if !holds.await {
-            return Err(Refused("row changed under fence".into()));
-        }
-        end_core(core, unsent).await?;
-        return Ok(fence);
-    }
+    let core = CoreExecution::of(record).map(|core| Execution::Core(Box::new(core)));
     let target = match &authority {
-        CloseAuthority::Operator => herdr_endpoints()
-            .target(record)
-            .ok_or_else(|| Refused("missing launch evidence".into()))?,
-        CloseAuthority::Replacement(proof) => {
-            (proof.pane().cloned()).ok_or_else(|| Refused("missing launch evidence".into()))?
-        }
+        _ if core.is_some() => core,
+        CloseAuthority::Operator => execution_host(record),
+        CloseAuthority::Replacement(proof) => proof.pane().cloned().map(Execution::Herdr),
         CloseAuthority::Expired(_) => return Err(Refused("missing expiry target".into())),
     };
+    let target = target.ok_or_else(|| Refused("missing launch evidence".into()))?;
     close_target_execution(record, target, holds, authority).await
 }
 
 async fn close_target_execution(
     record: &HostedExecution,
-    target: HerdrTarget,
+    target: Execution,
     holds: impl std::future::Future<Output = bool>,
     authority: CloseAuthority,
 ) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
-    let fence = match target.termination_fence() {
-        Ok(fence) => Arc::new(fence),
-        Err(e) => return Err(Refused(format!("{e:?}"))),
-    };
+    let fence = Arc::new((target.fence()).map_err(|e| Refused(format!("{e:?}")))?);
     let unsent = UnsentClose(Some(fence.clone()));
     if !holds.await {
         return Err(Refused("row changed under fence".into()));
     }
+    let target = match target {
+        Execution::Core(core) => return end_core(*core, unsent).await.map(|()| fence),
+        Execution::Herdr(target) => target,
+    };
     let read_target = target.clone();
     match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads()).await {
         Ok(Ok(_)) => {}

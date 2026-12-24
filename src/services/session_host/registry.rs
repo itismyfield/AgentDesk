@@ -5,18 +5,21 @@ use sqlx::PgPool;
 
 use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
 use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
+#[cfg(unix)]
+use super::herdr_registry::recorded_view;
+use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
-use super::traits::InteractiveSessionHost;
+use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 use super::turn_switch::herdr_turn_switched_on_for;
 #[cfg(unix)]
 use super::{
     HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
     SocketHerdrReader,
 };
-use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence, herdr_endpoints};
+use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
@@ -37,7 +40,6 @@ struct Registered {
     kind: HostKind,
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
-    finds_its_launches: bool,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -45,19 +47,16 @@ const HOSTS: [Registered; 3] = [
         kind: HostKind::Herdr,
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
-        finds_its_launches: false,
     },
     Registered {
         kind: HostKind::HerdrCore,
         open: herdr_core,
         takes_turns: |_| true,
-        finds_its_launches: true,
     },
     Registered {
         kind: HostKind::Rex,
         open: rex,
         takes_turns: |_| true,
-        finds_its_launches: true,
     },
 ];
 
@@ -71,10 +70,6 @@ pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
 
 pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
     registered(kind).is_some_and(|host| (host.takes_turns)(provider))
-}
-
-pub fn finds_its_launches(kind: HostKind) -> bool {
-    registered(kind).is_some_and(|host| host.finds_its_launches)
 }
 
 pub fn core_host(kind: HostKind, socket: &Path) -> Opened {
@@ -157,17 +152,18 @@ pub struct CoreExecution {
     expected: ExpectedExecution,
 }
 
+fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
+    match CoreExecution::of(record) {
+        Some(core) => Box::new(core),
+        None => Box::new(HerdrExecution::of(record)),
+    }
+}
+
 #[cfg(unix)]
 pub async fn retired_ended(record: &HostedExecution) -> bool {
-    if let Some(core) = CoreExecution::of(record) {
-        let gone = tokio::task::spawn_blocking(move || core.gone()).await;
-        return gone.unwrap_or(false);
-    }
-    let Some(probe) = herdr_endpoints().retired_probe(record) else {
-        return false;
-    };
-    let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
-    matches!(proof, Ok(Ok(proof)) if proof.matches(record))
+    let execution = recorded(record);
+    let ended = tokio::task::spawn_blocking(move || execution.retired_ended()).await;
+    ended.unwrap_or(false)
 }
 
 #[derive(Debug)]
@@ -322,14 +318,38 @@ impl CoreExecution {
     pub fn gone(&self) -> bool {
         self.liveness() == HostLiveness::DeadOrAbsent
     }
+}
 
-    pub fn presence(&self) -> HostPresence {
-        self.liveness().into()
+impl RecordedExecution for CoreExecution {
+    #[cfg(unix)]
+    fn retired_ended(&self) -> bool {
+        self.gone()
     }
 
-    pub fn working_dir(&self) -> Option<PathBuf> {
+    fn working_dir(&self) -> Option<PathBuf> {
         let cwd = self.host().current_working_dir(self.session());
         cwd.ok().flatten().filter(|_| !self.gone())
+    }
+
+    fn presence(&self) -> Option<HostPresence> {
+        Some(self.liveness().into())
+    }
+
+    fn kept_dir(&self) -> Option<Option<PathBuf>> {
+        match self.gone() {
+            true => Some(None),
+            false => self.working_dir().map(Some),
+        }
+    }
+
+    #[cfg(unix)]
+    fn keeps_turn_target(&self) -> bool {
+        true
+    }
+
+    fn capture(&self, history_lines: u32) -> Option<Captured> {
+        let screen = self.host().capture_screen(self.session(), history_lines);
+        (self.liveness() == HostLiveness::Live).then(|| (self.host().kind().as_str(), screen))
     }
 }
 
@@ -338,33 +358,32 @@ pub enum Execution {
     Herdr(HerdrTarget),
 }
 
+impl Execution {
+    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+        match self {
+            Self::Core(core) => core.fence(),
+            Self::Herdr(target) => target.termination_fence(),
+        }
+    }
+}
+
 pub fn execution_host(record: &HostedExecution) -> Option<Execution> {
     match CoreExecution::of(record) {
         Some(core) => Some(Execution::Core(Box::new(core))),
-        None => herdr_endpoints().target(record).map(Execution::Herdr),
+        None => recorded_target(record).map(Execution::Herdr),
     }
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
-    match CoreExecution::of(record) {
-        Some(core) => core.working_dir(),
-        None => herdr_endpoints().working_dir(record),
-    }
+    recorded(record).working_dir()
 }
 
 pub fn presence(record: &HostedExecution) -> Option<HostPresence> {
-    match CoreExecution::of(record) {
-        Some(core) => Some(core.presence()),
-        None => herdr_endpoints().execution_presence(record),
-    }
+    recorded(record).presence()
 }
 
 pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
-    match CoreExecution::of(record) {
-        Some(core) if core.gone() => Some(None),
-        Some(core) => core.working_dir().map(Some),
-        None => herdr_endpoints().view(record).map(|_| None),
-    }
+    recorded(record).kept_dir()
 }
 
 pub fn check_child_close(record: &HostedExecution) -> Result<(), String> {
@@ -374,23 +393,20 @@ pub fn check_child_close(record: &HostedExecution) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 pub fn keeps_turn_target(record: &HostedExecution) -> bool {
-    CoreExecution::of(record).is_some() || herdr_endpoints().stale_turn_target_matches(record, None)
+    recorded(record).keeps_turn_target()
 }
 
 pub fn capture_execution(
     record: &HostedExecution,
     history_lines: u32,
 ) -> Option<(&'static str, Result<String, HostError>)> {
-    let Some(core) = CoreExecution::of(record) else {
-        return herdr_endpoints().capture_execution(record, history_lines);
-    };
-    let screen = core.host().capture_screen(core.session(), history_lines);
-    (core.liveness() == HostLiveness::Live).then(|| (core.host().kind().as_str(), screen))
+    recorded(record).capture(history_lines)
 }
 
 pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
-    let herdr = (herdr_on && !herdr_endpoints().is_empty()).then_some(HostKind::Herdr);
+    let herdr = (herdr_on && serves_herdr()).then_some(HostKind::Herdr);
     let cores = local_cores().into_iter().map(|core| core.host);
     cores.chain(herdr).collect()
 }
@@ -418,7 +434,7 @@ pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Se
             Proof { reading, ended }
         }));
     }
-    let view = herdr_endpoints().view(record)?;
+    let view = recorded_view(record)?;
     let record = record.clone();
     Some(Box::new(move || {
         let reading = view.read_execution();

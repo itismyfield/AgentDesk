@@ -21,7 +21,13 @@ pub(super) struct Lines {
 fn refused(error: &Value) -> CallFailure {
     let kind = error["data"]["kind"].as_str().unwrap_or_default();
     let why = format!("{kind}: {}", error["message"].as_str().unwrap_or_default());
+    let hint = error["data"]["hint"].as_str().unwrap_or_default();
     match kind {
+        "unavailable"
+            if why.contains("still starting") && hint.starts_with("nothing was typed") =>
+        {
+            CallFailure::Refused(HostRefusal::NotReady(why))
+        }
         "not_found" | "finished" => CallFailure::Refused(HostRefusal::TargetMissing),
         "name_taken" | "invalid_params" | "invalid_template" | "spawn_failed" | "config"
         | "machine_unknown" | "unknown_method" | "blocked" => {
