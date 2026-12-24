@@ -208,7 +208,8 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("commit", "-m", "initial production cfg")
         self.write("src/test.rs", "fn shared() {}")
         self.git("commit", "-am", "remove production cfg")
-        report = self.run_regen()
+        with patch.dict(os.environ, TEST_LANE_BASELINE_REF="HEAD^1"):
+            report = self.run_regen()
         self.assertIn([checker, "--prune"], report["commands"])
         self.assertEqual(json.loads((self.root / name).read_text()), {})
 
