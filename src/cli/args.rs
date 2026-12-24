@@ -549,7 +549,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let app = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, data: Bytes| async move {
             let body: Value = serde_json::from_slice(&data).unwrap();
-            tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
+            tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"agent":headers.get("x-agent-id").and_then(|id| id.to_str().ok()),"media":headers["content-type"].to_str().unwrap()})).unwrap();
             match profile {
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
@@ -631,6 +631,53 @@ mod tests {
             output.status.code(),
             serde_json::from_str(printed).unwrap_or_default(),
         )
+    }
+
+    #[test]
+    fn project_item_redo_sends_one_keyed_action_as_the_named_agent() {
+        run_isolated_cli_child();
+        let (_server, base, requests) = isolated_api("full");
+        let args = [
+            "agentdesk",
+            "project",
+            "item",
+            "redo",
+            "video/one",
+            "item?2",
+            "--agent",
+            "editor",
+            "--reason",
+            "2번 장면 다시",
+            "--stage",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        for required in ["--agent", "--reason"] {
+            let mut missing = args.to_vec();
+            let at = missing.iter().position(|arg| *arg == required).unwrap();
+            missing.drain(at..at + 2);
+            missing.push("clip");
+            assert!(Cli::try_parse_from(missing).is_err());
+        }
+        for (stage, extra, key) in [
+            ("clip", &["--key", "river-pan"][..], "river-pan"),
+            ("edit", &[][..], ""),
+        ] {
+            let mut line = args.to_vec();
+            line.push(stage);
+            line.extend_from_slice(extra);
+            assert_cli_success(isolated_cli(&base, &line));
+            let post = requests.try_recv().unwrap();
+            assert_eq!(
+                post["path"],
+                "/api/projects/video%2Fone/items/item%3F2/actions"
+            );
+            assert_eq!(post["agent"], "editor");
+            assert_eq!(
+                post["body"],
+                serde_json::json!({"action":"redo","stage":stage,"key":key,"reason":"2번 장면 다시"})
+            );
+            assert!(requests.try_recv().is_err());
+        }
     }
 
     #[test]

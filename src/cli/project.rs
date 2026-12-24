@@ -25,8 +25,11 @@ enum ProjectCommand {
     Run(RunCommand),
     #[command(about = "Store a file a run made", subcommand)]
     Artifact(ArtifactCommand),
-    #[command(about = "Change one item", subcommand)]
-    Item(ItemCommand),
+    #[command(about = "Change one item")]
+    Item {
+        #[command(subcommand)]
+        command: ItemCommand,
+    },
     #[command(about = "Ask the operator before a stage starts")]
     Ask {
         project: String,
@@ -60,6 +63,19 @@ enum RunCommand {
 
 #[derive(Subcommand)]
 enum ItemCommand {
+    #[command(about = "Redo one generated stage or scene and its dependent work")]
+    Redo {
+        project: String,
+        item: String,
+        #[arg(long, help = "Stage that produced the output")]
+        stage: String,
+        #[arg(long, default_value = "", help = "Actual key for a repeated stage")]
+        key: String,
+        #[arg(long, help = "What needs changing")]
+        reason: String,
+        #[arg(long, help = "Your agent ID")]
+        agent: String,
+    },
     #[command(about = "Say why an item is blocked or failed, or clear it")]
     Wait {
         project: String,
@@ -124,14 +140,33 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 File::open(&file).map_err(|error| format!("{}: {error}", file.display()))?;
             put_local_file(base, &path, (opened, &media), read, (AGENT, &agent))
         }
-        ProjectCommand::Item(ItemCommand::Wait {
-            project,
-            item,
-            reason,
-            text,
-            agent,
-            ..
-        }) => {
+        ProjectCommand::Item {
+            command:
+                ItemCommand::Redo {
+                    project,
+                    item,
+                    stage,
+                    key,
+                    reason,
+                    agent,
+                },
+        } => {
+            let [project, item] = [&project, &item].map(|id| encode_url_component(id));
+            let path = format!("/api/projects/{project}/items/{item}/actions");
+            let body = json!({"action": "redo", "stage": stage, "key": key, "reason": reason});
+            post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
+        }
+        ProjectCommand::Item {
+            command:
+                ItemCommand::Wait {
+                    project,
+                    item,
+                    reason,
+                    text,
+                    agent,
+                    ..
+                },
+        } => {
             let [project, item] = [&project, &item].map(|id| encode_url_component(id));
             let path = format!("/api/projects/{project}/items/{item}");
             let accept = ("Accept", "application/json");

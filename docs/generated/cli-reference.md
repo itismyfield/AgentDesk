@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 34
-- Commands including nested subcommands: 68
+- Commands including nested subcommands: 70
 
 ## Global options
 
@@ -91,6 +91,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
 | [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
+| [`agentdesk project item redo`](#agentdesk-project-item-redo) | Redo one generated stage or scene and its dependent work |  |
+| [`agentdesk project item wait`](#agentdesk-project-item-wait) | Say why an item is blocked or failed, or clear it |  |
 | [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -789,7 +791,42 @@ Usage: `agentdesk project artifact`
 
 Change one item
 
-Usage: `agentdesk project item`
+Usage: `agentdesk project item <COMMAND>`
+
+Subcommands:
+
+- `redo` — Redo one generated stage or scene and its dependent work
+- `wait` — Say why an item is blocked or failed, or clear it
+
+#### `agentdesk project item redo`
+
+Redo one generated stage or scene and its dependent work
+
+Usage: `agentdesk project item redo [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--stage <STAGE>` (required) | `String` |  | Stage that produced the output |
+| `--key <KEY>` | `String` | `` | Actual key for a repeated stage |
+| `--reason <REASON>` (required) | `String` |  | What needs changing |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
+
+#### `agentdesk project item wait`
+
+Say why an item is blocked or failed, or clear it
+
+Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `<PROJECT>` | `String` |  |  |
+| `<ITEM>` | `String` |  |  |
+| `--reason <REASON>` | `String` |  | conflicts with `clear` |
+| `--text <TEXT>` | `String` |  | 1 to 300 characters |
+| `--clear` | flag |  | Remove the reason |
+| `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 
 ### `agentdesk project ask`
 

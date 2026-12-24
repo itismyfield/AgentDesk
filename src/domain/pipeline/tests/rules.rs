@@ -145,6 +145,83 @@ fn a_failure_names_only_scenes_the_judge_saw() {
 }
 
 #[test]
+fn a_final_rework_note_redoes_only_the_numbered_scene_and_its_edit() {
+    let mut flow = Flow::new("youtube_video", 0);
+    flow.scenes = json!([
+        scene("s01", "a"),
+        scene("river-pan", "b"),
+        scene("s03", "c")
+    ]);
+    flow.case.cap_usd = Some(200.0);
+    let mut flow = until(flow, "approve");
+    let approve = flow.only("approve");
+    let ask = flow.run(approve).input.ask.as_ref().unwrap();
+    assert!(ask.question.ends_with("장면 번호:\n없음"));
+    let option = ask
+        .options
+        .iter()
+        .find(|by| by.key.as_deref() == Some("rework"))
+        .unwrap();
+    assert_eq!(option.label, "고칠 점 적고 돌려보내기");
+    assert!(option.detail.contains("장면 번호"));
+    let note = "2번 장면 다시";
+    assert_eq!(flow.case.choose(approve, "rework", Some(note)), Ok(true));
+    let mut flow = until(flow, "edit");
+    let editor = flow.only("edit");
+    let brief = flow.stage("edit")["run"]["brief"].as_str().unwrap();
+    assert!(brief.contains("project item redo") && brief.contains("--stage clip"));
+    let rejected = flow.at("edit", "")[0];
+    assert!(
+        rejected
+            .failures
+            .iter()
+            .flatten()
+            .any(|f| f.from == Some(approve) && f.reasons.iter().any(|why| why.contains(note)))
+    );
+    let source = flow
+        .run(editor)
+        .input
+        .refs
+        .iter()
+        .find(|r| r.stage == "storyboard")
+        .unwrap();
+    let scenes = flow.run(source.run_id).outputs.as_ref().unwrap()[0].outputs["scenes"]
+        .value
+        .as_ref()
+        .unwrap();
+    let key = scenes[1]["key"].as_str().unwrap().to_owned();
+    let redone = flow.case.redo("clip", &key, note).unwrap();
+    assert!(flow.run(redone).at("clip", "river-pan"));
+    flow.plan();
+    for place in [
+        "clip[river-pan]",
+        "clip_check[river-pan]",
+        "clip_review[river-pan]",
+        "compose",
+        "compose_check",
+    ] {
+        flow.pass(place);
+    }
+    assert!(flow.plan().cancel.contains(&editor));
+    assert!(flow.run(editor).outputs.is_none());
+    assert_eq!(flow.case.end(editor, Outcome::Cancelled, note), Ok(true));
+    assert_eq!(flow.drive(|_, _| None), ItemStatus::Done);
+    let counts =
+        |stage: &str| ["s01", "river-pan", "s03"].map(|key| flow.works(&format!("{stage}[{key}]")));
+    assert_eq!(counts("clip"), [1, 2, 1]);
+    assert_eq!(counts("frame"), [1, 1, 1]);
+    assert_eq!(counts("voice"), [1, 1, 1]);
+    assert_eq!(
+        (
+            flow.works("compose"),
+            flow.works("edit"),
+            flow.works("approve")
+        ),
+        (2, 2, 2)
+    );
+}
+
+#[test]
 fn every_reason_of_a_judge_reaches_the_maker_in_one_round() {
     let mut flow = ready_to_review(|_, _, _| Ok(0));
     let review = flow.only("review");
@@ -904,6 +981,33 @@ fn accepted_clip() -> Flow {
     let accept = keys.rfind(|key| key.starts_with("accept-")).unwrap();
     flow.choose("clip[s01]", &accept);
     flow
+}
+
+#[test]
+fn final_approval_lists_only_the_accepted_scenes_in_the_current_cut() {
+    let mut flow = until(accepted_clip(), "approve");
+    let first = flow.only("approve");
+    let asked = |flow: &Flow, id| flow.run(id).input.ask.as_ref().unwrap().question.clone();
+    assert!(asked(&flow, first).ends_with("장면 번호:\n1"));
+    flow.case.paid_cap_usd = Some(200.0);
+    flow.case.cap_usd = Some(200.0);
+    flow.case.redo("clip", "s01", "첫 장면 다시").unwrap();
+    flow.plan();
+    flow.choose("clip[s01]", "retry");
+    for place in [
+        "clip[s01]",
+        "clip_check[s01]",
+        "clip_review[s01]",
+        "compose",
+        "compose_check",
+        "edit",
+        "edit_review",
+    ] {
+        flow.pass(place);
+    }
+    let second = flow.only("approve");
+    assert_ne!(first, second);
+    assert!(asked(&flow, second).ends_with("장면 번호:\n없음"));
 }
 
 #[test]

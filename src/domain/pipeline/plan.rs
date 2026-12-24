@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::board::{Board, Case, Slot};
 use super::definition::{
-    BUDGET_STAGE, Candidate, LimitChoice, Stage, Work, option, retry_or_stop, stop,
+    BUDGET_STAGE, Candidate, LimitChoice, Stage, Work, elements, option, retry_or_stop, stop,
 };
 use super::run::{Ask, Executor, Input, ItemStatus, Kind, Outcome, Owner, Run, State};
 
@@ -245,7 +245,13 @@ impl Case {
                 let several = self.definition.by_draft(stage);
                 let names = slot.input.iter().flat_map(|input| &input.candidates);
                 let options = decision.options(names.filter(|_| several));
-                Some(Ask::new(decision.ask.clone(), options))
+                let mut question = decision.ask.clone();
+                if let Some(list) = &decision.accepted_items {
+                    let positions = self.accepted_items(board, slot.input.as_ref()?, list);
+                    question.push('\n');
+                    question.push_str(positions.as_deref().unwrap_or("확인할 수 없음"));
+                }
+                Some(Ask::new(question, options))
             }
             _ => None,
         };
@@ -255,6 +261,32 @@ impl Case {
         let asked = history.iter().any(|run| run.ended(Outcome::NotSkipped));
         let kind = [Kind::Work, Kind::Skip][usize::from(free && !asked)];
         self.pace(place, &history, kind, ask, plan)
+    }
+
+    fn accepted_items(&self, board: &Board, input: &Input, list: &str) -> Option<String> {
+        let (source, output) = list.split_once('.')?;
+        let def = &self.definition;
+        let (_, draft) = self.chosen(board, def.stage(source)?, "")?;
+        let items = elements(draft.outputs.get(output)?.value.as_ref()?)?;
+        let list_of = |r: &Run| def.stage(&r.stage_id)?.maker()?.each.as_deref();
+        let mut accepted = BTreeSet::new();
+        for index in self.ancestors(input) {
+            let run = &self.runs[index];
+            if run.accepted() && list_of(run) == Some(list) {
+                accepted.insert(run.instance_key.as_str());
+            }
+        }
+        let positions: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, (key, _))| accepted.contains(key.as_str()))
+            .map(|(i, _)| (i + 1).to_string())
+            .collect();
+        Some(if positions.is_empty() {
+            "없음".into()
+        } else {
+            positions.join(", ")
+        })
     }
 
     fn pace(

@@ -153,8 +153,8 @@ stages:
     timeout_min: 10
   - id: edit
     name: 편집
-    needs: [script, compose]
-    run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다."}
+    needs: [script, storyboard, compose]
+    run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다. 이번 편집의 feedback에서 사람이 장면 자체를 다시 만들라고 했으면 편집하거나 완성본을 제출하지 말고, inputs.storyboard.scenes.value에서 장면 번호에 해당하는 실제 key를 확인해 agentdesk project item redo <item.project> <item.id> --stage clip --key <key> --reason '<고칠 점>' --agent <내 ID>로 그 장면만 한 번 돌려보낸다."}
     outputs: {final: file}
     limit: 3
     on_limit: [retry, accept, stop]
@@ -173,8 +173,11 @@ stages:
   - id: approve
     name: 완성 승인
     judges: edit
-    needs: [edit_review]
+    needs: [edit_review, storyboard]
     run:
       decision:
-        ask: "이 완성본으로 확정할까요?"
-        options: [{key: approve, label: 확정, result: pass}, {key: rework, label: 다시 편집, result: fail}]
+        ask: "이 완성본으로 확정할까요? 기준 미달로 채택한 장면 번호:"
+        accepted_items: storyboard.scenes
+        options:
+          - {key: approve, label: 확정, result: pass}
+          - {key: rework, label: 고칠 점 적고 돌려보내기, detail: "고칠 점을 의견으로 먼저 적어 주세요. 장면 자체를 다시 만들려면 장면 번호도 적어 주세요.", result: fail}

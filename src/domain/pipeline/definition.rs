@@ -115,6 +115,7 @@ pub struct ToolCall {
 #[serde(deny_unknown_fields)]
 pub struct Question {
     pub ask: String,
+    pub accepted_items: Option<String>,
     pub options: Vec<Choice>,
 }
 
@@ -123,6 +124,7 @@ pub struct Question {
 pub struct Choice {
     pub key: String,
     pub label: String,
+    pub detail: Option<String>,
     pub result: ChoiceResult,
 }
 
@@ -323,7 +325,7 @@ impl Question {
                 ChoiceResult::Pass => "이 단계를 통과시키고 다음 단계로 넘어갑니다.",
                 ChoiceResult::Fail => "이 단계를 떨어뜨리고 정해진 단계로 되돌립니다.",
             };
-            option(&by.key, &by.label, detail)
+            option(&by.key, &by.label, by.detail.as_deref().unwrap_or(detail))
         });
         picks.chain(written).collect()
     }
@@ -749,6 +751,18 @@ impl Check<'_> {
 
     fn decision(&mut self, stage: &Stage, question: &Question) {
         let definition = self.definition;
+        if let Some(list) = &question.accepted_items {
+            let needs_source = list
+                .split_once('.')
+                .is_some_and(|(id, _)| stage.needs.contains(id));
+            let used = definition
+                .stages
+                .iter()
+                .filter_map(Stage::maker)
+                .any(|maker| maker.each.as_ref() == Some(list));
+            let at = ".run.decision.accepted_items";
+            self.flag(!needs_source || !used, at, NOT_HERE, "a required each list");
+        }
         let mut targets = stage.on_fail.values();
         let keyed = targets.any(|target| definition.listed(stage, target));
         self.flag(keyed, ".on_fail", NOT_HERE, "a decision names no elements");
