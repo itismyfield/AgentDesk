@@ -162,8 +162,10 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &serenity::Message) {
-    use inject_disposition::test_support::age;
+pub(in crate::services::discord) async fn assert_bot_recovery(
+    message: &serenity::Message,
+    with_followup: bool,
+) {
     let (channel, id) = (message.channel_id, message.id);
     let provider = ProviderKind::Antigravity;
     let root = crate::config::runtime_root().unwrap();
@@ -172,42 +174,30 @@ pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &s
         instant: Instant::now(),
         samples: AtomicUsize::new(0),
     };
-    for restarted in [false, true] {
-        if restarted {
-            age(&provider, id.get(), inject_disposition::MEMORY_TTL);
-        }
-        let mut shared = discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
-        authorize(&shared).await;
-        shared
-            .settings
-            .write()
-            .await
-            .allowed_bot_ids
-            .push(message.author.id.get());
-        write_checkpoint(&root, &provider, channel, id.get() - 1);
-        let mut history = vec![message.clone()];
-        let mut expected = Vec::new();
-        if restarted {
-            let mut fresh = message.clone();
-            fresh.id = MessageId::new(id.get() + 1);
-            fresh.content = "next bot update".into();
-            expected.push(fresh.id);
-            history.insert(0, fresh);
-        }
-        let api = TestCatchUpApi::new(history);
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
-        assert_eq!(
-            queued_sources(&shared, channel).await,
-            expected,
-            "restarted={restarted}"
-        );
-        assert_eq!(
-            checkpoint(&shared, channel),
-            Some(expected.first().copied().unwrap_or(id).get()),
-            "restarted={restarted}"
-        );
+    let mut shared = discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    authorize(&shared).await;
+    shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(message.author.id.get());
+    write_checkpoint(&root, &provider, channel, id.get() - 1);
+    let mut history = vec![message.clone()];
+    let mut expected = Vec::new();
+    if with_followup {
+        let mut fresh = message.clone();
+        fresh.id = MessageId::new(id.get() + 1);
+        fresh.content = "next bot update".into();
+        expected.push(fresh.id);
+        history.insert(0, fresh);
     }
+    let newest = history[0].id;
+    let api = TestCatchUpApi::new(history);
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
+    assert_eq!(queued_sources(&shared, channel).await, expected);
+    assert_eq!(checkpoint(&shared, channel), Some(newest.get()));
 }
 
 /// One unanswered human message after the checkpoint, swept through the tenure gate.
