@@ -10,8 +10,7 @@ from pathlib import Path
 from .store import read_json, write_json
 
 MANIFEST = Path(__file__).resolve().parents[3] / "docs/e2e-continuous/bundles.schema1.json"
-SLICES = ("R1", "R2", "R3", "R4", "R5")
-# The initial TUI profile; pipe cells stay outside it (E-13 gap).
+SLICES = ("R1", "R2", "R4", "R5")
 CELLS = ("claude-herdr", "codex-herdr")
 # New scenarios and the managed control need the E1 adapters that are not landed yet.
 # Antigravity cells run E-66 alone from their own config and state; the R1-R5 rotation never names them.

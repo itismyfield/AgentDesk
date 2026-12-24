@@ -88,7 +88,7 @@ class ToolCardRelayTests(unittest.TestCase):
                      patch.object(driver.time, "sleep", side_effect=sleep), \
                      patch.object(driver, "assert_cell_idle", return_value={"status": "idle"}):
                     record = driver.run_one_cell(
-                        scenario=scenario, cell="claude-pipe", channel_id="99", client=client, run_id="run",
+                        scenario=scenario, cell="claude-herdr", channel_id="99", client=client, run_id="run",
                         dry_run=False, args=Namespace(queue_runtime_root="/offline-denied", final_refetches=1))
                 self.assertTrue(all(item["passed"] for item in record["assertions"]))
 

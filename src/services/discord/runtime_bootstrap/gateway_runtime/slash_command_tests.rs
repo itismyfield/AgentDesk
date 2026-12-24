@@ -18,7 +18,6 @@ struct Rig {
     replies: Arc<std::sync::Mutex<Vec<Value>>>,
     writes: Arc<std::sync::Mutex<Vec<String>>>,
     messages: Arc<std::sync::Mutex<Vec<Value>>>,
-    edits: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     mock: discord_mock::DiscordMockState,
     payload: Value,
     age_ms: u64,
@@ -58,8 +57,6 @@ impl Rig {
         let extra_writes = writes.clone();
         let messages = Arc::new(std::sync::Mutex::new(Vec::new()));
         let extra_messages = messages.clone();
-        let edits = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let extra_edits = edits.clone();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let app = axum::Router::new()
             .route(
@@ -77,7 +74,6 @@ impl Rig {
                 let backend = backend.clone();
                 let extra_writes = extra_writes.clone();
                 let extra_messages = extra_messages.clone();
-                let extra_edits = extra_edits.clone();
                 async move {
                     let method = request.method().clone();
                     let uri = request.uri().to_string();
@@ -116,9 +112,6 @@ impl Rig {
                         && let Ok(message) = serde_json::from_slice::<Value>(&body)
                     {
                         extra_messages.lock().unwrap().push(message.clone());
-                        if method == axum::http::Method::PATCH {
-                            extra_edits.lock().unwrap().push((uri, message.clone()));
-                        }
                         if request_uri_is_webhook(&url) {
                             return (
                                 axum::http::StatusCode::OK,
@@ -162,7 +155,6 @@ impl Rig {
             replies,
             writes,
             messages,
-            edits,
             mock,
             payload,
             age_ms: network.age_ms,

@@ -14,6 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg, retire_pg,
 };
+use crate::services::agy_acp::ProviderTurnRequest;
 pub use crate::services::agy_acp::relay::launch::PromptFailure as ProduceFailure;
 use crate::services::agy_acp::{
     self,
@@ -37,7 +38,6 @@ use crate::services::session_host::{
     herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
     herdr_endpoints,
 };
-use crate::services::stream_json_cli::ProviderTurnRequest;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, terminate_placed_recovery_once,
 };
@@ -544,10 +544,38 @@ pub async fn prepare_recorded(
 
 pub type PromptHandedOff<'a> = Box<dyn FnOnce() + Send + Sync + 'a>;
 
+impl ProviderTurnRequest {
+    pub fn for_discord_turn(
+        prompt: String,
+        system_prompt: Option<String>,
+        tool_policy: agy_acp::ToolPolicy,
+        model: Option<String>,
+        working_directory: std::path::PathBuf,
+        timeout: std::time::Duration,
+        channel_id: Option<u64>,
+    ) -> Result<Self, String> {
+        let provider = ProviderKind::Antigravity;
+        let auth_overlay =
+            crate::services::discord::org_schema::spawn_auth_overlay(provider.clone(), channel_id)
+                .map_err(|error| format!("provider auth profile resolution failed: {error}"))?;
+        Ok(Self {
+            provider,
+            prompt,
+            system_prompt,
+            tool_policy,
+            model,
+            working_directory,
+            timeout,
+            auth_overlay,
+        })
+    }
+}
+
 pub struct ApprovedTurn<'a> {
     pub heartbeat_interval: std::time::Duration,
     pub handoff: Option<PromptHandedOff<'a>>,
     pub placement: Placement,
+    pub cancel: Option<Arc<crate::services::provider::CancelToken>>,
     pub request: &'a ProviderTurnRequest,
     pub pool: &'a PgPool,
     pub root: &'a Path,
@@ -583,7 +611,7 @@ pub async fn produce_recorded(
     )
     .map_err(problem)?;
     let channel = turn.lease.key.destination.get();
-    let cancel = turn.request.cancel.clone();
+    let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, port, delivery, &mut live).await {
         Ok(plan) => return Ok(plan),
         Err(failure) => failure,
@@ -681,7 +709,7 @@ async fn launch_and_prompt(
     delivery: &impl DeliveryLease,
     live: &mut LiveReplay<'_>,
 ) -> Result<Plan, ProduceFailure> {
-    if crate::services::provider::cancel_requested(turn.request.cancel.as_deref()) {
+    if crate::services::provider::cancel_requested(turn.cancel.as_deref()) {
         return Err("agy recorded turn cancelled before launch".into());
     }
     let plan = turn.placement.launch.plan();
@@ -732,7 +760,7 @@ async fn launch_and_prompt(
         record: *record,
         raw,
         turn_nonce: turn.lease.key.nonce,
-        cancel: turn.request.cancel.clone(),
+        cancel: turn.cancel.clone(),
         started: Utc::now(),
         plan: None,
         channel: turn.lease.key.destination.get(),
@@ -745,7 +773,7 @@ async fn launch_and_prompt(
         system: request.system_prompt.as_deref(),
         model: request.model.as_deref(),
         resume: turn.placement.selector.as_deref(),
-        cancel: request.cancel.as_deref(),
+        cancel: turn.cancel.as_deref(),
         budget: request.timeout,
     };
     prompt_recorded(

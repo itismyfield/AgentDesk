@@ -55,11 +55,10 @@ turn.
    (`src/services/discord/catch_up.rs`). Only a gateway whose tenure is settled may
    read history.
 2. `kickoff_idle_queues` starts channels that have queued input and no turn.
-3. `delete_stale_queued_placeholder_cards` removes waiting cards without an entry.
-4. `complete_active_reconcile` opens intake.
-5. `recover_pending` delivers what recorded agy turns still owe.
-6. `kickoff_idle_queues` runs again for messages queued during steps 1 to 4.
-7. Restart reports are retired in a loop. Terminal reports are logged, not posted.
+3. `complete_active_reconcile` opens intake.
+4. `recover_pending` delivers what recorded agy turns still owe.
+5. `kickoff_idle_queues` runs again for messages queued during steps 1 to 3.
+6. Restart reports are retired in a loop. Terminal reports are logged, not posted.
 
 ## What the steps may do
 

@@ -8,12 +8,11 @@ use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
-    DispatchRoutingState, EngineRuntime, PlaceholderState, QueuedPlaceholderState,
-    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, UserId, UserRecord, shared_state,
-    turn_completion_events, turn_finalizer, turn_view_reconciler,
+    DispatchRoutingState, EngineRuntime, RestartLifecycle, RuntimeHttpCache, SessionOverrideState,
+    UserId, UserRecord, shared_state, turn_completion_events, turn_finalizer, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
-use super::{ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_controller};
+use super::{ChannelMailboxRegistry, CoreState, ProviderKind};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -30,18 +29,6 @@ pub struct SharedData {
     /// Per-channel timestamps of the last Discord API call (for rate limiting)
     pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
     pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<RelayState>>>,
-    /// #3038 cluster F — live-placeholder/status-panel state: cleanup tombstones,
-    /// edit controller, live-event feed, and live-event/status-panel gates.
-    /// Field docs live on `shared_state::PlaceholderState`; call sites use `shared.ui.*`.
-    pub ui: PlaceholderState,
-    /// #3038 cluster C — queued-placeholder handoff state (the
-    /// `queued_placeholders` mapping, the `queue_exit_placeholder_clears`
-    /// sidecar mirror, and the per-channel `queued_placeholders_persist_locks`).
-    /// Field declarations, docs, and the round-5 P2 lock-span invariant live on
-    /// `shared_state::QueuedPlaceholderState`; access stays via the inherent
-    /// `SharedData` methods that own this cluster (no field-path changes at call
-    /// sites).
-    pub queued: QueuedPlaceholderState,
     /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
     /// markers and reconcile bookkeeping for the current boot, the
     /// restart/shutdown drain flags and restart generation, and the
@@ -293,12 +280,6 @@ impl SharedData {
             .filter(|users| !users.is_empty())
             .unwrap_or_else(|| vec![UserRecord::new(fallback_user_id, fallback_user_name)])
     }
-
-    // #3038 S1: the queued-placeholder cluster methods
-    // (queued_placeholders_persist_lock, insert/remove_queued_placeholder*,
-    // queued_placeholder_still_owned, add/remove_pending_queue_exit_placeholder_clear*,
-    // pending_queue_exit_placeholder_clears) moved verbatim to the
-    // `shared_state` sibling module alongside `QueuedPlaceholderState`.
 }
 
 /// The layer above owns the ports, so a fixture's caller passes them in.
@@ -329,16 +310,6 @@ pub fn make_shared_data_for_tests_with_ports(
         settings,
         api_timestamps,
         tmux_relay_coords,
-        ui: PlaceholderState {
-            placeholder_controller: Arc::new(
-                placeholder_controller::PlaceholderController::default(),
-            ),
-        },
-        queued: QueuedPlaceholderState {
-            queued_placeholders: dashmap::DashMap::new(),
-            queue_exit_placeholder_clears: dashmap::DashMap::new(),
-            queued_placeholders_persist_locks: dashmap::DashMap::new(),
-        },
         // #3038 S3: wrapped at the first-member position (evaluation-order
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).

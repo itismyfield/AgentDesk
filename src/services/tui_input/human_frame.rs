@@ -6,8 +6,6 @@ use crate::utils::format::normalize_line_separators;
 pub mod history;
 
 const USER: &str = "[User: ";
-/// The schema marker with whitespace removed, as wrapped composer rows still show it.
-const SCHEMA_FOLDED: &str = "·📱v1mode=inject";
 
 /// The fields of one durable-owned user header, as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,15 +139,4 @@ pub fn parse(text: &str) -> Option<(Header<'_>, &str)> {
 pub(crate) fn opens_inject(text: &str) -> bool {
     let text = text.trim();
     history::class_inner(text).unwrap_or(text).starts_with(USER) && history::known(text)
-}
-
-/// Whether an inject header shows anywhere in the rows, as the older `[📱 ` check looked for
-/// it anywhere; a person's keys before it or a wrap inside it still count.
-pub(crate) fn holds_inject<S: AsRef<str>>(rows: &[S]) -> bool {
-    let folded: String = rows
-        .iter()
-        .flat_map(|row| row.as_ref().chars())
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    folded.contains(SCHEMA_FOLDED)
 }

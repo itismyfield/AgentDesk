@@ -134,21 +134,5 @@ class FooterRetirementTests(unittest.TestCase):
                                  or "single_status_panel" in spec for spec in scenario["assertions"]))
             self.assertTrue(any("wait_for_discord_text" in step for step in scenario["steps"]))
 
-    def test_new_live_scenarios_require_actual_owner_and_existing_primitives(self):
-        directory = ROOT / "tests/e2e/tui_relay/scenarios"
-        for number, owner in ((60, "o"), (61, "o"), (62, "legacy")):
-            scenario = driver.yaml.safe_load(next(directory.glob(f"E-{number}-*.yaml")).read_text())
-            driver.validate_scenario_schema(scenario)
-            self.assertTrue(scenario["durable_delivery_probe"])
-            self.assertEqual(scenario["cells"], ["claude-pipe"])
-            summary = next(spec["turn_summary_after_body"] for spec in scenario["assertions"]
-                           if "turn_summary_after_body" in spec)
-            self.assertEqual(summary["output_owner"], owner)
-            self.assertIn({"no_status_chrome": True}, scenario["assertions"])
-            if number == 61:
-                self.assertTrue(scenario["destructive"])
-                self.assertTrue(any("restart_dcserver" in step for step in scenario["steps"]))
-
-
 if __name__ == "__main__":
     unittest.main()

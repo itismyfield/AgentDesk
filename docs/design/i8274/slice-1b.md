@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/runner.rs -->
 # #8274 조각 1b — 인증된 아이메시지 입력의 내구 원본
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs -->
