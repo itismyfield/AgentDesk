@@ -12,12 +12,13 @@ pub fn summary_from_tool_use_result(value: &Value) -> Option<(SubagentSummary, O
         return None;
     }
 
+    let has_accounting_field =
+        result.contains_key("totalToolUseCount") || result.contains_key("totalDurationMs");
+    if !has_accounting_field {
+        return None;
+    }
+
     let agent_id = agent_id_from_tool_use_result(value);
-
-    let has_accounting_field = result.contains_key("totalToolUseCount")
-        || result.contains_key("totalTokens")
-        || result.contains_key("totalDurationMs");
-
     let tool_count = result.get("totalToolUseCount").and_then(as_u64_lenient);
     let tokens = result.get("totalTokens").and_then(as_u64_lenient);
     // Round partial seconds up so a sub-second subagent still reads `1s` rather
@@ -33,10 +34,6 @@ pub fn summary_from_tool_use_result(value: &Value) -> Option<(SubagentSummary, O
         duration_secs,
     };
 
-    // An agent id alone is a launch acknowledgment, so require completion accounting.
-    if !has_accounting_field && summary.is_empty() {
-        return None;
-    }
     Some((summary, agent_id))
 }
 
