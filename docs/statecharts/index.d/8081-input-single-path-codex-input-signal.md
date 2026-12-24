@@ -1,0 +1,2 @@
+key: 8081-input-single-path-codex-input-signal
+| `input-single-path` Codex 입력 신호 (#8081) | `b2a7b3dbab` → `55cee6b4f7` | 이전: 화면 판독기가 새 상태줄을 못 읽으면 `ComposerGetsInput`, 키만 보내면 보류를 풀어 `NextWaitsForRecord` 위반. 지금 남은 한계: Codex가 글을 버린 채 재시작하면 `ComposerGetsInput` 위반 | 창 제목·승인 훅·rollout만으로 판정. 12개 설정 모두 기대와 같음. [결과와 진입점 전수표](input-single-path/codex-input-signal.report.md), [그림](input-single-path/codex-input-signal.chart.mmd) |

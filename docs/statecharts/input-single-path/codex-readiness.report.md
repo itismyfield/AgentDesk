@@ -22,7 +22,7 @@ Assumptions: a turn that AgentDesk starts is recorded as started at once (its ow
 
 Not modelled: a person's draft and modals (unchanged by #8082), the check after Enter (a draft read, design section 1.6), the `StrandedDraft` and `SubmitFailed` replacement reasons and the session cleanup without a replacement (design section 1.7), the gap between the intake pre-check and the replacement, callers that skip the pre-check, the input owner's reservation and receipt, and the relay of a turn's output. Herdr refuses changed launch options today, so `Config` is tmux only.
 
-Value ranges come from the entry-point table of the design (section 1): `NativeEnd{Open, Ended, NoStart, Unknown}` (`codex_tui/busy_inject/rollout.rs:35`), the lenient reader (`tui_turn_state.rs:343`), pane liveness (`platform/tmux.rs` (pre-T3 line 1005), `session_host/herdr_gate.rs:61`·`:78`), the session-keyed ready latch (`codex_tui/input.rs:298`~pre-T3 line 362), the hook buffer (`claude_tui/hook_registry.rs:52`), the tmux wait and replacement ([pre-T3 warm followup L542](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/warm_followup.rs#L542)~[pre-T3 warm followup L557](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/warm_followup.rs#L557), [pre-T3 absence launch L248](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/absence_launch.rs#L248-L286)), and `TurnVerdict::NonSteerable` for a pane without a busy entry (`busy_inject/rollout.rs:14`).
+Value ranges come from the entry-point table of the design (section 1): `NativeEnd{Open, Ended, NoStart, Unknown}` (`codex_tui/busy_inject/rollout.rs:35`), the lenient reader (`tui_turn_state.rs:343`), pane liveness (`platform/tmux.rs` (pre-T3 line 1005), `session_host/herdr_gate.rs:61`·`:78`), the session-keyed ready latch ([`codex_tui/input.rs` at the design base](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L298)), the hook buffer (`claude_tui/hook_registry.rs:52`), the tmux wait and replacement ([pre-T3 warm followup L542](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/warm_followup.rs#L542)~[pre-T3 warm followup L557](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/warm_followup.rs#L557), [pre-T3 absence launch L248](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/absence_launch.rs#L248-L286)), and `TurnVerdict::NonSteerable` for a pane without a busy entry (`busy_inject/rollout.rs:14`).
 
 ## Rules
 
@@ -89,69 +89,9 @@ No liveness result changed: every config that was GREEN or RED on `CodexPendingE
 
 In d2 the UserPromptSubmit evidence was released by an end signal only. That held an input for good after a person's turn ended unnamed with no Stop hook, and after a hook that no turn followed (`CodexReadyUpsUntilEnd`, `CodexReadyUpsUntilEndBlocked`). Releasing it removes that hold and lets the archived-rollout residual open without a restart.
 
-### A held owner input on an older start record
+### A held owner input on an older start record (removed by #8081)
 
-The owner-input regression test starts a live turn with `task_started.turn_id` and no `root_turn_id`. The strict reader cannot identify that turn, so its readiness verdict is `Unknown`; the older rollout reader still positively reads it as busy. Slice A discarded that positive busy reading and used the pane instead. Codex shows its composer marker during a running turn too, so that fallback sent the held input before the turn ended.
-
-`after-held-unknown` reproduces this intake decision. `after-held-keep-busy` preserves the older reader's positive busy evidence on an unknown strict verdict; an older Idle reading does not upgrade Unknown to proven Idle. These modes start just after the previous inflight row disappears, with one held owner front, one running legacy turn, and the composer marker visible. The strict reader keeps both `legacy-started` and `legacy-ended` unknown; only the older busy reading distinguishes the period before the end. The existing `CodexNoEarlyInput` invariant is unchanged.
-
-| cfg | Mode | `CodexNoEarlyInput` | Delivery / duplicate rules | States / steps |
-|---|---|---|---|---|
-| `CodexHeldOwnerBefore.cfg` | `after-held-unknown` | RED, shortest path 2 steps | hold | 14 / 30 |
-| `CodexHeldOwnerAfter.cfg` | `after-held-keep-busy` | GREEN | hold | 7 / 13 |
-
-Both configs also check `CodexTypeOK`, `CodexNoShellInput`, `CodexNoSilentLoss`, `CodexNoRunningKill`, both stop invariants, deadlock, and `CodexPendingEventuallyDelivered`. The RED replay is the unchanged assertion in `a_held_codex_input_runs_once_after_its_live_busy_pane_turns_idle_pg`: after the old inflight row is cleared, its temporary event trace observes a paste while the pane is still busy (paste 1, Enter 0 at the failed assertion). The GREEN replay keeps the input held, writes the end record and turns the pane idle, then observes exactly one paste followed by Enter.
-
-All 74 existing `CodexReadiness` configs were also rerun through `scripts/ci/statecharts_tlc.py`'s `check_cfg`: selected 74, executed 74, unexpected results 0. Their expected rule sets are unchanged; `expected.tsv` was not edited.
-
-The owner's earlier reservation, row removal, late hold and wake are covered by `InputOwnership.tla` (`DriveStartWaits`, `DriveStartLateHolds`, `AttemptRowClears`, `StartOwnTurn` and `NativeHeldResumes`). This extension supplies the busy diagnostic assumption those transitions consume; it does not change the ownership, cancellation or settlement model. The real regression test drives the complete gateway and turn-mode path. Human drafts, modals, restarts and unrelated replacement paths are outside this focused case and remain in their existing configs.
-
-The shortest RED path and the GREEN path through delivery are:
-
-```mermaid
-stateDiagram-v2
-  [*] --> HeldBusy
-  HeldBusy: Held input, live legacy turn still busy
-  Prepared: Unknown falls back to the visible composer
-  Early: RED — paste and Enter reach the busy pane
-  HeldBusy --> Prepared: strict reader loses older busy evidence
-  Prepared --> Early: submit
-```
-
-```mermaid
-stateDiagram-v2
-  [*] --> HeldBusy
-  HeldBusy: Held input, older reader still proves busy
-  IdleLate: Pane idle, end record still pending
-  Idle: End record written, older busy evidence clears
-  Sent: Exactly one paste and Enter
-  HeldBusy --> IdleLate: turn ends
-  IdleLate --> Idle: end record arrives
-  Idle --> Sent: prepare and submit
-```
-
-These projections hide the recheck after prepare and the delivered input's later completion. Reproduce with the existing cfg as a template, without changing `expected.tsv`:
-
-```sh
-case_dir=$(mktemp -d /tmp/codex-held-owner.XXXXXX)
-cp docs/statecharts/input-single-path/CodexReadiness.tla "$case_dir/"
-cp docs/statecharts/input-single-path/codex-readiness.view.mjs "$case_dir/"
-python3 - "$case_dir" <<'PY'
-from pathlib import Path
-import sys
-out = Path(sys.argv[1])
-template = Path('docs/statecharts/input-single-path/CodexReadyAfterPersonRecordFirstHerdr.cfg').read_text()
-template = template.replace('N = 2', 'N = 1').replace('Person = 1', 'Person = 0')
-template = template.replace('Screen = "unread"', 'Screen = "ok"').replace('BusyRoute = TRUE', 'BusyRoute = FALSE')
-for name, mode in [('Before', 'after-held-unknown'), ('After', 'after-held-keep-busy')]:
-    (out / f'CodexHeldOwner{name}.cfg').write_text(template.replace('Mode = "after"', f'Mode = "{mode}"'))
-PY
-for version in Before After; do
-  ~/.claude/skills/statechart/scripts/statechart "$case_dir/CodexReadiness.tla" \
-    --config "$case_dir/CodexHeldOwner$version.cfg" --view "$case_dir/codex-readiness.view.mjs" \
-    --out "$case_dir/$version"
-done
-```
+When the strict rollout reader could not name the running turn, the held owner input used to fall back to the pane, and the modes `after-held-unknown` and `after-held-keep-busy` modelled that fallback. Codex input no longer reads the pane, so the fallback and the two modes are gone. Their configs were never registered in `expected/`. The old section with its two configs is in [the report before the removal](https://github.com/itismyfield/AgentDesk/blob/b2a7b3dbabcffd8a7b56d1e1fc449c2677545136/docs/statecharts/input-single-path/codex-readiness.report.md#a-held-owner-input-on-an-older-start-record). What holds an input now is in [the Codex input signal report](codex-input-signal.report.md).
 
 ### Guards of the design, one removed at a time
 
@@ -183,7 +123,7 @@ done
 
 | cfg | Path | Code | Confirmed |
 |---|---|---|---|
-| `CodexReadyBeforeNarrow` | boot → Idle; the pane never reads as a composer; the input stays queued | Herdr `composer_ready` times out (`codex/herdr_turn.rs:356`~`:368`); the rollout ready latch is ignored when the captured pane is not accepted (`codex_tui/input.rs:274`) | yes, Herdr and the owner path |
+| `CodexReadyBeforeNarrow` | boot → Idle; the pane never reads as a composer; the input stays queued | Herdr `composer_ready` times out (`codex/herdr_turn.rs:356`~`:368`); the rollout ready latch is ignored when the captured pane is not accepted ([`codex_tui/input.rs` at the design base](https://github.com/itismyfield/AgentDesk/blob/082c77aa4e06b81c76b614f55b8fed73ce01923f/src/services/codex_tui/input.rs#L274)) | yes, Herdr and the owner path |
 | `CodexReadyBeforeTmuxNarrow` (GREEN) | boot → Idle → 45 s wait → the pane is replaced and the prompt goes in the argv | `try_codex_tui_warm_followup` returns `Fallback` after the wait ([pre-T3 Codex warm follow-up source](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/warm_followup.rs#L542-L557)); [pre-T3 absence launch L248](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/absence_launch.rs#L248-L286) runs `Replacement::begin`, kills the pane and relaunches | yes |
 | `CodexReadyBeforeTmuxPerson` | a follow-up waits; a person presses Enter; the wait times out; the replacement kills the person's turn | `Replacement::begin` checks the turn row and the nonce only ([pre-T3 replacement L63](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/codex_absence/replacement.rs#L63)~`:103`); nothing reads the rollout or the process children | yes, by reading; not reproduced by a test |
 | `CodexReadyBeforeTmuxLostRecord`, `CodexReadyBeforeTmuxUnnamed` | the turn ends, its end record is lost or is an event the reader does not know; the lenient reader keeps saying busy; follow-ups stay queued | the intake pre-check queues while the lenient reader says busy ([pre-T3 intake turn L1549](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/intake_turn.rs#L1549)~[pre-T3 intake turn L1575](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/intake_turn.rs#L1575), [pre-T3 tui followup L464](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/tui_followup.rs#L464)); `codex_event_msg_turn_state` maps `task_complete` to Idle and every other event, `turn_aborted` included, to Streaming (`tui_turn_state.rs:727`~`:736`) | by reading; not reproduced |

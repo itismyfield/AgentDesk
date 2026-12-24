@@ -1,8 +1,8 @@
 use super::*;
-use crate::services::claude::herdr_turn::first_input::input_record;
+use crate::services::claude::herdr_turn::first_input::{input_record, notice_of};
 use crate::services::claude::herdr_turn::hold_record::{self, Held, HoldRecord};
 use crate::services::claude::herdr_turn::hold_resolve::{
-    LivePorts, judge_with, transcript_matches,
+    LivePorts, RECEIPT, Verdict, judge_with, transcript_matches,
 };
 use crate::services::claude::herdr_turn::input_held;
 use crate::services::claude_tui::owner_input;
@@ -12,26 +12,78 @@ use crate::services::tui_prompt_dedupe::{
     binding_events::codex::settled,
 };
 
+const SETTLE_WAIT: Duration = RECEIPT.saturating_add(Duration::from_secs(1));
+
+#[derive(Debug)]
+pub(super) struct Own {
+    record: HoldRecord,
+    text: String,
+}
+
+struct Unrecorded(Option<Own>);
+
+impl Own {
+    pub(super) fn until_recorded(self) -> Box<dyn FnMut(&str) + Send> {
+        let mut hold = Unrecorded(Some(self));
+        Box::new(move |body| hold.recorded(body))
+    }
+
+    pub(super) fn submitted(mut self) -> Self {
+        self.record.outcome_at = Some(chrono::Utc::now().to_rfc3339());
+        if let Err(error) = hold_record::write(&self.record) {
+            tracing::warn!(logical = %self.record.logical_key, %error, "herdr turn: submission not recorded");
+        }
+        self
+    }
+
+    fn release(self) {
+        let (logical, nonce) = (&self.record.logical_key, &self.record.execution_nonce);
+        with_composer_mutation_lock(logical, || match hold_record::read(nonce) {
+            Ok(Some(Held::V2(held))) if held.hold_id != self.record.hold_id => {}
+            _ => warn_release(logical, release_hold(nonce)),
+        });
+    }
+}
+
+impl Unrecorded {
+    fn recorded(&mut self, body: &str) {
+        let body = submitted_text(body);
+        if let Some(own) = self.0.take_if(|own| body.contains(&own.text)) {
+            own.release();
+        }
+    }
+}
+
+impl Drop for Unrecorded {
+    fn drop(&mut self) {
+        if let Some(own) = self.0.take() {
+            own.release();
+        }
+    }
+}
+
+fn submitted_text(text: &str) -> String {
+    let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+    lines.trim().to_owned()
+}
+
 pub(super) fn record(
     logical: &str,
     nonce: &str,
     prompt: &str,
     source: Option<(&Path, u64)>,
-) -> Result<String, String> {
-    let held = input_record("codex", logical, nonce, prompt, source, chrono::Utc::now());
-    hold_record::write(&held).inspect_err(|_| {
+) -> Result<Own, String> {
+    let text = submitted_text(prompt);
+    let record = HoldRecord {
+        screen_exact: false,
+        ..input_record("codex", logical, nonce, &text, source, chrono::Utc::now())
+    };
+    hold_record::write(&record).inspect_err(|_| {
         if owner_input::active() {
             owner_input::vetoed("hold_unavailable");
         }
     })?;
-    Ok(held.hold_id)
-}
-
-pub(super) fn release_own(logical: &str, nonce: &str, hold_id: &str) {
-    with_composer_mutation_lock(logical, || match hold_record::read(nonce) {
-        Ok(Some(Held::V2(held))) if held.hold_id != hold_id => {}
-        _ => warn_release(logical, release_hold(nonce)),
-    });
+    Ok(Own { record, text })
 }
 
 pub(super) fn admit_next(
@@ -58,13 +110,36 @@ pub(super) fn admit_next(
         _ if held.transcript.is_empty() => first_prompt_source(held).is_some(),
         _ => in_rollout(held),
     };
+    let submitted = matches!(hold_record::read(nonce)?,
+        Some(Held::V2(held)) if held.outcome_at.is_some());
+    let settles = submitted && (row.state == HostedState::Bound || !hook_logged(turn, nonce)?);
+    let notice = ports
+        .hold_notice()
+        .filter(|_| settles)
+        .map(|post| notice_of(post, nonce));
     let live = LivePorts {
         target: &target,
-        notice: None,
+        notice: notice.as_deref(),
     };
-    with_composer_mutation_lock(logical, || {
-        judge_with(logical, nonce, &live, &mut None, &receipt)
-    })?;
+    use std::ops::ControlFlow;
+    let judged =
+        composer::wait_for(
+            turn.cancel.as_deref(),
+            SETTLE_WAIT,
+            || match with_composer_mutation_lock(logical, || {
+                judge_with(logical, nonce, &live, &mut None, &receipt)
+            }) {
+                Ok(Verdict::Kept) if live.notice.is_some() => ControlFlow::Continue(()),
+                verdict => ControlFlow::Break(verdict),
+            },
+        );
+    match judged {
+        Ok(verdict) => {
+            verdict?;
+        }
+        Err(composer::WaitStop::Cancelled) => return Err(PROMPT_READY_CANCELLED_ERROR.into()),
+        Err(composer::WaitStop::TimedOut) => {}
+    }
     not_held(nonce)?;
     match row.state {
         HostedState::Pending => current_record(turn, runtime, nonce).map(Some),
@@ -95,7 +170,9 @@ fn in_rollout(held: &HoldRecord) -> bool {
         serde_json::from_str(line)
             .ok()
             .and_then(|row| user_input(&row))
-            .is_some_and(|(body, _)| hold_record::sha256_hex(body.as_bytes()) == held.frame_sha256)
+            .is_some_and(|(body, _)| {
+                hold_record::sha256_hex(submitted_text(&body).as_bytes()) == held.frame_sha256
+            })
     })
 }
 
@@ -109,9 +186,23 @@ mod tests {
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let first = record("late-observer", "late-nonce", "first", None).unwrap();
         let next = record("late-observer", "late-nonce", "next", None).unwrap();
-        release_own("late-observer", "late-nonce", &first);
+        first.release();
         assert_eq!(input_held("late-nonce"), Ok(true));
-        release_own("late-observer", "late-nonce", &next);
+        next.release();
         assert_eq!(input_held("late-nonce"), Ok(false));
+    }
+
+    #[test]
+    fn a_hold_ends_with_its_text_in_the_record_or_with_its_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let hold = |text| record("recorded", "recorded-nonce", text, None).unwrap();
+        let mut held = hold("  next\r\nline ").until_recorded();
+        held("another question");
+        assert_eq!(input_held("recorded-nonce"), Ok(true));
+        held("a draft, next\nline");
+        assert_eq!(input_held("recorded-nonce"), Ok(false));
+        drop(hold("never recorded").until_recorded());
+        assert_eq!(input_held("recorded-nonce"), Ok(false));
     }
 }

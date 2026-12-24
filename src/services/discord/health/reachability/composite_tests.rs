@@ -118,7 +118,6 @@ fn receipts_covering(
 }
 
 struct Case {
-    divergence: RowCoordinateDivergence,
     ledger: Option<ReachabilityLedger>,
     ledger_present: bool,
     ledger_observed_at_epoch_ms: Option<u64>,
@@ -132,7 +131,6 @@ struct Case {
 impl Default for Case {
     fn default() -> Self {
         Self {
-            divergence: RowCoordinateDivergence::SameFile,
             ledger: Some(ledger_with(Vec::new(), proven_incarnation())),
             ledger_present: true,
             // Observed on this very tick, with a live producer: the default
@@ -162,7 +160,6 @@ impl Case {
         let provider = provider();
         classify_reachability(ReachabilityInputs {
             provider: &provider,
-            divergence: self.divergence,
             ledger: self.ledger.as_ref(),
             ledger_present: self.ledger_present,
             ledger_observed_at_epoch_ms: self.ledger_observed_at_epoch_ms,
@@ -262,32 +259,6 @@ fn counterexample_2_foreign_generation_receipts_stay_unreachable() {
         ..Case::default()
     };
     assert_eq!(covered.classify(), ReachabilityVerdict::Reachable);
-}
-
-/// #4 — the row's coordinate and the independently resolved one name different
-/// files. §-1.4's point is that equal SIZE cannot mask this, and here that holds
-/// structurally rather than by fixture: `TranscriptFileId` carries `dev` and
-/// `ino` and no length at all, so there is no size for these two to agree on and
-/// none for the comparison to consult. Expected
-/// `Unknown{TranscriptCoordinateDivergence}`.
-#[test]
-fn counterexample_4_same_size_different_inode_is_divergence() {
-    let same_size_different_inode = divergence(
-        CoordinateObservation::Resolved(TranscriptFileId { dev: 7, ino: 11 }),
-        CoordinateObservation::Resolved(TranscriptFileId { dev: 7, ino: 12 }),
-    );
-    assert_eq!(same_size_different_inode, RowCoordinateDivergence::Diverged);
-
-    let case = Case {
-        divergence: same_size_different_inode,
-        ..Case::default()
-    };
-    let verdict = case.classify();
-    assert_not_unreachable(&verdict, "4");
-    assert_eq!(
-        verdict.unknown_reason(),
-        Some(ReachabilityUnknownReason::TranscriptCoordinateDivergence)
-    );
 }
 
 /// The frontier EOF clamp, at the consumer. A stale-high same-generation
@@ -564,7 +535,6 @@ fn observe_relay_verdict_expires_a_backdated_ledger_it_located_itself() {
             // No coordinates and no transcript: the shape a routine leaves
             // behind once its tmux session is gone, which is the #5942
             // population.
-            row_output_path: None,
             registry_output_path: None,
             pane_idle_confirmed: false,
             placeholder_present: false,
@@ -709,7 +679,6 @@ fn observe_rowless_channel(
     observe_relay_verdict(RelayVerdictProbe {
         provider: Some(&provider),
         channel_id,
-        row_output_path: None,
         registry_output_path: Some(transcript.to_str().expect("utf-8 transcript path")),
         pane_idle_confirmed: false,
         placeholder_present: false,

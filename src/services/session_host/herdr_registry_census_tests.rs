@@ -48,6 +48,7 @@ impl HerdrTransport for CensusTransport {
                             cwd: None,
                             foreground_cwd: None,
                             agent_status: None,
+                            terminal_title: None,
                         })
                         .collect(),
                 },

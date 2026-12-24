@@ -1350,49 +1350,6 @@ mod fake_discord {
         .await;
     }
 
-    async fn codex_blank_pane() {
-        await_within(
-            async {
-                let t = Scenario::start_for(
-                    "codex",
-                    "timeout",
-                    json!({
-                        "warm9379":{"answer":"warmed9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"withhold"]},
-                        "next9379":{"answer":"recovered9379"}
-                    }),
-                )
-                .await;
-                t.send("warm9379");
-                t.until("warm completion", || t.summaries() == 1).await;
-                std::fs::write(t.evidence.join("withhold"), "").unwrap();
-                t.blocked().await;
-                let start = std::time::Instant::now();
-                t.send("held9379");
-                let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
-                let window = Duration::from_secs(10);
-                t.visible(notice).await;
-                assert!(start.elapsed() < window);
-                t.until("no injection while the pane is blank", || {
-                    t.assert_inputs(&["warm9379"]);
-                    start.elapsed() >= window
-                })
-                .await;
-                t.assert_inputs(&["warm9379"]);
-                t.release();
-                t.until("readiness restored", || {
-                    t.evidence.join("restored.json").is_file()
-                })
-                .await;
-                t.send("next9379");
-                t.visible("recovered9379").await;
-                t.assert_inputs(&["warm9379", "next9379"]);
-                assert_eq!(t.count(notice), 1);
-            },
-            WAIT_CAP,
-        )
-        .await;
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_restart_during_first_reply_post_pg() {
         await_within(
@@ -1481,8 +1438,32 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
-        codex_blank_pane().await;
+    async fn fake_discord_codex_blank_pane_takes_the_next_input_pg() {
+        await_within(
+            async {
+                let t = Scenario::start_for(
+                    "codex",
+                    "blank",
+                    json!({
+                        "warm9379":{"answer":"warmed9379","events":["user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"blank",{"mark":"blank.json"}]},
+                        "next9379":{"answer":"recovered9379"}
+                    }),
+                )
+                .await;
+                t.send("warm9379");
+                t.until("warm completion", || t.summaries() == 1).await;
+                t.until("blank pane", || t.evidence.join("blank.json").is_file())
+                    .await;
+                let next = t.send("next9379");
+                t.visible("recovered9379").await;
+                t.completed(&next).await;
+                t.assert_inputs(&["warm9379", "next9379"]);
+                t.assert_injection_delay(&next, "next9379");
+                assert_eq!(t.count("recovered9379"), 1);
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2288,7 +2269,7 @@ mod fake_discord {
         .await
     }
 
-    fn replay_writes(wire: &str, inputs: &[Value]) -> Vec<Value> {
+    fn replay_writes(wire: &str, inputs: &[Value]) -> (Vec<Value>, Vec<Value>) {
         let mut ids: Vec<u64> = inputs
             .iter()
             .map(|input| input["d"]["id"].as_str().unwrap().parse().unwrap())
@@ -2301,7 +2282,8 @@ mod fake_discord {
                 ids.len() - 1
             }
         };
-        let mut writes = Vec::new();
+        let mut messages = Vec::new();
+        let mut reactions = Vec::new();
         for line in wire
             .split_inclusive('\n')
             .filter(|line| line.ends_with('\n'))
@@ -2332,7 +2314,7 @@ mod fake_discord {
                     .pointer("/message_reference/message_id")
                     .and_then(Value::as_str)
                     .map(|s| stable(s.parse().unwrap()));
-                writes.push(json!([op, id, reply, text]));
+                messages.push(json!([op, id, reply, text]));
             } else if let (Some(method @ ("PUT" | "DELETE")), Some((_, tail))) = (
                 event["method"].as_str(),
                 event["uri"]
@@ -2340,11 +2322,12 @@ mod fake_discord {
                     .and_then(|s| s.split_once("/messages/")),
             ) && let Some((message, reaction)) = tail.split_once("/reactions/")
             {
-                writes.push(json!([method, stable(message.parse().unwrap()), reaction]));
+                reactions.push(json!([method, stable(message.parse().unwrap()), reaction]));
             }
         }
-        assert!(writes.iter().any(|w| w[0] == "post") && writes.iter().any(|w| w[0] == "PUT"));
-        writes
+        assert!(messages.iter().any(|w| w[0] == "post"));
+        assert!(reactions.iter().any(|w| w[0] == "PUT"));
+        (messages, reactions)
     }
 
     #[tokio::test]

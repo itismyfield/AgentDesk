@@ -95,7 +95,7 @@ static POST_SCOPES: Counts = Mutex::new(BTreeMap::new());
 
 fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
     let scope = (
-        store.restart_notice_root().map(Path::to_path_buf),
+        store.runtime_root().ok().map(Path::to_path_buf),
         store.init().channel,
     );
     let mut counts = POST_SCOPES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -685,7 +685,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             )),
                             None => Box::pin(port.post_origin_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to, nonce.clone(),
+                                reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
                             )),
                         };
                         boot.first_post(serial, epoch);
@@ -870,6 +870,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             origin.clone(),
                             reply,
                             Some(nonce.clone()),
+                            open.unit_key.kind == UnitKind::Body,
                         );
                         Ok(Started::poll(
                             Box::pin(request),

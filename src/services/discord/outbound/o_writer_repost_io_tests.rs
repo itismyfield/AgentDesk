@@ -223,6 +223,46 @@ async fn bounded_create_shares_the_gateway_route_bucket_and_refuses_a_lone_limit
 }
 
 #[tokio::test]
+async fn repost_body_respects_agent_preview_policy_and_card_does_not() {
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let channel = 91427103;
+    let mut config = crate::config::Config::default();
+    config.agents.push(
+        serde_yaml::from_str(&format!(
+            "id: previews\nname: Previews\nlink_previews: true\nchannels:\n  claude: '{channel}'"
+        ))
+        .unwrap(),
+    );
+    crate::config_live_reload::install(config);
+
+    let mock = Mock::start(vec![created(Some(MARKER)), created(Some(MARKER))]).await;
+    let port = GatewayPort::new(Arc::new(serenity::Http::new("fixture-token")), 42)
+        .with_repost_base(mock.base.clone())
+        .repost_http()
+        .unwrap();
+    let ids = RepostIds::for_piece(MARKER).unwrap();
+    let mut envelope =
+        RepostEnvelope::additional_for_test(channel, "https://example.org/".into(), ids);
+    for body in [true, false] {
+        envelope.set_body_for_test(body);
+        let report = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
+        assert!(matches!(report.outcome, WireOutcome::Created(_)));
+    }
+    let flags: Vec<_> = mock
+        .requests()
+        .iter()
+        .map(|(_, payload)| {
+            let body: Value = serde_json::from_slice(payload).unwrap();
+            body["flags"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(flags, [0, 4]);
+}
+
+#[tokio::test]
 async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     let ids = RepostIds::for_piece(MARKER).unwrap();
     assert_eq!(ids.nonce().len(), 25);
@@ -237,7 +277,8 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
 
     let content = "https://example.org/ 첫 줄 😀\n```rust\nfn main() {}\n```".to_owned();
     let footer = format!("재확인 후 추가 전달 {MARKER}");
-    let built = serde_json::to_value(envelope().message()).unwrap();
+    let built =
+        serde_json::to_value(envelope().message(serenity::MessageFlags::SUPPRESS_EMBEDS)).unwrap();
     let seen = json!({"id":"9001", "channel_id": CHANNEL.to_string(), "author":{"id":"42"},
         "content":content, "components":built["components"]});
     let mock = Mock::start(vec![
@@ -262,7 +303,7 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
         .proxy(mock.base.clone())
         .ratelimiter_disabled(true)
         .build();
-    let legacy_message = crate::services::discord::http::text_message()
+    let legacy_message = crate::services::discord::http::text_message(None)
         .content(content.clone())
         .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
     // The mock's reply is not a full Message, so only the request it recorded matters here.
@@ -335,8 +376,8 @@ async fn repost_history_trusts_only_an_intact_piece_button() {
     let ids = RepostIds::for_piece(&marker).unwrap();
     assert!(RepostIds::for_piece(&format!("{marker}x")).is_none());
     let content = "https://example.org/article";
-    let message =
-        RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone()).message();
+    let message = RepostEnvelope::additional_for_test(CHANNEL, content.into(), ids.clone())
+        .message(serenity::MessageFlags::SUPPRESS_EMBEDS);
     let wire = serde_json::to_value(message).unwrap();
     let rows = &wire["components"];
     assert_eq!(rows.as_array().unwrap().len(), 1);

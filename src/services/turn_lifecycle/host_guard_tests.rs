@@ -28,7 +28,7 @@ async fn admitted_force_kills() {
             channel_id: Some(channel),
             tmux_name,
         };
-        force_kill_turn(Some(&registry), &target, "p4a host guard", "p4a").await
+        force_kill_turn(Some(registry.as_ref()), &target, "p4a host guard", "p4a").await
     };
     for (n, stored) in Stored::ALL.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_299_501_000_000 + n as u64);

@@ -61,18 +61,14 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
         scroll_back: i32,
     ) -> Result<String, HostError>;
-    fn capture_claude_dialog(
-        &self,
-        session: HostSessionRef<'_>,
-    ) -> Result<Option<crate::services::claude_tui::dialog::DialogKind>, HostError> {
-        self.capture_screen(session, 0)
-            .map(|pane| crate::services::claude_tui::dialog::dialog_kind(&pane))
-    }
     fn current_working_dir(
         &self,
         session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
+    fn window_title(&self, _session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "window_title"))
+    }
 
     /// Checks that the pinned hosted execution still owns its provider process.
     #[cfg(unix)]

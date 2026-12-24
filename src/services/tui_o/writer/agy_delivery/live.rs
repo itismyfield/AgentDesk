@@ -7,11 +7,12 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::super::translate::warn_failure;
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
 use super::plan::{
     DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
 };
-use super::translate::{ThoughtPiece, Translations, warn_failure};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -35,7 +36,7 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
     if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
         return Vec::new();
     }
-    crate::domain::message_split::split_with_source_ranges(&discord_body(text))
+    crate::domain::message_split::split_with_source_ranges(text)
         .into_iter()
         .enumerate()
         .filter(|(_, (payload, _))| !payload.trim().is_empty())
@@ -46,6 +47,42 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
             payload,
         })
         .collect()
+}
+
+fn render_speech(output: &TurnOutput, mut text: &str) -> (String, bool) {
+    use pulldown_cmark::{Event, Parser, Tag};
+    const OPEN: &str = "[System Message]:";
+    static END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)\[End System Message\][ \t]*\r?$(?:\n(?:Current local time:[^\n]*(?:\n|\z))?(?:[ \t]*\r?\n)*)?").unwrap()
+    });
+    if output.dialect.streams() || !text.contains(OPEN) {
+        return (discord_body(text), false);
+    }
+    let mut clean = String::new();
+    let mut stripped = false;
+    while let Some((start, _)) = text.match_indices(OPEN).find(|(pos, _)| {
+        (*pos == 0 || text[..*pos].ends_with('\n'))
+            && !Parser::new(text).into_offset_iter().any(|(event, span)| {
+                span.contains(pos)
+                    && matches!(
+                        event,
+                        Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote) | Event::Code(_)
+                    )
+            })
+    }) {
+        let Some(end) = END.find_at(text, start + OPEN.len()) else {
+            break;
+        };
+        clean.push_str(&text[..start]);
+        let next = end
+            .as_str()
+            .find(OPEN)
+            .map_or(end.end(), |i| end.start() + i);
+        text = &text[next..];
+        stripped = true;
+    }
+    clean.push_str(text);
+    (discord_body(&clean), stripped)
 }
 
 fn discord_body(body: &str) -> String {
@@ -202,7 +239,7 @@ pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
                 let request = port.edit_activity(channel, id, &before, &after);
                 if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
                 {
-                    warn_failure("late edit");
+                    warn_failure("agy", "late edit");
                 }
             }
         }
@@ -491,16 +528,33 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let reply = self
+        let split = self
             .cards()
             .iter()
             .rev()
             .find(|card| card.piece >= SPEECH_PIECE)
-            .and_then(|card| full.get(card.body_offset..))
-            .filter(|tail| dialect.streams() || !tail.trim().is_empty())
-            .unwrap_or(full);
-        let mut body = discord_body(reply);
+            .map(|card| card.body_offset)
+            .filter(|offset| full.is_char_boundary(*offset))
+            .unwrap_or(0);
+        let mut body = String::new();
+        let (mut start, mut posted, mut stripped) = (0, 0, false);
+        let boundaries = prompt.output.activity.iter().map(|(offset, _)| *offset);
+        for end in boundaries
+            .filter(|end| !dialect.streams() || *end == split)
+            .chain([full.len()])
+        {
+            if end > start {
+                let (part, removed) = render_speech(&prompt.output, &full[start..end]);
+                body.push_str(&part);
+                stripped |= removed;
+                start = end;
+            }
+            if end == split {
+                posted = body.len();
+            }
+        }
         if !body.trim().is_empty()
+            && (!stripped || !crate::utils::format::is_no_reply_only(&body))
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
             let name = if dialect.streams() {
@@ -510,11 +564,13 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if dialect.streams() && body.trim().is_empty() {
+        if (dialect.streams() || stripped && !prompt.followup) && body.trim().is_empty() {
+            posted = 0;
             body = "NO_REPLY".into();
         }
         let silent = prompt.followup && body.trim().is_empty();
         if silent {
+            posted = 0;
             body.clear();
         }
         let (terminal, footer) = match stop {
@@ -539,6 +595,7 @@ impl<'a> LiveReplay<'a> {
                         sha256: hash(&body),
                         body,
                         split_version: DONE_SPLIT_VERSION,
+                        posted,
                     },
                     footer,
                 )
@@ -560,6 +617,7 @@ impl<'a> LiveReplay<'a> {
                         sha256: hash(&body),
                         body,
                         split_version: DONE_SPLIT_VERSION,
+                        posted,
                     },
                     footer,
                 )
@@ -1026,7 +1084,9 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, speech_cards);
+    let cards = output.render_with_speech(finished, |ordinal, end, text| {
+        speech_cards(ordinal, end, &render_speech(output, text).0)
+    });
     if cards.is_empty() {
         return Vec::new();
     }

@@ -13,8 +13,7 @@ pub(super) fn build<'a>(
         #[cfg(unix)]
         native_context: None,
         pool,
-        registration_origin: None,
-        agy_foreground: None,
+        agy_imessage: false,
         shared: runtime,
         provider,
         prompt: payload,

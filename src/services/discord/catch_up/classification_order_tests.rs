@@ -381,7 +381,7 @@ type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, Stri
 
 struct TestCatchUpApi {
     http: Option<Arc<serenity::Http>>,
-    expired: Mutex<Vec<(ChannelId, u64)>>,
+    expired: Mutex<Vec<(ChannelId, u64, String)>>,
     current_user_id: Option<u64>,
     messages: Vec<serenity::Message>,
     phase2_messages: Option<Vec<serenity::Message>>,
@@ -516,23 +516,16 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         })
     }
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
+    fn reply_to_expired<'a>(
         &'a self,
-        _shared: &'a Arc<super::SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
+        original: &'a serenity::Message,
+        notice: String,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let _ = (channel_id, message_id);
-        })
-    }
-
-    fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.expired
                 .lock()
                 .unwrap()
-                .push((original.channel_id, original.id.get()))
+                .push((original.channel_id, original.id.get(), notice))
         })
     }
 
@@ -1390,9 +1383,13 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         assert_eq!(queued_sources(&shared, channel).await, [pending]);
+        let notice = "⚠️ 24시간 안에 처리하지 못한 agy 요청 1건을 실행하지 않았습니다. 필요하면 다시 보내주세요.";
         assert_eq!(
             *api.expired.lock().unwrap(),
-            [(channel, expired.get()), (channel, expired_again.get())]
+            [
+                (channel, expired.get(), notice.to_owned()),
+                (channel, expired_again.get(), notice.to_owned())
+            ]
         );
         assert_eq!(
             api.dead_letters.lock().unwrap()[0].message_id,

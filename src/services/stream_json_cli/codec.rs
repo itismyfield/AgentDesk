@@ -4,8 +4,6 @@ use serde_json::Value;
 
 use crate::services::agent_protocol::StreamMessage;
 
-mod agy_capture;
-
 pub trait StreamJsonCodec: Send {
     fn push_stdout_line(&mut self, line: &str) -> Result<Vec<StreamMessage>, String>;
     fn finish(
@@ -13,18 +11,11 @@ pub trait StreamJsonCodec: Send {
         exit_code: Option<i32>,
         stderr: &str,
     ) -> Result<Vec<StreamMessage>, String>;
-
-    fn start_capture(&mut self, _resume: Option<uuid::Uuid>) {}
-    fn captured_body(&mut self) -> Option<(uuid::Uuid, String)> {
-        None
-    }
 }
 
 /// AGY `event=init|step_update|result` codec.
 pub struct AgyCodec {
     session_id: Option<String>,
-    capture: Option<agy_capture::Capture>,
-    final_body_only: bool,
     body: String,
     usage_steps: std::collections::BTreeSet<i64>,
     last_step_error: Option<String>,
@@ -36,20 +27,11 @@ impl AgyCodec {
     pub fn new() -> Self {
         Self {
             session_id: None,
-            capture: None,
-            final_body_only: false,
             body: String::new(),
             usage_steps: std::collections::BTreeSet::new(),
             last_step_error: None,
             terminal: None,
             finished: false,
-        }
-    }
-
-    pub(super) fn final_body_only() -> Self {
-        Self {
-            final_body_only: true,
-            ..Self::new()
         }
     }
 }
@@ -61,17 +43,8 @@ impl Default for AgyCodec {
 }
 
 impl StreamJsonCodec for AgyCodec {
-    fn start_capture(&mut self, resume: Option<uuid::Uuid>) {
-        self.capture = Some(agy_capture::Capture::new(resume));
-    }
-
-    fn captured_body(&mut self) -> Option<(uuid::Uuid, String)> {
-        self.capture.as_mut()?.body(&self.body)
-    }
-
     fn push_stdout_line(&mut self, line: &str) -> Result<Vec<StreamMessage>, String> {
-        let had_terminal = self.terminal.is_some();
-        if self.finished || (had_terminal && self.capture.is_none()) {
+        if self.finished || self.terminal.is_some() {
             return Ok(Vec::new());
         }
         let trimmed = line.trim();
@@ -80,12 +53,7 @@ impl StreamJsonCodec for AgyCodec {
         }
         let envelope: Value = match serde_json::from_str(trimmed) {
             Ok(envelope) => envelope,
-            Err(error) => {
-                return self.invalid_stdout(
-                    had_terminal,
-                    format!("malformed AGY StreamJson line: {error}"),
-                );
-            }
+            Err(error) => return Err(format!("malformed AGY StreamJson line: {error}")),
         };
         let event = envelope
             .get("event")
@@ -95,20 +63,9 @@ impl StreamJsonCodec for AgyCodec {
         // fields at the top level. Never mix terminal fields across the two.
         let json = match envelope.get(event) {
             Some(payload) if payload.is_object() => payload,
-            Some(_) => {
-                return self.invalid_stdout(
-                    had_terminal,
-                    format!("AGY {event} payload must be an object"),
-                );
-            }
+            Some(_) => return Err(format!("AGY {event} payload must be an object")),
             None => &envelope,
         };
-        if let Some(capture) = &mut self.capture {
-            capture.observe(event, json, &envelope);
-        }
-        if had_terminal {
-            return Ok(Vec::new());
-        }
         match event {
             "init" => {
                 let id = json
@@ -130,11 +87,9 @@ impl StreamJsonCodec for AgyCodec {
                     if let Some(delta) = json.get("text_delta").and_then(Value::as_str) {
                         if !delta.is_empty() {
                             self.body.push_str(delta);
-                            if !self.final_body_only {
-                                out.push(StreamMessage::Text {
-                                    content: delta.to_string(),
-                                });
-                            }
+                            out.push(StreamMessage::Text {
+                                content: delta.to_string(),
+                            });
                         }
                     }
                 }
@@ -181,16 +136,14 @@ impl StreamJsonCodec for AgyCodec {
                     return Ok(Vec::new());
                 }
                 let mut out = Vec::new();
-                if (self.final_body_only || self.body.is_empty())
+                if self.body.is_empty()
                     && let Some(response) = json.get("response").and_then(Value::as_str)
                     && !response.trim().is_empty()
                 {
                     self.body = response.to_string();
-                    if !self.final_body_only {
-                        out.push(StreamMessage::Text {
-                            content: response.to_string(),
-                        });
-                    }
+                    out.push(StreamMessage::Text {
+                        content: response.to_string(),
+                    });
                 }
                 // Finalization needs both the terminal record and process exit.
                 // In particular, SUCCESS may accompany a permission denial on
@@ -280,21 +233,6 @@ impl StreamJsonCodec for AgyCodec {
 }
 
 impl AgyCodec {
-    fn invalid_stdout(
-        &mut self,
-        had_terminal: bool,
-        error: String,
-    ) -> Result<Vec<StreamMessage>, String> {
-        if had_terminal {
-            if let Some(capture) = &mut self.capture {
-                capture.invalidate();
-            }
-            Ok(Vec::new())
-        } else {
-            Err(error)
-        }
-    }
-
     fn remember_step_error(&mut self, json: &Value, step_type: &str) {
         let state = json
             .get("status")

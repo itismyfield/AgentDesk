@@ -64,7 +64,7 @@ pub(crate) async fn execute_intake_turn_core(
         request,
         (None, None, None),
         uploads,
-        (true, None),
+        true,
     )
     .await
 }

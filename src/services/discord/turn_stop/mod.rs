@@ -181,7 +181,8 @@ pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
 
 pub fn stale_inflight_message(saved_response: &str) -> String {
     use super::response_sanitizer::sanitize_hidden_context_and_strip_chrome;
-    use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
+    const INCOMPLETE_RESPONSE_NOTICE: &str =
+        "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요.";
 
     let cleaned = sanitize_hidden_context_and_strip_chrome(saved_response.trim());
     let cleaned = cleaned.trim();

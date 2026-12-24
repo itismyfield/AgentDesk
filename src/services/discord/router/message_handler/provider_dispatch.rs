@@ -30,7 +30,6 @@ pub(in crate::services::discord) use owner_input::{
 };
 pub(super) mod replay_scope;
 mod stream_json_turn;
-pub(super) use stream_json_turn::AgyForeground;
 
 /// No input owner runs a turn off unix.
 #[cfg(not(unix))]
@@ -55,8 +54,7 @@ pub(super) struct StreamingTurn<'a> {
     #[cfg(unix)]
     pub native_context: Option<serde_json::Value>,
     pub pool: Option<&'a sqlx::PgPool>,
-    pub registration_origin: Option<bool>,
-    pub agy_foreground: Option<AgyForeground>,
+    pub agy_imessage: bool,
     /// The bot whose channel lease a Herdr turn takes to resolve an unplaced launch.
     pub shared: Option<&'a Arc<crate::services::discord::SharedData>>,
     pub provider: &'a ProviderKind,
@@ -93,8 +91,7 @@ impl<'a> StreamingTurn<'a> {
         Self {
             native_context: None,
             pool,
-            registration_origin: None,
-            agy_foreground: None,
+            agy_imessage: false,
             shared: None,
             provider,
             prompt,
@@ -252,14 +249,7 @@ fn execute_inner(
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
 ) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
-    if turn
-        .agy_foreground
-        .as_ref()
-        .is_some_and(AgyForeground::requires_agy)
-        && (*turn.provider != ProviderKind::Antigravity
-            || !matches!(turn.host, TurnHost::NonTerminal | TurnHost::StreamJson)
-            || owner.is_some())
-    {
+    if turn.agy_imessage {
         return Err("agy iMessage turn cannot use another execution path".into());
     }
     let start = if start.receipt_id().is_some() {
@@ -347,6 +337,12 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
     match turn.host {
         TurnHost::StreamJson if *turn.provider != ProviderKind::Antigravity => {
             return Err("stream-json provider mismatch".into());
+        }
+        TurnHost::NonTerminal if *turn.provider == ProviderKind::Antigravity => {
+            return Err(HerdrRefusal::ProviderUnsupported {
+                provider: turn.provider.as_str().into(),
+            }
+            .to_string());
         }
         TurnHost::NonTerminal | TurnHost::StreamJson => {}
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
@@ -637,6 +633,10 @@ mod herdr {
             self.confirmed(owner, record, target)
         }
 
+        fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
+            Some(self.input_hold_notice("codex"))
+        }
+
         fn save_settings_resume(
             &self,
             record: &HostedExecution,
@@ -743,15 +743,19 @@ mod herdr {
         }
 
         fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
-            let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
-            let post = crate::services::discord::queue_io::retained_notice::input_hold;
-            Some(Arc::new(move |nonce: &str, hold: &str| {
-                runtime.block_on(post(&pool, "claude", channel, (nonce, hold)))
-            }))
+            Some(self.input_hold_notice("claude"))
         }
     }
 
     impl BootPorts<'_> {
+        fn input_hold_notice(&self, provider: &'static str) -> Arc<herdr_turn::HoldNotice> {
+            let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
+            let post = crate::services::discord::queue_io::retained_notice::input_hold;
+            Arc::new(move |nonce: &str, hold: &str| {
+                runtime.block_on(post(&pool, provider, channel, (nonce, hold)))
+            })
+        }
+
         /// Waits on the channel's transition lease as any transition claim does.
         fn lease(&self) -> Result<UnplacedLease, String> {
             let shared = self.shared.ok_or("no channel lease")?;

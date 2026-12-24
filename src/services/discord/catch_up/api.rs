@@ -80,12 +80,17 @@ pub(super) trait CatchUpDiscordApi: Sync {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()>;
+    fn cleanup_recovered_catch_up_hourglass(
+        &self,
+        shared: &Arc<SharedData>,
+        msg: &serenity::Message,
+    ) {
+        if let Some(http) = self.discord_http() {
+            drop(reaction_cleanup::cleanup_recovered_catch_up_hourglass(
+                http, shared, msg,
+            ));
+        }
+    }
 
     /// Both phases commit recoveries through this one call.
     fn enqueue_intervention<'a>(
@@ -109,15 +114,15 @@ pub(super) trait CatchUpDiscordApi: Sync {
         })
     }
 
-    fn reply_to_expired<'a>(&'a self, original: &'a serenity::Message) -> BoxFuture<'a, ()> {
+    fn reply_to_expired<'a>(
+        &'a self,
+        original: &'a serenity::Message,
+        notice: String,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Some(http) = self.discord_http()
-                && let Err(error) = super::super::http::send_channel_message_reply(
-                    http,
-                    original,
-                    super::restart_notice::expired(),
-                )
-                .await
+                && let Err(error) =
+                    super::super::http::send_channel_message_reply(http, original, notice).await
             {
                 tracing::warn!(%error, channel_id = %original.channel_id, message = %original.id, "catch-up expiry reply failed");
             }
@@ -202,20 +207,6 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
                 .messages(self.http, request.into_get_messages())
                 .await
                 .map_err(|err| err.to_string())
-        })
-    }
-
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            reaction_cleanup::cleanup_recovered_catch_up_hourglass(
-                self.http, shared, channel_id, message_id,
-            )
-            .await;
         })
     }
 }

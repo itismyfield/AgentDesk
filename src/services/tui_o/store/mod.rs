@@ -18,7 +18,6 @@ pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
 pub mod ledger;
 pub mod restart_end;
-pub mod restart_notice;
 pub mod rotation;
 mod source_refresh;
 pub mod spool;
@@ -313,11 +312,6 @@ impl OStore {
         !not_found(&self.channel_dir(channel))
     }
 
-    /// Any channel state outside a readable, standalone AGY spool holds pane initialization.
-    pub(crate) fn has_pane_artifacts(&self, channel: u64) -> bool {
-        self.has_channel_dir(channel) && !agy_spool::is_spool_only(&self.channel_dir(channel))
-    }
-
     /// Channels whose directory holds an `init` entry, readable or not. Only canonical ids count,
     /// so `042` never stands for channel 42.
     pub fn channels_with_init(&self) -> io::Result<std::collections::BTreeSet<u64>> {
@@ -589,7 +583,7 @@ impl ChannelStore {
     }
 
     /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
-    fn runtime_root(&self) -> Result<&Path, String> {
+    pub(super) fn runtime_root(&self) -> Result<&Path, String> {
         (self.dir.parent())
             .filter(|parent| {
                 parent

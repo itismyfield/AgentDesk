@@ -177,16 +177,19 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_begin_uploads_a_copy_while_the_build_step_still_runs(self):
         requests, refusals, finalized = [], [500], threading.Semaphore(0)
+        request_lock = threading.Lock()
 
         class Artifacts(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
-                status = refusals.pop() if refusals else 200
+                with request_lock:
+                    status = refusals.pop() if refusals else 200
+                    if status == 200:
+                        requests.append((self.command + " " + self.path, self.headers.get("Authorization"), body))
                 self.send_response(status)
                 self.end_headers()
                 if status != 200:
                     return
-                requests.append((self.command + " " + self.path, self.headers.get("Authorization"), body))
                 self.wfile.write(json.dumps({"ok": True, "signed_upload_url": origin + "/blob?sig=signed"}).encode())
                 if self.path.endswith("/FinalizeArtifact"):
                     finalized.release()

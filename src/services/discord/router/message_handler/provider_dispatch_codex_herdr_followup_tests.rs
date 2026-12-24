@@ -125,7 +125,6 @@ fn replace_turn<T>(
             let rig = rig.upgrade().unwrap();
             rig.provider_seen(&context, false);
             rig.show_panes(&[]);
-            rig.answer("pane.read", Value::Null);
             rig.answer("pane.process_info", Value::Null);
             if pause {
                 let (resume, resumed) = std::sync::mpsc::channel::<()>();
@@ -157,7 +156,7 @@ fn replace_turn<T>(
             .iter()
             .any(|r| r["method"] == SINGLE_PANE_TERMINATION);
         assert_eq!(terminated, replacing);
-        fx.rig.answer("pane.read", screen(READY));
+        fx.rig.show_titles(&[Some("work")]);
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 2
         }) {
@@ -426,17 +425,8 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         1
     );
     cache_window(340000);
-    fx.rig.answer("pane.read", Value::Null);
     replace(&fx, &ports)?;
     let _next_effort = fx.reasoning_effort("high");
-    fx.rig.answer(
-        "pane.read",
-        screen(
-            "
-› unsent draft
-gpt-5.4 xhigh · /tmp",
-        ),
-    );
     replace(&fx, &ports)?;
     assert_launch(&fx, "gpt-6-sol", "high");
     if terminate.is_none() {
@@ -793,20 +783,6 @@ fn compact_and_recall(fx: &Fixture, ports: &Ports<'_>, path: &Path) -> Result<St
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let target = session_host::herdr_endpoints().target(record).unwrap();
-    let ansi = |text| {
-        let mut view = screen(text);
-        view["read"]["format"] = json!("ansi");
-        view
-    };
-    let staged = "› /compact        summarize conversation to prevent hitting the context limit\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left";
-    fx.rig.answer_sequence(
-        "pane.read",
-        [
-            ansi("› \n\n  gpt-5.4 · Fast off · Context 100% left"),
-            ansi(staged),
-            screen(READY),
-        ],
-    );
     assert_eq!(
         compact::send(&target, fx.logical(), &|| fx.record() == bound),
         Outcome::Sent

@@ -344,6 +344,7 @@ jobs:
               - 'src/services/discord/admin_host_guard.rs'
               - 'src/services/discord/agentdesk_config.rs'
               - 'src/services/discord/bot_runtime.rs'
+              - 'src/services/discord/catch_up.rs'
               - 'src/services/discord/catch_up/**'
               - 'src/services/discord/commands/**'
               - 'src/services/discord/decisions/**'
@@ -1316,7 +1317,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh f400c1ee8de64e3a00c234373a10026dd94a750ac74d8421bf413ff11fe22b7b
+          pin scripts/check-ci-runner-hardening.sh d4e851f2349e647e06bf0bc3cb8f08b7984f2af157e922db0510eb6da0d63b77
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

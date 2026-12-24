@@ -199,6 +199,7 @@ impl Case {
                 tx,
                 Some(actor),
                 is_alive,
+                None,
             )
         });
         join_within(reader, WAIT_CAP).unwrap();

@@ -16,6 +16,16 @@ pub(crate) fn run_herdr(
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> PlanRun {
+    let mut actions = actions.to_vec();
+    if let [
+        ..,
+        TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text),
+        TuiInputAction::Enter,
+    ] = actions.as_mut_slice()
+        && leaves_completion_open(text)
+    {
+        text.push(' ');
+    }
     writer(
         target.pane_id(),
         target,
@@ -23,5 +33,12 @@ pub(crate) fn run_herdr(
         cancel_token,
         Protocol::Codex,
     )
-    .run(actions, |_, _, _| Ok(()))
+    .run(&actions, |_, _, _| Ok(()))
+}
+
+#[cfg(unix)]
+fn leaves_completion_open(text: &str) -> bool {
+    text.split_whitespace()
+        .next_back()
+        .is_some_and(|word| word.starts_with(['@', '$']))
 }

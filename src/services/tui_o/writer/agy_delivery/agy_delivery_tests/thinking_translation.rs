@@ -6,7 +6,7 @@ use axum::routing::{MethodRouter, post};
 use serde_json::{Value, json};
 
 use super::super::recovery::close_for_clear;
-use super::super::translate::{Translations, tests::serve};
+use super::super::translate::Translations;
 use super::*;
 use crate::services::agy_acp::relay::launch::{RecordedObserver, recover_prompt};
 use crate::services::agy_acp::relay::output::{
@@ -18,6 +18,7 @@ use crate::services::tui_o::shadow::THINKING_LABEL;
 use crate::services::tui_o::store::agy_delivery::survey;
 use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
 use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
+use crate::services::tui_o::writer::translate::tests::serve;
 use crate::test_support::wait::poll_within;
 
 impl super::super::live::LatePort for Wire {
@@ -180,6 +181,35 @@ const SECOND: &str = "Verifying the pending card before the final reply.";
 const SECOND_KO: &str = "최종 답변 전에 대기 중인 카드를 검증합니다.";
 const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
+fn update(update: Value) -> Value {
+    let params = json!({"sessionId": SESSION, "update": update});
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
+}
+
+fn chunk(kind: &str, text: &str) -> Value {
+    let content = json!({"type": "text", "text": text});
+    update(json!({"sessionUpdate": kind, "content": content}))
+}
+
+fn thinks(text: &str) -> Value {
+    chunk("agent_thought_chunk", text)
+}
+
+fn says(text: &str) -> Value {
+    chunk("agent_message_chunk", text)
+}
+
+fn runs(command: &str) -> Value {
+    update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "one", "kind": "execute",
+        "status": "completed", "rawInput": {"CommandLine": command},
+    }))
+}
+
+fn stops(reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": reason}})
+}
+
 struct Resumed {
     turn: Recorded,
     relay_dir: PathBuf,
@@ -192,10 +222,11 @@ struct Resumed {
 
 impl Resumed {
     async fn new() -> Self {
-        Self::with_tool_reply(None).await
+        let middle = [thinks(SECOND), says("Part two.")];
+        Self::with_updates(&middle, &[stops("end_turn")]).await
     }
 
-    async fn with_tool_reply(tail: Option<&str>) -> Self {
+    async fn with_updates(middle: &[Value], finish: &[Value]) -> Self {
         let turn = Recorded::new(tempfile::tempdir_in("/tmp").unwrap());
         let (root, lease) = (turn.root.path().to_owned(), turn.lease);
         let (relay_dir, fifo) = (root.join("relay"), root.join("held"));
@@ -203,29 +234,7 @@ impl Resumed {
         assert!(mkfifo.unwrap().success());
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
         let relay = Relay::create(&relay_dir, header.clone()).unwrap();
-        let chunk = |kind: &str, text: &str| {
-            let content = json!({"type": "text", "text": text});
-            let update = json!({"sessionUpdate": kind, "content": content});
-            let params = json!({"sessionId": SESSION, "update": update});
-            json!({"jsonrpc": "2.0", "method": "session/update", "params": params})
-        };
-        let thought = chunk("agent_thought_chunk", SECOND);
-        let message = chunk("agent_message_chunk", "Part two.");
-        let mut finish = Vec::new();
-        let middle = if let Some(tail) = tail {
-            let tool = json!({"jsonrpc":"2.0", "method":"session/update", "params":{
-                "sessionId": SESSION, "update":{"sessionUpdate":"tool_call","toolCallId":"one",
-                "kind":"execute","status":"completed","rawInput":{"CommandLine":"git status"}}
-            }});
-            if !tail.is_empty() {
-                finish.push(chunk("agent_message_chunk", tail));
-            }
-            vec![tool, message, thought]
-        } else {
-            vec![thought, message]
-        };
-        finish.push(json!({"jsonrpc":"2.0", "id":1, "result":{"stopReason":"end_turn"}}));
-        let lines = |frames: Vec<Value>| {
+        let lines = |frames: &[Value]| {
             frames
                 .iter()
                 .map(Value::to_string)
@@ -240,8 +249,8 @@ read -r go < "$1"
 printf '%s\n' '{}'
 read -r go < "$1"
 printf '%s\n' '{}'"#,
-            chunk("agent_thought_chunk", ENGLISH),
-            chunk("agent_message_chunk", "Part one. "),
+            thinks(ENGLISH),
+            says("Part one. "),
             lines(middle),
             lines(finish),
         );
@@ -373,6 +382,34 @@ printf '%s\n' '{}'"#,
         }
     }
 
+    async fn finished(middle: &[Value], reason: &str) -> (Vec<String>, Option<String>) {
+        let mut turn = Self::with_updates(middle, &[stops(reason)]).await;
+        turn.proceed();
+        turn.proceed();
+        (&mut turn.running).await.unwrap().unwrap();
+        turn.settle().await;
+        turn.shown_and_stored()
+    }
+
+    fn shown_and_stored(&self) -> (Vec<String>, Option<String>) {
+        let state = survey(self.turn.root.path(), 7).unwrap().remove(0);
+        let mut shown: Vec<_> = messages(&self.port)
+            .into_iter()
+            .map(|(_, text)| {
+                if text.contains("git status") {
+                    "git status".into()
+                } else {
+                    text.trim().to_owned()
+                }
+            })
+            .collect();
+        assert_eq!(self.port.posts(), shown.len());
+        let footer = state.restore_plan().unwrap().footer.payload;
+        assert_eq!(shown.pop(), Some(footer));
+        assert_eq!(shown.remove(0), thought(ENGLISH));
+        (shown, self.effects.transcript.take())
+    }
+
     async fn assert_delivered(self, thoughts: [&str; 2], edits: usize) {
         assert_eq!(self.thoughts(), thoughts);
         let delivered = messages(&self.port);
@@ -387,9 +424,81 @@ printf '%s\n' '{}'"#,
 }
 
 #[tokio::test]
+async fn system_blocks_end_at_speech_segment_edges() {
+    let block = "[System Message]: event\n[End System Message]";
+    let second = thought(SECOND);
+    for text in [
+        block.to_owned(),
+        format!("{block}\nCurrent local time: 09:30"),
+    ] {
+        let middle = [
+            runs("git status"),
+            says(&text),
+            thinks(SECOND),
+            says("결론"),
+        ];
+        let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+        assert_eq!(shown, ["Part one.", "git status", &second, "결론"]);
+        assert_eq!(stored.as_deref(), Some("Part one. 결론"));
+    }
+    let before_reply = [
+        says(&format!("\n{block}\nCurrent local time: 09:30")),
+        thinks(SECOND),
+        says("첫 줄\n둘째 줄"),
+    ];
+    let (shown, stored) = Resumed::finished(&before_reply, "end_turn").await;
+    assert_eq!(shown, ["Part one.", &second, "첫 줄\n둘째 줄"]);
+    assert_eq!(stored.as_deref(), Some("Part one. \n첫 줄\n둘째 줄"));
+    let middle = [
+        says("\n[System Message]: 미완성"),
+        runs("git status"),
+        says("중간"),
+        thinks(SECOND),
+    ];
+    let mut turn = Resumed::with_updates(&middle, &[says("결론"), stops("end_turn")]).await;
+    ToolCardSwitch::Tool
+        .set(turn.turn.root.path(), 7, false, 456)
+        .unwrap();
+    turn.proceed();
+    let open = turn
+        .recorded("Part one. \n[System Message]: 미완성중간")
+        .await;
+    let mut live = turn.live();
+    live.capture(turn.turn.root.path(), &open.output, None)
+        .unwrap();
+    live.drain_all(&turn.port, &Delivery).await.unwrap();
+    drop(live);
+    turn.proceed();
+    (&mut turn.running).await.unwrap().unwrap();
+    turn.settle().await;
+    let (shown, stored) = turn.shown_and_stored();
+    assert_eq!(
+        shown,
+        [
+            "Part one. \n[System Message]: 미완성",
+            "중간",
+            &second,
+            "결론"
+        ]
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("Part one. \n[System Message]: 미완성중간결론")
+    );
+}
+
+#[tokio::test]
 async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
-    for (tail, expected) in [("결론", "결론"), ("", "Part one. Part two.")] {
-        let mut turn = Resumed::with_tool_reply(Some(tail)).await;
+    for (tail, wrapped) in [("결론", false), ("", false), ("결론", true)] {
+        let mut middle = vec![runs("git status")];
+        if wrapped {
+            middle.push(says("\n[System Message]:\ninternal"));
+            middle.push(says("\n[End System Message]\nCurrent local time: 09:30"));
+        } else {
+            middle.push(says("Part two."));
+        }
+        middle.push(thinks(SECOND));
+        let mut turn = Resumed::with_updates(&middle, &[says(tail), stops("end_turn")]).await;
         turn.proceed();
         let read = async || {
             output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
@@ -409,21 +518,84 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
             .iter()
             .map(|(_, text)| text.trim())
             .collect::<Vec<_>>();
-        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts.len(), if wrapped { 3 } else { 4 }, "{texts:?}");
         assert_eq!(texts[1], "Part one.");
         assert!(texts[2].contains("git status"));
-        assert_eq!(texts[3], "Part two.");
+        assert_eq!(texts.get(3).copied(), (!wrapped).then_some("Part two."));
         turn.proceed();
         (&mut turn.running).await.unwrap().unwrap();
-        let end = output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
-            .unwrap()
-            .unwrap();
-        let mut live = turn.live();
-        live.capture(turn.turn.root.path(), &end.output, end.terminal.as_ref())
-            .unwrap();
-        let plan = live.seal(&end, None, &[], None).unwrap();
-        assert_eq!(plan.done_body(), Some(expected));
+        turn.settle().await;
+        let second = thought(SECOND);
+        let mut expected = vec!["Part one.", "git status"];
+        expected.extend((!wrapped).then_some("Part two."));
+        expected.push(&second);
+        expected.extend(Some(tail).filter(|tail| !tail.is_empty()));
+        let (shown, stored) = turn.shown_and_stored();
+        assert_eq!(shown, expected);
+        let between = if wrapped { "\n" } else { "Part two." };
+        assert_eq!(stored, Some(format!("Part one. {between}{tail}")));
+        let saved = std::fs::read(turn.turn.dir().join("100.json")).unwrap();
+        let journal: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(journal["version"], 6, "v5 readers reject posted offsets");
     }
+}
+
+#[tokio::test]
+async fn text_already_posted_before_a_tool_is_not_posted_again_when_the_turn_ends() {
+    let (shown, stored) = Resumed::finished(&[runs("git status")], "end_turn").await;
+    assert_eq!(shown, ["Part one.", "git status"]);
+    assert_eq!(stored.as_deref(), Some("Part one. "));
+}
+
+#[tokio::test]
+async fn blank_text_after_a_tool_is_stored_but_not_posted() {
+    let middle = [runs("git status"), says("\n\n")];
+    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+    assert_eq!(shown, ["Part one.", "git status"]);
+    assert_eq!(stored.as_deref(), Some("Part one. \n\n"));
+}
+
+#[tokio::test]
+async fn text_after_a_tool_is_posted_alone_and_the_transcript_keeps_both_parts() {
+    let middle = [runs("git status"), says("Part two.")];
+    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+    assert_eq!(shown, ["Part one.", "git status", "Part two."]);
+    assert_eq!(stored.as_deref(), Some("Part one. Part two."));
+}
+
+#[tokio::test]
+async fn turn_without_spoken_cards_posts_and_stores_the_whole_text_once() {
+    let (shown, stored) = Resumed::finished(&[says("Part two.")], "end_turn").await;
+    assert_eq!(shown, ["Part one. Part two."]);
+    assert_eq!(stored.as_deref(), Some("Part one. Part two."));
+}
+
+#[tokio::test]
+async fn turn_cut_at_the_length_limit_after_a_tool_posts_only_the_notice() {
+    let (shown, stored) = Resumed::finished(&[runs("git status")], "max_tokens").await;
+    let notice = "(agy 응답이 길이 한도에서 잘렸습니다.)";
+    assert_eq!(shown, ["Part one.", "git status", notice]);
+    assert_eq!(stored, Some(format!("Part one. \n\n{notice}")));
+}
+
+#[tokio::test]
+async fn no_reply_after_a_tool_is_stored_but_not_posted() {
+    let middle = [runs("git status"), says("NO_REPLY")];
+    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+    assert_eq!(shown, ["Part one.", "git status"]);
+    assert_eq!(stored.as_deref(), Some("Part one. NO_REPLY"));
+}
+
+#[tokio::test]
+async fn file_links_around_a_tool_keep_the_posted_boundary() {
+    let middle = [
+        says("[one](file:///tmp/one.rs)"),
+        runs("git status"),
+        says("[two](file:///tmp/two.rs)"),
+    ];
+    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+    assert_eq!(shown, ["Part one. `one`", "git status", "`two`"]);
+    assert_eq!(stored.as_deref(), Some("Part one. `one``two`"));
 }
 
 async fn translate_with(handler: MethodRouter) -> impl Drop {

@@ -45,7 +45,14 @@ pub(super) async fn admitted_owner_uploads(
             owned_uploads: uploads,
         }));
     }
-    let notice = "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요.";
+    let notice = if !cfg!(unix)
+        && *provider == ProviderKind::Antigravity
+        && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+    {
+        "Windows에서는 아직 agy 채널 대화를 지원하지 않아요."
+    } else {
+        "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요."
+    };
     let channels = (channel_id, original_channel_id);
     notify(http, shared, channels, notice.into()).await;
     let take = pre_admission_control::take_channel_input_state;
@@ -66,7 +73,7 @@ pub(super) async fn notify(
 ) {
     rate_limit_wait(shared, original).await;
     if let Err(error) =
-        crate::services::discord::http::send_channel_message(http, original, &refusal).await
+        crate::services::discord::http::send_channel_message(http, original, &refusal, false).await
     {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }

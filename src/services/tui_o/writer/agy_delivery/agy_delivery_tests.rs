@@ -90,6 +90,7 @@ impl Fixture {
                     body: body.into(),
                     sha256: hash(body),
                     split_version: 1,
+                    posted: 0,
                 },
             },
             None,
@@ -322,6 +323,7 @@ impl Projection for Settled {
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
     delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
+    transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -350,11 +352,12 @@ impl Projection for Effects {
         _: TurnLease,
         _: (Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
-        _: Option<&str>,
+        body: Option<&str>,
         _: (&[u64], [u8; 32]),
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
+        *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
 
@@ -468,6 +471,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
                 body: body.into(),
                 sha256: hash(body),
                 split_version: 1,
+                posted: 0,
             },
         },
         Some(&origin),
@@ -862,6 +866,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
                 body: "final reply".into(),
                 sha256: hash("final reply"),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2023,6 +2028,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
                 sha256: hash(&body),
                 body: body.clone(),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2036,6 +2042,74 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         .seal(plan.stamp())
         .unwrap();
     (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
+    use crate::services::agy_acp::relay::Header;
+
+    let (temp, lease, _, plan) = recorded_twenty_chunk_turn();
+    let root = temp.path();
+    let execution = unfinished(root, 7).unwrap()[0].execution;
+    let header = Header::new(7, execution, "fixture".into());
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let port = Wire::default();
+    let effects = Effects::default();
+    effects.active.set(Some(lease));
+    let sibling = TurnLease {
+        key: TurnKey {
+            id: id(101),
+            nonce: Uuid::new_v4(),
+            ..lease.key
+        },
+        ..lease
+    };
+    let mut active =
+        LiveReplay::reserve_recorded(root, &gate, epoch, sibling, (execution, &[], None), None)
+            .unwrap();
+    let replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
+    record_custody_scan(root, [7]);
+    let relay = (root, &header, None, None);
+    let recover = || recover_custody(root, 7, relay, &gate, &port, &Delivery, &effects);
+    let finish = || finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects);
+    let counts = || (port.posts(), effects.releases.get());
+    assert!(!recover().await.unwrap());
+    assert!(!finish().await.unwrap());
+    assert_eq!(counts(), (0, 0));
+    assert!(effects.calls.borrow().is_empty());
+    assert!(
+        unfinished(root, 7)
+            .unwrap()
+            .iter()
+            .any(|t| t.lease == sibling && !t.sealed)
+    );
+    active.seal_unsent().unwrap();
+    drop(active);
+    assert!(!recover().await.unwrap());
+    assert_eq!(counts(), (1, 0));
+    let pending = unfinished(root, 7).unwrap();
+    assert!(matches!(pending.as_slice(), [turn] if turn.lease == lease && turn.sealed));
+    drop(replay);
+    let lock = root.join("o_store/7/agy-delivery/100.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    for (result, step) in [
+        (recover().await, "agy activity custody held:"),
+        (finish().await, "agy replay custody held:"),
+    ] {
+        assert!(matches!(result, Err(StoreError::Rejected(message)) if message.starts_with(step)));
+    }
+    assert_eq!(counts(), (1, 0));
+    std::fs::remove_dir(&lock).unwrap();
+    assert!(recover().await.unwrap());
+    let completed = (plan.body.len() + 2, 1);
+    assert_eq!(counts(), completed);
+    let calls = effects.calls.borrow().len();
+    assert!(recover().await.unwrap());
+    assert_eq!(counts(), completed);
+    assert_eq!(effects.calls.borrow().len(), calls);
+    assert!(unfinished(root, 7).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2211,6 +2285,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
                 body: output.into(),
                 sha256: hash(output),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2275,9 +2350,63 @@ async fn no_reply_only_turn_posts_only_its_footer() {
 
     let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     for (body, rendered) in [
+        (
+            "[System Message]: task\n> app@1.0.0 build\n> tsc\n[End System Message]\nCurrent local time: 09:30\nNO_REPLY",
+            None,
+        ),
+        (
+            "[System Message]: task\n```\nlog\n[End System Message]\n[System Message]: next\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: 경로 `log\n[End System Message]\n상태 `정상`",
+            Some("상태 `정상`"),
+        ),
+        (
+            "[System Message]: a\n[End System Message]\nCurrent local time: 09:30[System Message]: b\nlog\n[End System Message]\nCurrent local time: 09:31NO_REPLY",
+            None,
+        ),
         ("NO_REPLY", None),
         (" no_reply\nNO_REPLY\n", None),
         ("NO_REPLY 이유", Some("NO_REPLY 이유")),
+        (
+            "[System Message]: event [End System Message]\nCurrent local time: 09:30\n\n실제 본문",
+            Some("실제 본문"),
+        ),
+        (
+            "[System Message]:\r\ninternal\r\n[End System Message]\r\nCurrent local time: 09:30\r\nNO_REPLY",
+            None,
+        ),
+        (
+            "[System Message]: event [End System Message]\nCurrent local time: 09:30",
+            None,
+        ),
+        (
+            "[System Message]: 줄은 [End System Message]로 끝납니다.",
+            Some("[System Message]: 줄은 [End System Message]로 끝납니다."),
+        ),
+        (
+            "이전\n[System Message]: a [End System Message]\n[System Message]: b [End System Message]\n다음",
+            Some("이전\n다음"),
+        ),
+        (
+            "[System Message]: a [End System Message]\n\nCurrent local time: 예시",
+            Some("Current local time: 예시"),
+        ),
+        (
+            "[System Message]: 끝 표지 없음\n보존",
+            Some("[System Message]: 끝 표지 없음\n보존"),
+        ),
+        (
+            "예시 [System Message]: a [End System Message]",
+            Some("예시 [System Message]: a [End System Message]"),
+        ),
+        (
+            "~~~text\n[System Message]: a [End System Message]\nCurrent local time: 예시\n~~~",
+            Some(
+                "~~~text\n[System Message]: a [End System Message]\nCurrent local time: 예시\n~~~",
+            ),
+        ),
         (
             "[설계](file:///tmp/design.md), [코드](file:///tmp/a(b).rs#L8) · [범위](file:///tmp/r.rs#L9-L12) · [웹](https://example.org/#L8) · [HTTP](http://example.org) · `[예시](file:///tmp/x)`",
             Some(
@@ -2374,6 +2503,12 @@ async fn no_reply_only_turn_posts_only_its_footer() {
         )
         .await;
         let plan = live.seal(&prompt, None, &[], None).unwrap();
+        let sealed = plan.done_body().unwrap();
+        if let Some(rendered) = rendered {
+            assert_eq!(sealed, rendered);
+        } else {
+            assert!(crate::utils::format::is_no_reply_only(sealed));
+        }
         drop(live);
         let wire = Wire::default();
         assert!(
@@ -2994,11 +3129,71 @@ fn derive(body: &str) -> Plan {
                 body: body.into(),
                 sha256: hash(body),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn posted_offset_is_sealed_with_the_body_and_left_out_of_its_pieces() {
+    let fixture = Fixture::new();
+    let spoken = "먼저 확인합니다. ";
+    let body = format!("{spoken}{}", "가나🙂\n".repeat(900));
+    let plan = |posted| {
+        let terminal = Terminal::Done {
+            conversation: fixture.key.nonce,
+            body: body.clone(),
+            sha256: hash(&body),
+            split_version: super::plan::DONE_SPLIT_VERSION,
+            posted,
+        };
+        let seal = Seal {
+            steered: Vec::new(),
+            key: fixture.key,
+            last_seq: 8,
+            terminal,
+        };
+        Plan::derive(seal, None)
+    };
+    for outside in [1, body.len() + 1] {
+        assert!(plan(outside).is_err());
+    }
+    let whole = serde_json::to_value(plan(0).unwrap().stamp().recorded).unwrap();
+    assert_eq!(whole["terminal"]["Done"].get("posted"), None);
+
+    let split = plan(spoken.len()).unwrap();
+    assert!(split.body.len() > 1);
+    let mut end = spoken.len();
+    for piece in &split.body {
+        assert_eq!(piece.source.start, end);
+        assert_eq!(piece.payload, body[piece.source.clone()]);
+        end = piece.source.end;
+    }
+    assert_eq!(end, body.len());
+    assert_eq!(split.done_body(), Some(body.as_str()));
+
+    let mut store = fixture.open_store();
+    let (gate, epoch) = (&fixture.gate, fixture.epoch());
+    let mut replay = Replay::open(&mut store, gate, epoch, fixture.lease, &split).unwrap();
+    let (wire, effects) = (Wire::default(), Effects::default());
+    let step = replay.advance(&wire, &Delivery, &effects).await;
+    assert_eq!(step.unwrap(), Progress::More);
+    drop(replay);
+    let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+    let mut journal: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let restore = |journal: &serde_json::Value| {
+        serde_json::from_value::<State>(journal.clone())
+            .unwrap()
+            .restore_plan()
+    };
+    assert_eq!(restore(&journal).unwrap(), split);
+    for moved in [0, spoken.len() - 1, body.len()] {
+        journal["recorded"]["terminal"]["Done"]["posted"] = moved.into();
+        assert!(restore(&journal).is_err(), "{moved}");
+    }
 }
 
 fn without_display_fences<'a>(payload: &'a str, source: &str) -> Option<&'a str> {

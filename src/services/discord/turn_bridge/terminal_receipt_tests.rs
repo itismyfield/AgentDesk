@@ -24,6 +24,7 @@ impl gateway::TurnGateway for DirectGateway {
         &'a self,
         _: ChannelId,
         _: &'a str,
+        _: bool,
     ) -> gateway::GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async { Ok(MessageId::new(7_340_999)) })
     }
@@ -32,6 +33,7 @@ impl gateway::TurnGateway for DirectGateway {
         _: ChannelId,
         _: MessageId,
         _: &'a str,
+        _: bool,
     ) -> gateway::GatewayFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }

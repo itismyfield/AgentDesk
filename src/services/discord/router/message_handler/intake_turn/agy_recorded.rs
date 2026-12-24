@@ -13,7 +13,6 @@ use crate::services::discord::router::intake_dispatch::replay_admission::ReplayS
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
-use crate::services::tui_o::writer::host::agy_host::AgyShadowHost;
 use crate::services::tui_o::{
     cutover,
     ownership::{self, OwnershipGate},
@@ -226,7 +225,6 @@ impl Candidate {
             return Err("agy recorded handoff is no longer the original channel turn".into());
         }
         let root = self.channel.root.clone();
-        let gate = self.channel.gate.clone();
         let target = self.channel.target;
         let message = self.message.into();
         let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
@@ -236,16 +234,13 @@ impl Candidate {
             };
             let settled = unfinished(&root, channel).map_err(unreadable)?.is_empty();
             let input_settled = settled_input(&root, channel, message).map_err(unreadable)?;
-            AgyShadowHost::start(root, target, gate)?
-                .ok_or_else(|| std::io::Error::other("agy shadow reader lost custody"))?
-                .adopt(&Default::default(), settled)
-                .map(|(permit, _)| (permit.is_some(), input_settled))
+            Ok::<_, std::io::Error>((settled, input_settled))
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         if self.channel.gate.current().epoch() != Some(self.channel.epoch.get()) {
-            return Err("agy shadow reader lost custody".into());
+            return Err("agy recorded writer lost custody".into());
         }
         if !admitted {
             return Err(SetupError::PreviousTurnOpen);
@@ -754,8 +749,25 @@ mod tests {
         use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
         for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
             for restart in [false, true] {
-                recorded_sealed_exit(restart, None, Some(id), None).await;
+                let completion = Some((id, ["recovered answer"].as_slice()));
+                recorded_sealed_exit(restart, None, completion, None).await;
             }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn recorded_text_before_a_final_tool_is_posted_once_pg() {
+        for restart in [false, true] {
+            let completion = Some((100_000_833_900_002, ["recovered answer", ""].as_slice()));
+            recorded_sealed_exit(restart, None, completion, None).await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn recorded_text_on_both_sides_of_a_tool_is_stored_whole_pg() {
+        for restart in [false, true] {
+            let completion = Some((100_000_833_900_002, ["recovered ", "answer"].as_slice()));
+            recorded_sealed_exit(restart, None, completion, None).await;
         }
     }
 
@@ -914,7 +926,7 @@ mod tests {
     async fn recorded_sealed_exit(
         restart: bool,
         bot: Option<u64>,
-        completion_key: Option<u64>,
+        completion: Option<(u64, &[&str])>,
         restart_live: Option<u64>,
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests;
@@ -953,8 +965,10 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         let provider = ProviderKind::Antigravity;
         let channel = ChannelId::new(833_900_001);
+        let (completion_key, said) = completion.unzip();
         let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
         let answered = restart || completion_key.is_some();
+        let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
         let user = serenity::UserId::new(833_900_003);
         let cancel = Arc::new(CancelToken::new());
         let nonce = cancel.turn_nonce().unwrap();
@@ -1088,7 +1102,7 @@ mod tests {
         ).unwrap();
         let mut replacement = None;
         await_within(async {
-        let child = payload_tests::acp_child(execution, answered);
+        let child = payload_tests::acp_child(execution, said);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
@@ -1333,10 +1347,15 @@ mod tests {
         }
         let delivered = sink.0.lock().unwrap().clone();
         if answered {
-            let [answer, footer] = delivered.as_slice() else {
-                panic!("expected one answer and one footer: {delivered:?}");
-            };
-            assert_eq!(answer, "recovered answer");
+            let (footer, shown) = delivered.split_last().unwrap();
+            let (cards, texts): (Vec<&str>, Vec<&str>) = shown
+                .iter()
+                .map(String::as_str)
+                .partition(|text| text.contains("git status"));
+            let mut spoken = said.to_vec();
+            spoken.retain(|text| !text.is_empty());
+            assert_eq!(texts, spoken, "{delivered:?}");
+            assert_eq!(cards.len(), said.len() - 1, "{delivered:?}");
             if source.is_some() {
                 crate::services::turn_summary_line::assert_completed_footer(footer);
             } else {

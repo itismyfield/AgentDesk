@@ -7,6 +7,7 @@ use super::runtime_resolve::resolve_direct_channel_runtime;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::SharedData;
+use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 
@@ -40,8 +41,7 @@ impl ThreadTurnRuntime {
         }
         use crate::services::session_host::surface_policy::VerifiedSurface;
         use poise::serenity_prelude::Channel;
-        let read = channel
-            .to_channel(&http)
+        let read = timed_channel_read(&http, channel, "turn_http_thread")
             .await
             .map_err(|error| error.to_string())?;
         let mut archived_or_locked = false;
@@ -105,7 +105,10 @@ impl ThreadTurnRuntime {
             return Ok(false);
         }
         let http = self.shared.serenity_http_or_token_fallback().ok_or(())?;
-        let Channel::Guild(parent) = self.parent.to_channel(&http).await.map_err(|_| ())? else {
+        let Channel::Guild(parent) = timed_channel_read(&http, self.parent, "turn_http_parent")
+            .await
+            .map_err(|_| ())?
+        else {
             return Err(());
         };
         if parent.id != self.parent {
@@ -235,8 +238,10 @@ impl ThreadTurnRuntime {
             crate::services::turn_host::for_turn(Some(pool), &shared.provider, channel, Some(&key))
                 .await;
         let live = match (record, host) {
-            (HostedRecord::Legacy, crate::services::turn_host::TurnHost::StreamJson) => {
-                return Ok(ThreadHost::Cold { channel_name });
+            (_, crate::services::turn_host::TurnHost::Refused(reason))
+                if cfg!(windows) && shared.provider == ProviderKind::Antigravity =>
+            {
+                return Err(reason.reason_code());
             }
             #[cfg(unix)]
             (record, crate::services::turn_host::TurnHost::Herdr(plan))

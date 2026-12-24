@@ -239,6 +239,20 @@ pub(crate) fn working_dir_result(
     }
 }
 
+pub(crate) fn window_title_result(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+    pane_id: &str,
+) -> Result<Option<String>, HostError> {
+    match reply_result(call, outcome)? {
+        HerdrResult::PaneInfo { pane } => {
+            same_pane(pane_id, &pane.pane_id)?;
+            Ok(pane.terminal_title)
+        }
+        other => Err(unexpected(&other).into()),
+    }
+}
+
 /// `scroll_back` < 0 asks for that many unwrapped history lines, capped.
 pub(crate) fn capture_request(pane_id: &str, scroll_back: i32) -> HerdrRequest {
     read_request(pane_id, scroll_back, None)

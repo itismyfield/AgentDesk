@@ -914,7 +914,11 @@ fn exit_plan_prefers_bypass() {
     assert_eq!(ask(&["reject_once"]), None);
 }
 
-async fn sealed(dialect: Dialect, updates: &[Value], ending: Value) -> (TerminalOutcome, Value) {
+async fn sealed(
+    dialect: Dialect,
+    updates: &[Value],
+    ending: Value,
+) -> (TerminalOutcome, Value, Vec<String>) {
     let work = async {
         let mut stream = Stream::start(dialect).await;
         let request = stream.relay.request(None);
@@ -959,13 +963,13 @@ fn shown(journal: &Value) -> (Option<&str>, &str) {
 async fn tool_only_turn_is_not_sealed_as_failed() {
     let ended = json!({"stopReason": "end_turn"});
     for dialect in [Dialect::Claude, Dialect::Codex] {
-        let (outcome, journal) = sealed(dialect, &[tool()], ended.clone()).await;
+        let (outcome, journal, _) = sealed(dialect, &[tool()], ended.clone()).await;
         assert_eq!(outcome, TerminalOutcome::Completed);
         let (body, footer) = shown(&journal);
         assert_eq!(body, Some("NO_REPLY"));
         assert!(!footer.contains("실패"), "{footer}");
     }
-    let (outcome, journal) = sealed(Dialect::Agy, &[tool()], ended).await;
+    let (outcome, journal, _) = sealed(Dialect::Agy, &[tool()], ended).await;
     assert_eq!(outcome, TerminalOutcome::Failed);
     assert_eq!(shown(&journal), (None, "-# Antigravity 실행 실패"));
 }
@@ -974,24 +978,30 @@ async fn tool_only_turn_is_not_sealed_as_failed() {
 async fn stopped_turn_keeps_its_partial_body() {
     let stopped = json!({"stopReason": "cancelled"});
     for (dialect, name) in [(Dialect::Claude, "Claude"), (Dialect::Codex, "Codex")] {
-        for (updates, body) in [
-            (&[text("partial")][..], "partial"),
-            (&[text("before"), tool(), text("partial")], "partial"),
-            (&[text("before"), tool()], "NO_REPLY"),
-            (&[], "NO_REPLY"),
+        for (updates, body, unposted) in [
+            (&[text("partial")][..], "partial", &["partial"][..]),
+            (
+                &[text("before"), tool(), text("partial")],
+                "beforepartial",
+                &["partial"],
+            ),
+            (&[text("before"), tool()], "before", &[]),
+            (&[], "NO_REPLY", &[]),
         ] {
-            let (outcome, journal) = sealed(dialect, updates, stopped.clone()).await;
+            let (outcome, journal, to_post) = sealed(dialect, updates, stopped.clone()).await;
             assert_eq!(outcome, TerminalOutcome::Cancelled);
             let cards = journal["live"]["cards"].to_string();
             assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
             assert_eq!(shown(&journal), (Some(body), "-# 중단했습니다"));
-            let (outcome, journal) = sealed(dialect, updates, Value::Null).await;
+            assert_eq!(to_post, unposted);
+            let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null).await;
             assert_eq!(outcome, TerminalOutcome::Failed);
             let footer = format!("-# {name} 실행 실패");
             assert_eq!(shown(&journal), (Some(body), footer.as_str()));
+            assert_eq!(to_post, unposted);
         }
     }
-    let (_, journal) = sealed(Dialect::Agy, &[text("partial")], stopped).await;
+    let (_, journal, _) = sealed(Dialect::Agy, &[text("partial")], stopped).await;
     assert_eq!(shown(&journal), (None, "-# Antigravity 실행 실패"));
 }
 
@@ -1009,7 +1019,7 @@ async fn stream_seals_parse_with_the_previous_schema() {
         (&[text("partial")], json!({"stopReason": "cancelled"})),
         (&[], Value::Null),
     ] {
-        let (_, journal) = sealed(Dialect::Claude, updates, ending).await;
+        let (_, journal, _) = sealed(Dialect::Claude, updates, ending).await;
         assert!(journal["version"].as_u64().unwrap() <= 5);
         keys(
             &journal,

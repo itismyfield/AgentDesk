@@ -283,9 +283,9 @@ impl ChannelSettlement {
     pub fn native_retry_pending(&self) -> bool {
         self.pending.is_some()
             || self.clear_fence().is_some_and(|clear| !clear.confirmed())
-            || self
-                .attempts()
-                .any(|(_, attempt)| !matches!(attempt.phase, AttemptPhase::Retired { .. }))
+            || self.attempts().any(|(_, attempt)| {
+                phase::obligation(&self.committed.floor, attempt) == Obligation::Debt
+            })
     }
 
     pub fn attempt(&self, id: &AttemptId) -> Option<&Attempt> {

@@ -64,8 +64,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
         apply_pending_tool_deadline_without_assistant_text,
         tmux_session_name,
         discord_origin_prompt,
-        mut pane_busy_probe,
-        pane_busy_veto_cap,
+        mut on_user_message,
         terminal_range_eligible,
         own_turn,
         ..
@@ -94,7 +93,6 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
     let mut partial_line = Vec::new();
     let mut buf = [0u8; 8192];
     let mut last_output_at: Option<Instant> = None;
-    let mut pane_busy_veto_started_at: Option<Instant> = None;
     let started_at = clock.now();
     let mut hook_events = crate::services::claude_tui::hook_server::subscribe_hook_events();
     let terminal_range = (
@@ -208,35 +206,6 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                     && last_output_at
                         .is_some_and(|at| clock.now().saturating_duration_since(at) >= deadline)
                 {
-                    let busy_signal = pane_busy_probe.as_mut().map_or(
-                        super::super::input::CodexPaneBusySignal::Unavailable,
-                        |probe| probe(),
-                    );
-                    if busy_signal == super::super::input::CodexPaneBusySignal::Fresh {
-                        let veto_started_at =
-                            *pane_busy_veto_started_at.get_or_insert_with(|| clock.now());
-                        if clock.now().saturating_duration_since(veto_started_at)
-                            < pane_busy_veto_cap
-                        {
-                            tracing::debug!(
-                                rollout_path = %rollout_path.display(),
-                                pending_keyed = state.pending_tool_calls.len(),
-                                pending_unkeyed = state.pending_tool_calls_unkeyed,
-                                veto_elapsed_ms = clock.now().saturating_duration_since(veto_started_at).as_millis(),
-                                veto_cap_ms = pane_busy_veto_cap.as_millis(),
-                                "Codex rollout tail kept pending tool call open because the pane busy signal is fresh"
-                            );
-                            clock.sleep(Duration::from_millis(100));
-                            continue;
-                        }
-                        tracing::warn!(
-                            rollout_path = %rollout_path.display(),
-                            veto_elapsed_ms = clock.now().saturating_duration_since(veto_started_at).as_millis(),
-                            veto_cap_ms = pane_busy_veto_cap.as_millis(),
-                            "Codex pane-busy veto reached its hard cap; failing open to pending-tool recovery"
-                        );
-                    }
-
                     let elapsed_secs = last_output_at
                         .map(|at| clock.now().saturating_duration_since(at).as_secs())
                         .unwrap_or_default();
@@ -345,6 +314,12 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
                             seek_offset + state.bytes_read,
                             &json,
                         );
+                        if let Some(observe) = on_user_message.as_mut()
+                            && let Some((text, _)) =
+                                crate::services::codex_tui::busy_inject::user_input(&json)
+                        {
+                            observe(&text);
+                        }
                     }
                     state.record(line.len());
                     if process_rollout_line_bytes(&line, &sender, &mut state) {

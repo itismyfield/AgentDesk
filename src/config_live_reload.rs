@@ -83,6 +83,10 @@ pub fn current() -> Option<Arc<Config>> {
     })
 }
 
+pub(crate) fn thinking_translate_endpoint() -> Option<String> {
+    current()?.agy_acp.thinking_translate_endpoint.clone()
+}
+
 pub(crate) fn followup_prompt_ready_timeout(default: Duration) -> Duration {
     current()
         .and_then(|cfg| cfg.runtime.followup_prompt_ready_timeout_secs)
@@ -497,6 +501,7 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
+            link_previews: false,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
             o_home: None,
@@ -1004,6 +1009,29 @@ mod tests {
         new.discord.bots.insert("alpha".to_string(), test_bot("a"));
 
         assert!(restart_required_changes(&old, &new).is_empty());
+    }
+
+    #[test]
+    fn reload_agent_link_previews_applies_without_restart() {
+        let _guard = global_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.yaml");
+        let base = "server: {port: 8791}\nagents:\n  - id: test\n    name: Test\n";
+        write(&path, base);
+        install(crate::config::load_from_path(&path).unwrap());
+        assert!(!current().unwrap().agents[0].link_previews);
+        assert_eq!(
+            crate::config::reload_classes::class_of("agents.*.link_previews"),
+            Some(ReloadClass::Live)
+        );
+        for enabled in [true, false] {
+            write(&path, &format!("{base}    link_previews: {enabled}\n"));
+            let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
+                panic!("link preview setting must reload");
+            };
+            assert!(restart_required.is_empty());
+            assert_eq!(current().unwrap().agents[0].link_previews, enabled);
+        }
     }
 
     #[test]

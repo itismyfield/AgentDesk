@@ -2,14 +2,16 @@
 //! exact value last read. Ordinary cleanup deletes a row only through [`CleanupRow::record_deletable`].
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::db::dispatched_session_canonical_identity::{
-    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
-    resolve_session_row_pg,
+    CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind, moved_terminal,
+    open_operational_row, ordinary_legacy_row, resolve_session_row_pg,
 };
 
 #[path = "hosted_execution/derive.rs"]
@@ -23,6 +25,10 @@ pub mod record;
 #[path = "hosted_execution/resume_plan.rs"]
 pub mod resume_plan;
 pub use record::*;
+
+pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'aborted')
+    AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
 pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
     s.hosted_execution->'owner'->>'channel_id' = s.channel_id
@@ -186,6 +192,64 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
     load_hosted_row_pg(pool, session_id, None, None).await
 }
 
+pub async fn load_channel_hosted_executions_pg(
+    pool: &PgPool,
+    provider: &str,
+    token_hash: &str,
+    channels: &[u64],
+) -> HashMap<u64, HostedLookup> {
+    if channels.is_empty() {
+        return HashMap::new();
+    }
+    let all_unknown = |detail: String| {
+        let unknown = |channel: &u64| (*channel, HostedLookup::Unknown(detail.clone()));
+        channels.iter().map(unknown).collect()
+    };
+    if !filled(&[provider, token_hash]) {
+        return all_unknown("incomplete hosted execution lookup key".to_string());
+    }
+    let keys: Vec<String> = channels.iter().map(u64::to_string).collect();
+    let rows = sqlx::query(concat!(
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
+                hosted_execution, status, FALSE AS legacy
+         FROM sessions
+         WHERE identity_kind = 'discord_channel' AND provider = $1
+           AND discord_token_hash = $3 AND channel_id = ANY($2)
+         UNION ALL
+         SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
+                hosted_execution, status, TRUE AS legacy
+         FROM sessions
+         WHERE channel_id = ANY($2) AND ",
+        ordinary_legacy_row!(),
+        " AND ",
+        open_operational_row!(),
+    ))
+    .bind(provider)
+    .bind(&keys)
+    .bind(token_hash)
+    .fetch_all(pool)
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => return all_unknown(format!("load channel hosted executions: {error}")),
+    };
+    let mut claims: HashMap<String, Vec<PgRow>> = HashMap::new();
+    for row in rows {
+        match row.try_get("channel_id") {
+            Ok(key) => claims.entry(key).or_default().push(row),
+            Err(error) => return all_unknown(format!("decode hosted execution: {error}")),
+        }
+    }
+    let verdict = |(channel, key): (&u64, &String)| {
+        let rows = claims.get(key).map(Vec::as_slice).unwrap_or_default();
+        let lookup = HostedLookup::from_channel_rows(rows).unwrap_or_else(|error| {
+            HostedLookup::Unknown(format!("decode hosted execution: {error}"))
+        });
+        (*channel, lookup)
+    };
+    channels.iter().zip(&keys).map(verdict).collect()
+}
+
 async fn load_hosted_row_pg(
     pool: &PgPool,
     session_id: i64,
@@ -214,6 +278,43 @@ impl HostedLookup {
     pub fn from_session_row(row: &PgRow) -> Self {
         Self::decode_session_row(row)
             .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
+    }
+
+    fn from_channel_rows(rows: &[PgRow]) -> Result<Self, sqlx::Error> {
+        const DIVERGENT: HostedLookup =
+            HostedLookup::Conflict(SessionIdentityConflictKind::EvidenceDivergence);
+        let (mut owner, mut legacy) = (None, None);
+        for row in rows {
+            let claim = if row.try_get("legacy")? {
+                &mut legacy
+            } else {
+                &mut owner
+            };
+            if claim.replace(row).is_some() {
+                return Ok(DIVERGENT);
+            }
+        }
+        let Some(live) = legacy else {
+            return owner.map_or(Ok(Self::Missing), Self::decode_session_row);
+        };
+        for row in rows {
+            if row
+                .try_get::<Option<Value>, _>("hosted_execution")?
+                .is_some()
+            {
+                return Ok(DIVERGENT);
+            }
+        }
+        if let Some(owner) = owner {
+            let status: Option<String> = owner.try_get("status")?;
+            let disconnected = status.is_some_and(|s| s.eq_ignore_ascii_case("disconnected"));
+            if !disconnected
+                || !moved_terminal(owner.try_get("session_key")?, live.try_get("session_key")?)
+            {
+                return Ok(DIVERGENT);
+            }
+        }
+        Self::decode_session_row(live)
     }
 
     fn decode_session_row(row: &PgRow) -> Result<Self, sqlx::Error> {
@@ -296,23 +397,26 @@ pub async fn list_local_unplaced_pending_pg(
 pub async fn lock_idle_workspace_channel(
     connection: &mut sqlx::PgConnection,
     channel: &str,
-) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<(Vec<(HostedRecord, bool)>, bool), sqlx::Error> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
-                active_dispatch_id IS NOT NULL AS dispatch_in_flight
-         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
-         ORDER BY id FOR UPDATE NOWAIT",
-    )
+                active_dispatch_id IS NOT NULL AS dispatch_in_flight, {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
+                ({UNOCCUPIED}) IS TRUE AS unoccupied
+         FROM sessions s WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE OF s NOWAIT"
+    )))
     .bind(channel)
     .fetch_all(connection)
     .await?;
-    let mut dispatch_in_flight = false;
+    let mut busy = false;
     let mut records = Vec::new();
     for row in &rows {
-        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
-        records.push(observe_listed(row)?.record);
+        let routine = row.try_get("routine")?;
+        busy |= row.try_get::<bool, _>("dispatch_in_flight")?
+            || (routine && !row.try_get::<bool, _>("unoccupied")?);
+        records.push((observe_listed(row)?.record, routine));
     }
-    Ok((records, dispatch_in_flight))
+    Ok((records, busy))
 }
 
 /// A listed row's record; one naming another owner than its row reads as Unknown.

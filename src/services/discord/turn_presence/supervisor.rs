@@ -960,6 +960,7 @@ impl Effects for LiveEffects {
             &http,
             ChannelId::new(channel),
             &text,
+            false,
         )
         .await;
         said.map(|_| ()).map_err(|error| error.to_string())
