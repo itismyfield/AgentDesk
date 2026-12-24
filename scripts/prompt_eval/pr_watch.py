@@ -204,6 +204,8 @@ def watch(args, cases, state, cache):
                              for side, commit in enumerate(commits))
             if any(before[path] is None and after[path] is None for path in paths):
                 raise PullRequestError("changed skill has no SKILL.md in either pinned commit")
+            if before == after:
+                continue
             verify(repository, args.repo, number, refs)
             if user is None:
                 user = api("user")["id"]
