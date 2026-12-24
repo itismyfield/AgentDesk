@@ -69,12 +69,12 @@ def _names_session(context, session_key, session_id):
     return named == session_id
 
 
-def _wait_until(probe, timeout, reason):
+def _wait_until(probe, timeout, reason, *, pause=0.2):
     deadline = monotonic() + timeout
     while not (found := probe()):
         if monotonic() >= deadline:
             raise SessionEvidenceError(reason)
-        sleep(0.2)
+        sleep(pause)
     return found
 
 
@@ -227,5 +227,10 @@ def _refused_kill(driver, context, marker, cli, timeout):
             raise SessionEvidenceError("test thread execution changed before force-kill")
 
     cli(["force-kill", "--session-key", first["session_key"]], guard=confirm, refusal=HERDR_KILL_REFUSAL)
-    return _wait_until(lambda: _finished_uninterrupted(driver, context, first, late), timeout,
-                       "refused force-kill left no completed response plus settled mailbox evidence")
+    return _await_uninterrupted(driver, context, first, late, timeout)
+
+
+def _await_uninterrupted(driver, context, evidence, late, timeout):
+    reason = "refused force-kill left no completed response plus settled mailbox evidence"
+    _wait_until(lambda: _settled(driver, context, evidence["thread_id"]), timeout, reason)
+    return _wait_until(lambda: _finished_uninterrupted(driver, context, evidence, late), timeout, reason, pause=2.0)
