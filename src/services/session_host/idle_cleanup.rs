@@ -34,11 +34,9 @@ pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<
     }
 }
 
-pub(super) fn cleanup(
-    _kind: HostKind,
-    _request: IdleCleanupRequest<'_>,
-) -> Result<bool, IdleCleanupPreserved> {
-    Err(("host_idle_cleanup_unsupported", None))
+pub(super) fn cleanup(request: IdleCleanupRequest<'_>) -> Result<bool, IdleCleanupPreserved> {
+    super::with_tmux_source_authority(request.session_name, request.prove_idle)?;
+    Ok(true)
 }
 
 #[derive(Clone, Copy)]
@@ -122,11 +120,12 @@ pub trait HostedIdlePort: Send + Sync {
     ) -> futures::future::BoxFuture<'_, Result<(), &'static str>>;
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HostedIdleGuard {
     row: i64,
+    seen: chrono::DateTime<chrono::Utc>,
     minutes: u64,
-    record: Box<HostedExecution>,
+    pub(super) record: Box<HostedExecution>,
 }
 
 impl HostedIdleGuard {
@@ -160,12 +159,12 @@ pub async fn eligible_hosted_pg(
     ids: &[i64],
     policy: HostedIdlePolicy,
     requested: u64,
-) -> Vec<(i64, i64)> {
+) -> Vec<(i64, i64, chrono::DateTime<chrono::Utc>)> {
     if ids.is_empty() {
         return Vec::new();
     }
     let query = format!(
-        "SELECT s.id, idle.minutes::bigint FROM sessions s
+        "SELECT s.id, idle.minutes::bigint, COALESCE(s.last_heartbeat, s.created_at) FROM sessions s
          CROSS JOIN LATERAL (SELECT GREATEST({}, $2::text::numeric) AS minutes) idle
          WHERE s.id = ANY($3) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
@@ -221,7 +220,7 @@ pub async fn confirm_idle_cleanup_key_pg(
         return Err(CleanupHostRefusal::NotHosted);
     };
     let requested = minimum_idle_minutes.ok_or(CleanupHostRefusal::NotHosted)?;
-    let (_, minutes) = eligible_hosted_pg(pool, &[row.id], policy, requested)
+    let (_, minutes, seen) = eligible_hosted_pg(pool, &[row.id], policy, requested)
         .await
         .pop()
         .filter(|_| row.session_key.as_deref() == Some(session_key))
@@ -230,6 +229,7 @@ pub async fn confirm_idle_cleanup_key_pg(
         ))?;
     Ok(Some(HostedIdleGuard {
         row: row.id,
+        seen,
         minutes: minutes as u64,
         record,
     }))

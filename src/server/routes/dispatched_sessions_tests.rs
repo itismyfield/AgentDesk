@@ -533,6 +533,11 @@ enum IdleScanCase {
     Ended,
     RoutineThread,
     Budget,
+    RepeatedRefusal,
+}
+
+pub(crate) fn scan_repeated_idle_refusal(name: &str) {
+    check_herdr_idle_scan(name, IdleScanCase::RepeatedRefusal);
 }
 
 fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
@@ -765,6 +770,31 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
             match case {
                 IdleScanCase::RoutineThread | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::RepeatedRefusal => {
+                    scan.set_hosted_port(Some(registry));
+                    let mut recent = user.clone();
+                    recent["timestamp"] = json!(chrono::Utc::now());
+                    recent["uuid"] = json!("recent-input");
+                    std::fs::write(&path, format!("{user}\n{end}\n{recent}\n")).unwrap();
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    let next = "81280600000000000000000000000002";
+                    let mut launch = binding_context::execution_context("claude", NONCE).unwrap();
+                    launch.execution_nonce = next.into();
+                    let replacement = binding_context::PreparedIncarnation::create(launch).unwrap();
+                    rig.provider_seen_without_children(&replacement.path);
+                    std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), next).unwrap();
+                    crate::services::claude::herdr_turn::hold(next).unwrap();
+                    let rebound = idle_bound_execution(&rig, &owner, next);
+                    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+                        .bind(id).bind(wire(&rebound)).execute(&pool).await.unwrap();
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
                 IdleScanCase::Occupied => {
                     let (active, busy) = host_runtime::runtime(&pool).await;
                     host::allow_channels(&active, &[channel_id]).await;

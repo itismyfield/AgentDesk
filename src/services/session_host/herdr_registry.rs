@@ -364,7 +364,10 @@ impl HerdrRegistry {
         });
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&HerdrHost<Shared>> {
+    pub(super) fn host_for_execution(
+        &self,
+        stored: &HostedExecution,
+    ) -> Option<&HerdrHost<Shared>> {
         self.endpoint_for_execution(stored).map(|entry| &entry.host)
     }
 
