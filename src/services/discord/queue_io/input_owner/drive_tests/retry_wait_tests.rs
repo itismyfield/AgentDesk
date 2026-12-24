@@ -291,15 +291,10 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let history = crate::services::tui_input::human_frame::history::v2::Registry::runtime();
     let at = ("claude", channel, now());
     let queue = (path, "input-owner".to_string());
-    crate::services::discord::queue_io::input_owner::recovery::recover(
-        &mailbox,
-        queue,
-        history.unwrap(),
-        None,
-        at,
+    crate::services::discord::queue_io::input_owner::recovery::recover_owner(
+        &mailbox, queue, None, at,
     )
     .await
     .unwrap();
@@ -990,7 +985,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         let restarted = ChannelMailboxRegistry::default();
         let mailbox = restarted.handle(id);
         let now = test_clock::now(channel).unwrap();
-        recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now))
+        recovery::recover_owner(&mailbox, queue, None, ("claude", channel, now))
             .await
             .unwrap();
         wake(drive(&mailbox));

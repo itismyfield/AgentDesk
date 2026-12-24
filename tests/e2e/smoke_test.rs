@@ -1134,6 +1134,48 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_wake_watch_after_restart_joins_the_live_turn_once_pg() {
+        await_within(
+            async {
+                let mut t = Scenario::start_for(
+                    "codex",
+                    "restart",
+                    json!({
+                        "first9747":{"answer":"finished9747","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working9747"},"join",{"stream":"joined9747"},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                        "next9747":{"answer":"following9747"}
+                    }),
+                )
+                .await;
+                let first = t.send("first9747");
+                t.visible("working9747").await;
+                let live: Value = serde_json::from_slice(
+                    &std::fs::read(t.evidence.join("streaming.json")).unwrap(),
+                )
+                .unwrap();
+                t.drain().await;
+                t.restart().await;
+                t.wake_watch("wake9747", "restart-origin9747").await;
+                t.visible("joined9747").await;
+                t.assert_inputs(&["first9747", "wake9747"]);
+                let inputs = t.receipts("inputs");
+                assert_eq!(inputs[1]["pid"], inputs[0]["pid"]);
+                assert_eq!(inputs[1]["turn"], live["turn"]);
+                t.release();
+                t.visible("finished9747").await;
+                t.completed(&first).await;
+                t.send("next9747");
+                t.visible("following9747").await;
+                t.assert_inputs(&["first9747", "wake9747", "next9747"]);
+                for answer in ["working9747", "joined9747", "finished9747", "following9747"] {
+                    assert_eq!(t.count(answer), 1, "{answer}");
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_idle_first_http_input_after_restart_pg() {
         await_within(Scenario::idle_first_http_input(), WAIT_CAP).await;
     }
@@ -1156,13 +1198,7 @@ mod fake_discord {
                 let streaming = t.evidence.join("streaming.json");
                 fs::write(t.evidence.join("background"), "").unwrap();
                 t.until("provider opened background turn", || streaming.exists()).await;
-                let script: Value = serde_json::from_slice(&fs::read(t.evidence.join("script.json")).unwrap()).unwrap();
-                let response = Client::builder().no_proxy().build().unwrap()
-                    .post(format!("{}/api/agents/scenario/turn/start", script["endpoint"].as_str().unwrap()))
-                    .json(&json!({"prompt":"wake9884","source":"wake-watch","origin_id":"background9884"}))
-                    .send().await.unwrap();
-                let status = response.status();
-                assert!(status.is_success(), "{status} {}", response.text().await.unwrap());
+                t.wake_watch("wake9884", "background9884").await;
                 let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
                 let mut markers = vec!["warm9884", "wake9884"];
                 for marker in ["wake9884", "second9884", "third9884"] {
@@ -1959,6 +1995,11 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_agy_boot_closes_held_journal_of_cleared_session_pg() {
         await_within(Scenario::agy_clear_held_journal(true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_restart_mid_turn_joins_new_input_and_stops_pg() {
+        await_within(Scenario::agy_restart_mid_turn(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

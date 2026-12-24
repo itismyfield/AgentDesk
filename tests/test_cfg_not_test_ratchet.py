@@ -104,12 +104,14 @@ fn real() {}
         self.write(GATE, {SOURCE: 1})
         self.assertIn("ratchet PASS: 1/1", self.check(0))
 
-    def test_baseline_must_shrink_even_after_every_gate_goes_away(self):
+    def test_unused_allowance_is_reported_without_failing_pr_or_main(self):
         self.write(GATE, {SOURCE: 1})
         self.commit()
         self.write("fn shared() {}")
-        self.assertIn("stale production-only cfg baseline 1 -> 0", self.check(1))
-        self.assertIn("ratchet PASS: 0/1", self.check(0, event="pull_request"))
+        for event in ("push", "pull_request"):
+            output = self.check(0, event=event)
+            self.assertIn("ratchet PASS: 0/1", output)
+            self.assertIn("stale production-only cfg baseline 1 -> 0", output)
         self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: 1})
         self.write("fn shared() {}", {SOURCE: 2})
         for mode in ((), ("--prune",)):

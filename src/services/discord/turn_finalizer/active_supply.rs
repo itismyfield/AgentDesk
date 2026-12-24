@@ -21,7 +21,9 @@ use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
+    actor::native_input::{
+        EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
+    },
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -36,6 +38,9 @@ use crate::services::turn_orchestrator::native_settlement::{
 };
 use std::collections::HashSet;
 use std::{future::Future, pin::Pin};
+
+#[path = "provider_exit.rs"]
+mod provider_exit;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
@@ -144,6 +149,16 @@ pub async fn recover_ended(
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    recover_channel(shared, channel, owner, clear, false).await
+}
+
+async fn recover_channel(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
+    observe_exit: bool,
+) -> Result<Option<HashSet<AttemptId>>, String> {
     let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
@@ -153,8 +168,27 @@ pub async fn recover_ended(
     {
         return Ok(None);
     }
-    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
-    if candidates.is_empty() {
+    let provider = shared.provider.as_str();
+    let mut candidates = settlement.held_recovery_candidates(provider);
+    let active = settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            if !observe_exit
+                || !matches!(
+                    input.phase,
+                    AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+                )
+            {
+                return None;
+            }
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
+                .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
     let _driver = match clear {
@@ -179,18 +213,30 @@ pub async fn recover_ended(
     };
     let record = match host {
         HostedLookup::Missing => None,
-        HostedLookup::Found(row) => Some(&row.record),
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) => Some((row, record)),
+            HostedRecord::Legacy => None,
+            HostedRecord::Unknown(_) => return Err("native recovery host unknown".into()),
+        },
         HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
             return Err("native recovery selector unconfirmed".into());
         }
     };
     match record {
-        Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
+        Some((row, host)) if host.state != HostedState::Retired => {
             candidates.retain(|(_, group, _)| {
                 group.0.attempt.target.execution_nonce != host.execution_nonce
             });
+            if host.state == HostedState::Bound
+                && host.external().is_none()
+                && !active.is_empty()
+                && let Some((id, group)) =
+                    provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
+                        .await?
+            {
+                candidates.push((id, group, false));
+            }
         }
-        Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
@@ -262,8 +308,8 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
     for channel in owners.delivery_channels() {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
-            if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
-            {
+            let id = ChannelId::new(channel);
+            if let Err(detail) = recover_channel(shared, id, &owner, None, true).await {
                 tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
             }
         }
@@ -303,48 +349,21 @@ pub async fn cancel_captured(
     id: &AttemptId,
     ended: bool,
 ) -> Result<(), String> {
+    if ended {
+        return super::native_control::cancel_ended(
+            &mut *store.lock().await,
+            provider,
+            channel,
+            id,
+        )
+        .await;
+    }
     let ticket = store
         .lock()
         .await
         .native_ticket(id)
         .ok_or("native control ticket missing")?;
-    let row = if ended
-        && let Some(episode) = ticket
-            .owning_episode
-            .as_ref()
-            .filter(|e| !e.extra.contains_key("execution"))
-    {
-        let source = ticket.source.as_ref();
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            channel,
-            None,
-            0,
-            episode.user_message_id,
-            0,
-            String::new(),
-            source.map(|s| s.session_id.clone()),
-            ticket.key.owner().map(str::to_owned),
-            source.map(|s| s.transcript.display().to_string()),
-            None,
-            0,
-        );
-        row.born_generation = episode.generation;
-        row.turn_nonce = Some(episode.turn_nonce.clone());
-        let nonce = ticket
-            .key
-            .execution_nonce()
-            .ok_or("native execution missing")?
-            .to_owned();
-        match ticket.key.host() {
-            Some("herdr") => row.hosted_execution_nonce = Some(nonce),
-            Some("tmux") => row.tmux_execution_nonce = Some(nonce),
-            _ => return Err("native execution unknown".into()),
-        }
-        Some(row)
-    } else {
-        capture_row(provider, channel, &ticket)?
-    };
+    let row = capture_row(provider, channel, &ticket)?;
     super::native_control::cancel_owned(store, id, row.as_ref()).await
 }
 
@@ -465,7 +484,7 @@ impl Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Result<bool, String> {
+    ) -> Result<ReceiptReply, String> {
         let owner = self.owner().await?;
         let mut owner = owner.lock().await;
         let ordinals = self.check(&owner, &observed, &current, &origin)?;
@@ -508,7 +527,10 @@ impl Port {
             .await
         {
             Ok(_) => {}
-            Err(StoreError::Refused(Refusal::Contested(_))) => return Ok(false),
+            Err(StoreError::Refused(Refusal::Contested(_))) => {
+                return Ok(ReceiptReply::Contested);
+            }
+            Err(StoreError::Refused(Refusal::Unbound)) => return Ok(ReceiptReply::Unbound),
             Err(error) => return Err(store_error(error)),
         }
         let messages: Vec<_> = owner
@@ -528,7 +550,7 @@ impl Port {
                 .confirm_joined(&self.shared, self.channel, message)
                 .await;
         }
-        Ok(true)
+        Ok(ReceiptReply::Recorded)
     }
 
     async fn publish(
@@ -550,9 +572,8 @@ impl Port {
             .ok_or("native result source missing")?;
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
-        use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let mut joined = Vec::new();
-        if proof.run.is_some() && proof.disposition == Disposition::Executed {
+        if proof.run.is_some() && proof.disposition.ran() {
             for (position, other) in observed.evidence.iter().enumerate() {
                 if position == index
                     || other.namespace != proof.namespace
@@ -1014,7 +1035,7 @@ impl EvidencePort for Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Reply<'_, Result<bool, String>> {
+    ) -> Reply<'_, Result<ReceiptReply, String>> {
         Box::pin(self.record_receipt(observed, current, origin))
     }
 

@@ -42,13 +42,7 @@ fn release_notes_router() -> ApiRouter {
         .layer(DefaultBodyLimit::max(release_notes::BODY_LIMIT_BYTES))
         .route(
             "/release-notes/assets/{name}",
-            put(release_notes::assets::put).layer(DefaultBodyLimit::max(
-                release_notes::assets::BODY_LIMIT_BYTES,
-            )),
-        )
-        .route(
-            "/release-notes/assets/{name}",
-            get(release_notes::assets::get),
+            get(release_notes::assets::get).put(release_notes::assets::put),
         )
 }
 
@@ -98,6 +92,11 @@ fn project_router() -> Router<Site> {
             "/projects/{id}/evals",
             get(projects::runs::evaluated).post(projects::runs::evaluate),
         )
+        .route(
+            "/projects/{id}/items/{item}/waiting",
+            put(projects::items::hold),
+        )
+        .route("/projects/{id}/sync", post(projects::sync))
         .route("/projects/{id}/stop", post(projects::stop))
         .route("/projects/{id}/resume", post(projects::resume))
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))

@@ -95,7 +95,8 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
         return None;
     }
     super::poll::start();
-    let final_stop = *kind == HookEventKind::Stop && !continuing;
+    let stop = matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure);
+    let final_stop = stop && !continuing;
     let prompt_id = payload["prompt_id"].as_str();
     if *kind == HookEventKind::UserPromptSubmit || (final_stop && source.is_none()) {
         let id = prompt_id.filter(|id| after_startup && !id.is_empty())?;
@@ -157,13 +158,13 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     if !installable(entry, &source, &frame) {
         return None;
     }
-    if *kind == HookEventKind::Stop && continuing {
+    if stop && continuing {
         frame.continued = frame.stamp.len;
     }
     let before = entry.clone();
     fold(entry, pending_prompts, &source, &frame);
     if !entry.tainted {
-        if *kind == HookEventKind::Stop {
+        if stop {
             if continuing || (!other_prompt && frame.caught_up() && frame.terminal == 0) {
                 entry.continuation = frame.stamp.len;
             }

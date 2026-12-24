@@ -96,6 +96,13 @@ pub enum Disposition {
     TransferredUnverified,
     Cancelled,
     OperatorReleased,
+    Failed,
+}
+
+impl Disposition {
+    pub fn ran(&self) -> bool {
+        matches!(self, Self::Executed | Self::Failed)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,12 +130,7 @@ pub struct Settlement {
 impl Outcome {
     fn valid(&self) -> bool {
         self.range.map_or_else(
-            || {
-                !matches!(
-                    self.disposition,
-                    Disposition::Executed | Disposition::WithdrawnNotExecuted
-                )
-            },
+            || !self.disposition.ran() && self.disposition != Disposition::WithdrawnNotExecuted,
             |range| range[0] < range[1],
         )
     }

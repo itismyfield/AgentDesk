@@ -1,4 +1,12 @@
-use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroU64,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use super::{
     CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
@@ -18,9 +26,9 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, TranscriptSource, TurnLease,
-        finish_recorded, idle_scan_complete, prepare_recorded, produce_recorded, settled_input,
-        unfinished,
+        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff,
+        TranscriptSource, TurnLease, finish_recorded, idle_scan_complete, prepare_recorded,
+        produce_recorded, settled_input, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -44,9 +52,10 @@ pub(super) fn admission(
         return Some(true);
     }
     (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
-        .then(|| candidate(shared, provider, turn, false).is_some())
+        .then(|| ready_candidate(shared, provider, turn.0, false).is_some())
 }
 
+#[derive(Clone)]
 struct ReadyChannel {
     root: PathBuf,
     gate: Arc<OwnershipGate>,
@@ -54,7 +63,36 @@ struct ReadyChannel {
     target: AgyTarget,
 }
 
+struct RestartHold {
+    shared: Arc<SharedData>,
+    held: AtomicBool,
+}
+
+impl RestartHold {
+    fn new(shared: &Arc<SharedData>) -> Arc<Self> {
+        shared.restart.intake_worker_lifecycle.hold_drain();
+        Arc::new(Self {
+            shared: shared.clone(),
+            held: AtomicBool::new(true),
+        })
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::AcqRel) {
+            self.shared.restart.intake_worker_lifecycle.release_drain();
+        }
+    }
+}
+
+impl Drop for RestartHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Candidate {
+    restart: Arc<RestartHold>,
     planned_resume: Option<bool>,
     channel: ReadyChannel,
     destination: ChannelId,
@@ -129,19 +167,30 @@ pub(in crate::services::discord) fn agy_recorded_input_readiness(
     .map(drop)
 }
 
-pub(super) fn candidate(
+fn ready_candidate(
     shared: &SharedData,
     provider: &ProviderKind,
-    (destination, message): (ChannelId, MessageId),
+    destination: ChannelId,
     dispatch: bool,
-) -> Option<Candidate> {
-    let channel = ready_channel(shared, provider, destination, dispatch, |provider| {
+) -> Option<ReadyChannel> {
+    ready_channel(shared, provider, destination, dispatch, |provider| {
         let gate = ownership::gate(provider);
         let observed = gate.current();
         Some((gate, observed))
     })
-    .ok()?;
+    .ok()
+}
+
+pub(super) fn candidate(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    (destination, message): (ChannelId, MessageId),
+    dispatch: bool,
+) -> Option<Candidate> {
+    let restart = RestartHold::new(shared);
+    let channel = ready_candidate(shared, provider, destination, dispatch)?;
     Some(Candidate {
+        restart,
         planned_resume: None,
         channel,
         destination,
@@ -197,7 +246,7 @@ impl Candidate {
     }
 
     pub(super) async fn prepare(
-        self,
+        &self,
         http: &Arc<serenity::Http>,
         shared: &Arc<SharedData>,
         state: &InflightTurnState,
@@ -342,7 +391,7 @@ impl Candidate {
         let default_usage_profile = request.auth_overlay.is_default();
         Ok((
             Handoff {
-                candidate: self,
+                candidate: self.clone(),
                 state: Box::new(state.clone()),
                 http: http.clone(),
                 placement,
@@ -467,10 +516,17 @@ impl Handoff {
         let gate = &self.candidate.channel.gate;
         let lease = self.lease;
         let execution = self.placement.nonce();
-        let handoff = match &mut entry {
+        let started = match &mut entry {
             Start::Discord => None,
             Start::Headless(tx) => tx.take(),
         };
+        let restart = &self.candidate.restart;
+        let handoff: PromptHandedOff<'_> = Box::new(move || {
+            restart.release();
+            if let Some(started) = started {
+                let _ = started.send(());
+            }
+        });
         let attempted = std::time::Instant::now();
         let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
@@ -509,7 +565,7 @@ impl Handoff {
         let plan = produce_recorded(
             ApprovedTurn {
                 heartbeat_interval: Duration::from_secs(30),
-                handoff,
+                handoff: Some(handoff),
                 placement: self.placement,
                 request: &self.request,
                 root,
@@ -1322,9 +1378,27 @@ mod tests {
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
                 let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
                 let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
-                let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
+                let result_index = usize::from(said.len() > 1);
+                let boundary = json!({"turn_id": turn_id,"result_event_index": result_index});
                 let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
                 assert_eq!(parts, Some(expected));
+                let events: serde_json::Value = sqlx::query_scalar(
+                    "SELECT events_json FROM session_transcripts WHERE turn_id=$1",
+                )
+                .bind(&turn_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(events[result_index]["kind"], "result");
+                assert_eq!(events[result_index]["model"], "agy-fixture");
+                let tools: Vec<_> = events
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event["kind"] == "tool_use")
+                    .map(|event| event["span_id"].as_str())
+                    .collect();
+                assert_eq!(tools, vec![Some("one"); result_index]);
             }
         };
         if completion_key.is_some() {
@@ -1372,7 +1446,7 @@ mod tests {
             if source.is_some() {
                 crate::services::turn_summary_line::assert_completed_footer(footer);
             } else {
-                assert_eq!(footer, "-# ✅ 완료");
+                assert_eq!(footer, "-# ✅ · agy-fixture");
             }
         } else {
             assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
@@ -1741,6 +1815,7 @@ mod tests {
                 SetupError::from(failure)
             } else {
                 let candidate = Candidate {
+                    restart: RestartHold::new(&shared),
                     planned_resume: None,
                     channel: ReadyChannel {
                         root: root.path().to_owned(),
@@ -2273,6 +2348,7 @@ mod tests {
             .unwrap_or_else(|| agy_target(channel));
         assert_eq!(target.logical_channel(), logical);
         let candidate = Candidate {
+            restart: RestartHold::new(&shared),
             planned_resume: None,
             channel: ReadyChannel {
                 root: root.to_owned(),
@@ -2511,6 +2587,7 @@ mod tests {
         .unwrap();
         let handoff = Handoff {
             candidate: Candidate {
+                restart: RestartHold::new(&shared),
                 planned_resume: None,
                 channel: ReadyChannel {
                     root: root.to_owned(),
@@ -2549,6 +2626,17 @@ mod tests {
         }
         let mut typing = shared.inflight_signals.subscribe();
         let actor = shared.clone();
+        let restarting = shared.clone();
+        let restart_queue = tokio::spawn(async move {
+            let lifecycle = &restarting.restart.intake_worker_lifecycle;
+            lifecycle.wait_until_drained().await;
+            crate::services::discord::mailbox_snapshot(&restarting, channel)
+                .await
+                .intervention_queue
+                .iter()
+                .map(|input| input.message_id)
+                .collect::<Vec<_>>()
+        });
         if headless {
             let result = Start::headless(move |entry| async move {
                 Box::pin(handoff.run(actor, ReplayStart::legacy(), entry)).await
@@ -2562,6 +2650,11 @@ mod tests {
             .await;
         }
         let waiting = if headless { &inputs[1..] } else { &inputs[..] };
+        let saved = tokio::time::timeout(Duration::from_secs(5), restart_queue)
+            .await
+            .expect("a settled start releases the restart")
+            .unwrap();
+        assert_eq!(saved, waiting, "a restart during {stage:?} loses the input");
         assert_channel_free(&shared, channel, waiting).await;
         assert!(
             std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(

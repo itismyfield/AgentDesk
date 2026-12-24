@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
-use super::respond::{self, Reply, error as refusal};
+use super::respond::{self, Reply, error as refusal, present};
 use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
 use crate::services::turn_orchestrator::QueuedCancelTarget;
 
@@ -32,10 +32,6 @@ pub struct CancelWaitingInputsBody {
     #[serde(default, deserialize_with = "present")]
     pub message_id: Option<Value>,
     pub provider: Option<String>,
-}
-
-fn present<'de, D: serde::Deserializer<'de>>(raw: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(raw).map(Some)
 }
 
 fn channel_registry<'a>(

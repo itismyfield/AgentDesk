@@ -5,9 +5,7 @@
 
 use serde_json::Value;
 
-use super::dashboard_response::{
-    PublicE2eCells, PublicHealthSummary, PublicTestIdentity, PublicTestInstance,
-};
+use super::dashboard_response::{PublicE2eCells, PublicHealthSummary, PublicTestInstance};
 use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
 fn withdrawn_relays(json: &Value, field: &str) -> Vec<String> {
@@ -179,34 +177,10 @@ fn project_test_instance(json: &Value, expected: Option<usize>) -> Option<Public
         return None;
     }
     let identities = witness["identities"].as_array()?;
-    if identities.len() != expected {
+    if identities.len() != expected || !identities.iter().all(Value::is_object) {
         return None;
     }
-    let identities = identities
-        .iter()
-        .map(|identity| {
-            Some(PublicTestIdentity {
-                name: identity["name"].as_str()?.to_owned(),
-                application_id: identity["application_id"].as_str()?.to_owned(),
-                device: identity["device"].as_u64()?,
-                inode: identity["inode"].as_u64()?,
-                size: identity["size"].as_u64()?,
-                mtime_ns: identity["mtime_ns"].as_u64()?,
-                ctime_ns: identity["ctime_ns"].as_u64()?,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(PublicTestInstance {
-        schema: 1,
-        instance_id: witness["instance_id"].as_str()?.to_owned(),
-        head: witness["head"].as_str()?.to_owned(),
-        pid: witness["pid"].as_u64()?,
-        binary_sha256: witness["binary_sha256"].as_str()?.to_owned(),
-        nonce: witness["nonce"].as_str()?.to_owned(),
-        port: witness["port"].as_u64()?,
-        identities,
-        live_ready: false,
-    })
+    serde::Deserialize::deserialize(witness).ok()
 }
 
 #[cfg(all(test, unix))]

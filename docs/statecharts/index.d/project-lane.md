@@ -1,0 +1,2 @@
+key: project-lane
+| Project lane pre-enable gate (#7438, T25/T28/T29) | `96356fee914b6600698bf71d4207a3edc3a50087` (base of working changes) | Duplicate launch, unknown-owner relaunch, quota-as-failure and early-cancel controls | A lane preserves its session and node through quota waits and lost contact; explicit process exit gates cancellation. [Model report](project-lane/project-lane.report.md) and [chart](project-lane/project-lane.chart.mmd). |

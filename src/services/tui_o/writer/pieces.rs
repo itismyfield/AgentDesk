@@ -16,6 +16,7 @@ use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
+    codex_async_question,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -340,7 +341,7 @@ impl UnitDeriver {
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
         self.restart.observe(
             (self.channel, self.provider),
-            key,
+            (source, key),
             record,
             parsed.as_ref().ok(),
         );
@@ -410,6 +411,7 @@ impl UnitDeriver {
         if self.source.as_ref() == Some(&ended.source) {
             self.user_uploads = UserUploads::default();
         }
+        let summary = self.failure_summary(ended);
         self.close_turn(&ended.source);
         let bodies = self.seals.end_announced(&ended.source, &ended.release);
         let mut out = self
@@ -417,6 +419,7 @@ impl UnitDeriver {
             .as_mut()
             .map(|cards| cards.end_keys(&ended.release))
             .unwrap_or_default();
+        out.extend(summary);
         for (key, body) in bodies {
             let bound = ReplyRef::At(Coord {
                 source: ended.source.clone(),
@@ -445,6 +448,29 @@ impl UnitDeriver {
             }
         }
         out
+    }
+
+    fn failure_summary(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        let Some(((closer, row), summary)) = ended.failure.as_ref().zip(self.summary.as_mut())
+        else {
+            return Vec::new();
+        };
+        summary.enter(&ended.source.path);
+        let mut derived = summary.close(
+            closer,
+            None,
+            (Some(&ended.source), IDENTITY_VERSION),
+            (|| None, || None),
+        );
+        for item in &mut derived {
+            if let Derived::Piece(piece) = item {
+                piece.reply = Some(ReplyRef::At(Coord {
+                    source: ended.source.clone(),
+                    range: row.clone(),
+                }));
+            }
+        }
+        derived
     }
 
     /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.
@@ -1021,52 +1047,6 @@ fn image_work(
             filename,
         }),
     ))
-}
-
-// Async question UI has no response_item Body that could seal its announcement.
-fn codex_async_question(value: &serde_json::Value) -> bool {
-    let item = &value["payload"]["item"];
-    value["type"] == "event_msg"
-        && value["payload"]["type"] == "item_completed"
-        && item["type"] == "AgentMessage"
-        && item["delivery"] == "async"
-        && item["id"].as_str().is_some_and(|id| !id.is_empty())
-        && item.get("text").is_none()
-        && item["questions"].as_array().is_some_and(|questions| {
-            !questions.is_empty()
-                && questions
-                    .iter()
-                    .all(|question| question["title"].is_string())
-                && item
-                    .get("content")
-                    .is_none_or(|content| codex_rendered_question(questions, content))
-        })
-}
-
-// Older rollouts also stored the single-question UI's title and option list as Text.
-fn codex_rendered_question(questions: &[serde_json::Value], content: &serde_json::Value) -> bool {
-    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
-        return false;
-    };
-    let (Some(title), Some(options), Some(text)) = (
-        question["title"].as_str(),
-        question["options"].as_array(),
-        part["text"].as_str(),
-    ) else {
-        return false;
-    };
-    if part["type"] != "Text" || options.is_empty() {
-        return false;
-    }
-    let mut rendered = title.to_owned();
-    for option in options {
-        let Some(option) = option.as_str() else {
-            return false;
-        };
-        rendered.push_str("\n- ");
-        rendered.push_str(option);
-    }
-    text == rendered
 }
 
 // Code-mode `exec` reports only the script's outcome; a completed script may still hold a

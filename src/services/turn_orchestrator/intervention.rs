@@ -52,6 +52,44 @@ thread_local! {
 }
 
 impl Intervention {
+    pub fn with_verified_human_origin(mut self, verified: bool) -> Self {
+        if verified
+            && !self.author_is_bot
+            && crate::services::tui_input::input_key::is_real_discord_message_id_value(
+                self.message_id.get(),
+            )
+            && self.source_message_ids.as_slice() == [self.message_id]
+            && let [source] = self.source_message_queued_generations.as_mut_slice()
+            && source.message_id == self.message_id
+            && source.origin.is_none()
+            && source.origin_id.is_none()
+        {
+            source.verified_human = true;
+        }
+        self
+    }
+
+    pub fn verified_human_origin(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        !self.author_is_bot
+            && self.source_message_ids.contains(&self.message_id)
+            && self.source_message_ids.len() == self.source_message_queued_generations.len()
+            && self
+                .source_message_ids
+                .iter()
+                .zip(&self.source_message_queued_generations)
+                .all(|(id, source)| {
+                    *id == source.message_id
+                        && seen.insert(*id)
+                        && crate::services::tui_input::input_key::is_real_discord_message_id_value(
+                            id.get(),
+                        )
+                        && source.verified_human
+                        && source.origin.is_none()
+                        && source.origin_id.is_none()
+                })
+    }
+
     pub(super) fn retry_prompt_context_is_empty(&self) -> bool {
         self.reply_context.is_none()
             || RetryPromptContext::decode(self.reply_context.as_deref())

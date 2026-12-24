@@ -175,6 +175,8 @@ class DriverTests(unittest.TestCase):
                 lifecycle_inputs, lifecycle_replies, lifecycle_records = {}, {}, []
 
                 def discord(role, method, path, body=None):
+                    if (role, method, path) == ("notify", "PATCH", f"/channels/{thread}"):
+                        return {"id":thread, "thread_metadata":body}
                     if path.endswith("/threads"):
                         self.assertNotEqual(missing, "direct")
                         return {"type":11, "id":thread, "parent_id":parent, "owner_id":ids["notify_bot_token"]}
@@ -193,8 +195,9 @@ class DriverTests(unittest.TestCase):
                             rollout.write_text(json.dumps(dict(type="session_meta", payload=dict(id="owned"))) + "\n" +
                                 json.dumps(dict(type="response_item", payload=dict(type="message", role="user",
                                     content=[dict(type="input_text", text=body["content"])]))))
-                        (root/"logs/dcserver.stdout.log").write_text("" if missing == "admission" else
-                            "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
+                        with (root/"logs/dcserver.stdout.log").open("a") as log:
+                            log.write("" if missing == "admission" else
+                                      "owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n")
                         return {"id":message, "channel_id":thread, "author":{"id":ids["notify_bot_token"]}}
                     self.assertEqual(role, "command")
                     method_target = path.rsplit('/', 1)[1]
@@ -322,8 +325,11 @@ class DriverTests(unittest.TestCase):
             sent=0
             def __init__(self):
                 self.inputs, self.replies = {}, {}
-            def create_thread(self,channel,name):
+            def create_thread(self,channel):
+                (root/'logs/dcserver.stdout.log').write_text('')
                 self.parent=channel;return '900008'
+            def archive_thread(self, thread):
+                pass
             def send_prompt(self,channel,text):
                 self.sent += 1
                 if self.sent > 1:
@@ -343,9 +349,9 @@ class DriverTests(unittest.TestCase):
                     with transcript.open('a') as output:
                         output.write('\n' + json.dumps(dict(type='assistant', sessionId='native-session',
                             message=dict(stop_reason='end_turn', content=self.marker))))
-                (root/'logs/dcserver.stdout.log').write_text(
-                    'owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
-                    'producer exit kind=tui_turn_delivered\n')
+                with (root/'logs/dcserver.stdout.log').open('a') as log:
+                    log.write('owner front handoff channel_id=900008 message_id=900009 delivered=true held=false at_ms=1\n'
+                              'producer exit kind=tui_turn_delivered\n')
                 self.original = {'channel_id':channel, 'id':'900009', 'author':{'id':ids['notify_bot_token']},
                                  'content':text, 'reactions':[{'emoji':{'id':None,'name':'✅'}, 'count':1}]}
                 return '900009'
@@ -360,7 +366,8 @@ class DriverTests(unittest.TestCase):
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
                           clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.', request_seconds=0,
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None):
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None,
+                          boot_log=b'', archived=None):
         from types import SimpleNamespace
 
         driver, _, rest = self.modules()
@@ -375,6 +382,9 @@ class DriverTests(unittest.TestCase):
         clock, visible_at = [1000.0], {}
         if failed_reads is None:
             failed_reads = []
+        if archived is None:
+            archived = []
+        (self.root/'logs/dcserver.stdout.log').write_bytes(boot_log)
 
         def read_fault(source):
             phase = steps[len(sent) - 1]
@@ -388,6 +398,10 @@ class DriverTests(unittest.TestCase):
             return {'agent_id': provider, 'transcripts': records}
 
         def discord(role, method, path, body=None):
+            if method == 'PATCH':
+                self.assertEqual((role, path, body), ('notify', f'/channels/{thread}', {'archived': True}))
+                archived.append(len(sent))
+                return dict(id=thread, thread_metadata={'archived': True})
             if method == 'POST':
                 self.assertEqual(role, 'notify')
                 if path == f'/channels/{parent}/threads':
@@ -425,8 +439,8 @@ class DriverTests(unittest.TestCase):
                         native.parent.mkdir(parents=True, exist_ok=True)
                         native.write_text(''.join(json.dumps(row) + '\n' for row in rows))
                         native.chmod(0o600)
-                        (self.root/'logs/dcserver.stdout.log').write_text(
-                            f'owner front handoff channel_id={thread} message_id={mid} delivered=true held=false at_ms=1\n')
+                        with (self.root/'logs/dcserver.stdout.log').open('a') as log:
+                            log.write(f'owner front handoff channel_id={thread} message_id={mid} delivered=true held=false at_ms=1\n')
                 if fault == (step, 'reference'):
                     post['message_reference']['message_id'] = '900001'
                 if fault == (step, 'unreferenced'):
@@ -467,6 +481,18 @@ class DriverTests(unittest.TestCase):
         if fault and fault[1].endswith('_once'):
             self.assertEqual(len(failed_reads), 1)
         return result, sent
+
+    def test_thread_turn_is_observed_after_a_boot_log_larger_than_the_snapshot_bound(self):
+        result, _ = self.observe_lifecycle(boot_log=b'boot line\n' * (1024*1024))
+        self.assertEqual(result['status'], 'OBSERVED', result)
+
+    def test_driver_archives_its_thread_after_the_last_step(self):
+        for fault, steps in ((None, 5), (('stop', 'author'), 3)):
+            archived = []
+            with self.subTest(fault=fault):
+                result, sent = self.observe_lifecycle(fault, archived=archived)
+                self.assertEqual(len(sent), steps, result)
+                self.assertEqual(archived, [steps])
 
     def test_thread_lifecycle_fail_closed(self):
         cases = (
@@ -725,6 +751,8 @@ class DriverTests(unittest.TestCase):
                 thread = self.client(admitted, None)
 
                 def discord(role, method, path, body=None):
+                    if both and (role, method, path) == ("notify", "PATCH", "/channels/900008"):
+                        return {"id": "900008", "thread_metadata": body}
                     if both and path == f"/channels/{parent}/threads":
                         return {"id":"900008", "type":11, "parent_id":parent, "owner_id":self.ids["notify_bot_token"]}
                     if both and path == "/channels/900008/messages":
@@ -1219,7 +1247,7 @@ class DriverTests(unittest.TestCase):
             return []
         client=rest.Client(admitted,time.monotonic()+10,request=request)
         author = '900003'
-        thread=client.create_thread('900004','owned');client.send_prompt(thread,'DISPATCH:synthetic')
+        thread=client.create_thread('900004');client.send_prompt(thread,'DISPATCH:synthetic')
         self.assertEqual(client.messages(thread,'900009'),[])
         self.assertEqual([row[:2] for row in calls],[('notify','POST'),('notify','POST'),('command','GET')])
         self.assertEqual(calls[0][3]['type'],11)
@@ -1288,7 +1316,7 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(rest,'_transport') as transport:
             transport.return_value.__enter__.return_value.open.side_effect=open_request
             client=rest.Client(admitted,time.monotonic()+10)
-            thread=client.create_thread('900004','owned');client.messages(thread,'900009')
+            thread=client.create_thread('900004');client.messages(thread,'900009')
         self.assertEqual([row[:2] for row in seen],[
             ('https://discord.com/api/v10/channels/900004/threads','POST'),
             ('https://discord.com/api/v10/channels/900008/messages?after=900009&limit=100','GET')])
@@ -1313,7 +1341,7 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(rest,'_transport') as transport:
             transport.return_value.__enter__.return_value.open.side_effect=error
             with self.assertRaises(Exception) as caught:
-                rest.Client(admitted,time.monotonic()+10).create_thread('900004','owned')
+                rest.Client(admitted,time.monotonic()+10).create_thread('900004')
         self.assertNotIn(secret,str(caught.exception));self.assertIsNone(caught.exception.__cause__)
 
 
@@ -1392,7 +1420,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         (relay / "durable-end").write_text(json.dumps({"log_id": str(self.log), "end": len(log), "digest": [0]*32}))
         return relay
 
-    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False):
+    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False, spans=()):
         from types import SimpleNamespace
         from scripts.dev_instance import driver
         after = {**self.run, "pid": self.run["pid"] + 1, "restarted_from": self.run["pid"],
@@ -1412,7 +1440,9 @@ class AgyRecordedObservationTests(unittest.TestCase):
             restart_frames.append(event)
             fixture_json(self.root, "runtime/instance-run.json", after)
             terminal = "Failed" if failed else {"Done": {"body": self.marker, "conversation": str(self.log)}}
-            self.row.update(ended=stage, recorded={"terminal": terminal}, receipts=[{"message":900091, "bot":int(self.bot)}],
+            if spans:
+                self.row["version"] = 7
+            self.row.update(ended=stage, recorded={"terminal": terminal, "tool_spans": list(spans)}, receipts=[{"message":900091, "bot":int(self.bot)}],
                             footer={"message":900092, "bot":int(self.bot)})
             self.state.write_text(json.dumps(self.row))
         now = [100.0]
@@ -1439,6 +1469,11 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertEqual((result["duplicate_posts"], result["transmissions"]), (0, 0))
         self.assertEqual(frames, [{"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
             "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}])
+
+    def test_a_turn_sealed_with_tool_spans_proves_one_response(self):
+        self.prefix()
+        result, _ = self.observe(spans=[{"call_id": "a", "tool_name": "Read", "offset_ms": 1000, "status": "completed"}])
+        self.assertEqual((result["status"], result.get("duplicate_posts")), ("OBSERVED", 0))
 
     def test_footer_is_not_restart_completion(self):
         self.prefix()

@@ -1,7 +1,5 @@
 use crate::services::discord::formatting::{owner_error_response, provider_error_detail};
-use crate::services::turn_summary_line::{
-    PROVIDER_FAILURE_SUMMARY, explicit_account_limit, quota_summary,
-};
+use crate::services::turn_summary_line::provider_failure_summary;
 use chrono::{DateTime, Utc};
 
 pub(super) enum ProviderErrorPresentation {
@@ -13,27 +11,23 @@ pub(super) fn provider_error_presentation(
     provider_name: &str,
     message: &str,
     stderr: &str,
+    recorded_limit: Option<bool>,
     now: DateTime<Utc>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> ProviderErrorPresentation {
-    let combined = format!("{message} {stderr}").to_lowercase();
-    let prompt_too_long = combined.contains("prompt is too long")
-        || combined.contains("prompt too long")
-        || combined.contains("context_length_exceeded")
-        || combined.contains("max_tokens")
-        || combined.contains("context window")
-        || combined.contains("token limit");
     let detail = provider_error_detail(message, stderr);
-    if prompt_too_long && !explicit_account_limit(provider_name, &combined) {
+    let Some(summary) = provider_failure_summary(
+        provider_name,
+        message,
+        stderr,
+        recorded_limit,
+        now,
+        fallback,
+    ) else {
         return ProviderErrorPresentation::PromptTooLong(
             super::super::super::response_delivery::prompt_too_long_guidance(&detail),
         );
-    }
-
-    let summary = quota_summary(provider_name, message, stderr, Some(now), fallback)
-        .unwrap_or_else(|| format!(
-            "{PROVIDER_FAILURE_SUMMARY}\n같은 요청을 다시 시도해 주세요. 문제가 반복되면 `!clear`로 세션을 초기화한 뒤 다시 보내 주세요."
-        ));
+    };
     ProviderErrorPresentation::Failure(owner_error_response(&summary, &detail))
 }
 
@@ -46,7 +40,7 @@ mod tests {
         code: &str,
         now: chrono::DateTime<Utc>,
     ) -> ProviderErrorPresentation {
-        super::provider_error_presentation(provider, message, code, now, || None)
+        super::provider_error_presentation(provider, message, code, None, now, || None)
     }
     use crate::services::provider::ProviderKind;
     use chrono::TimeZone;
@@ -249,7 +243,10 @@ mod tests {
                     ),
                     "{raw}"
                 );
-                assert!(super::explicit_account_limit("Claude", raw), "{raw}");
+                assert!(
+                    crate::services::turn_summary_line::explicit_account_limit("Claude", raw),
+                    "{raw}"
+                );
             }
             let ProviderErrorPresentation::Failure(notice) =
                 provider_error_presentation("Claude", &message, &stderr, Utc::now())
@@ -277,6 +274,7 @@ mod tests {
             "Codex",
             "The request exceeded a token limit",
             "usage_limit_exceeded",
+            None,
             now,
             || Some(reset),
         ) else {

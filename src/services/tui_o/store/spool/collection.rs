@@ -1,5 +1,14 @@
 use super::*;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::tui_o::shadow::identity::{
+    RecordFact, classify_with_version, codex_async_question,
+};
+use crate::services::tui_o::shadow::unit_plan::split_payload;
+use crate::services::tui_o::shadow::{ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::settlement::ReplayScope;
+use crate::services::tui_prompt_dedupe::{
+    extract_claude_writer_input_with_entry_id, is_discord_relayed_user_prompt,
+};
 use std::time::{Duration, SystemTime};
 
 const SPOOL_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -19,6 +28,195 @@ impl super::super::rotation::SourceLink {
         self.parent
             .iter()
             .chain(self.hot_candidate.iter().map(|hot| &hot.parent))
+    }
+}
+
+fn tail_settled(
+    ledger: &LedgerState,
+    (channel_id, provider): (u64, ShadowProvider),
+    source: &SourceId,
+    record: &CapturedRecord,
+    version: u32,
+) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&record.line) else {
+        return record.line.iter().all(u8::is_ascii_whitespace);
+    };
+    let delivered = |native_key: String, kind, pieces: usize| {
+        let key = UnitKey {
+            channel_id,
+            provider,
+            native_key,
+            kind,
+        };
+        (0..pieces.max(1) as u32).all(|index| ledger.delivered(&key, index))
+    };
+    let notices = ledger.input_notices();
+    let id = (source.clone(), record.start, record.end);
+    if (provider == ShadowProvider::Claude && ClaudeRecord::new(&value).refusal())
+        || (extract_claude_writer_input_with_entry_id(&value)
+            .is_some_and(|input| !is_discord_relayed_user_prompt(&input.prompt))
+            && !notices.evidence.contains_key(&id)
+            && !notices.settled.contains_key(&id))
+    {
+        return false;
+    }
+    classify_with_version(provider, &value, version)
+        .into_iter()
+        .all(|fact| match fact {
+            RecordFact::Unit(key, kind, content) => {
+                delivered(key, kind, split_payload(&content, version).0.len())
+            }
+            RecordFact::Announced(key, kind) => {
+                codex_async_question(&value) || delivered(key, kind, 1)
+            }
+            RecordFact::Blocked(_) => false,
+            RecordFact::Idle(_) => {
+                value
+                    .pointer("/payload/error")
+                    .is_none_or(serde_json::Value::is_null)
+                    && ledger.summary_turn_marks().into_iter().all(|mark| {
+                        let first = mark.strip_suffix("#turn").unwrap_or(&mark);
+                        delivered(format!("{first}{TURN_SUMMARY_SUFFIX}"), UnitKind::Tool, 1)
+                    })
+            }
+            RecordFact::Prompt(..)
+            | RecordFact::Assistant
+            | RecordFact::TurnStart(_)
+            | RecordFact::UnplacedResumeChrome => true,
+        })
+}
+
+impl super::super::OStore {
+    pub(in crate::services::tui_o) fn foreign_output_settled(
+        root: &Path,
+        channel: u64,
+        provider: Option<ShadowProvider>,
+    ) -> Option<bool> {
+        use super::super::{LEDGER_FILE, agy_delivery, ledger, source_refresh};
+        use crate::services::tui_o::shadow::capture::Fingerprint;
+
+        let store = Self::existing(root)?;
+        let dir = store.channel_dir(channel);
+        let _snapshot = source_refresh::snapshot(&dir).ok()??;
+        store.read_era().ok()??;
+        let init = store.read_init(channel).ok()??;
+        let stamp = || {
+            [LEDGER_FILE, CURSOR_DIR, SPOOL_DIR, "."].map(|name| {
+                let meta = stat::link(dir.join(name)).ok()?;
+                if (name == LEDGER_FILE && meta.is_file()) || (name != LEDGER_FILE && meta.is_dir())
+                {
+                    Fingerprint::of(&meta).ok()
+                } else {
+                    None
+                }
+            })
+        };
+        let before = stamp();
+        if before.contains(&None) {
+            return None;
+        }
+        let mut file =
+            durable::LockedFile::try_shared(File::open(dir.join(LEDGER_FILE)).ok()?).ok()?;
+        let ledger = ledger::read_only(&mut file, init.initial_anchor).ok()?;
+        if !ledger.foreign_posts_settled(channel)
+            || !agy_delivery::survey(root, channel)
+                .ok()?
+                .iter()
+                .all(|s| s.is_terminal())
+        {
+            return Some(false);
+        }
+        let rotation = store.peek_rotation(channel).ok()?;
+        let settled = visit_sources(&dir, &init, |key, stored, origin, mut paths| {
+            let cursor = &stored.cursor;
+            let source = &cursor.source;
+            if !cursor.retired {
+                let meta = stat::path(&source.path)?;
+                if !meta.is_file()
+                    || file_match(source, file_identity(&meta)) != FileMatch::Exact
+                    || meta.len() != cursor.captured_through
+                {
+                    return Ok(false);
+                }
+            }
+            let Some(scope) = rotation.delivery_scope(key, source, &ledger) else {
+                return Ok(false);
+            };
+            let mut end = ledger.gc_through(source).unwrap_or(origin);
+            if let Some(&(start, _)) = ledger.gc_segments(source).first()
+                && start != origin
+            {
+                return Ok(false);
+            }
+            if !paths.is_empty() {
+                let proof = replay::selected(
+                    cursor,
+                    stored.settled_replay.as_ref(),
+                    ledger.settled_replay(source),
+                );
+                if proof.is_some_and(|proof| {
+                    !proof.open_holes.is_empty() || (proof.bind_seq, proof.owed_from) != scope
+                }) {
+                    return Ok(false);
+                }
+                paths.sort_unstable_by_key(|(start, _)| *start);
+                let mut newest_version = 0;
+                for (start, path) in paths {
+                    if start != end {
+                        return Ok(false);
+                    }
+                    let certified = match proof {
+                        Some(proof) => proof.probe_segment(source, start, &path)?,
+                        None => None,
+                    };
+                    let mut settled = true;
+                    let scan = if let Some(scan) = certified {
+                        scan
+                    } else {
+                        let proven = match proof.and_then(|proof| proof.manifest(start)) {
+                            None => start,
+                            Some(old) => match &stored.spool_tip {
+                                Some(tip)
+                                    if tip.proves_extension(old)
+                                        && tip.manifest.probe_segment(source, &path)?.is_some() =>
+                                {
+                                    old.end
+                                }
+                                _ => return Ok(false),
+                            },
+                        };
+                        let (header, _) =
+                            read_header(&path, &mut BufReader::new(File::open(&path)?))?;
+                        let version = header.identity_version;
+                        let owed_from = proven.max(scope.1);
+                        scan_segment(&path, |frame| {
+                            settled &= match &frame {
+                                SpoolFrame::Record(r) if r.start >= owed_from => provider
+                                    .is_some_and(|p| {
+                                        tail_settled(&ledger, (channel, p), source, r, version)
+                                    }),
+                                _ => !frame.misplaced_skip(origin),
+                            };
+                        })?
+                    };
+                    if !settled
+                        || scan.torn
+                        || !scan.header.continues(source, start, newest_version)
+                    {
+                        return Ok(false);
+                    }
+                    newest_version = scan.header.identity_version;
+                    end = scan.end;
+                }
+            }
+            Ok(end == cursor.captured_through)
+        })
+        .ok()?;
+        Some(
+            stamp() == before
+                && settled.values().all(|v| *v)
+                && rotation.links.keys().all(|key| settled.contains_key(key)),
+        )
     }
 }
 

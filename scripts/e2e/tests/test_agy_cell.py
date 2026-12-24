@@ -19,6 +19,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
+from scripts import release_source  # noqa: E402
 from scripts.dev_instance import discord_rest, manifest, lease as pool_lease  # noqa: E402
 from scripts.dev_instance.driver_admission import Admission, IdentityRefused  # noqa: E402
 from scripts.dev_instance.files import InstanceError  # noqa: E402
@@ -62,9 +63,10 @@ class Cell:
         index = next(i for i, row in enumerate(self.inputs) if row[0] == after)
         sent = self.inputs[index][1]
         rows = []
-        for delay, offset, content in self.replies(index, self.inputs[index][2]):
+        for delay, offset, content, *edited in self.replies(index, self.inputs[index][2]):
             if self.now >= sent + delay:
-                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content})
+                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content,
+                             "edited_timestamp": edited[0] if edited else None})
         return rows
 
     def local(self, url, deadline):
@@ -97,9 +99,11 @@ def good(index, prompt):
 
 class E65Verdict(unittest.TestCase):
     def test_recorded_short_long_short_sequence_passes_with_every_evidence(self):
-        result = Cell(good).run()
-        self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
-        self.assertEqual(result["tool_observation"], "unobserved")
+        one_poll = lambda i, p: [(1, n, part) for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
+        for replies in (good, one_poll):
+            result = Cell(replies).run()
+            self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
+            self.assertEqual(result["tool_observation"], "unobserved")
 
     def test_false_pass_paths_are_reasons(self):
         lost = lambda i, p: [good(i, p)[0], good(i, p)[2]] if i == 1 else good(i, p)
@@ -107,11 +111,12 @@ class E65Verdict(unittest.TestCase):
         two = lambda i, p: [(1, 1, "\n".join(long_parts("r1")[:2])), (3, 3, long_parts("r1")[2])] if i == 1 else good(i, p)
         late = lambda i, p: good(i, p) + [(5, 7, p.rsplit(" ", 1)[-1])] if i == 2 else good(i, p)
         unfixed = lambda i, p: good(i, p) + [(4, 1, long_parts("r1")[0] + " ")] if i == 1 else good(i, p)
+        edited = lambda i, p: [(1, n, part, "2026-12-24T06:42:01.100000+00:00") for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
         no_footer = lambda i, p: [(1, 1, p.rsplit(" ", 1)[-1])] if i == 0 else good(i, p)
         cases = [(Cell(lost), "L", "reassembly_mismatch"), (Cell(duplicated), "L", "duplicate_body"),
                  (Cell(two), "L", "not_split_into_three"), (Cell(late), "T2", "late_body"),
                  (Cell(unfixed, busy=6), "L", "early_fragments_not_fixed"), (Cell(no_footer), "T1", "timeout"),
-                 (Cell(good, busy=99), "T1", "mailbox_not_idle"),
+                 (Cell(edited), "L", "early_fragments_not_fixed"), (Cell(good, busy=99), "T1", "mailbox_not_idle"),
                  (Cell(good, session=lambda i: f"s{i}"), "scenario", "conversation_not_continued"),
                  (Cell(good, session=lambda i: None), "scenario", "conversation_not_continued"),
                  (Cell(good, nonce_after="n2"), "scenario", "instance_restarted_or_unobserved")]
@@ -208,6 +213,16 @@ class CellFixture(unittest.TestCase):
                             ("antigravity_bot_token", "command_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
+    def deploy_binary(self, source=HEAD, content=b"deployed"):
+        """The installed release binary beside the source record its deploy sealed."""
+        self.enterContext(mock.patch.object(Path, "home", return_value=self.root))
+        binary = self.root / ".adk/release/bin/agentdesk"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.write_bytes(content)
+        binary.chmod(0o755)
+        release_source.write(release_source.sidecar(binary), release_source.record(binary, source, "fixture-target"))
+        return binary
+
     def kill_holder(self, state):
         """A real process that took the cell input lock and died by SIGKILL, leaving its owner mark."""
         child = subprocess.Popen([sys.executable, "-c", (
@@ -247,10 +262,11 @@ class DeployRequests(CellFixture):
         self.assertEqual(read_json(self.root / "state/results/deploy-3.json", {})["reasons"], {"request": ["NO_RESULT"]})
 
     def test_ensure_pipes_credentials_and_refuses_an_unclean_head_before_prepare(self):
+        self.deploy_binary()
         config, calls, pipes = instance.load_config(self.config), [], []
         replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
                    "validate": '{"status": "DECLARATION_VALID"}'}
-        def execute(argv, timeout, env=None, cwd=None):
+        def execute(argv, timeout, env=None):
             calls.append([str(part) for part in argv])
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
@@ -259,14 +275,6 @@ class DeployRequests(CellFixture):
                           for name in ("antigravity_bot_token", "command_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
-        # Same head reuses the instance only while its credential references are unchanged.
-        prepares = lambda: sum("prepare" in call for call in calls)
-        instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
-        self.assertEqual(prepares(), 1)
-        for refs in ({**config["credentials"], "gemini_api_key": fixture_credential_ref("replacement-field")},
-                     {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
-            instance.ensure({**config, "credentials": refs}, HEAD, execute=execute, pipe=lambda *a: None)
-        self.assertEqual(prepares(), 3)
         replies["status"] = " M dirty\n"
         (self.root / "state/instance.json").unlink()
         calls.clear()
@@ -774,7 +782,7 @@ class AgyRotation(CellFixture):
         plist = (self.root / "Library/LaunchAgents/com.agentdesk.e2e-continuous-agy.plist").read_text()
         self.assertIn(f"<string>{self.config}</string>", plist)
         paths = plistlib.loads(plist.encode())["EnvironmentVariables"]["PATH"].split(":")
-        self.assertEqual(paths[0], f"{self.root}/.cargo/bin")
+        self.assertNotIn(f"{self.root}/.cargo/bin", paths)
         self.assertIn(str(self.root / "bin"), paths)
         self.assertIn("bootstrap", (self.root / "launchctl.log").read_text())
         ticked = driver.tick(self.config, 100, run_request=self.deploys, clock=lambda: 100)
@@ -917,33 +925,32 @@ class AgyRotation(CellFixture):
                 self.assertEqual(result, expected)
                 self.assertEqual(scenario_run.call_count, mode == "live")
 
-    def test_a_profile_switch_on_the_same_head_prepares_a_new_instance(self):
-        replies = {"rev-parse": HEAD + "\n", "status": "", "prepare": '{"instance_id": "u1"}',
-                   "validate": '{"status": "DECLARATION_VALID"}'}
-        calls = []
-
-        def execute(argv, timeout, env=None, cwd=None):
-            calls.append(argv)
-            if "down" in map(str, argv) and refuse_down:
-                raise InstanceError("instance command failed: down")
-            return next((value for key, value in replies.items() if key in map(str, argv)), "")
-
-        (self.root / "profile").write_text(json.dumps(cell_profile("agy-headless")))
+    def test_a_failed_teardown_of_the_previous_instance_stays_visible(self):
+        self.deploy_binary()
+        pool = self.root / ".adk/dev/instances"
+        pool.mkdir(mode=0o700, parents=True)
         config, refuse_down = instance.load_config(self.config), True
-        instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
-        (self.root / "profile").write_text(json.dumps(cell_profile("agy-acp")))
-        replies["prepare"] = '{"instance_id": "u2"}'
-        stderr = io.StringIO()
+
+        def execute(argv, timeout, env=None):
+            if "down" in argv and refuse_down:
+                raise InstanceError("instance command failed: down")
+            if "prepare" in argv:
+                root = pool / str(uuid.uuid4())
+                root.mkdir(mode=0o700)
+                return json.dumps({"instance_id": root.name})
+            return HEAD if "rev-parse" in argv else '{"status": "DECLARATION_VALID"}' if "validate" in argv else ""
+
+        def ensure():
+            return instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
+
+        first, stderr = ensure(), io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None), "u2")
-        self.assertEqual(sum("prepare" in map(str, call) for call in calls), 2)
-        # Category 1: a failed teardown of the previous root stays visible instead of being swallowed.
-        self.assertIn("u1", stderr.getvalue())
-        stale = [{"instance_id": "u1", "reason": "InstanceError: instance command failed: down"}]
+            self.assertNotEqual(ensure(), first)
+        self.assertIn(first, stderr.getvalue())
+        stale = [{"instance_id": first, "reason": "InstanceError: instance command failed: down"}]
         self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)
-        (self.root / "profile").write_text(json.dumps(cell_profile("agy-headless")))
-        replies["prepare"], refuse_down = '{"instance_id": "u3"}', False
-        instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
+        refuse_down = False
+        ensure()
         self.assertEqual(read_json(self.root / "state/instance.json", {})["stale_instances"], stale)
 
     def test_inspect_expires_the_live_count_of_a_stopped_supervisor(self):

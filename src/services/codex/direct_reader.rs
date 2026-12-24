@@ -90,7 +90,7 @@ pub(super) fn read(
         let delivered = sender
             .send(StreamMessage::Error {
                 message: message.clone(),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: stderr.clone(),
                 exit_code: status.code(),
             })

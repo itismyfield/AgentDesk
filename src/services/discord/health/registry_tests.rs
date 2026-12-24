@@ -10,15 +10,15 @@ async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
         registry.utility_bot_user_id_resolution(role).await,
         UtilityBotUserIdResolution::Unconfigured
     );
-    runtime
-        .install(Arc::new(serenity::Http::new("Bot old-token")))
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot old-token")))
         .await;
-    let old = runtime.client.lock().await.clone();
-    runtime
-        .install(Arc::new(serenity::Http::new("Bot new-token")))
+    let old = runtime.client().clone();
+    registry
+        .set_utility_bot_http_for_tests(role, Arc::new(serenity::Http::new("Bot new-token")))
         .await;
     old.user_id.set(11).unwrap();
-    assert!(runtime.client.lock().await.user_id.get().is_none());
+    assert!(runtime.client().user_id.get().is_none());
     registry.set_utility_bot_user_id_for_tests(role, 22).await;
     assert_eq!(registry.utility_bot_user_id(role).await, Some(22));
 }
@@ -601,7 +601,7 @@ mod subagent_card_regressions {
             "second-completion",
             "resumed",
             "2026-12-05T14:08:04Z",
-            "failed",
+            "killed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         let calls = card_writes(mock.requests_for(channel));
@@ -610,7 +610,7 @@ mod subagent_card_regressions {
             panic!("expected one new card edit: {new_writes:?}");
         };
         assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
-        assert!(edit.contains("실패"));
+        assert!(edit.contains("멈춤"));
         assert!(subagent_cards(&token).is_empty());
     }
 
@@ -1649,7 +1649,7 @@ mod subagent_card_regressions {
         for (channel, outcome, status) in [
             (871_484, "completed", "완료"),
             (871_480, "failed", "실패"),
-            (871_470, "killed", "실패"),
+            (871_470, "killed", "멈춤"),
             (871_471, "completed", "완료"),
         ] {
             let boxed = channel == 871_471;

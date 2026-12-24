@@ -4,7 +4,6 @@ from time import monotonic, sleep
 from urllib.parse import quote
 
 from .cli_cell_posts import handoff_args
-from uuid import uuid4
 
 
 class SessionEvidenceError(RuntimeError):
@@ -176,7 +175,7 @@ def _owned_kill(driver, context, marker, cli, timeout):
     from scripts.dev_instance.turn_evidence import provider_input
 
     context.verify()
-    thread = context.owned_threads.create_thread(context.channel_id, f"adk-cli-{uuid4().hex}")
+    thread = context.owned_threads.create_thread(context.channel_id)
     if _thread_sessions(context, thread) or context.owned_threads.messages(thread, thread):
         raise SessionEvidenceError("new test thread is not empty")
     early, late = f"{marker}_KILL_STARTED", f"{marker}_KILL_LATE"

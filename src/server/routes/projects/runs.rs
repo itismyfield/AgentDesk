@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Author, Body, Scope, error, strict_body};
+use super::{Author, Body, Scope, error, json_result, strict_body};
 use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
 use crate::domain::pipeline::{Owner, Run};
@@ -56,9 +56,7 @@ pub async fn list(
     Query(query): Query<Listed>,
 ) -> AppResult<Json<ProjectRunsResponse>> {
     let listed = runs::since(&scope.pool, query.stage.as_deref(), query.since).await;
-    Ok(Json(ProjectRunsResponse {
-        runs: listed.map_err(error)?,
-    }))
+    json_result(listed.map(|runs| ProjectRunsResponse { runs }))
 }
 
 pub async fn get(scope: Scope, Path(id): Path<Uuid>) -> AppResult<Json<ProjectRunDetailResponse>> {
@@ -81,9 +79,7 @@ pub async fn next(
 ) -> AppResult<Json<ProjectNextRunsResponse>> {
     let workspaces = &scope.config.workspaces;
     let runs = runs::next(&scope.pool, workspaces, &id, query.owner).await;
-    Ok(Json(ProjectNextRunsResponse {
-        next: runs.map_err(error)?,
-    }))
+    json_result(runs.map(|next| ProjectNextRunsResponse { next }))
 }
 
 #[derive(Deserialize)]
@@ -118,9 +114,7 @@ pub async fn evaluate(
     let batch = evals::create(pool, workspaces, &id, strict_body(body)?, &actor).await;
     Ok((
         StatusCode::CREATED,
-        Json(ProjectEvalBatchResponse {
-            batch: batch.map_err(error)?,
-        }),
+        json_result(batch.map(|batch| ProjectEvalBatchResponse { batch }))?,
     ))
 }
 
@@ -129,5 +123,5 @@ pub async fn evaluated(
     Path(id): Path<String>,
 ) -> AppResult<Json<evals::ProjectEvalReportResponse>> {
     let report = evals::report(&scope.pool, &id).await;
-    Ok(Json(report.map_err(error)?))
+    json_result(report)
 }

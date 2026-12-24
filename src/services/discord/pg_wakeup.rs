@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
 use sqlx::{Acquire, PgPool};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
 pub const FALLBACK: Duration = Duration::from_secs(60);
@@ -18,8 +18,30 @@ const PRESENCE_UNBOUND: &str = "adk_presence_unbound";
 const OWNER_CONTROL: &str = "adk_owner_control";
 const USER_PAIRING: &str = "adk_user_pairing";
 const PROJECT_ENGINE: &str = "adk_project_engine";
+const DASHBOARD: &str = "adk_dashboard";
+const DASHBOARD_BACKLOG: usize = 256;
 
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+type FixtureListener = (Weak<PgConnectOptions>, tokio::task::JoinHandle<()>);
+
+#[cfg(any(test, feature = "test-support"))]
+static FIXTURE_LISTENERS: Mutex<Vec<FixtureListener>> = Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn close_fixture_pool(pool: &PgPool) {
+    pool.close().await;
+    let key = Arc::downgrade(&pool.connect_options());
+    let tasks: Vec<_> = FIXTURE_LISTENERS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .extract_if(.., |(parent, _)| parent.ptr_eq(&key))
+        .collect();
+    for (_, task) in tasks {
+        task.await.expect("fixture PG wakeup listener stopped");
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Topic {
@@ -30,6 +52,12 @@ pub enum Topic {
     PresenceUnbound,
     UserPairing,
     ProjectEngine,
+}
+
+#[derive(Clone)]
+pub enum DashboardNotice {
+    Changed(String),
+    Missed,
 }
 
 #[derive(Default)]
@@ -57,6 +85,7 @@ pub(crate) struct Hub {
     presence_unbound: Signal,
     user_pairing: Signal,
     project_engine: Signal,
+    dashboard: broadcast::Sender<DashboardNotice>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
@@ -94,6 +123,7 @@ impl Hub {
         self.presence_unbound.pulse();
         self.user_pairing.pulse();
         self.project_engine.pulse();
+        let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
     }
 }
@@ -214,6 +244,21 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
+pub fn subscribe_dashboard(
+    pool: &PgPool,
+) -> impl futures::Stream<Item = DashboardNotice> + Send + use<> {
+    let hub = hub(pool);
+    let notices = hub.dashboard.subscribe();
+    futures::stream::unfold((hub, notices), |(hub, mut notices)| async move {
+        let notice = match notices.recv().await {
+            Ok(notice) => notice,
+            Err(broadcast::error::RecvError::Lagged(_)) => DashboardNotice::Missed,
+            Err(broadcast::error::RecvError::Closed) => return None,
+        };
+        Some((notice, (hub, notices)))
+    })
+}
+
 fn hub(pool: &PgPool) -> Arc<Hub> {
     let options = pool.connect_options();
     let mut hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
@@ -242,13 +287,23 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         presence_unbound: Signal::default(),
         user_pairing: Signal::default(),
         project_engine: Signal::default(),
+        dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
         intake: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
     let dropped = Arc::clone(&hub.dropped);
     let weak = Arc::downgrade(&hub);
     hubs.push(weak.clone());
-    tokio::spawn(async move {
+    let spawn_listener = tokio::spawn;
+    #[cfg(any(test, feature = "test-support"))]
+    let spawn_listener = |future| {
+        let mut tasks = FIXTURE_LISTENERS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        tasks.retain(|(_, task)| !task.is_finished());
+        tasks.push((Arc::downgrade(&hub.options), spawn_listener(future)));
+    };
+    spawn_listener(async move {
         tokio::select! {
             _ = close => {},
             _ = dropped.notified() => {},
@@ -288,6 +343,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             PRESENCE_UNBOUND,
             USER_PAIRING,
             PROJECT_ENGINE,
+            DASHBOARD,
         ])
         .await?;
     let Some(connected) = hub.upgrade() else {
@@ -313,6 +369,10 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
                 USER_PAIRING => connected.user_pairing.pulse(),
                 PROJECT_ENGINE => connected.project_engine.pulse(),
+                DASHBOARD => {
+                    let changed = DashboardNotice::Changed(notice.payload().to_owned());
+                    let _ = connected.dashboard.send(changed);
+                }
                 INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {

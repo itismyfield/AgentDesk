@@ -24,6 +24,7 @@ fn witness(root: &Path, id: &str) -> RestartEnd {
         prefix_hash: hex::encode(Sha256::digest(b"open\nbody\n")),
         open_after: 5,
         native_turn_id: Some("old-turn".into()),
+        failure: None,
     }
 }
 

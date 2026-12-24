@@ -37,6 +37,7 @@ class CellHelpers(unittest.TestCase):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
+                (root / "outputs").mkdir(mode=0o700)
                 argv = [
                     "relay", "--cli-cell-smoke", "--cell", "claude-herdr", "--channel-id", parent,
                     "--handoff-from-agent", "codex", "--handoff-to-agent", "claude",
@@ -57,7 +58,7 @@ class CellHelpers(unittest.TestCase):
                     command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
-                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
+                    SimpleNamespace(manifest={"instance_id":instance, "root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
@@ -148,7 +149,8 @@ class CellHelpers(unittest.TestCase):
                                 "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
                                 "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
                             )
-                            text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
+                            quoted = "\n".join("> " + line for line in val("--message").split("\n"))
+                            text = f"↪ codex → claude · 요청\n\n{quoted}\n\n──────────\n{contract}"
                             if fault != "missing-post" or want != "true":
                                 public.append(post(mid, parent, notify if fault == "wrong-bot" else command, text))
                             reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",
@@ -349,8 +351,8 @@ class ScenarioFilter(unittest.TestCase):
             health_steps = [
                 step["assert_health"] for step in e18["steps"] if "assert_health" in step
             ]
-            self.assertEqual(health_steps[0]["global_active_max"], 0)
-            self.assertEqual(health_steps[0]["global_finalizing_max"], 0)
+            self.assertNotIn("global_active_max", health_steps[0])
+            self.assertNotIn("global_finalizing_max", health_steps[0])
             assertion_kinds = {
                 next(iter(assertion.keys())) for assertion in e18["assertions"]
             }
@@ -389,8 +391,8 @@ class ScenarioFilter(unittest.TestCase):
             self.assertEqual(len(health_steps), 1)
             self.assertGreaterEqual(health_steps[0]["timeout_s"], 30)
             self.assertLessEqual(health_steps[0]["poll_interval_s"], 2)
-            self.assertEqual(health_steps[0]["global_active_max"], 0)
-            self.assertEqual(health_steps[0]["global_finalizing_max"], 0)
+            self.assertNotIn("global_active_max", health_steps[0])
+            self.assertNotIn("global_finalizing_max", health_steps[0])
 
     def test_e19_session_continuity_scope_is_herdr(self):
         for cell in driver.SUPPORTED_CELLS:
@@ -417,8 +419,8 @@ class ScenarioFilter(unittest.TestCase):
                 self.assertEqual(len(health_steps), 1)
                 self.assertGreaterEqual(health_steps[0]["timeout_s"], 60)
                 self.assertLessEqual(health_steps[0]["poll_interval_s"], 2)
-                self.assertEqual(health_steps[0]["global_active_max"], 0)
-                self.assertEqual(health_steps[0]["global_finalizing_max"], 0)
+                self.assertNotIn("global_active_max", health_steps[0])
+                self.assertNotIn("global_finalizing_max", health_steps[0])
             else:
                 self.assertNotIn("E-19", ids)
 
@@ -646,8 +648,10 @@ class HerdrCells(unittest.TestCase):
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell='claude-herdr') if s['id'] == 'E-19')
         before = {'channel': '41', 'provider': 'claude', 'state': 'bound', 'nonce': 'same',
                   'pane': 'provider_running', 'pane_id': 'pane-before', 'launch_evidence': 'recorded', 'input_hold': None}
-        health = {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'mailboxes': [{'provider': 'claude', 'channel_id': '41', 'agent_turn_status': 'idle',
-                  'has_cancel_token': False, 'queue_depth': 0, 'queue_holds_input': False}],
+        from tui_relay.test_driver_health import _idle_mailbox
+        health = {'status': 'degraded', 'fully_recovered': False,
+                  'degraded_reasons': ['provider:codex:pending_queue_depth:1'],
+                  'mailboxes': [_idle_mailbox('41', 'claude')],
                   'herdr': {'admission': 'open', 'restart_required': False,
                   'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}}, 'input_holds': 0,
                   'reconnect': dict(channels=1, published=1, withheld=0, unknown=0, pending=0)}}
@@ -707,6 +711,7 @@ class HerdrCells(unittest.TestCase):
     def test_e20_concurrent_http_requests_markers_and_idle(self):
         from argparse import Namespace
         from threading import Barrier
+        from tui_relay.test_driver_health import _idle_mailbox
         from unittest.mock import Mock, patch
         cell = "codex-herdr"
         scenario = next(s for s in driver.load_scenarios(ROOT / 'tests/e2e/tui_relay/scenarios', cell=cell)
@@ -731,6 +736,7 @@ class HerdrCells(unittest.TestCase):
                 return {"id": "input-a" if ":A]" in body else "input-b"}
             client.send_prompt.side_effect = send
             with patch.object(driver.herdr, "observe", return_value={"herdr": {}}), \
+                 patch.object(driver, "_read_api_json", return_value=(200, {"mailboxes": [_idle_mailbox("41", "codex")]})), \
                  patch.object(driver.herdr.time, "sleep"), \
                  patch.object(driver, "_target_mailbox_idle_snapshot", return_value=idle):
                 result = driver.run_scenario(scenario, args=args, client=client, run_id="e20")

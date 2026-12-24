@@ -1,5 +1,3 @@
-//! Discord token / guild / channel discovery handlers for the onboarding flow.
-
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -9,7 +7,7 @@ use crate::error::{AppError, AppResult};
 
 use super::{
     ChannelMapping, CompleteBody, DISCORD_API_BASE, discord_list_guild_channels,
-    load_onboarding_config,
+    init::{load_onboarding_config, onboarding_config_path},
 };
 
 pub(super) fn apply_runtime_config_defaults<R>(
@@ -60,7 +58,6 @@ pub(super) fn apply_config_defaults(
     body
 }
 
-/// An omitted guild may target another server without moving existing bots.
 pub(super) fn runtime_guild_id(body: &CompleteBody) -> &str {
     body.runtime_guild_id.as_deref().unwrap_or(&body.guild_id)
 }
@@ -93,8 +90,6 @@ pub(super) fn validate_category(mapping: &ChannelMapping) -> Result<(), String> 
     Ok(())
 }
 
-/// Categories participate in retry identity only when requested, so existing
-/// uncategorized completion checkpoints keep their historical fingerprint.
 pub(super) fn fingerprint_categories(payload: &mut serde_json::Value, channels: &[ChannelMapping]) {
     let categories: std::collections::BTreeMap<_, _> = channels
         .iter()
@@ -145,17 +140,11 @@ impl OnboardingValidateTokenResponse {
     }
 }
 
-/// POST /api/onboarding/validate-token
-/// Validates a Discord bot token and returns bot info.
 pub async fn validate_token(
     body: ValidateTokenBody,
 ) -> (StatusCode, Json<OnboardingValidateTokenResponse>) {
     let client = reqwest::Client::new();
-    let resp = client
-        .get("https://discord.com/api/v10/users/@me")
-        .header("Authorization", format!("Bot {}", body.token))
-        .send()
-        .await;
+    let resp = super::discord_get(&client, &body.token, "/users/@me").await;
 
     match resp {
         Ok(r) if r.status().is_success() => {
@@ -230,7 +219,6 @@ struct OnboardingChannel {
 async fn load_channels(
     token: Option<String>,
 ) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
-    // Use provided token or saved token
     let token = token.or_else(saved_onboarding_bot_token);
 
     let Some(token) = token else {
@@ -239,24 +227,19 @@ async fn load_channels(
 
     let client = reqwest::Client::new();
 
-    // Fetch guilds
-    let guilds: Vec<serde_json::Value> = match client
-        .get(format!("{DISCORD_API_BASE}/users/@me/guilds"))
-        .header("Authorization", format!("Bot {}", token))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-        _ => {
-            return Ok((
-                StatusCode::OK,
-                Json(OnboardingChannelsResponse {
-                    guilds: Vec::new(),
-                    error: Some("Failed to fetch guilds"),
-                }),
-            ));
-        }
-    };
+    let guilds: Vec<serde_json::Value> =
+        match super::discord_get(&client, &token, "/users/@me/guilds").await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+            _ => {
+                return Ok((
+                    StatusCode::OK,
+                    Json(OnboardingChannelsResponse {
+                        guilds: Vec::new(),
+                        error: Some("Failed to fetch guilds"),
+                    }),
+                ));
+            }
+        };
 
     let mut result_guilds = Vec::new();
     for guild in &guilds {
@@ -267,7 +250,6 @@ async fn load_channels(
             .await
             .unwrap_or_default();
 
-        // Filter text channels (type 0)
         let text_channels: Vec<OnboardingChannel> = channels
             .into_iter()
             .filter(|c| c.get("type").and_then(|v| v.as_i64()) == Some(0))
@@ -303,7 +285,7 @@ async fn load_channels(
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     let config = crate::config::runtime_root()
         .as_ref()
-        .and_then(|root| load_onboarding_config(root).ok());
+        .and_then(|root| load_onboarding_config(&onboarding_config_path(root)).ok());
     let (name, token) = config
         .as_ref()
         .and_then(|config| config.discord.provider_bot(false))
@@ -312,8 +294,6 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     crate::credential::resolve_bot_token(name, token)
 }
 
-/// POST /api/onboarding/channels
-/// Fetches Discord guilds + text channels for the given bot token from request body.
 pub async fn channels_post(
     body: ChannelsBody,
 ) -> AppResult<(StatusCode, Json<OnboardingChannelsResponse>)> {
@@ -459,7 +439,6 @@ mod tests {
         let app = Router::new().route(
             "/guilds/222/channels",
             get(|| async {
-                // Same name in another category must not swallow the requested placement.
                 Json(json!([{"id": "777", "name": "dev-gem", "type": 0, "parent_id": "999"}]))
             })
             .post(move |Json(payload): Json<serde_json::Value>| async move {

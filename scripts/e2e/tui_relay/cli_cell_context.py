@@ -74,9 +74,9 @@ class CellThreads(discord_rest.Client):
             self.verify()
         self.deadline = time.monotonic() + 10
 
-    def create_thread(self, parent, name):
+    def create_thread(self, parent):
         self._refresh(True)
-        return super().create_thread(parent, name)
+        return super().create_thread(parent)
 
     def send_prompt(self, thread, text):
         self._refresh(True)
@@ -126,21 +126,14 @@ def _read_instance_api(base, path, deadline):
         try:
             response = opener.open(request, timeout=5)
         except HTTPError as error:
-            if error.code != 503 or path != "/api/health/detail":
-                error.close()
-                raise InstanceError("CLI smoke observation API did not return success") from None
-            response = error
+            error.close()
+            raise InstanceError("CLI smoke observation API did not return HTTP 200") from None
         with response:
             raw = response.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024 or time.monotonic() >= deadline:
                 raise InstanceError("CLI smoke observation exceeded its read budget")
             result = json.loads(raw)
-            if type(result) is not dict or (
-                response.status == 503 and (
-                    result.get("status") not in {"healthy", "degraded", "unhealthy"}
-                    or not isinstance(result.get("mailboxes"), list)
-                )
-            ):
+            if response.status != 200 or type(result) is not dict:
                 raise InstanceError("CLI smoke observation response is invalid")
             return result
 

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
+use crate::domain::provider_error::{FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
@@ -17,7 +18,7 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, claude_failure, codex_terminal_notice, quota, recovery, render,
+    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render,
 };
 
 use super::translate::Thoughts;
@@ -56,7 +57,7 @@ struct Turn {
     used: Option<u128>,
     context_window: Option<u64>,
     codex_model: Option<summary_context::CodexModel>,
-    failure: Option<Outcome>,
+    failure: Option<FailureEvidence>,
 }
 
 fn codex_footer_root(
@@ -247,7 +248,9 @@ impl TurnSummaryRun {
         if let Some(session) = value.get("sessionId").and_then(Value::as_str) {
             turn.session_id = Some(session.to_owned());
         }
-        turn.failure = claude_failure(value);
+        if value["isSidechain"] != true {
+            turn.failure = claude_failure(value);
+        }
         if let Some(usage) = value
             .pointer("/message/usage")
             .filter(|usage| usage.is_object())
@@ -294,7 +297,7 @@ impl TurnSummaryRun {
             return;
         };
         match value.pointer("/payload/type").and_then(Value::as_str) {
-            Some("error") => turn.failure = Some(Outcome::Failed),
+            Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(false)),
             Some("token_count") if turn.source == self.current_source => {
                 let payload = &value["payload"];
                 if payload["turn_id"]
@@ -414,13 +417,10 @@ impl TurnSummaryRun {
             }
             ShadowProvider::Antigravity => return Vec::new(),
         };
-        let failure = if self.provider == ShadowProvider::Claude
-            && turn.failure != Some(Outcome::AccountLimited)
-        {
-            claude_failure(value).or(turn.failure)
-        } else {
-            turn.failure
-        };
+        let closing = (self.provider == ShadowProvider::Claude)
+            .then(|| claude_failure(value))
+            .flatten();
+        let failure = FailureEvidence::terminal(turn.failure, closing);
         let failed = error.is_some()
             || value.get("is_error") == Some(&Value::Bool(true))
             || value
@@ -429,7 +429,7 @@ impl TurnSummaryRun {
         let outcome = if cancelled {
             Outcome::Cancelled
         } else if let Some(failure) = failure {
-            failure
+            failure.into()
         } else if failed {
             Outcome::Failed
         } else {

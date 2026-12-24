@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 63
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 64
 - Platform and third-party variables: 27
 
 ## AgentDesk variables
@@ -72,6 +72,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_ROOT_DIR` | `src/cli/dcserver.rs`, `src/config.rs`, `src/config/runtime_root_guard.rs`, `src/config/test_instance.rs`, `src/services/codex.rs` | Write a debug message to a specific log file under $AGENTDESK_ROOT_DIR/debug/. |
 | `AGENTDESK_SCHEMA_AHEAD_HOLD` | `src/cli/dcserver_pg_bootstrap.rs` | Whether the launchd environment leaves the schema-ahead hold on (default on). |
 | `AGENTDESK_SELF_WATCHDOG_MODE` | `src/services/discord/health/recovery/self_watchdog.rs` |  |
+| `AGENTDESK_SESSION_STATE_HOOK` | `src/services/claude_tui/hook_bundle/session_state.rs` |  |
 | `AGENTDESK_SIDECAR_HOSTS` | `src/services/discord/sidecar_interaction.rs` | Allowed instance-id=SSH-alias pairs, separated by commas. Empty disables the picker. |
 | `AGENTDESK_SIDECAR_LAUNCHER` | `src/services/discord/sidecar_interaction.rs` | Absolute path for the verified local macOS launcher. Omit to use the installed launcher in the current home bin. |
 | `AGENTDESK_SINGLE_MESSAGE_PANEL` | `src/services/discord/single_message_panel.rs` | Default ON; standard false tokens disable the live panel. |
@@ -92,7 +93,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ASDF_DATA_DIR` | `src/services/platform/binary_resolver.rs` |  |
 | `BUN_INSTALL` | `src/services/platform/binary_resolver.rs` |  |
 | `CARGO_MANIFEST_DIR` | `src/services/maintenance/jobs/target_sweep.rs` | Order matters: `CARGO_MANIFEST_DIR` is set by cargo during dev/test runs (resolving the actual checkout) but is UNSET in the deployed release binary, so it cle… |
-| `CLAUDE_CONFIG_DIR` | `src/services/claude_tui/hook_output_guard.rs`, `src/services/claude_tui/transcript_tail.rs` | The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override. |
+| `CLAUDE_CONFIG_DIR` | `src/services/claude/tui_session_launch/project_trust.rs`, `src/services/claude_tui/hook_output_guard.rs`, `src/services/claude_tui/transcript_tail.rs` | The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override. |
 | `CODEX_HOME` | `src/services/codex_tui/rollout_tail/discovery.rs` | The Codex home this host reads rollouts under, honouring the `CODEX_HOME` override. |
 | `COKACDIR_DEBUG` | `src/services/claude.rs` | Global runtime debug flag — set by COKACDIR_DEBUG=1 at startup. |
 | `COMPUTERNAME` | `src/services/session_host/source_fence.rs` |  |

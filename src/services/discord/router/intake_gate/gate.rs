@@ -174,6 +174,34 @@ pub(in crate::services::discord) struct TurnBotIds<'a> {
     pub notify: Option<u64>,
 }
 
+#[derive(Default)]
+pub(super) struct LiveBotRoles {
+    command: Option<u64>,
+    notify: Option<u64>,
+}
+
+impl LiveBotRoles {
+    pub(super) async fn resolve(shared: &SharedData) -> Self {
+        use crate::domain::bot_role::UtilityBotRole;
+
+        let Some(registry) = health::registry_for(shared) else {
+            return Self::default();
+        };
+        Self {
+            command: registry.utility_bot_user_id(UtilityBotRole::Command).await,
+            notify: registry.utility_bot_user_id(UtilityBotRole::Notify).await,
+        }
+    }
+
+    pub(super) fn with_allowed<'a>(&self, allowed: &'a [u64]) -> TurnBotIds<'a> {
+        TurnBotIds {
+            allowed,
+            command: self.command,
+            notify: self.notify,
+        }
+    }
+}
+
 impl TurnBotIds<'_> {
     pub(in crate::services::discord) fn is_known_sender(self, id: u64) -> bool {
         self.allowed.contains(&id) || self.command == Some(id)
@@ -259,17 +287,15 @@ pub(super) fn should_start_attachment_only_turn(text: &str, saved_attachment_cou
 /// nor reaches producers that never attach one. See the module-level
 /// non-guarantee list.
 pub(super) fn should_admit_turn_message(
-    allowed_bot_ids: &[u64],
-    command_bot_id: Option<u64>,
-    author_id: u64,
-    author_is_bot: bool,
-    text: &str,
+    bot_ids: TurnBotIds<'_>,
+    message: &serenity::Message,
 ) -> bool {
+    let text = message.content.trim();
     crate::services::discord::turn_admission::is_allowed_turn_sender(
-        allowed_bot_ids,
-        command_bot_id,
-        author_id,
-        author_is_bot,
+        bot_ids.allowed,
+        bot_ids.command,
+        message.author.id.get(),
+        message.author.bot,
         text,
     ) && !crate::services::discord::turn_admission::has_non_turn_provenance(text)
 }
@@ -397,5 +423,36 @@ mod tests {
             turn_message_rejection(&message, None, None, TurnBotIds::default()),
             Some(TurnMessageRejection::SystemKind)
         ));
+
+        use super::serenity::model::channel::MessageType;
+        use crate::services::cluster::intake_turn::IntakePromptOrigin;
+
+        let mut message = serenity::Message::default();
+        message.id = serenity::MessageId::new(940_000_007_290_501);
+        message.channel_id = serenity::ChannelId::new(7_290_501);
+        message.author.id = serenity::UserId::new(42);
+        for (bot, system, webhook, kind, expected) in [
+            (false, false, None, MessageType::Regular, true),
+            (false, false, None, MessageType::InlineReply, true),
+            (true, false, None, MessageType::Regular, false),
+            (false, true, None, MessageType::Regular, false),
+            (
+                false,
+                false,
+                Some(serenity::WebhookId::new(7)),
+                MessageType::Regular,
+                false,
+            ),
+            (false, false, None, MessageType::ThreadCreated, false),
+        ] {
+            message.author.bot = bot;
+            message.author.system = system;
+            message.webhook_id = webhook;
+            message.kind = kind;
+            assert_eq!(
+                IntakePromptOrigin::from_discord_message(&message).verified_human(),
+                expected
+            );
+        }
     }
 }

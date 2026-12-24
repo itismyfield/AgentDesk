@@ -493,13 +493,7 @@ python3 scripts/e2e/post_deploy_turn_smoke.py judge \
   --channel-id <test-channel> --driver-rc <driver-rc>
 ```
 
-하네스는 detail readiness와 현재 CLI row·hold를 검사한다. 정상 row는 Bound, 해당 provider, `provider_running`, `launch_evidence="recorded"`, 유효 nonce, hold 없음이어야 한다. cold 관측에는 row 부재가 허용된다.
-
-근거: `scripts/e2e/tui_relay/herdr.py:38`, `:108`, `:130`, `:158`; `scripts/e2e/post_deploy_turn_smoke.py:101`, `:335`.
-
-공유 노드의 degraded reason 예외는 `--herdr-allowed-degraded-reason <pattern>`으로 해당 실행에만 줄 수 있다. 대상 채널 또는 Herdr 사유, 빈 패턴, `*` 단독은 면제하지 않는다. 집계 사유가 대상 채널과 무관하다는 증거를 별도로 확보할 수 없으면 면제하지 않는다. report의 waiver 기록을 검수한다.
-
-근거: `scripts/e2e/tui_relay/herdr.py:30`, `:38`, `:67`, `:72`.
+단채널 시험은 detail HTTP 200, 대상 채널의 부팅 시 로컬 endpoint 배정과 현재 CLI row·hold를 확인한다. 정상 row는 Bound, 해당 provider, `provider_running`, `launch_evidence="recorded"`, 유효 nonce, hold 없음이어야 한다. cold 관측에는 row 부재가 허용된다. 공유 노드의 전체 상태는 배포 검사에서 따로 확인한다.
 
 E-50은 지원된 `!clear` 거절 답장을 실패로 처리한다. clear 완료·거절은 해당 송신 응답 이후 답장을 기준으로 관측한다. 이 gate를 stop·terminate·전체 재시작 시나리오나 Codex·Mac 두 대 검증으로 확대 해석하지 않는다. 다른 채널의 gate 성공은 §3의 대상 채널 legacy 복귀 증거가 아니다.
 
@@ -529,9 +523,9 @@ python3 scripts/e2e/run_tui_relay.py <common-args> \
 
 근거: `scripts/e2e/tui_relay/herdr_restart.py:1`, `:21`, `:105`, `:126`.
 
-재접속 검사는 `published>0`, `channels=published`, `withheld/unknown/pending=0`과 정상 현재 row를 요구한다. 노드 전체 관측이므로 다른 채널의 문제로도 실패할 수 있다.
+재접속은 대상 채널의 정상 CLI row와 mark의 pane ID·nonce가 일치하는지 확인한다. 타 채널의 재접속 완료를 기다리지 않는다.
 
-근거: `scripts/e2e/tui_relay/herdr.py:113`, `:121`, `:130`.
+근거: `scripts/e2e/tui_relay/herdr.py`의 `current_row`, `scripts/e2e/tui_relay/herdr_restart.py`의 `run`.
 
 `server_uptime` 판정은 mark 완료 후 경과와 uptime을 비교한 추정이다. boot ID 수준의 incarnation 증명이 아니다. mark에 완료 시각·지원된 부팅 시계가 없으면 새 mark가 필요하다. uptime 부재는 `not_proven`, 충분한 재시작 증거가 없으면 `not_observed`다. 별도 운영자 재시작 증거를 보존한다. 이 관측으로 Herdr 서버 교체를 증명하지 않는다.
 
@@ -620,7 +614,7 @@ Claude와 Codex 실행기는 생산 dispatch에 연결되어 있지만 각각 �
 | 기록된 실행의 pane 존재·root/provider 프로세스 증거 조회 | 공용 호스트 관측을 사용하는 `restart_execution_alive` (`src/services/discord/recovery_engine.rs`) | rehydration [pre-T3 rehydration L277](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/rehydration.rs#L277), [pre-T3 rehydration L457](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/rehydration.rs#L457) → restart reader `src/services/discord/recovery_engine/herdr_reader.rs:181`, `:295` → `SocketHerdrReader::of/read_pane` (`:36`, `:51`, `:55`) → registry view `src/services/session_host/herdr_registry.rs:251` → `HerdrPaneView::read_execution` (`src/services/session_host/herdr_gate.rs:554`) → `session.snapshot` (`:565`)·`pane.process_info` (`:481`, `:575`)と OS 시작 식별. 동일 서버와 저장된 실행의 대조는 AgentDesk 책임 | **운영 연결됨**. 공통 liveness·cwd·PID facade 전체의 이전으로 집계하지 않음. [R-U-08], [R-U-09] |
 | 운영 상태·은퇴를 위한 기록된 pane 조회 | legacy 상태·종료 관측 | `<ADK> herdr status`·`retire`의 CLI 경로 (`src/cli/herdr.rs:171`, `:199`, `:299`) → registry view → `HerdrPaneView::read_execution` → `session.snapshot`·`pane.process_info`. 상태 해석·종료 증명·Retired CAS·hold 해제는 AgentDesk 책임 | **운영 연결됨**. 상태 조회와 진행 턴 완료는 구분. [R-U-02], [R-U-03], [R-U-12] |
 | Claude 시작 확인과 권한·질문 창 | 화면 capture(#8081에서 삭제) | 새 세션의 첫 글은 Claude의 `SessionStart` 훅이 올 때까지 기다린다(`src/services/claude/herdr_turn.rs`의 `session_started`). 떠 있는 세션과 작업 중인 턴에는 바로 넣고, 권한·질문 창이 떠 있어도 막지 않는다. 들어갔는지는 transcript에 적힌 같은 본문으로만 확인한다. 앞 글의 전달을 확인하지 못했으면 알림을 남기고, 다음 글을 넣기 전에 입력창을 비운다. | **운영 연결됨**. 폴더 신뢰 창과 첫 실행 안내 창은 훅을 내지 않는다. 그때 첫 글은 들어가지 않고 대기열에 남아 30초~5분 간격으로 다섯 번까지 다시 시도되고, 끝내 안 되면 원문을 보관하고 알린다. 그 pane에서 창을 닫으면 글이 저절로 들어간다. `runtime.herdr_terminate_enabled`가 켜져 있으면 다음 시도가 멈춘 pane을 닫고 새로 띄우므로, 그 폴더에서 Claude를 직접 한 번 열어 창을 닫아도 된다. 사람이 연 메뉴(`/model`, `/status`)와 `Session paused` 창도 신호가 없어 알아보지 못한다 |
-| Codex 시작·승인 창 관측 | legacy tmux 화면 capture [pre-T3 tmux host L116](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/session_host/tmux_host.rs#L116) | `src/services/codex_tui/signal.rs`의 `title`·`admit`이 공통 `window_title`로 `pane.get`의 `terminal_title`을 읽는다. 새 세션의 첫 글은 제목이 나올 때까지 기다리고, 제목에 `Action Required`가 있거나 `PermissionRequest` 훅이 2초 안에 왔으면 보류한다. 입력 전후로 화면은 읽지 않는다. 실행 명령은 띄우기 전에 제목을 비우고 `tui.terminal_title`을 `activity`·`project-name`으로 고정하므로, 사용자가 정한 Codex 제목 설정은 AgentDesk가 띄운 세션에 적용되지 않는다. | **운영 연결됨**. 신뢰·로그인·업데이트 창은 제목을 내지 않으므로 첫 글이 15초 뒤 폴더 이름과 함께 실패한다. [R-U-03], [R-U-13] |
+| Codex 시작·승인 창 관측 | legacy tmux 화면 capture [pre-T3 tmux host L116](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/session_host/tmux_host.rs#L116) | `src/services/codex_tui/signal.rs`의 `title`·`admit`이 공통 `window_title`로 `pane.get`의 `terminal_title`을 읽는다. 새 세션의 첫 글은 제목이 나올 때까지 기다리고, 제목에 `Action Required`가 있거나 `PermissionRequest` 훅이 2초 안에 왔으면 보류한다. 승인을 건너뛰는 기본 실행에서는 제목만으로 보류하지 않는다. 입력 전후로 화면은 읽지 않는다. 실행 명령은 띄우기 전에 제목을 비우고 `tui.terminal_title`을 `activity`·`project-name`으로 고정하므로, 사용자가 정한 Codex 제목 설정은 AgentDesk가 띄운 세션에 적용되지 않는다. | **운영 연결됨**. 신뢰·로그인·업데이트 창은 제목을 내지 않으므로 첫 글이 15초 뒤 폴더 이름과 함께 실패한다. [R-U-03], [R-U-13] |
 | dcserver 재시작 후 같은 실행에 재접속 | 재시작 실행 확인 `restart_execution_alive` (`src/services/discord/recovery_engine.rs`) | rehydration [pre-T3 rehydration L277](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/rehydration.rs#L277), [pre-T3 rehydration L457](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/rehydration.rs#L457) → restart reader `herdr_reader.rs:181` → 위 reader/view의 Herdr 관측 → source attach `src/services/discord/tui_prompt_relay/herdr_source.rs:271`, `:300`. source 재등록·cursor·불일치 시 withholding은 AgentDesk 책임 | **운영 연결됨**. 재시작 연속성 [R-U-08]. 책임 전체가 Herdr로 이전된 것은 아님 |
 | 명시적 강제 종료 | tmux kill `src/services/platform/tmux.rs` (T3 이전 399행) | 운영자 route `src/server/routes/herdr_terminate.rs:37`, `:89` → `terminate_registered_herdr`·`terminate_explicit_herdr` (`src/services/discord/herdr_terminate.rs:442`, `:299`) → nonce·owner 검증 (`:315`) → target 종료 gate `src/services/session_host/herdr_gate.rs:341`, `:352` → `pane.close`. 종료 재조회·Retired 전환·hold 해제·턴 정산은 AgentDesk 책임 (`herdr_terminate.rs:416`, `:420`, `:423`) | **운영 연결됨**, 별도 스위치·운영자 권한 조건부. [R-U-12] |
 | Claude provider 대화 초기화 | 일반 Discord `/clear`·`!clear` | `src/services/discord/commands/control/clear_teardown.rs`의 일반 clear: 세션 종료·selector 초기화·전사 경계 기록 | native clear는 **은퇴(#7266)**. 일반 clear 경로 유지. [R-U-02] |

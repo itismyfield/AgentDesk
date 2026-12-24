@@ -2,6 +2,7 @@
 //! environment tests; they stay in KRX.
 
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 pub fn claude_login_fixture(quoted: bool) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (temp, previous) = test_support::fixture();
@@ -35,18 +36,13 @@ pub fn claude_login_fixture(quoted: bool) -> (tempfile::TempDir, PathBuf, PathBu
     ] {
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::write(&binary, "#!/bin/sh\nprintf '2.1.325\\n'\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     std::fs::write(home.join("active-slot"), "3").unwrap();
     let cswap = home.join(".local/bin/cswap");
     std::fs::write(&cswap, format!("#!/bin/sh\nvalue=$(/bin/cat {})\n[ \"$value\" != unavailable ] || exit 1\nprintf '{{\"activeAccountNumber\":%s}}\\n' \"$value\"\n", crate::services::process::shell_escape(&home.join("active-slot").to_string_lossy()))).unwrap();
     let metadata = home.join("metadata-probe");
     std::fs::write(&metadata, "#!/bin/sh\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
     for path in [cswap, metadata] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -78,15 +74,5 @@ pub fn review_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         crate::services::process::shell_escape(&sentinel.to_string_lossy())
     );
     std::fs::write(home.join(".local/bin/claude"), body).unwrap();
-    let slot = home.join("active-slot");
-    std::fs::write(&slot, "3").unwrap();
-    let cswap = home.join(".local/bin/cswap");
-    std::fs::write(&cswap, format!("#!/bin/sh\nvalue=$(/bin/cat {})\n[ \"$value\" != unavailable ] || exit 1\nprintf '{{\"activeAccountNumber\":%s}}\\n' \"$value\"\n",crate::services::process::shell_escape(&slot.to_string_lossy()))).unwrap();
-    let meta = home.join("metadata-probe");
-    std::fs::write(&meta, "#!/bin/sh\nexit 0\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    for p in [cswap, meta] {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
     (temp, root, home)
 }

@@ -7,7 +7,7 @@
 ## 규칙
 
 1. **새로 띄운 세션의 첫 글**은 Claude의 `SessionStart` 훅이 올 때까지 기다린다. 30초 안에 안 오면 아무것도 넣지 않는다. 글은 대기열 맨 앞에 남아 다시 시도되고, 끝내 시작하지 않으면 보관하고 알린다.
-2. **이미 떠 있는 세션과 작업 중인 턴**에는 바로 넣는다. 권한 창이나 질문 창이 떠 있어도 막지 않는다.
+2. **이미 떠 있는 세션과 작업 중인 턴**에는 바로 넣는다. 권한 창이나 질문 창이 떠 있어도 막지 않는다. 쉬는 세션에 사람이 연 메뉴가 떠 있을 때만 닫힐 때까지 기다린다.
 3. **들어갔는지**는 transcript(Claude 대화 기록)에 그 글이 그대로 적혔는지로만 본다. 보통 입력, 작업 중 대기열, 질문 창의 답으로 적힌 것을 모두 센다.
 4. 쉬는 입력창에 넣을 때는 첫 키 전에 보류 파일을 쓴다. Enter의 결과를 모르면 보류가 남는다. 15초가 지나도 기록이 없으면 알림 1건을 남기고 보류를 푼 뒤 다음 글을 넣는다. 알림을 남기지 못했으면 보류를 유지하고 30초 뒤 다시 한다.
 5. **보통 글에는 글과 Enter만 보낸다.** 입력창을 지우거나 치우는 키는 보내지 않는다. 권한 창이 떠 있으면 그 키 뒤의 Enter가 창의 명령을 승인하기 때문이다. 입력창에 남은 글이 있으면 다음 글과 함께 들어간다.
@@ -35,7 +35,8 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | 질문 창 | 위와 같음 | 열리고 0.5초 안이면 대기열, 2.5초 뒤면 **그 질문의 답**이 된다. 글은 그대로 전달된다 |
 | 폴더 신뢰, 첫 실행 안내, 권한 우회 경고 창 | 없음(`SessionStart`가 오지 않음) | 미지원. 규칙 1대로 첫 글을 넣지 않고 대기열에 둔다. 사람이 창을 닫으면 그때 들어간다 |
 | `Session paused` 창(안전 거절. `switchModelsOnFlag: false`일 때만) | 창이 떠 있는 동안 없음 | 미지원. 첫 항목이 선택되고 글은 사라진다. 전달 확인 실패로 알린다 |
-| 사람이 연 메뉴(`/model`, `Switch model?`, `/status`) | 없음 | 미지원. 글이 메뉴로 들어간다 |
+| 쉬는 세션에서 사람이 연 메뉴(`/status`, `/resume`, `/model`, `/config`, `/permissions`, `/help`, `/hooks`, `/memory`, `/theme`) | OSC와 설정 훅은 없음. 플러그인 함수 훅 `session.state`가 6~52밀리초 뒤 `waitingFor: "dialog open"`을, 닫으면 `idle`을 낸다(macOS 2.1.358. `/status`와 `/resume`은 2.1.356, 2.1.357도 같음). WSL 2.1.353과 2.1.357에서 `/status`, `/resume`과 `/clear` 뒤의 `/status`를 다시 재니, 훅이 부른 명령까지 열 때 0.04~0.07초, 닫을 때 0.09~0.13초 걸렸다 | 글이 메뉴로 들어가 사라지므로 닫혔다는 훅이 올 때까지 기다린다. `/clear` 뒤 첫 글, `/compact`·`/effort`·`/fast`도 같다 |
+| 작업 중에 사람이 연 메뉴 | 작업이 끝날 때까지 `busy`에 가려 없음 | 미지원. 글이 메뉴로 들어간다 |
 
 입력창을 다루는 키도 재었다(2.1.357과 2.1.353).
 
@@ -67,7 +68,7 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | 자동 대기 압축 | `claude_tui/readiness/compact.rs:53` `poll`, `:159` `spawn`(`claude_compact_trigger.rs:422`) | [readiness/compact.rs L120](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L120), [L168](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L168) |
 | `/effort`, `/fast` | `discord/commands/tui_passthrough/herdr_settings.rs:216` `ready_pane`, `:222` `submit` | [herdr_settings.rs L219](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/discord/commands/tui_passthrough/herdr_settings.rs#L219) |
 | 답이 나오기 전에 멈춘 글이 입력창으로 돌아온 것의 정리 | `claude/herdr_stop_restored.rs:30` `spawn`, `:18` `clear_put_back` | [herdr_stop_restored.rs L38](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L38), [L59](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L59), [L76](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L76) |
-| 바꾸지 않음 | Codex 멈춤 `discord/turn_stop/codex_stop_delivery.rs:193`, `:891`, `:914`. 세션 화면 보기 `session_host/herdr_registry.rs:427` | 같음 |
+| 바꾸지 않음 | 세션 화면 보기 `session_host/herdr_registry.rs:427` | 같음 |
 
 ## 모델 행동과 코드
 
@@ -133,6 +134,7 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`: 16개 모두 기대와 같다. 바�
 
 ## 한계
 
+- 메뉴 상태는 실행할 때 `--plugin-dir`로 붙인 훅이 알린다. 이 훅 없이 이미 떠 있던 세션, 메뉴를 연 채 dcserver가 다시 뜬 경우, 훅이 닿기 전의 짧은 틈에는 메뉴를 모르고 글을 넣는다. 모델은 메뉴를 다루지 않는다.
 - 모델의 `Refuse`는 한 번의 시도가 끝난 것이다. 코드에서는 그 글이 대기열에 남아 30초~5분 간격으로 다섯 번까지 다시 시도된다. 그사이 훅이 오면 바로 들어간다. 다섯 번 뒤에도 시작하지 않으면 원문을 보관하고 알림을 남긴다. 모델은 이 다시 시도를 다루지 않는다.
 - 보통 글은 입력창에 쓰다 만 글 뒤에 붙어 함께 들어간다(이전에도 같았다). 미전달로 알린 글이 입력창에 남아 있었다면 다음 글과 함께 뒤늦게 들어갈 수 있다.
 - 백그라운드 작업이 권한 창을 띄웠는데 본 턴은 쉬는 경우는 재지 않았다. 그때 `/compact`·`/effort`·`/fast`를 보내면 그 창의 명령이 승인될 수 있다. 이전 코드는 화면을 읽어 막았다.

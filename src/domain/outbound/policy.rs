@@ -1,11 +1,8 @@
-/// Discord's hard per-message character limit.
 pub const DISCORD_MESSAGE_HARD_LIMIT_CHARS: usize = 2000;
 
-/// How to handle content beyond the Discord per-message limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LengthStrategy {
     Compact,
-    /// Reject without sending; stream/edit callers already chunk and must not alter content.
     RejectOverLimit,
 }
 

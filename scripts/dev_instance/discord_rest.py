@@ -1,15 +1,47 @@
 """Direct Discord REST for admitted instance targets."""
+import fcntl
 import http.client
 import json
+import os
 from pathlib import Path
+import sys
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
+import uuid
 
 from .discord_http import USER_AGENT
-from .files import InstanceError
+from .files import InstanceError, _open_dir, open_attempt_text, read_regular_text
 from .identity import _credential, _transport, recheck_credentials
 from .profile import snowflake
+
+CREATED_THREAD = 'created-thread-'
+ARCHIVE_SECONDS = 10
+
+
+class RateLimited(InstanceError):
+    pass
+
+
+def thread_name(manifest):
+    return 'adk-test-'+manifest['instance_id']
+
+
+def lock_thread_records(manifest, deadline):
+    descriptor = _open_dir(Path(manifest['root'])/'outputs', raise_missing=True)
+    try:
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return descriptor
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise InstanceError('test thread records are busy') from None
+                time.sleep(.02)
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 class Client:
@@ -39,23 +71,41 @@ class Client:
                 return result
         except urllib.error.HTTPError as error:
             error.close()
-            raise InstanceError('Discord REST request refused') from None
+            refusal = RateLimited if error.code == 429 else InstanceError
+            raise refusal('Discord REST request refused') from None
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             raise InstanceError('Discord REST request unavailable') from None
 
-    def create_thread(self, parent, name):
+    def create_thread(self, parent):
         if parent not in self.admission.manifest['profile']['channels']:
             raise InstanceError('thread parent is outside the test allowlist')
-        result = self._request('notify','POST',f'/channels/{snowflake(parent)}/threads',
-                               {'name':name,'type':11,'auto_archive_duration':60})
-        if (type(result) is not dict or result.get('type') != 11 or result.get('parent_id') != parent
-                or result.get('owner_id') != self.admission.manifest['profile']['bots']['driver']):
-            raise InstanceError('created thread identity mismatch')
-        thread = snowflake(result.get('id'))
-        if thread in self.admission.manifest['profile']['channels']:
-            raise InstanceError('created thread identity mismatch')
+        records = lock_thread_records(self.admission.manifest, self.deadline)
+        try:
+            return self._create_recorded_thread(parent)
+        finally:
+            os.close(records)
+
+    def _create_recorded_thread(self, parent):
+        manifest = self.admission.manifest
+        with open_attempt_text(Path(manifest['root']), f'outputs/{CREATED_THREAD}{uuid.uuid4().hex}.json') as record:
+            result = self._request('notify','POST',f'/channels/{snowflake(parent)}/threads',
+                                   {'name':thread_name(manifest),'type':11,'auto_archive_duration':60})
+            if (type(result) is not dict or result.get('type') != 11 or result.get('parent_id') != parent
+                    or result.get('owner_id') != manifest['profile']['bots']['driver']):
+                raise InstanceError('created thread identity mismatch')
+            thread = snowflake(result.get('id'))
+            if thread in manifest['profile']['channels']:
+                raise InstanceError('created thread identity mismatch')
+            json.dump({'instance_id':manifest['instance_id'], 'parent_id':parent, 'id':thread}, record)
         self.prompt_targets.add(thread)
         return thread
+
+    def archive_thread(self, thread):
+        self.deadline = time.monotonic() + 5
+        result = self._request('notify', 'PATCH', f'/channels/{snowflake(thread)}', {'archived': True})
+        if (type(result) is not dict or result.get('id') != thread
+                or (result.get('thread_metadata') or {}).get('archived') is not True):
+            raise InstanceError('thread archive was not confirmed')
 
     def select_parent(self, provider):
         profile = self.admission.manifest['profile']
@@ -113,3 +163,72 @@ class Client:
         if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != channel for row in result):
             raise InstanceError('observed message channel mismatch')
         return result
+
+
+def _created_thread(manifest, name):
+    record = json.loads(read_regular_text(Path(manifest['root'])/'outputs'/name))
+    if record['instance_id'] != manifest['instance_id']:
+        raise InstanceError('created thread record belongs to another instance')
+    return {'id':snowflake(record['id']), 'parent_id':record['parent_id'], 'name':thread_name(manifest)}
+
+
+def _archive_refusal(client, record):
+    profile, thread = client.admission.manifest['profile'], record['id']
+    current = client._request('command', 'GET', f'/channels/{thread}')
+    if (any(current.get(key) != value for key, value in record.items()) or current.get('type') != 11
+            or current.get('parent_id') not in profile['channels'] or current.get('owner_id') != profile['bots']['driver']):
+        return 'not_owned'
+    if current['thread_metadata']['archived'] is True:
+        return None
+    before, seen = '', 0
+    while True:
+        rows = client._request('command', 'GET', f'/channels/{thread}/messages?limit=100{before}')
+        if any(row['channel_id'] != thread for row in rows):
+            raise InstanceError('observed message channel mismatch')
+        if any(row['author'].get('bot') is not True for row in rows):
+            return 'human_message'
+        seen += len(rows)
+        if len(rows) < 100:
+            break
+        before = '&before='+snowflake(rows[-1]['id'])
+    if seen < current['message_count'] or (seen == 0 and current['last_message_id'] is not None):
+        return 'unconfirmed'
+    result = client._request('notify', 'PATCH', f'/channels/{thread}', {'archived':True})
+    if result.get('id') != thread or result['thread_metadata']['archived'] is not True:
+        raise InstanceError('archived thread identity mismatch')
+    return None
+
+
+def archive_created_threads(manifest, observed):
+    report = {'archived':[], 'kept':{}}
+    try:
+        names = [name for name in os.listdir(Path(manifest['root'])/'outputs') if name.startswith(CREATED_THREAD)]
+    except FileNotFoundError:
+        return report
+    except OSError:
+        report['kept']['records'] = 'unreadable'
+        names = []
+    threads = {}
+    for name in names:
+        try:
+            record = _created_thread(manifest, name)
+            threads[record['id']] = record
+        except (InstanceError, OSError, ValueError, KeyError, TypeError, RecursionError):
+            report['kept'][name] = 'unconfirmed'
+    pending = sorted(threads)
+    client = Client(SimpleNamespace(manifest=manifest, observed=observed), time.monotonic()+ARCHIVE_SECONDS)
+    for index, thread in enumerate(pending):
+        try:
+            refusal = _archive_refusal(client, threads[thread])
+        except RateLimited:
+            report['kept'].update(dict.fromkeys(pending[index:], 'rate_limited'))
+            break
+        except (InstanceError, KeyError, TypeError, AttributeError):
+            refusal = 'unconfirmed'
+        if refusal is None:
+            report['archived'].append(thread)
+        else:
+            report['kept'][thread] = refusal
+    if report['kept']:
+        print('test threads left open: '+json.dumps(report['kept'], sort_keys=True), file=sys.stderr)
+    return report

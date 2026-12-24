@@ -105,6 +105,7 @@ fn intake_with(
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: discord::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     };
     AbortOnDrop(Some(tokio::spawn(async move {

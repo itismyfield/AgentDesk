@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use serde_json::value::RawValue;
 
 use crate::db::campaigns::issue_sync::DriftEntry;
 use crate::db::campaigns::priority::{GateEntry, LaunchEntry, StallEntry};
@@ -12,20 +11,11 @@ use crate::db::campaigns::{Campaign, NodeLiveStatus};
 pub(super) type CampaignLive = BTreeMap<String, BTreeMap<String, NodeLiveStatus>>;
 
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(concrete(T = Vec<Campaign>)))]
 #[derive(Serialize)]
-pub(crate) struct CampaignListResponse {
-    pub(super) campaigns: Vec<Campaign>,
+pub(crate) struct CampaignListResponse<T = Vec<Campaign>> {
+    pub(super) campaigns: T,
     pub(super) live: BTreeMap<String, BTreeMap<String, NodeLiveStatus>>,
-    pub(super) issue_drift: BTreeMap<String, Vec<DriftEntry>>,
-    pub(super) stale: CampaignStaleResponse,
-    pub(super) limit: i64,
-    pub(super) offset: i64,
-}
-
-#[derive(Serialize)]
-pub(super) struct CampaignSummaryListResponse {
-    pub(super) campaigns: Vec<Box<RawValue>>,
-    pub(super) live: CampaignLive,
     pub(super) issue_drift: BTreeMap<String, Vec<DriftEntry>>,
     pub(super) stale: CampaignStaleResponse,
     pub(super) limit: i64,

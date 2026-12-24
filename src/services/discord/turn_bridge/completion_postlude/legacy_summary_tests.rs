@@ -188,7 +188,10 @@ async fn real_bridge_postlude_posts_one_terminal_summary_for_all_retired_mode_fl
             assert!(posts[1].starts_with(match outcome {
                 Outcome::Completed => "-# ⏱️ ",
                 Outcome::Cancelled => "-# ⏹ 중단 · ",
-                Outcome::Failed | Outcome::AccountLimited => "-# ⚠️ 오류 · ",
+                Outcome::Failed
+                | Outcome::AccountLimited
+                | Outcome::ModelUnavailable
+                | Outcome::AuthenticationFailed => "-# ⚠️ 오류 · ",
             }));
             assert!(
                 posts[1].ends_with(" · 📦 45%"),

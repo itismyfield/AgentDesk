@@ -22,6 +22,7 @@ use crate::domain::human_input::native_source::Execution;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
+    adk_session::build_namespaced_session_key,
     inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
     receipt_settle,
     runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
@@ -37,6 +38,16 @@ use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
+
+fn release_session_key(
+    token_hash: &str,
+    provider: &ProviderKind,
+    row: Option<&InflightTurnState>,
+    session: Option<&str>,
+) -> Option<String> {
+    row.and_then(|row| row.session_key.clone())
+        .or_else(|| session.map(|name| build_namespaced_session_key(token_hash, provider, name)))
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn port_for_tests(
@@ -92,7 +103,7 @@ pub fn capture_evidence(
 
     if matches!(
         evidence.disposition,
-        LegacyDisposition::Executed | LegacyDisposition::Cancelled
+        LegacyDisposition::Executed | LegacyDisposition::Failed | LegacyDisposition::Cancelled
     ) {
         let bound = owner
             .phase
@@ -165,6 +176,7 @@ pub fn capture_evidence(
     } else {
         match evidence.disposition {
             LegacyDisposition::Executed => Disposition::Executed,
+            LegacyDisposition::Failed => Disposition::Failed,
             LegacyDisposition::Cancelled => Disposition::Cancelled,
             LegacyDisposition::WithdrawnNotExecuted => Disposition::Withdrawn,
             LegacyDisposition::TransferredUnverified => Disposition::Transferred,
@@ -173,10 +185,9 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some())
-    .then(|| CompletionPayload::capture_digest(evidence))
-    .flatten();
+    let transcript_digest = (disposition.ran() && attribution.owning_episode.is_some())
+        .then(|| CompletionPayload::capture_digest(evidence))
+        .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
@@ -187,12 +198,15 @@ pub fn capture_evidence(
         .as_ref()
         .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
         .unwrap_or_else(chrono::Utc::now);
+    let consumed = match disposition.ran() {
+        true => TerminalOutcome::Completed,
+        false => terminal_outcome(disposition),
+    };
     let mut origins = row
         .as_ref()
         .and_then(|row| {
-            row.provider_kind().map(|provider| {
-                receipt_settle::receipt_origins(row, &provider, terminal_outcome(disposition))
-            })
+            row.provider_kind()
+                .map(|provider| receipt_settle::receipt_origins(row, &provider, consumed))
         })
         .unwrap_or_default();
     if row.is_none()
@@ -206,7 +220,7 @@ pub fn capture_evidence(
                 .clone(),
         )
         .map_err(|e| e.to_string())?;
-        if disposition == Disposition::Executed {
+        if disposition.ran() {
             let ids: Vec<_> = attribution
                 .original_group()
                 .1
@@ -301,7 +315,9 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     match disposition {
         Disposition::Executed | Disposition::ClosedEpisode => TerminalOutcome::Completed,
         Disposition::Withdrawn | Disposition::Cancelled => TerminalOutcome::Cancelled,
-        Disposition::Transferred | Disposition::OperatorReleased => TerminalOutcome::Failed,
+        Disposition::Transferred | Disposition::OperatorReleased | Disposition::Failed => {
+            TerminalOutcome::Failed
+        }
         Disposition::Abstained => TerminalOutcome::Empty,
     }
 }
@@ -606,7 +622,7 @@ impl<'a> NativeEffectPorts<'a> {
         };
         match claim.step() {
             Step::TerminalReceipt => {
-                let transcript = (claim.outcome().disposition == Disposition::Executed)
+                let transcript = (claim.outcome().disposition.ran())
                     .then(|| claim_proof(claim))
                     .transpose()?;
                 let pool = self
@@ -683,7 +699,7 @@ impl<'a> NativeEffectPorts<'a> {
                         .await?;
                 if claim.outcome().disposition == Disposition::OperatorReleased
                     && let Some(pool) = &self.shared.pg_pool
-                    && let Some(session) = super::operator_release::release_session_key(
+                    && let Some(session) = release_session_key(
                         &self.shared.token_hash,
                         &self.shared.provider,
                         Some(&row),

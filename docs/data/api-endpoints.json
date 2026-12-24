@@ -1415,7 +1415,7 @@
     "params": {
       "channel_kind": {
         "default": "cc",
-        "description": "Target mailbox: cc (default) or cdx",
+        "description": "Target mailbox: cc (default) or cdx; ignored when a delegation targets the requester itself",
         "enum": [
           "cc",
           "cdx"
@@ -1426,7 +1426,7 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: when from_agent_id is also the target id, the work runs in a new thread under the requester's channel (private when requester_channel_id is a private thread) with the same identity (channel_kind thread in the response) and a retried origin_id reuses that thread (409 delegation_target_conflict when its recorded target is not a thread worker); a thread worker cannot delegate (403 delegation_worker_cannot_delegate). Returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -1522,7 +1522,7 @@
         "type": "string"
       },
       "requester_channel_id": {
-        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required.",
+        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required. While a thread worker of the requester runs, name the channel whose turn is delegating: an idle channel or a worker thread is refused with 403 delegation_worker_cannot_delegate.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -7017,7 +7017,7 @@
   },
   {
     "category": "queue",
-    "description": "List the workspaces registered in agentdesk.yaml with their decision agent, nodes and tool names.",
+    "description": "List the registered workspaces by name with `order` and `project_count` (archived projects are not counted). A workspace that left agentdesk.yaml but still has projects comes last, named by its id. Carries an ETag.",
     "method": "GET",
     "path": "/api/workspaces",
     "subcategory": "projects"
@@ -7039,14 +7039,40 @@
   },
   {
     "category": "queue",
-    "description": "List projects with control state, stage owners, caps and revisions.",
+    "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts.waiting` overlaps the other counts. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
     "method": "GET",
     "path": "/api/projects",
-    "subcategory": "projects"
+    "subcategory": "projects",
+    "params": {
+      "workspace_id": {
+        "description": "Workspace id.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "status": {
+        "description": "planned, active or archived.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Rows per page, 1 to 200; 50 when omitted.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "cursor": {
+        "description": "`next_cursor` of the page before, with the same filters.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    }
   },
   {
     "category": "queue",
-    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 409 `decision_target_unknown` when Discord cannot be asked. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Create a project with its first pipeline definition. 422 `pipeline_invalid` lists every `{at, code, detail}` in `context.problems`; 422 `decision_target_missing` when the decision agent has no Discord channel inside a category; 422 `workspace_not_found`, `owner_not_found` or `repo_not_registered`; 409 `project_exists`, or `issue_in_other_project` with `context.project_id` when the umbrella issue belongs elsewhere; 409 `decision_target_unknown` when Discord cannot be asked. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "pipeline": {
@@ -7073,7 +7099,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project. `paid_cap_usd` is set only by a decision.",
+    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7088,7 +7114,7 @@
   },
   {
     "category": "queue",
-    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_revision_conflict` carries the stored revision; owner, repo and umbrella refusals are those of creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7105,6 +7131,21 @@
       }
     },
     "path": "/api/projects/{id}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read the umbrella issue, its sub-issues and pull requests from GitHub in the background. Answers 202 at once; a sync already running for the project is not started twice. The result shows in `sources.github`. 409 `project_archived`.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/projects/{id}/sync",
     "subcategory": "projects"
   },
   {
@@ -7199,13 +7240,37 @@
   },
   {
     "category": "queue",
-    "description": "List items with `stages`, `board_stage`, predecessors, spent amount and caps.",
+    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pull_request`, `agent` and labels. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
         "description": "Project id.",
         "location": "path",
         "required": true,
+        "type": "string"
+      },
+      "board_stage": {
+        "description": "`$todo`, a stage id or `$done`.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "waiting": {
+        "description": "Only items that wait for a person.",
+        "location": "query",
+        "required": false,
+        "type": "boolean"
+      },
+      "limit": {
+        "description": "Rows per page, 1 to 200; 50 when omitted.",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "cursor": {
+        "description": "`next_cursor` of the page before, with the same filters.",
+        "location": "query",
+        "required": false,
         "type": "string"
       }
     },
@@ -7253,7 +7318,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one item with its stages.",
+    "description": "Read one item: the board card plus body, criteria, predecessors, `stages`, spent amount and caps. 404 `item_not_found`, also for evaluation samples. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7297,6 +7362,39 @@
       }
     },
     "path": "/api/projects/{id}/items/{item}",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Say why an item is blocked or failed, or clear it with `waiting: null`. The reason goes away when the item changes stage or its issue closes. Repeating the stored value answers 200 and writes nothing. 422 `waiting_reason_invalid` (also for approval, which comes from the open decision) or `waiting_text_length`; 409 `item_finished` or `item_revision_conflict`. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "method": "PUT",
+    "params": {
+      "id": {
+        "description": "Project id.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "item": {
+        "description": "Item id inside the project.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "expected_item_revision": {
+        "description": "Item revision the caller read.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "waiting": {
+        "description": "`{reason: blocked|failed, text: 1-300 characters}` or null.",
+        "location": "body",
+        "required": true,
+        "type": "object"
+      }
+    },
+    "path": "/api/projects/{id}/items/{item}/waiting",
     "subcategory": "projects"
   },
   {
@@ -7827,5 +7925,389 @@
     },
     "path": "/api/sessions/{session_key}/idle-cleanup",
     "subcategory": "sessions"
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries",
+    "method": "GET",
+    "description": "Read overlapping manual, owner-scoped Google, and all-day release-note entries without waiting for external services. Returns entries, sources and next_cursor. Time bounds use Asia/Seoul. A valid owner session may request a single refresh after 60 seconds; other callers see restricted. ETag and private no-cache; matching If-None-Match returns 304.",
+    "params": {
+      "from": {
+        "location": "query",
+        "type": "string",
+        "required": true,
+        "description": "First Seoul date, YYYY-MM-DD (inclusive)."
+      },
+      "to": {
+        "location": "query",
+        "type": "string",
+        "required": true,
+        "description": "Exclusive Seoul date; at most 92 days from from."
+      },
+      "workspace_id": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "source": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "manual, google or release_note."
+      },
+      "limit": {
+        "location": "query",
+        "type": "integer",
+        "required": false,
+        "description": "Page size, 1 to 200, default 50."
+      },
+      "cursor": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Opaque next_cursor for this projection and set of filters."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries",
+    "method": "POST",
+    "description": "Create a manual entry. Returns 201 {entry}. A verified dashboard session or registered X-Agent-Id is required. Supply either starts_at/ends_at or start_date/end_date. Conflicting reuse of an idempotency key is 409.",
+    "params": {
+      "idempotency_key": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Client-generated key scoped to this actor."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Display title."
+      },
+      "description": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Entry description."
+      },
+      "all_day": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Use date fields instead of instants."
+      },
+      "starts_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "RFC 3339 instant for a timed entry."
+      },
+      "ends_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive RFC 3339 instant for a timed entry."
+      },
+      "start_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Inclusive all-day date."
+      },
+      "end_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive all-day date."
+      },
+      "time_zone": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "IANA time zone."
+      },
+      "workspace_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "project_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional project in this workspace."
+      },
+      "url": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional link."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries/{id}",
+    "method": "PATCH",
+    "description": "Update a manual entry and return 200 {entry}; 409 entry_revision_conflict for stale revisions; 422 source_read_only for Google or release-note IDs.",
+    "params": {
+      "id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Calendar entry ID (manual:<id> for writes)."
+      },
+      "expected_revision": {
+        "location": "body",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Display title."
+      },
+      "description": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Entry description."
+      },
+      "all_day": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Use date fields instead of instants."
+      },
+      "starts_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "RFC 3339 instant for a timed entry."
+      },
+      "ends_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive RFC 3339 instant for a timed entry."
+      },
+      "start_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Inclusive all-day date."
+      },
+      "end_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive all-day date."
+      },
+      "time_zone": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "IANA time zone."
+      },
+      "workspace_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "project_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional project in this workspace."
+      },
+      "url": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional link."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries/{id}",
+    "method": "DELETE",
+    "description": "Delete a manual entry; 200 {deleted: id}. Revision mismatch is 409. Google events and release notes are read-only.",
+    "params": {
+      "id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Calendar entry ID (manual:<id> for writes)."
+      },
+      "expected_revision": {
+        "location": "query",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks",
+    "method": "GET",
+    "description": "Return tasks, lists, sources.reminders and next_cursor from storage. Only the configured owner device session is admitted. Disconnected devices keep cached data. 403 owner_required for other callers, including server-token holders. Supports private ETag revalidation.",
+    "params": {
+      "completed": {
+        "location": "query",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      },
+      "list_id": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Device list ID from GET /api/my-tasks."
+      },
+      "limit": {
+        "location": "query",
+        "type": "integer",
+        "required": false,
+        "description": "Page size, 1 to 200, default 50."
+      },
+      "cursor": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Opaque next_cursor for this projection and set of filters."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks",
+    "method": "POST",
+    "description": "Atomically store a reminder and its pending command. Returns 202 {task}; this does not prove execution on the device.",
+    "params": {
+      "list_id": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Device list ID from GET /api/my-tasks."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Display title."
+      },
+      "idempotency_key": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Client-generated key scoped to this actor."
+      },
+      "notes": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Plain text notes."
+      },
+      "due_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "UTC timestamp or null to clear."
+      },
+      "completed": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks/{task_id}",
+    "method": "PATCH",
+    "description": "Return 202 {task} for an accepted edit. The pinned, capable Mac applies the command. A later device conflict retains the Mac value with failed/changed_on_device. No automatic repeat on ambiguous writes.",
+    "params": {
+      "task_id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Opaque task ID."
+      },
+      "expected_revision": {
+        "location": "body",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Display title."
+      },
+      "notes": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Plain text notes."
+      },
+      "due_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "UTC timestamp or null to clear."
+      },
+      "completed": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      },
+      "list_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Device list ID from GET /api/my-tasks."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks/{task_id}",
+    "method": "DELETE",
+    "description": "Accept a revision-guarded removal for execution by the configured Mac. Returns 202 {task}, including when the device is offline.",
+    "params": {
+      "task_id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Opaque task ID."
+      },
+      "expected_revision": {
+        "location": "query",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      }
+    }
   }
 ]

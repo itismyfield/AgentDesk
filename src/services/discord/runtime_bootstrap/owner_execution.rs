@@ -306,6 +306,9 @@ async fn read_authority(
              SELECT DISTINCT channel_id FROM intake_outbox
              WHERE provider = $1 AND channel_id = ANY($2::TEXT[])
                AND routing_receipt_id IS NOT NULL
+         ), active_owners AS MATERIALIZED (
+             SELECT raw_channel_id, owner_instance_id, generation FROM intake_session_owners
+             WHERE provider = $1 AND status = 'active' AND raw_channel_id = ANY($2::TEXT[])
          )
          SELECT c.ch, m.channel_id IS NOT NULL OR x.record IS NOT NULL, x.record IS NOT NULL,
                 o.owner_instance_id, o.generation,
@@ -325,11 +328,7 @@ async fn read_authority(
              WHERE channel_id = c.ch AND hosted_execution -> 'ownership' IS NOT NULL
              LIMIT 1
          ) x ON TRUE
-         LEFT JOIN LATERAL (
-             SELECT owner_instance_id, generation FROM intake_session_owners
-             WHERE provider = $1 AND raw_channel_id = c.ch AND status = 'active'
-             LIMIT 1
-         ) o ON TRUE",
+         LEFT JOIN active_owners o ON o.raw_channel_id = c.ch",
     )
     .bind(provider)
     .bind(&ids)

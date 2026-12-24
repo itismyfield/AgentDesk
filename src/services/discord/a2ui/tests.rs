@@ -33,8 +33,14 @@ fn upstream_surface_wire_contract() {
     let mut count = 0;
     for case in &cases {
         let name = case["name"].as_str().unwrap();
-        let mut surface =
-            Surface::new(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let create = |v: &Value| {
+            if v["createSurface"]["catalogId"] == super::OPENUI {
+                Surface::publication(v)
+            } else {
+                Surface::new(v)
+            }
+        };
+        let mut surface = create(&case["create"]).unwrap_or_else(|err| panic!("{name}: {err}"));
         for (index, step) in case["steps"].as_array().unwrap().iter().enumerate() {
             let op = step[0].as_str().unwrap();
             let at = format!("{name}, step {} ({op})", index + 1);
@@ -52,7 +58,7 @@ fn upstream_surface_wire_contract() {
                 "model" => assert_eq!(surface.model(), &step[1], "{at}"),
                 "restore" => {
                     let saved = serde_json::to_string(&surface.snapshot()).unwrap();
-                    surface = Surface::new(&serde_json::from_str(&saved).unwrap())
+                    surface = create(&serde_json::from_str(&saved).unwrap())
                         .unwrap_or_else(|err| panic!("{at}: {err}"));
                 }
                 "apply" => surface
@@ -83,7 +89,7 @@ fn upstream_surface_wire_contract() {
             count += 1;
         }
     }
-    assert_eq!((cases.len(), count), (5, 49));
+    assert_eq!((cases.len(), count), (6, 60));
 }
 
 #[test]
@@ -159,19 +165,44 @@ fn discord_surface_limits_are_enforced_at_render_boundary() {
         );
     }
     assert!(surface.render(|_| "duplicate".into()).is_err());
+    for (links, accepted) in [(2, true), (3, false)] {
+        let mut nodes = Vec::new();
+        let mut children = Vec::new();
+        for i in 0..12 {
+            let id = format!("s{i}");
+            children.push(id.clone());
+            nodes.push(json!({"id":id,"component":"Section","text":"X","image":"https://example.org/i.png"}));
+        }
+        children.push("row".into());
+        let ids: Vec<_> = (0..links).map(|i| format!("l{i}")).collect();
+        nodes.push(json!({"id":"root","component":"Card","children":children}));
+        nodes.push(json!({"id":"row","component":"Row","children":ids}));
+        nodes.extend(ids.iter().map(|id| json!({"id":id,"component":"LinkButton","url":"https://example.org/","label":"Link"})));
+        envelope["createSurface"]["catalogId"] = json!(super::OPENUI);
+        envelope["createSurface"]["components"] = json!(nodes);
+        let card = Surface::publication(&envelope).unwrap();
+        let result = card.render(|_| panic!("passive components have no custom ID"));
+        assert_eq!(result.is_ok(), accepted);
+        assert!(
+            card.fallback()
+                .unwrap()
+                .concat()
+                .contains("https://example.org/i.png")
+        );
+    }
 }
 
 #[test]
 fn table_mobile_display_width_boundary() {
     for (headers, row, fixed) in [
-        (json!(["제목", "b"]), json!(["한글", "x".repeat(25)]), true),
-        (json!(["제목", "b"]), json!(["한글", "x".repeat(26)]), false),
+        (json!(["name", "b"]), json!(["test", "x".repeat(25)]), true),
+        (json!(["name", "b"]), json!(["test", "x".repeat(26)]), false),
         (json!(["제목", "b", "c"]), json!(["한글", "2", "3"]), false),
         (json!(["제목", "b"]), json!(["한글", "x\ny"]), false),
     ] {
         let output = super::render::table(&headers, &json!([row])).unwrap();
         assert_eq!(output.starts_with("```"), fixed, "{output}");
-        assert!(output.contains("한글"));
+        assert!(output.contains(row[0].as_str().unwrap()));
     }
 }
 
@@ -208,4 +239,16 @@ fn oversize_surface_posts_fallback() {
             )
         );
     }
+}
+
+#[test]
+fn korean_two_column_table_uses_mobile_labels() {
+    let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
+        "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
+    let rendered = card.card("t", 0, false).unwrap();
+    let msg = &rendered.message.components[0]["components"][0]["content"];
+    assert_eq!(
+        msg,
+        "- **ID**: A · **상태**: 완료\n- **ID**: 항목 · **상태**: OK"
+    );
 }

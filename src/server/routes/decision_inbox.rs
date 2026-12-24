@@ -1,17 +1,19 @@
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::{Extension, Json};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::etag::revalidated;
 use super::request_actor::{DashboardState, OriginRule, SignedIn, require_owner, same_origin};
-use super::respond::{database_unavailable, refusal, strict_body};
+use super::respond::{
+    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
+    strict_body, strict_query,
+};
 use crate::db::decisions::discussion::{Admission, Source};
 use crate::db::decisions::inbox::{self, Entry};
 use crate::db::decisions::requests::{self, RequestRow};
@@ -26,15 +28,6 @@ fn not_found() -> AppError {
         ErrorCode::NotFound,
         "decision_not_found",
         "decision not found",
-    )
-}
-
-fn bad_request(reason: &str, message: &str) -> AppError {
-    refusal(
-        StatusCode::BAD_REQUEST,
-        ErrorCode::Validation,
-        reason,
-        message,
     )
 }
 
@@ -71,18 +64,6 @@ pub(super) struct DecisionOpinionResponse {
     event_id: Uuid,
 }
 
-fn revalidated(headers: &HeaderMap, body: impl Serialize) -> AppResult<Response> {
-    let body = serde_json::to_string(&body).map_err(|err| AppError::internal(err.to_string()))?;
-    let etag = super::etag::json_etag(&body);
-    let mut response = super::etag::revalidate(headers, &etag, || {
-        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
-    });
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(response)
-}
-
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
@@ -104,10 +85,6 @@ impl Status {
     }
 }
 
-fn default_limit() -> i64 {
-    50
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct InboxQuery {
@@ -118,51 +95,22 @@ pub(super) struct InboxQuery {
     cursor: Option<String>,
 }
 
-fn cursor_after(status: Status, last: &Entry) -> String {
-    let position = json!([
-        status.lifecycle(),
-        last.created_at.timestamp_micros(),
-        last.request_id
-    ]);
-    URL_SAFE_NO_PAD.encode(position.to_string())
-}
-
-fn cursor_position(status: Status, cursor: &str) -> Option<(DateTime<Utc>, Uuid)> {
-    let position = URL_SAFE_NO_PAD.decode(cursor).ok()?;
-    let (filter, micros, id): (Option<String>, i64, Uuid) =
-        serde_json::from_slice(&position).ok()?;
-    let at = DateTime::from_timestamp_micros(micros)?;
-    (filter.as_deref() == status.lifecycle()).then_some((at, id))
-}
-
 pub(super) async fn list(
     State(state): State<DashboardState>,
     headers: HeaderMap,
     query: Result<Query<InboxQuery>, QueryRejection>,
 ) -> AppResult<Response> {
-    let Query(query) = query.map_err(|error| bad_request("invalid_query", &error.body_text()))?;
-    if !(1..=200).contains(&query.limit) {
-        return Err(bad_request("invalid_query", "limit must be 1 to 200"));
-    }
-    let before = match query.cursor.as_deref() {
-        Some(cursor) => Some(
-            cursor_position(query.status, cursor)
-                .ok_or_else(|| bad_request("invalid_cursor", "read again from the first page"))?,
-        ),
-        None => None,
-    };
+    let query = strict_query(query)?;
+    let limit = page_limit(query.limit)?;
+    let scope = json!(query.status.lifecycle());
+    let before = cursor_position(&scope, query.cursor.as_deref())?;
     let pool = state.pool()?;
-    let limit = query.limit as usize;
     let (open_count, mut decisions) =
         inbox::page(pool, query.status.lifecycle(), before, query.limit + 1)
             .await
             .map_err(database_unavailable)?;
-    let more = decisions.len() > limit;
-    decisions.truncate(limit);
-    let next_cursor = decisions
-        .last()
-        .filter(|_| more)
-        .map(|last| cursor_after(query.status, last));
+    let at = |last: &Entry| json!([last.created_at, last.request_id]);
+    let next_cursor = next_cursor(&mut decisions, limit, &scope, at);
     revalidated(
         &headers,
         DecisionPageResponse {

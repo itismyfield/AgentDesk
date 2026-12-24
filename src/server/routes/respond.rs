@@ -1,19 +1,33 @@
 //! JSON reply shapes shared by route handlers.
 
-use axum::{Json, extract::rejection::JsonRejection, http::StatusCode};
+use axum::extract::Query;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::{Json, http::StatusCode};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use poise::serenity_prelude::ChannelId;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
-pub(super) type Reply = (StatusCode, Json<Value>);
+pub(super) type Reply<T = Value> = (StatusCode, Json<T>);
 
 pub(super) const POOL_UNAVAILABLE: &str = "postgres pool unavailable";
 
 /// `{"error"}` with `status`; the body is the shared `utils::api` error body.
 pub(super) fn error(status: StatusCode, error: impl std::fmt::Display) -> Reply {
     (status, crate::utils::api::bad_request(error).1)
+}
+
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+pub(super) fn trimmed_nonempty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
@@ -23,7 +37,7 @@ pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
     }
 }
 
-pub(super) fn ok(body: Value) -> Reply {
+pub(super) fn ok<T>(body: T) -> Reply<T> {
     (StatusCode::OK, Json(body))
 }
 
@@ -55,15 +69,62 @@ pub(super) fn database_unavailable(error: impl std::fmt::Display) -> AppError {
     )
 }
 
+fn bad_request(reason: &str, message: &str) -> AppError {
+    let status = StatusCode::BAD_REQUEST;
+    refusal(status, ErrorCode::Validation, reason, message)
+}
+
 pub(super) fn strict_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
-    body.map(|Json(body)| body).map_err(|error| {
-        refusal(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::Validation,
-            "invalid_body",
-            &error.body_text(),
-        )
-    })
+    body.map(|Json(body)| body)
+        .map_err(|error| bad_request("invalid_body", &error.body_text()))
+}
+
+pub(super) fn strict_query<T>(query: Result<Query<T>, QueryRejection>) -> AppResult<T> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|error| bad_request("invalid_query", &error.body_text()))
+}
+
+pub(super) fn default_limit() -> i64 {
+    50
+}
+
+pub(super) fn page_limit(limit: i64) -> AppResult<usize> {
+    match limit {
+        1..=200 => Ok(limit as usize),
+        _ => Err(bad_request("invalid_query", "limit must be 1 to 200")),
+    }
+}
+
+pub(super) fn cursor_position<T: DeserializeOwned>(
+    scope: &Value,
+    cursor: Option<&str>,
+) -> AppResult<Option<T>> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let decoded = URL_SAFE_NO_PAD.decode(cursor).ok();
+    let position: Option<(Value, T)> =
+        decoded.and_then(|position| serde_json::from_slice(&position).ok());
+    match position {
+        Some((of, at)) if of == *scope => Ok(Some(at)),
+        _ => Err(bad_request(
+            "invalid_cursor",
+            "read again from the first page",
+        )),
+    }
+}
+
+pub(super) fn next_cursor<T>(
+    rows: &mut Vec<T>,
+    limit: usize,
+    scope: &Value,
+    at: impl Fn(&T) -> Value,
+) -> Option<String> {
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let last = rows.last().filter(|_| more)?;
+    Some(URL_SAFE_NO_PAD.encode(json!([scope, at(last)]).to_string()))
 }
 
 fn require_pool(pool: Option<&PgPool>, code: ErrorCode) -> AppResult<&PgPool> {

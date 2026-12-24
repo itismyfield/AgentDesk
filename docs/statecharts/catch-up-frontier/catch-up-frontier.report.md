@@ -26,7 +26,7 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 | `discord/queue_io/input_owner/effect.rs:123–142`, `turn_orchestrator/queued_head/v2/retained.rs:206–245` | A proven no-send removes the attempt and retains originals with a retry-required notice owed. | RetainUnsent |
 | `discord/router/message_handler/provider_dispatch/start_failure.rs:261`, `turn_orchestrator/queued_head/v2/claude_handoff.rs:185`, `turn_orchestrator/queued_head/v2/start_failure.rs` | Owner start and handoff failures retain before a key with an attemptless retry-required notice owed. | RetainUnsent |
 | `turn_orchestrator/queued_head/v2/source_admission.rs:652–722` | An unpartitionable partially known batch is retained as `OpaqueUnsent`, retry-required notice false. | RetainUnsent |
-| `turn_orchestrator/queued_head/v2/sources.rs:174–214` | Test-only legacy parked migration keeps an ambiguous original and creates an unconfirmed notice owed. | Unconfirm |
+| [`migrate_parked` at the implementing SHA](https://github.com/itismyfield/AgentDesk/blob/e2381c0c157411c8cf12e32d3e783fa33b607fd7/src/services/turn_orchestrator/queued_head/v2/sources.rs#L174-L214) | Test-only legacy parked migration keeps an ambiguous original and creates an unconfirmed notice owed. | Unconfirm |
 | `discord/router/message_handler/provider_dispatch/owner_input.rs:361`, `discord/queue_io/input_owner/notice.rs:40–63,82–112`, `discord/queue_io/retained_notice.rs:15–61` | Drain selects false flags, enqueues the deduplicated non-turn outbox message and acknowledges the exact attempt or attemptless identity. | Tell |
 | `turn_orchestrator/queued_head/v2/retained.rs:274–300`, `turn_orchestrator/queued_head/v2/start_failure.rs` | Commits the notice flag. Retain may also owe a failure receipt for a bound origin. | Tell |
 | `discord/queue_io/decision_drain.rs:111,142`, `turn_orchestrator/queued_head/v2/decision.rs:70–130` | Decision settlement removes the exact original. It can mark an entry naming the decision without queuing a notice. Production decision originals are synthetic and cannot merge (`discord/queue_io/input_owner/start.rs:21–39`, `discord/queue_io/input_owner/routine.rs:286–301`, `turn_orchestrator/intervention.rs:78–85`). | Removal outside the file projection, flag like Tell |
@@ -44,7 +44,7 @@ The inventory uses `git grep` on `retained_inputs`, `RetainedInput`, `notice.enq
 | `turn_orchestrator/queued_head/v2/readiness_hold.rs:220–224`, `turn_orchestrator/queued_head/v2/refused.rs:56–77` | Refused attempt/front notices belong to separate persisted lists, already classified as settled evidence. | Settled evidence |
 | `discord/commands/control.rs:597,739,794–806`, `discord/catch_up/retry_state.rs:448–491`, `turn_orchestrator/queued_head/v2/clear.rs:39–141,185–245` | Explicit session clear removes retained records, reports discarded sources and fences backlog outside the snapshot. | Clear models waiting control. Physical clear uses a separate fence |
 | `discord/commands/stop.rs:84–92,180–213`, `turn_orchestrator/queued_head/v2/control.rs:31–68`, `turn_orchestrator/queued_head/v2/projection.rs:178–214`, `discord/herdr_terminate/retired_wake.rs:46-52` | Stop routes active-turn controls or wakes the owner later; checked terminate purge matches the snapshot and drops only untried waiting items. | Retention remains available |
-| `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:113–152`, `discord/recovery_known_ids.rs:149–173`, `discord/catch_up/phase1_sweep.rs:130–146,222–242`, `discord/catch_up/phase2_sweep.rs:134–135` | Both phases merge disk evidence into known IDs; phase 1 writes the contiguous frontier. | Arm, Scan |
+| `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:113–152`, `discord/recovery_known_ids.rs:149–173`, `discord/catch_up/recovery.rs:213–233` (`recover_messages`), `discord/catch_up/phase1_sweep.rs:243–253` (`scan_channel`) | Both phases merge disk evidence into known IDs in `recover_messages`; phase 1 writes the contiguous frontier. | Arm, Scan |
 
 ## Counterexamples and check results
 
@@ -67,3 +67,16 @@ The WSL host has Java and `tla2tools-1.7.4.jar`. The `~/.claude/skills/statechar
 ## Design boundary
 
 The snapshot proof considers one effective V2 arm per source ID. A simultaneously owed copy, a live mailbox arm, or an earlier Open ID can still block a scan. Requeueability is abstracted as an eligible branch from unsent retention. `V2Delivered` includes resolved no-turn obligations, which is why KnownNotSent or opaque unsent originals can stay retained when the cursor passes. Time-dependent paging, terminal-history expiry, and physical clear/delete fences are handled by the caller paths in the table.
+
+## K14: an answered command observed by both scans
+
+`CatchUpCommandReplay` models the scanner handoff, separately from the V2 retention model above. A queued input holds the first frontier; its successor cannot be admitted while the queue is full. Between scans that queued input moves to pending dispatch, the second input may acquire injection evidence, and one queue slot opens. The recent page contains a command, an embed-only reply and a fresh input. The reply may be ours or foreign and may or may not reference the command. Because the reply has no text, it does not terminate the unanswered slice. A separately recorded command remains settled in both modes.
+
+| Action | Entry point and observation |
+|---|---|
+| Step (checkpoint) | `src/services/discord/catch_up/phase1_sweep.rs:185` (`scan_channel`) supplies ascending messages and retains the first open ID. |
+| Handoff | `src/services/discord/catch_up.rs:879-888` (`run_catch_up_sweep_after_registration`) passes the channel barrier, not a stale ownership snapshot. `src/services/discord/catch_up/recovery.rs:213-233` (`recover_messages`) reads the new queue, claims and injection evidence for each phase. |
+| Step (unanswered) | `src/services/discord/catch_up/phase2_sweep.rs:153` (`scan_channel`) supplies the unanswered slice in reverse iterator order. `src/services/discord/catch_up/recovery.rs:404` (`ConsumedCommands::evidence`) settles the matching own reply before the shared enqueue at `src/services/discord/catch_up/recovery.rs:479`. |
+| Finish | `src/services/discord/catch_up/phase2.rs:232` (`Phase2Frontier::durable`) bounds the persisted checkpoint; membership is not dispatch. |
+
+Before, the second scan used only a recorded command ID: with a matching own reply, no record and fresh injection evidence, the command occupied the single slot instead of the fresh input. Fixed distinguishes that reply from a foreign or unrelated one. The model covers custody, reply matching, one recoverable slot and the open barrier; it does not simulate a Discord turn or replace the Rust integration test.

@@ -1,3 +1,4 @@
+use crate::services::onboarding::{self, init};
 use crate::services::provider::ProviderRuntimeExt;
 use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
@@ -12,8 +13,6 @@ use super::{args::LaunchdPlistFlavorArg, dcserver};
 use crate::services::provider::ProviderKind;
 
 // ── Discord REST helpers ───────────────────────────────────────────
-
-const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
 #[derive(serde::Deserialize)]
 struct DiscordUser {
@@ -40,11 +39,7 @@ async fn discord_get<T: serde::de::DeserializeOwned>(
     token: &str,
     path: &str,
 ) -> Result<T, String> {
-    let url = format!("{}{}", DISCORD_API_BASE, path);
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bot {}", token))
-        .send()
+    let resp = onboarding::discord_get(client, token, path)
         .await
         .map_err(|e| format!("HTTP error: {}", e))?;
     if !resp.status().is_success() {
@@ -258,38 +253,6 @@ fn ensure_global_agentdesk_cli(home: &Path) -> Result<PathBuf, String> {
 }
 
 // ── Template definitions ───────────────────────────────────────────
-
-fn org_yaml(name: &str, channels: &[(String, String)]) -> String {
-    let roles: std::collections::BTreeSet<_> = channels.iter().map(|(_, role)| role).collect();
-    let mut yaml = format!(
-        r#"version: 1
-name: "{name}"
-
-prompts_root: "config"
-skills_root: "skills"
-
-agents:
-"#,
-    );
-    for role in roles {
-        let display_name = match role.as_str() {
-            "assistant" => "Assistant".to_string(),
-            role => role.replace('-', " "),
-        };
-        yaml.push_str(&format!(
-            "  {role}:\n    display_name: \"{display_name}\"\n"
-        ));
-    }
-    yaml.push_str("\nchannels:\n  by_id:\n");
-    for (channel_id, role) in channels {
-        yaml.push_str(&channel_entry(channel_id, role));
-    }
-    yaml
-}
-
-fn channel_entry(channel_id: &str, role: &str) -> String {
-    format!("    \"{channel_id}\":\n      agent: {role}\n")
-}
 
 fn default_shared_prompt() -> &'static str {
     // Profile markers (`<!-- profile: full -->` / `review-lite` / `headless`) gate
@@ -555,63 +518,6 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-// ── AgentDesk config generation ────────────────────────────────────
-
-fn init_config_path(root: &Path) -> PathBuf {
-    crate::config::config_path::config_path_in(root)
-}
-
-fn init_has_existing_configuration(root: &Path) -> bool {
-    init_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_agentdesk_discord_config(
-    root: &Path,
-    guild_id: &str,
-    token: &str,
-    provider: &str,
-    owner_id: Option<&str>,
-    allowed_channel_ids: &[u64],
-    database: &crate::config::DatabaseConfig,
-    reconfigure: bool,
-) -> Result<PathBuf, String> {
-    let config_path = init_config_path(root);
-    let mut config = if config_path.is_file() {
-        crate::config::load_from_path(&config_path)
-            .map_err(|e| format!("Failed to load config {}: {e}", config_path.display()))?
-    } else {
-        crate::config::Config::default()
-    };
-
-    config.discord.guild_id = Some(guild_id.trim().to_string());
-    config.discord.owner_id = crate::utils::discord::parse_owner_id(owner_id)?;
-    config
-        .discord
-        .upsert_provider_bot(false, token, provider)
-        .auth
-        .allowed_channel_ids =
-        (!allowed_channel_ids.is_empty()).then_some(allowed_channel_ids.to_vec());
-    config.database = database.clone();
-
-    let rendered = crate::config::render_config_for_path(&config_path, &config)
-        .map_err(|e| format!("Failed to render config {}: {e:#}", config_path.display()))?;
-    write_secret_with_backup(&config_path, &rendered, reconfigure)
-        .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))?;
-
-    Ok(config_path)
-}
-
-fn load_init_config_defaults(root: &Path) -> crate::config::Config {
-    let config_path = init_config_path(root);
-    if config_path.is_file() {
-        crate::config::load_from_path(&config_path)
-            .unwrap_or_else(|_| crate::config::Config::default())
-    } else {
-        crate::config::Config::default()
-    }
-}
-
 fn prompt_postgres_config(
     existing: &crate::config::DatabaseConfig,
 ) -> crate::config::DatabaseConfig {
@@ -647,118 +553,6 @@ fn prompt_postgres_config(
     database
 }
 
-fn postgres_compose_yaml(database: &crate::config::DatabaseConfig) -> String {
-    let password = database
-        .password
-        .clone()
-        .unwrap_or_else(|| "agentdesk".to_string());
-    format!(
-        r#"services:
-  postgres:
-    image: postgres:17
-    restart: unless-stopped
-    ports:
-      - "{port}:5432"
-    environment:
-      POSTGRES_DB: "{dbname}"
-      POSTGRES_USER: "{user}"
-      POSTGRES_PASSWORD: "{password}"
-    volumes:
-      - agentdesk-postgres:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U {user} -d {dbname}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-volumes:
-  agentdesk-postgres:
-"#,
-        port = database.port,
-        dbname = database.dbname,
-        user = database.user,
-        password = password,
-    )
-}
-
-fn write_postgres_compose_template(
-    root: &Path,
-    database: &crate::config::DatabaseConfig,
-    reconfigure: bool,
-) -> Result<Option<PathBuf>, String> {
-    if !database.enabled {
-        return Ok(None);
-    }
-
-    let compose_path = root.join("docker-compose.postgres.yml");
-    write_secret_with_backup_preserving_parent(
-        &compose_path,
-        &postgres_compose_yaml(database),
-        reconfigure,
-    )
-    .map_err(|e| format!("Failed to write {}: {e}", compose_path.display()))?;
-    Ok(Some(compose_path))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_init_artifacts(
-    root: &Path,
-    channel_mappings: &[(String, String)],
-    org_name: &str,
-    guild_id: &str,
-    token: &str,
-    provider: &str,
-    owner_id: Option<&str>,
-    allowed_channel_ids: &[u64],
-    database: &crate::config::DatabaseConfig,
-    reconfigure: bool,
-) -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
-    // Validate before mutating the runtime layout so invalid owner_id input
-    // never leaves partial init artifacts behind.
-    crate::utils::discord::parse_owner_id(owner_id)?;
-
-    fs::create_dir_all(root)
-        .map_err(|e| format!("Failed to create directory {}: {}", root.display(), e))?;
-    crate::runtime_layout::ensure_runtime_layout(root)
-        .map_err(|e| format!("Failed to prepare runtime layout {}: {}", root.display(), e))?;
-
-    let config_dir = crate::runtime_layout::config_dir(root);
-    let org_path = config_dir.join("org.yaml");
-    let org_yaml = if reconfigure && org_path.exists() {
-        let mut existing = fs::read_to_string(&org_path).unwrap_or_default();
-        for (channel_id, role) in channel_mappings {
-            if existing.contains(&format!("\"{channel_id}\":")) {
-                continue;
-            }
-            if let Some(pos) = existing.find("  by_id:") {
-                let insert_at = existing[pos..]
-                    .find('\n')
-                    .map_or(existing.len(), |newline| pos + newline + 1);
-                existing.insert_str(insert_at, &channel_entry(channel_id, role));
-            }
-        }
-        existing
-    } else {
-        org_yaml(org_name, channel_mappings)
-    };
-    write_with_backup(&org_path, &org_yaml, reconfigure)
-        .map_err(|e| format!("Failed to write {}: {}", org_path.display(), e))?;
-
-    let agentdesk_config_path = write_agentdesk_discord_config(
-        root,
-        guild_id,
-        token,
-        provider,
-        owner_id,
-        allowed_channel_ids,
-        database,
-        reconfigure,
-    )?;
-    let compose_path = write_postgres_compose_template(root, database, reconfigure)?;
-
-    Ok((org_path, agentdesk_config_path, compose_path))
-}
-
 // ── Main init flow ─────────────────────────────────────────────────
 
 pub fn handle_init(reconfigure: bool) {
@@ -767,7 +561,7 @@ pub fn handle_init(reconfigure: bool) {
         std::process::exit(1);
     });
 
-    if !reconfigure && init_has_existing_configuration(&root) {
+    if !reconfigure && init::has_existing_configuration(&root) {
         println!("기존 설정이 발견되었습니다: {}", root.display());
         println!("재설정하려면 reconfigure를 사용하세요.");
         return;
@@ -787,7 +581,7 @@ pub fn handle_init(reconfigure: bool) {
 }
 
 fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
-    let existing_config = load_init_config_defaults(root);
+    let existing_database = init::database_defaults(root);
 
     println!("Step 1/6: Discord 봇 토큰");
     println!("  Discord Developer Portal에서 봇을 생성하세요:");
@@ -878,32 +672,29 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("\nStep 4/6: 소유자 설정");
     let owner =
         prompt_line("Discord 사용자 ID (Enter로 건너뛰기 — 첫 메시지 발신자가 자동 등록): ");
-    let allowed_channel_ids: Vec<u64> = channel_mappings
-        .iter()
-        .filter_map(|(channel_id, _)| channel_id.parse().ok())
-        .collect();
-
     println!("\nStep 5/6: PostgreSQL 설정");
-    let database = prompt_postgres_config(&existing_config.database);
+    let database = prompt_postgres_config(&existing_database);
 
     println!("\nStep 6/6: 설정 파일 생성\n");
-    let (org_path, agentdesk_config_path, compose_path) = write_init_artifacts(
-        root,
-        &channel_mappings,
-        if solo {
-            "My Agent Org"
-        } else {
-            "Small Team Org"
-        },
-        &guild.id,
-        &token,
+    let setup = init::PrimaryBot {
+        guild_id: &guild.id,
+        token: &token,
         provider,
-        (!owner.is_empty()).then_some(owner.as_str()),
-        &allowed_channel_ids,
-        &database,
-        reconfigure,
-    )
-    .map_err(|e| format!("설정 파일 생성 실패: {e}"))?;
+        owner_id: (!owner.is_empty()).then_some(owner.as_str()),
+    };
+    let (org_path, agentdesk_config_path, compose_path) = setup
+        .write_artifacts(
+            root,
+            &channel_mappings,
+            if solo {
+                "My Agent Org"
+            } else {
+                "Small Team Org"
+            },
+            &database,
+            reconfigure,
+        )
+        .map_err(|e| format!("설정 파일 생성 실패: {e}"))?;
     for path in [&org_path, &agentdesk_config_path]
         .into_iter()
         .chain(&compose_path)
@@ -1026,6 +817,22 @@ pub(crate) fn handle_emit_launchd_plist(_args: &EmitLaunchdPlistArgs) -> Result<
 mod tests {
     use super::*;
 
+    fn write_test_config(root: &Path, token: &str, provider: &str, reconfigure: bool) -> PathBuf {
+        init::PrimaryBot {
+            guild_id: "12345678901234567",
+            token,
+            provider,
+            owner_id: None,
+        }
+        .write_config(
+            root,
+            Vec::new(),
+            &crate::config::DatabaseConfig::default(),
+            reconfigure,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn cli_init_provider_indices_resolve_to_canonical_provider_ids() {
         for index in 0..ProviderKind::cli_init_labels().len() {
@@ -1047,17 +854,7 @@ mod tests {
             let root = temp_dir.path().join(index.to_string());
             let provider = cli_init_provider_from_index(index);
             let expected = ProviderKind::provider_for_cli_init_index(index).unwrap();
-            let config_path = write_agentdesk_discord_config(
-                &root,
-                "12345678901234567",
-                "test-token",
-                provider,
-                None,
-                &[],
-                &crate::config::DatabaseConfig::default(),
-                false,
-            )
-            .unwrap();
+            let config_path = write_test_config(&root, "test-token", provider, false);
             let rendered = fs::read_to_string(config_path).unwrap();
             let config: crate::config::Config = serde_yaml::from_str(&rendered).unwrap();
             let persisted = config
@@ -1075,19 +872,9 @@ mod tests {
     fn cli_init_reconfigure_keeps_disk_secrets_and_writes_command_token() {
         use crate::config::disk_write::test_support::*;
         let root = tempfile::tempdir().unwrap();
-        write_secret_config(&init_config_path(root.path()), "");
+        write_secret_config(&crate::config::config_path::config_path_in(root.path()), "");
 
-        let config_path = write_agentdesk_discord_config(
-            root.path(),
-            "12345678901234567",
-            "command-secret-token",
-            "claude",
-            None,
-            &[],
-            &crate::config::DatabaseConfig::default(),
-            true,
-        )
-        .unwrap();
+        let config_path = write_test_config(root.path(), "command-secret-token", "claude", true);
 
         assert_secrets_on_disk(&config_path);
         let raw: serde_yaml::Value =
@@ -1204,7 +991,7 @@ fn install_service(home: &Path, agentdesk_bin: &Path, reconfigure: bool) -> Resu
         .map_err(|e| format!("Failed to create LaunchAgents directory: {e}"))?;
     let plist_filename = format!("{}.plist", launchd_label(flavor));
     let plist_path = launch_agents.join(&plist_filename);
-    write_with_backup(&plist_path, &plist_content, reconfigure)
+    init::write_with_backup(&plist_path, &plist_content, reconfigure)
         .map_err(|e| format!("Failed to write plist {}: {e}", plist_path.display()))?;
     println!("  [OK] {}", plist_path.display());
 
@@ -1375,68 +1162,4 @@ fn install_service(_home: &Path, agentdesk_bin: &Path, _reconfigure: bool) -> Re
     println!("  이 플랫폼에서는 자동 서비스 등록이 지원되지 않습니다.");
     println!("  수동으로 실행: {} dcserver", agentdesk_bin.display());
     Ok(())
-}
-
-fn write_with_backup(path: &Path, content: &str, reconfigure: bool) -> Result<(), io::Error> {
-    if reconfigure && path.exists() {
-        let existing = fs::read_to_string(path).unwrap_or_default();
-        if existing == content {
-            return Ok(()); // No change
-        }
-        let backup = path.with_extension(format!(
-            "{}.bak",
-            path.extension().and_then(|e| e.to_str()).unwrap_or("bak")
-        ));
-        if !backup.exists() {
-            let _ = fs::copy(path, &backup);
-        }
-    }
-    fs::write(path, content)
-}
-
-fn write_secret_with_backup(
-    path: &Path,
-    content: &str,
-    reconfigure: bool,
-) -> Result<(), io::Error> {
-    write_secret_with_backup_with_writer(path, content, reconfigure, |path, content| {
-        crate::utils::secret_file::write_secret_file(path, content)
-    })
-}
-
-fn write_secret_with_backup_preserving_parent(
-    path: &Path,
-    content: &str,
-    reconfigure: bool,
-) -> Result<(), io::Error> {
-    write_secret_with_backup_with_writer(path, content, reconfigure, |path, content| {
-        crate::utils::secret_file::write_secret_file_preserving_parent_mode(path, content)
-    })
-}
-
-fn write_secret_with_backup_with_writer(
-    path: &Path,
-    content: &str,
-    reconfigure: bool,
-    writer: impl Fn(&Path, &[u8]) -> Result<(), io::Error>,
-) -> Result<(), io::Error> {
-    if reconfigure && path.exists() {
-        let existing = fs::read_to_string(path).unwrap_or_default();
-        if existing == content {
-            crate::utils::secret_file::audit_or_harden_secret_file(path, "init-secret-artifact");
-            return Ok(());
-        }
-        let backup = path.with_extension(format!(
-            "{}.bak",
-            path.extension().and_then(|e| e.to_str()).unwrap_or("bak")
-        ));
-        if !backup.exists() {
-            let _ = fs::copy(path, &backup);
-            crate::utils::secret_file::audit_or_harden_secret_file(
-                &backup,
-                "init-secret-artifact-backup",
-            );
-        }
-    }
-    writer(path, content.as_bytes())
 }

@@ -6,7 +6,9 @@ use serde_json::Value;
 
 use super::agy_cell::{self, AgyLogin};
 use super::slots;
-use super::{checked_path, current, json_path, rejected, requested, require_exact_keys};
+use super::{checked_path, current, json_path, json_text, rejected, requested, require_exact_keys};
+use crate::services::provider::ProviderKind;
+use crate::services::provider_auth_profile::{ProviderAuthOverlay, provider_credential_env_keys};
 
 #[derive(Debug)]
 pub struct Environment {
@@ -30,9 +32,7 @@ pub fn load_for_test(root: &Path, manifest: &Value, config: &Value) -> Result<()
 
 impl Environment {
     pub(super) fn load(root: &Path, manifest: &Value, config: &Value) -> Result<Self, String> {
-        let id = manifest["instance_id"]
-            .as_str()
-            .ok_or_else(|| rejected("environment.instance_id"))?;
+        let id = json_text(manifest, "instance_id", "environment.instance_id")?;
         let port = manifest["api"]["port"]
             .as_u64()
             .ok_or_else(|| rejected("environment.api_port"))?;
@@ -59,13 +59,7 @@ impl Environment {
             ("HOME", root.join("home")),
             ("TMPDIR", root.join("tmp")),
             ("XDG_CONFIG_HOME", root.join("xdg")),
-            (
-                "CLAUDE_CONFIG_DIR",
-                claude_login
-                    .as_ref()
-                    .map(|v| v.config_dir.clone())
-                    .unwrap_or(home_at(root, "claude")?),
-            ),
+            ("CLAUDE_CONFIG_DIR", home_at(root, "claude")?),
             ("CODEX_HOME", home_at(root, "codex")?),
             ("AGENTDESK_ROOT_DIR", root.into()),
             (
@@ -78,11 +72,7 @@ impl Environment {
             checked_path(&path)?;
             required.insert(key.into(), path.to_string_lossy().into_owned());
         }
-        let worktree = Path::new(
-            manifest["worktree"]
-                .as_str()
-                .ok_or_else(|| rejected("environment.worktree"))?,
-        );
+        let worktree = Path::new(json_text(manifest, "worktree", "environment.worktree")?);
         checked_path(worktree)?;
         for (key, value) in [
             ("AGENTDESK_API_URL", api.clone()),
@@ -102,23 +92,13 @@ impl Environment {
         ] {
             required.insert(key.into(), value);
         }
-        if let Some(login) = &claude_login {
-            required.insert(
-                "AGENTDESK_CLAUDE_PATH".into(),
-                login.cli.to_string_lossy().into_owned(),
-            );
-        }
-        if let Some(login) = &codex_login {
-            required.insert(
-                "AGENTDESK_CODEX_PATH".into(),
-                login.cli.to_string_lossy().into_owned(),
-            );
-        }
-        if let Some(login) = &agy_login {
-            required.insert(
-                "AGENTDESK_AGY_PATH".into(),
-                login.cli.to_string_lossy().into_owned(),
-            );
+        let claude = claude_login
+            .iter()
+            .map(|v| ("AGENTDESK_CLAUDE_PATH", &v.cli));
+        let codex = codex_login.iter().map(|v| ("AGENTDESK_CODEX_PATH", &v.cli));
+        let agy = agy_login.iter().map(|v| ("AGENTDESK_AGY_PATH", &v.cli));
+        for (key, cli) in claude.chain(codex).chain(agy) {
+            required.insert(key.into(), cli.to_string_lossy().into_owned());
         }
         let org = super::read_yaml(&root.join("config/org.yaml"))?;
         if org["provider_auth_profiles"]
@@ -130,16 +110,9 @@ impl Environment {
         for &provider in profile.providers {
             let profile = format!("test-{provider}");
             let def = &org["provider_auth_profiles"][&profile];
-            let home = if let Some(login) = agy_login.as_ref().filter(|_| provider == "antigravity")
-            {
-                login.home.clone()
-            } else if provider == "claude" {
-                claude_login
-                    .as_ref()
-                    .map(|login| login.config_dir.clone())
-                    .unwrap_or(home_at(root, provider)?)
-            } else {
-                home_at(root, provider)?
+            let home = match &agy_login {
+                Some(login) if provider == "antigravity" => login.home.clone(),
+                _ => home_at(root, provider)?,
             };
             if def["provider"] != provider
                 || def["home"] != home.to_string_lossy().as_ref()
@@ -316,11 +289,6 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);
     };
-    if provider == "claude"
-        && let Some(login) = &snapshot.claude_login
-    {
-        return Ok(Some(login.config_dir.clone()));
-    }
     if provider == "antigravity" {
         let login = snapshot
             .agy_login
@@ -329,9 +297,7 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
         return Ok(Some(login.home.clone()));
     }
     home_at(
-        &current()?
-            .ok_or_else(|| rejected("provider_home.instance"))?
-            .root,
+        Path::new(&snapshot.required["AGENTDESK_ROOT_DIR"]),
         provider,
     )
     .map(Some)
@@ -370,24 +336,11 @@ pub(crate) fn validate_overlay(
         }
         return validate_provider_home(provider, &expected);
     }
-    if provider == "claude"
-        && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
-    {
-        return if *env == login.provider_env() {
-            Ok(())
-        } else {
-            Err(rejected("validate_overlay.claude_env"))
-        };
-    }
-    if let Some(login) = snapshot
-        .agy_login
-        .as_ref()
-        .filter(|_| provider == "antigravity")
-    {
-        return if *env == login.provider_env() {
-            Ok(())
-        } else {
-            Err(rejected("validate_overlay.agy_env"))
+    if let Some(login_env) = snapshot.login_env(provider) {
+        return match provider {
+            _ if *env == login_env => Ok(()),
+            "claude" => Err(rejected("validate_overlay.claude_env")),
+            _ => Err(rejected("validate_overlay.agy_env")),
         };
     }
     if env.iter().any(|(key, value)| {
@@ -489,21 +442,30 @@ impl Environment {
             FORBIDDEN_KEYS.join(" ")
         );
         script.push_str(r#"for adk_instance_env_key in $(/usr/bin/env | /usr/bin/sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do case "$adk_instance_env_key" in MEMENTO_*|OP_*|AGENT_OP_*|*DISCORD*TOKEN|*DISCORD*KEY|*_BOT_TOKEN) unset "$adk_instance_env_key";; esac; done"#);
-        script.push_str(separator);
-        script.push_str("unset adk_instance_env_key");
-        script.push_str(separator);
+        script.push_str(&format!("{separator}unset adk_instance_env_key{separator}"));
         if self.claude_login.is_some() {
             script.push_str("unset AGENTDESK_TEST_CLAUDE_LOGIN CLAUDE_SECURESTORAGE_CONFIG_DIR");
             script.push_str(separator);
         }
-        for (key, value) in self.flags.iter().chain(&self.required) {
-            script.push_str(&format!(
-                "export {key}={}{separator}",
-                crate::services::process::shell_escape(value)
-            ));
-        }
+        script.push_str(&exports(self.flags.iter().chain(&self.required), separator));
         script
     }
+
+    fn login_env(&self, provider: &str) -> Option<BTreeMap<String, String>> {
+        match provider {
+            "claude" => self.claude_login.as_ref().map(ClaudeLogin::provider_env),
+            "antigravity" => self.agy_login.as_ref().map(AgyLogin::provider_env),
+            _ => None,
+        }
+    }
+}
+
+fn exports<'a>(vars: impl Iterator<Item = (&'a String, &'a String)>, separator: &str) -> String {
+    vars.map(|(key, value)| {
+        let value = crate::services::process::shell_escape(value);
+        format!("export {key}={value}{separator}")
+    })
+    .collect()
 }
 
 pub fn validate_api_target(target: &str) -> Result<(), String> {
@@ -579,91 +541,64 @@ impl Environment {
     }
 }
 
+fn claude_login() -> Result<Option<&'static ClaudeLogin>, String> {
+    Ok(scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()))
+}
+
 pub fn claude_login_enabled() -> bool {
-    scope()
-        .ok()
-        .flatten()
-        .is_some_and(|v| v.claude_login.is_some())
+    claude_login().is_ok_and(|login| login.is_some())
 }
 
 pub fn resolve_profile(
     provider: &str,
     selected: Option<&str>,
-) -> Result<Option<crate::services::provider_auth_profile::ProviderAuthOverlay>, String> {
+) -> Result<Option<ProviderAuthOverlay>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);
     };
-    provider_home(provider)?;
+    let home = provider_home(provider)?;
     if selected.is_none() {
         return Err("test instance requires a named provider profile".into());
     }
-    if let Some(login) = snapshot
-        .agy_login
-        .as_ref()
-        .filter(|_| provider == "antigravity")
-    {
-        return if selected == Some("test-antigravity") {
-            Ok(Some(login.overlay()))
-        } else {
-            Err(rejected("resolve_profile.agy"))
-        };
-    }
-    let Some(login) = snapshot
-        .claude_login
-        .as_ref()
-        .filter(|_| provider == "claude")
-    else {
+    let Some(env) = snapshot.login_env(provider) else {
         return Ok(None);
     };
-    if selected != Some("test-claude") {
-        return Err(rejected("resolve_profile.claude"));
+    let (kind, check) = match provider {
+        "claude" => (ProviderKind::Claude, "resolve_profile.claude"),
+        _ => (ProviderKind::Antigravity, "resolve_profile.agy"),
+    };
+    let profile_id = format!("test-{provider}");
+    if selected != Some(profile_id.as_str()) {
+        return Err(rejected(check));
     }
-    Ok(Some(
-        crate::services::provider_auth_profile::ProviderAuthOverlay {
-            profile_id: "test-claude".into(),
-            provider: crate::services::provider::ProviderKind::Claude,
-            home: Some(login.config_dir.clone()),
-            env: login.provider_env(),
-            unset: crate::services::provider_auth_profile::provider_credential_env_keys(
-                &crate::services::provider::ProviderKind::Claude,
-            )
-            .iter()
-            .map(|v| (*v).into())
-            .collect(),
-        },
-    ))
+    let unset = provider_credential_env_keys(&kind);
+    Ok(Some(ProviderAuthOverlay {
+        profile_id,
+        provider: kind,
+        home,
+        env,
+        unset: unset.iter().map(|key| (*key).into()).collect(),
+    }))
 }
 
-pub fn provider_shell_environment(
-    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-) -> Result<String, String> {
+pub fn provider_shell_environment(overlay: &ProviderAuthOverlay) -> Result<String, String> {
     let mut script = shell_environment()?;
-    if overlay.provider == crate::services::provider::ProviderKind::Codex
-        && codex_login_enabled_checked()?
-    {
+    let provider = &overlay.provider;
+    let codex = *provider == ProviderKind::Codex && codex_login_enabled_checked()?;
+    let claude = *provider == ProviderKind::Claude && claude_login()?.is_some();
+    if claude {
+        claude_launch_admission()?;
+    }
+    if codex || claude {
         validate_overlay(
-            "codex",
+            provider.as_str(),
             &overlay.profile_id,
             overlay.home.as_deref(),
             &overlay.env,
         )?;
     }
-    if overlay.provider == crate::services::provider::ProviderKind::Claude
-        && let Some(login) = scope()?.and_then(|s| s.claude_login.as_ref())
-    {
-        claude_launch_admission()?;
-        validate_overlay(
-            "claude",
-            &overlay.profile_id,
-            overlay.home.as_deref(),
-            &overlay.env,
-        )?;
-        for (key, value) in login.provider_env() {
-            script.push_str(&format!(
-                "export {key}={}\n",
-                crate::services::process::shell_escape(&value)
-            ));
-        }
+    if claude {
+        script.push_str(&claude_provider_exports()?);
     }
     Ok(script)
 }
@@ -757,29 +692,17 @@ impl LoginRelay {
 }
 
 pub fn claude_login_presence() -> Option<bool> {
-    if !claude_login_enabled() {
-        return None;
-    }
-    if let Ok(Some(snapshot)) = scope()
-        && let Some(slot) = snapshot
-            .claude_login
-            .as_ref()
-            .and_then(|login| login.slot.as_ref())
-    {
-        return Some(slots::claude_logged_in(slot));
-    }
-    Some(metadata_command_present(
-        &mut claude_login_metadata_command(),
-    ))
+    Some(match &claude_login().ok().flatten()?.slot {
+        Some(slot) => slots::claude_logged_in(slot),
+        None => metadata_command_present(&mut claude_login_metadata_command()),
+    })
 }
 
 pub fn claude_login_metadata_command() -> Command {
     let mut command = Command::new(metadata_program());
     // No -w/-g: inspect existence, never request the secret value.
     command.args(["find-generic-password", "-s", "Claude Code-credentials"]);
-    if let Ok(Some(snapshot)) = scope()
-        && let Some(login) = &snapshot.claude_login
-    {
+    if let Ok(Some(login)) = claude_login() {
         command.env("HOME", &login.home);
     }
     command
@@ -814,24 +737,10 @@ fn bounded_success(command: &mut Command, timeout: std::time::Duration) -> bool 
     }
 }
 
-pub(crate) fn expected_profile_home(
-    root: &Path,
-    provider: &crate::services::provider::ProviderKind,
-    profile: &str,
-) -> PathBuf {
-    if *provider == crate::services::provider::ProviderKind::Claude
-        && profile == "test-claude"
-        && let Ok(Some(snapshot)) = scope()
-        && let Some(login) = &snapshot.claude_login
-    {
-        login.config_dir.clone()
-    } else {
-        crate::services::provider_auth_profile::extra_account_home_at(root, provider, profile)
-    }
-}
+pub(crate) use crate::services::provider_auth_profile::extra_account_home_at as expected_profile_home;
 
 pub(crate) fn claude_login_enabled_checked() -> Result<bool, String> {
-    Ok(scope()?.is_some_and(|snapshot| snapshot.claude_login.is_some()))
+    Ok(claude_login()?.is_some())
 }
 
 pub(crate) fn codex_login_enabled_checked() -> Result<bool, String> {
@@ -902,7 +811,7 @@ fn admission_command(login: &ClaudeLogin) -> Command {
 }
 
 pub fn claude_launch_admission() -> Result<(), String> {
-    if let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref())
+    if let Some(login) = claude_login()?
         && !(if let Some(slot) = &login.slot {
             slots::claude_logged_in(slot)
         } else {
@@ -918,23 +827,13 @@ pub fn claude_launch_admission() -> Result<(), String> {
 }
 
 pub fn claude_provider_exports() -> Result<String, String> {
-    let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()) else {
-        return Ok(String::new());
-    };
-    Ok(login
-        .provider_env()
-        .into_iter()
-        .map(|(key, value)| {
-            format!(
-                "export {key}={}\n",
-                crate::services::process::shell_escape(&value)
-            )
-        })
-        .collect())
+    Ok(claude_login()?.map_or_else(String::new, |login| {
+        exports(login.provider_env().iter(), "\n")
+    }))
 }
 
 pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
-    let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()) else {
+    let Some(login) = claude_login()? else {
         return Ok(String::new());
     };
     if let Some(slot) = &login.slot {

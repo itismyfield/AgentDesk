@@ -190,7 +190,7 @@ impl HookRegistry {
 
         let is_stop = matches!(
             event.kind,
-            HookEventKind::Stop | HookEventKind::SubagentStop
+            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         );
 
         if is_stop {

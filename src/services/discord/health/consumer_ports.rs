@@ -143,6 +143,9 @@ impl HostedIdlePort for HealthRegistry {
         Box::pin(async move {
             #[cfg(unix)]
             {
+                if guard.retry_deferred().await {
+                    return Err("idle_retry_deferred");
+                }
                 match terminate_idle_herdr(pool, key, guard, |provider, channel| {
                     UnownedIdle::resolve(self, provider, channel)
                 })
@@ -345,6 +348,10 @@ impl RuntimeHealth for HealthRegistry {
 
     fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>> {
         Box::pin(HealthRegistry::utility_bot_user_id(self, role))
+    }
+
+    fn original_reply_http(&self, user: u64) -> BoxFuture<'_, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::original_reply_http(self, user))
     }
 
     fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot> {

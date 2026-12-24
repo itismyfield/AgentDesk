@@ -1,5 +1,6 @@
 use serde_json::{Map, Value, json};
 
+use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
     Artifact, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
@@ -146,11 +147,20 @@ fn verdicts(case: &Case, run: &Run) -> Vec<Value> {
     judged.collect()
 }
 
+pub(super) fn item_branch(item: &Item) -> String {
+    let tail = &item.uid.simple().to_string()[..8];
+    format!("project/{}-{tail}", item.id)
+}
+
 pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     let (case, item) = (&open.case, &open.item);
     let direct = |old: &&Run| old.worked() && (run.kind != Kind::Skip || old.agent().is_some());
     let mut worked = past(case, run).filter(direct);
     let judged = worked.clone().count();
+    let earlier = worked.clone().map(
+        |old| json!({"attempt": case.round(old), "outcome": old.outcome, "failures": old.failures}),
+    );
+    let earlier: Vec<_> = earlier.collect();
     let previous = worked.next_back().map(|old| {
         json!({
             "run_id": old.id, "attempt": case.round(old), "outcome": old.outcome,
@@ -163,10 +173,11 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
         "item": {
             "project": item.project_id, "id": item.id, "title": item.title, "repo": item.repo,
             "issue": item.issue_number, "priority": item.priority,
+            "branch": item_branch(item), "closes_issue": item.closes_issue,
         },
         "instance": {"key": run.instance_key, "element": run.input.element},
         "inputs": inputs(case, run, api),
-        "feedback": feedback(case, run), "previous": previous,
+        "feedback": feedback(case, run), "previous": previous, "earlier": earlier,
     })
 }
 

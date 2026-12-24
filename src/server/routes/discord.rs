@@ -12,7 +12,7 @@ use std::time::Duration;
 use axum::Json;
 
 use super::AppState;
-use super::respond::{Reply, ok};
+use super::respond::{Reply, ok, present};
 use crate::db::agents::load_all_agent_channel_bindings_pg;
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -37,12 +37,6 @@ pub struct DiscordBinding {
     discord_channel_cc: Option<String>,
     discord_channel_cdx: Option<String>,
     source: &'static str,
-}
-
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<Option<T>>, D::Error> {
-    Option::deserialize(d).map(Some)
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -163,7 +157,7 @@ async fn ensure_channel_read_allowed(
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
-    if (read.mapped)(channel_id, channel_name.as_deref()) {
+    if (read.mapped)(channel_id, channel_name) {
         record_mapped_channel(channel_id, channel_info);
         return Ok(());
     }
@@ -172,7 +166,7 @@ async fn ensure_channel_read_allowed(
         let parent_info =
             fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await;
         let parent_name = parent_info.as_ref().and_then(discord_channel_name);
-        if (read.mapped)(parent_id, parent_name.as_deref()) {
+        if (read.mapped)(parent_id, parent_name) {
             record_mapped_channel(channel_id, channel_info);
             return Ok(());
         }
@@ -192,6 +186,14 @@ fn discord_error(status: StatusCode, message: impl Into<String>) -> AppError {
     AppError::new(status, ErrorCode::Discord, message)
 }
 
+fn request_failed() -> AppError {
+    discord_error(StatusCode::BAD_GATEWAY, "discord request failed")
+}
+
+fn decode_failed() -> AppError {
+    discord_error(StatusCode::BAD_GATEWAY, "discord response decode failed")
+}
+
 fn not_role_mapped() -> AppError {
     discord_error(StatusCode::FORBIDDEN, "channel not in role-map")
 }
@@ -207,6 +209,12 @@ fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
     }
 }
 
+fn discord_get(client: &reqwest::Client, url: &str, token: &str) -> reqwest::RequestBuilder {
+    client
+        .get(url)
+        .header("Authorization", format!("Bot {token}"))
+}
+
 async fn fetch_discord_channel_info(
     client: &reqwest::Client,
     api_base: &str,
@@ -214,9 +222,7 @@ async fn fetch_discord_channel_info(
     channel_id: ChannelId,
 ) -> Option<Value> {
     let url = format!("{api_base}/channels/{}", channel_id.get());
-    client
-        .get(&url)
-        .header("Authorization", format!("Bot {token}"))
+    discord_get(client, &url, token)
         .send()
         .await
         .ok()
@@ -226,11 +232,8 @@ async fn fetch_discord_channel_info(
         .ok()
 }
 
-fn discord_channel_name(payload: &Value) -> Option<String> {
-    payload
-        .get("name")
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
+fn discord_channel_name(payload: &Value) -> Option<&str> {
+    payload.get("name").and_then(Value::as_str)
 }
 
 fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
@@ -365,26 +368,19 @@ async fn fetch_channel_messages(
     token: &str,
     query_params: &[(&str, String)],
 ) -> AppResult<Value> {
-    let response = match adk_runtime::services::discord_http::build_discord_reqwest_client()
-        .get(url)
-        .header("Authorization", format!("Bot {token}"))
+    let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
+    let response = discord_get(&client, url, token)
         .query(query_params)
         .send()
         .await
-    {
-        Ok(resp) => resp,
-        Err(error) => {
+        .map_err(|error| {
             tracing::warn!(
                 channel_id,
                 error = %error,
                 "[#2723] channel_messages discord request failed"
             );
-            return Err(discord_error(
-                StatusCode::BAD_GATEWAY,
-                "discord request failed",
-            ));
-        }
-    };
+            request_failed()
+        })?;
     channel_messages_outcome(channel_id, response).await
 }
 
@@ -477,10 +473,7 @@ fn interpret_channel_messages_response(
     }
 
     let Some(body) = body else {
-        return Err(discord_error(
-            StatusCode::BAD_GATEWAY,
-            "discord response decode failed",
-        ));
+        return Err(decode_failed());
     };
 
     if !body.is_array() {
@@ -549,24 +542,15 @@ pub async fn channel_info(
 
     let token = live_command_token().ok_or_else(token_missing)?;
     let url = format!("{base}/channels/{}", channel_id.get());
-    match adk_runtime::services::discord_http::build_discord_reqwest_client()
-        .get(&url)
-        .header("Authorization", format!("Bot {token}"))
+    let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
+    discord_get(&client, &url, &token)
         .send()
         .await
-    {
-        Ok(resp) => match resp.json::<DiscordChannelInfo>().await {
-            Ok(data) => Ok(Json(data)),
-            Err(_) => Err(discord_error(
-                StatusCode::BAD_GATEWAY,
-                "discord response decode failed",
-            )),
-        },
-        Err(_) => Err(discord_error(
-            StatusCode::BAD_GATEWAY,
-            "discord request failed",
-        )),
-    }
+        .map_err(|_| request_failed())?
+        .json::<DiscordChannelInfo>()
+        .await
+        .map(Json)
+        .map_err(|_| decode_failed())
 }
 
 #[cfg(test)]

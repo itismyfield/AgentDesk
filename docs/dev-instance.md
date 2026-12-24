@@ -288,6 +288,15 @@ scripts/dev-instance.sh down --instance <uuid>
 lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA256을 다시 대조해
 그 사본으로 검증·실행한다. 원본 권한은 바꾸지 않으며 `0755` 산출물은 그대로 실행한다.
 
+같은 시험 봇 묶음(`profile.bots`)은 컴퓨터가 달라도 한 번에 하나만 뜬다. `up`은 pool lease 다음에
+묶음별 `.gateway.<해시>.lease`를 잡고, 이미 잡혀 있으면 Gateway를 띄우지 않고 `DEFERRED_BUSY`(exit 5)로
+끝난다. 여러 컴퓨터가 봇을 함께 쓰면 한 대를 리스 호스트로 정한다. 리스 호스트는 설정하지 않고,
+나머지 컴퓨터는 `~/.adk/dev/instances/.lease-host`에 그 SSH 이름을 한 줄로 적는다
+(`AGENTDESK_TEST_LEASE_HOST`가 있으면 그 값을 먼저 쓴다). 비밀번호 없는 SSH와 리스 호스트의
+`python3`가 필요하다. 접속하지 못하면 로컬 잠금으로 대신하지 않고 거절한다. 보유자나 연결이 끝나면
+커널이 잠금을 풀며, 실행 중 연결을 잃은 `up --resources`는 Gateway를 멈추고 `HOLD`로 끝난다.
+한 컴퓨터 안에서는 pool lease 때문에 묶음이 달라도 인스턴스가 하나만 뜬다.
+
 `up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr·tmux server만 실행한다.
 인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
 foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
@@ -304,6 +313,12 @@ keeper는 자기 Herdr·tmux server 아래 프로세스가 만든 `tmp/cc-socks/
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.
+Driver는 시험 스레드를 만들기 전에 `outputs/created-thread-<uuid>.json`을 열고, 만든 뒤 인스턴스·부모·스레드 ID를 적는다.
+스레드 이름은 CLI 셀까지 모두 `adk-test-<인스턴스 ID>`이며, 보관 전에 Discord의 실제 이름이 현재 인스턴스의 이름과 같은지 대조한다.
+생성과 `down`의 기록 수집·삭제는 `outputs` 디렉터리의 잠금 하나로 차례를 지킨다. 생성이 기한 안에 끝나지 않으면 `down`은 `HOLD`로 끝난다.
+`down`(종료가 `HOLD`여도)과 `STOPPED` 밖으로 끝난 `up`은 이 기록이 현재 인스턴스 및 Discord 응답과 일치하고,
+Driver 봇이 만들었고 사람 글이 없는 스레드만 보관 처리한다. 메시지 기록을 다 읽었는지 확인할 수 없으면 `unconfirmed`로 남긴다.
+삭제하지 않으며, 429를 받으면 바로 멈추고 남긴 스레드와 이유를 stderr와 `down` 결과의 `threads`에 적는다.
 root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않은 특수 파일을 거절한다.
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며

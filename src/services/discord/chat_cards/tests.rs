@@ -33,6 +33,8 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct Mock {
     sent: Vec<Value>,
+    multipart: Vec<u8>,
+    callbacks: Vec<Value>,
     inputs: Vec<Value>,
     edits: Vec<Value>,
     delivery: Option<(Code, Value)>,
@@ -57,6 +59,10 @@ fn message() -> Value {
                 "embeds":[],"pinned":false,"type":0})
 }
 async fn fixture() -> Fixture {
+    fixture_for(sample().snapshot()).await
+}
+
+async fn fixture_for(card: Value) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -67,10 +73,23 @@ async fn fixture() -> Fixture {
         .build();
     let mock = Arc::new(Mutex::new(Mock::default()));
     let events = mock.clone();
-    let app =
-        axum::Router::new().fallback(move |method: Method, uri: Uri, Json(body): Json<Value>| {
+    let app = axum::Router::new().fallback(
+        move |method: Method,
+              uri: Uri,
+              headers: axum::http::HeaderMap,
+              bytes: axum::body::Bytes| {
             let events = events.clone();
             async move {
+                if headers
+                    .get("content-type")
+                    .is_some_and(|v| v.as_bytes().starts_with(b"multipart/form-data"))
+                {
+                    assert_eq!(method, Method::POST);
+                    assert_eq!(uri.path(), "/api/v10/channels/42/messages");
+                    events.lock().unwrap().multipart = bytes.to_vec();
+                    return (Code::OK, Json(message()));
+                }
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
                 let hold = events
                     .lock()
                     .unwrap()
@@ -85,6 +104,11 @@ async fn fixture() -> Fixture {
                 let mut m = events.lock().unwrap();
                 let mut status = Code::OK;
                 match (method, uri.path()) {
+                    (Method::POST, path) if path.starts_with("/api/v10/interactions/") => {
+                        m.callbacks.push(body);
+                        status = Code::NO_CONTENT;
+                    }
+                    (Method::PATCH, "/api/v10/webhooks/99/t/messages/@original") => {}
                     (Method::POST, "/api/agents/relay/turn/deliver") => {
                         m.inputs.push(body);
                         let (code, result) = m
@@ -105,11 +129,12 @@ async fn fixture() -> Fixture {
                 }
                 (status, Json(message()))
             }
-        });
+        },
+    );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let channels = (ChannelId::new(42), ChannelId::new(41));
     let binding = ("relay", "claude");
-    let receipt = publish(&pool, &http, channels, binding, &sample().snapshot())
+    let receipt = publish(&pool, &http, channels, binding, &card)
         .await
         .unwrap();
     assert_eq!(receipt["message_ids"], json!(["8"]));
@@ -403,5 +428,222 @@ async fn expired_pending_card_stops_recovery_pg() {
     f.check("pending", 0, "active").await;
     assert!(f.mock.lock().unwrap().inputs.is_empty());
     assert!(f.mock.lock().unwrap().edits.is_empty());
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a2ui_chart_png_multipart_publication() {
+    let f = fixture().await;
+    let kinds = ["bar", "stackedBar", "line", "scatter", "pie", "area"];
+    let mut charts = vec![json!({"id":"root","component":"Card","children":kinds})];
+    for kind in kinds {
+        let mut chart = json!({"id":kind,"component":"Chart","kind":kind,"title":"주간 요청","unit":"ms",
+            "labels":["MON","TUE","WED","THU","FRI","SAT","SUN"],
+            "series":[{"name":"평균","values":[20,40,30,60,45,50,35]},
+                      {"name":"최대","values":[35,65,50,null,70,80,60]}]});
+        if kind == "pie" {
+            chart["series"].as_array_mut().unwrap().truncate(1);
+        }
+        charts.push(chart);
+    }
+    let card = json!({"version":"1.0","createSurface":{"surfaceId":"charts","catalogId":OPENUI,"components":charts}});
+    let receipt = publish(
+        &f.pool,
+        &f.http,
+        (42.into(), 41.into()),
+        ("relay", "claude"),
+        &card,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["fallback"], false);
+    let wire = f.mock.lock().unwrap().multipart.clone();
+    let body = String::from_utf8_lossy(&wire);
+    assert!(body.contains("name=\"payload_json\""));
+    assert!(body.contains("주간 요청") && body.contains("평균") && body.contains("최대"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut remaining = wire.as_slice();
+    for (i, kind) in kinds.iter().enumerate() {
+        assert!(body.contains(&format!("name=\"files[{i}]\"")));
+        assert!(body.contains(&format!("filename=\"chart-{i}.png\"")));
+        assert!(body.contains(&format!("attachment://chart-{i}.png")));
+        let start = remaining
+            .windows(8)
+            .position(|w| w == b"\x89PNG\r\n\x1a\n")
+            .unwrap();
+        let png = &remaining[start..];
+        let end = png
+            .windows(8)
+            .position(|w| w == b"IEND\xaeB\x60\x82")
+            .unwrap()
+            + 8;
+        assert_eq!(&png[16..24], b"\0\0\x02\x80\0\0\x01\x68");
+        std::fs::write(
+            dir.join(format!("i8603-chart-sample-{kind}.png")),
+            &png[..end],
+        )
+        .unwrap();
+        remaining = &png[end..];
+    }
+    assert_eq!(body.matches("image/png").count(), kinds.len());
+    assert_eq!(body.matches("\"type\":12").count(), kinds.len());
+    let limits = "Chart needs 1–6 equal series of 1–512 points and a 320x200 to 1200x800 canvas";
+    for (index, field, value, detail) in [
+        (0, "accentColor", json!("red"), "invalid accent color"),
+        (1, "series", json!([]), limits),
+        (1, "x", json!([1]), limits),
+        (1, "width", json!(1201), limits),
+        (
+            1,
+            "kind",
+            json!("pie"),
+            "Pie needs one series of nonnegative slices and a positive total",
+        ),
+        (
+            1,
+            "kind",
+            json!("unknown"),
+            "invalid Chart kind, dimensions or series",
+        ),
+    ] {
+        let mut card = card.clone();
+        card["createSurface"]["components"][index][field] = value;
+        let error = publish(
+            &f.pool,
+            &f.http,
+            (42.into(), 41.into()),
+            ("relay", "claude"),
+            &card,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PostError::Invalid(reason) if reason.to_string() == detail));
+    }
+    assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
+    f.finish().await;
+}
+
+#[cfg(unix)]
+#[test]
+fn a2ui_modal_submit_routes_through_intake_gate() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(modal_roundtrip());
+    });
+}
+
+#[cfg(unix)]
+async fn modal_roundtrip() {
+    use crate::services::discord::{
+        make_shared_data_for_tests_with_storage, router, tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    use poise::serenity_prelude::{FullEvent, Interaction};
+    let mut config = crate::config::Config::default();
+    config.agents=serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41', a2ui_enabled: true}}}]").unwrap();
+    crate::config_live_reload::install(config);
+    let card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
+        "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
+            "fields":[{"id":"comment","label":"내용","value":"초안"},{"id":"amount","label":"수량","type":"number","value":7}]}]}});
+    let f = fixture_for(card).await;
+    let body = f.mock.lock().unwrap().sent[0].clone();
+    assert_eq!(
+        body["components"][0]["components"][0]["components"][0]["custom_id"],
+        format!("a2m:{}:0:0", f.token)
+    );
+    let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(9);
+    let data = Data {
+        shared,
+        token: String::new(),
+        provider: ProviderKind::Claude,
+    };
+    let (_, url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{}", f.port), url).await;
+    ctx.http.set_application_id(99.into());
+    let mut button = f.click(0, 0);
+    button.guild_id = Some(12.into());
+    button.data.custom_id = format!("a2m:{}:0:0", f.token);
+    let event = FullEvent::InteractionCreate {
+        interaction: Interaction::Component(button),
+    };
+    Box::pin(router::handle_event(&ctx, &event, &data))
+        .await
+        .unwrap();
+    let callback = f.mock.lock().unwrap().callbacks[0].clone();
+    assert_eq!(callback["type"], 9);
+    assert_eq!(callback["data"]["components"][0]["type"], 1);
+    assert_eq!(
+        callback["data"]["components"][0]["components"][0]["type"],
+        4
+    );
+    for (row, initial) in [(0, "초안"), (1, "7")] {
+        assert_eq!(
+            callback["data"]["components"][row]["components"][0]["value"],
+            initial
+        );
+    }
+    let submission = |user: u64, id: u64, amount: &str| {
+        let modal=serde_json::from_value(json!({
+            "id":id.to_string(),"application_id":"99","type":5,"guild_id":"12",
+            "data":{"custom_id":callback["data"]["custom_id"],"components":[{"type":1,"components":[{"type":4,"custom_id":"comment","value":"확인"}]},
+                {"type":1,"components":[{"type":4,"custom_id":"amount","value":amount}]}]},
+            "channel_id":"42","user":{"id":user.to_string(),"username":"u","discriminator":null},
+            "token":"t","version":1,"locale":"ko","entitlements":[],
+            "attachment_size_limit":1,"message":message()
+        })).unwrap();
+        FullEvent::InteractionCreate {
+            interaction: Interaction::Modal(modal),
+        }
+    };
+    super::super::internal_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
+        Box::pin(router::handle_event(
+            &ctx,
+            &submission(10, 9002, "1"),
+            &data,
+        ))
+        .await
+        .unwrap();
+        assert!(f.mock.lock().unwrap().inputs.is_empty());
+        for (id, bad) in [(9005, "1,2"), (9006, "")] {
+            Box::pin(router::handle_event(&ctx, &submission(9, id, bad), &data))
+                .await
+                .unwrap();
+            assert!(f.mock.lock().unwrap().inputs.is_empty());
+        }
+        let (a, b) = (
+            submission(9, 9003, "-1,245.25"),
+            submission(9, 9004, "-1,245.25"),
+        );
+        tokio::try_join!(
+            Box::pin(router::handle_event(&ctx, &a, &data)),
+            Box::pin(router::handle_event(&ctx, &b, &data))
+        )
+        .unwrap();
+    })
+    .await;
+    {
+        let m = f.mock.lock().unwrap();
+        assert_eq!(m.callbacks.len(), 6);
+        assert!(
+            m.callbacks[1..]
+                .iter()
+                .all(|c| c["type"] == 5 && c["data"]["flags"] == 64)
+        );
+        assert_eq!(m.inputs.len(), 1);
+        assert_eq!(
+            m.inputs[0]["origin_id"],
+            format!("a2ui-modal:{}:r1:0", f.token)
+        );
+        assert_eq!(
+            m.inputs[0]["text"],
+            json!({"comment":"확인","amount":-1245.25}).to_string()
+        );
+    }
+    gateway.abort();
+    drop(data);
     f.finish().await;
 }

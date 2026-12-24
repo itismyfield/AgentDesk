@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
-use crate::services::discord::queue_io::input_owner::admission::{TurnBind, exact_turn};
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
@@ -94,6 +93,7 @@ impl HerdrTurnPorts for ClaimedPorts<'_> {
 fn claimed_turn(
     case: &Case,
     text: &str,
+    force_fresh: bool,
     launch: crate::services::claude_tui::owner_input::LaunchHook,
     source: Option<Arc<dyn PeerSource>>,
 ) -> usize {
@@ -221,7 +221,7 @@ fn claimed_turn(
                 prompt: &text,
                 working_dir: fx.cwd.path().to_str().unwrap(),
                 session_id: None,
-                force_fresh: false,
+                force_fresh,
                 system_prompt: None,
                 model: None,
                 effort: None,
@@ -265,11 +265,15 @@ impl Drop for WakeCapture {
 /// The live ingress stores Q; its first owner handoff reaches the real idle claim body.
 fn owner_input<T: 'static>(
     fixture: T,
+    expired_input: bool,
     case_of: fn(&T) -> &Case,
     source: Option<Arc<dyn PeerSource>>,
 ) -> T {
     let case = case_of(&fixture);
     let (runtime, shared) = (case.fx.rt.handle().clone(), case.shared.clone());
+    let key = session_key(&case.fx.owner);
+    let cwd = case.fx.cwd.path().display().to_string();
+    let logical = case.fx.logical().to_owned();
     let effects_before = case.effects();
     let channel = ChannelId::new(CHANNEL);
     let _wake = WakeCapture::install(channel);
@@ -283,6 +287,8 @@ fn owner_input<T: 'static>(
     let seen_creates = creates.clone();
     let callback_expected = expected.clone();
     let callback_ticket = ticket.clone();
+    let expired = Rc::new(std::cell::Cell::new(false));
+    let force_fresh = expired.clone();
     let _launch = owner::install_root_recovery_launch(
         channel,
         Box::new(move |claim, text| {
@@ -299,7 +305,7 @@ fn owner_input<T: 'static>(
                     "preclaim recovery writes or closes no old pane"
                 );
                 let launch = owner::claimed_root_recovery_launch(claim, text, InputOrigin::Discord);
-                let count = claimed_turn(case, text, launch, source);
+                let count = claimed_turn(case, text, force_fresh.get(), launch, source);
                 assert_eq!(
                     prelaunch_state,
                     Some(HostedState::Retired),
@@ -329,6 +335,37 @@ fn owner_input<T: 'static>(
         assert!(outcome.enqueued, "{outcome:?}");
         assert!(outcome.persistence_error.is_none());
         assert_eq!(wakes::owner_wakes(channel), wakes_before + 1);
+        if expired_input {
+            let transition = shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .unwrap();
+            let (mut session, mut memento, mut reason) = (None, true, "resume");
+            use crate::services::discord::previous_provider_session::{
+                ExpiryTarget, expire_before_resume,
+            };
+            expired.set(
+                expire_before_resume(
+                    &shared,
+                    &ProviderKind::Claude,
+                    channel,
+                    ExpiryTarget {
+                        mode: crate::services::turn_host::ExecutionMode::Interactive,
+                        cwd: &cwd,
+                        key: Some(&key),
+                        logical: Some(&logical),
+                        transition: &transition,
+                        current: None,
+                        queued: None,
+                    },
+                    (&mut session, &mut memento, &mut reason),
+                )
+                .await
+                .unwrap(),
+            );
+            assert!(expired.get() && session.is_none());
+        }
         let front = mailbox
             .v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("owner not installed")?;
@@ -363,11 +400,13 @@ fn owner_input<T: 'static>(
             .unwrap();
         assert_eq!(state["items"], json!([]));
         assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-        assert!(matches!(
-            exact_turn(&mailbox, &ticket, &expected).await,
-            Ok(TurnBind::Settled(_))
-        ));
+        let held = state["retained_inputs"].as_array().unwrap();
+        assert_eq!(held.len(), 1, "{state}");
+        assert_eq!(held[0]["disposition"], "native_held", "{state}");
+        assert_eq!(
+            held[0]["input"]["identity"]["primary"], expected.message_id,
+            "the channel owner alone keeps the submitted input"
+        );
         assert!(
             crate::services::discord::inflight::load_inflight_state_read_only_result(
                 &ProviderKind::Claude,
@@ -438,7 +477,7 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
         }));
     });
     let source: Arc<dyn PeerSource> = case.source.clone();
-    let case = owner_input(case, |case| &case.case, Some(source));
+    let case = owner_input(case, false, |case| &case.case, Some(source));
     assert_eq!(
         before_cas_runs.load(Ordering::SeqCst),
         1,
@@ -457,4 +496,80 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
     };
     assert_eq!(record.state, HostedState::Bound);
     assert_ne!(record.execution_nonce, case.case.nonce);
+}
+
+#[test]
+fn expired_thirty_day_binding_on_replaced_server_delivers_first_input_once_pg() {
+    use crate::services::discord::recovery_engine::herdr_server_replaced::canonical_row;
+    use crate::services::session_host::autostart::{Environment, spawn};
+    let fixture = PolicyCase::new("rr-expired");
+    let case = &fixture.case;
+    let fx = &case.fx;
+    let runtime = fx.rt.handle().clone();
+    let _entered = runtime.enter();
+    let _context = spawn::scoped_context(
+        fx.rig.socket(),
+        spawn::Context {
+            env: Environment {
+                home: None,
+                path: None,
+                excluded: vec![],
+            },
+            local_node: Some(NODE.into()),
+            records: None,
+            grace_rounds: 0,
+            lock_wait: Duration::ZERO,
+            ready_wait: Duration::ZERO,
+            supported: false,
+        },
+    );
+    let provider = ProviderKind::Claude;
+    let row = runtime
+        .block_on(canonical_row(
+            &fx.pool,
+            TOKEN,
+            &provider,
+            ChannelId::new(CHANNEL),
+        ))
+        .unwrap();
+    assert!(recovery::result_for_test(&row).is_none());
+    assert!(fixture.evidence().startup.is_none());
+    let old = &case.original;
+    std::fs::File::open(&old.path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(30 * 86400))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(
+                crate::db::dispatched_sessions::rebind_session_provider_by_id_pg(
+                    &fx.pool,
+                    row.session_id(),
+                    fx.cwd.path().to_str().unwrap(),
+                    &old.session,
+                    Some(&provider)
+                )
+            )
+            .unwrap(),
+        Some(1)
+    );
+    let source = fixture.source.clone();
+    let fixture = owner_input(fixture, true, |fixture| &fixture.case, Some(source));
+    let case = &fixture.case;
+    let HostedRecord::Known(next) = case.fx.record() else {
+        panic!("missing successor")
+    };
+    assert_eq!(next.state, HostedState::Bound);
+    assert_ne!(next.execution_nonce, case.nonce);
+    let launched = crate::services::tui_prompt_dedupe::binding_context::execution_context(
+        "claude",
+        &next.execution_nonce,
+    )
+    .unwrap();
+    assert_eq!(launched.launch_mode, "fresh");
+    assert_ne!(
+        launched.expected_native_session_id.unwrap(),
+        case.original.session
+    );
+    assert!(case.original.path.exists());
 }

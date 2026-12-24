@@ -222,6 +222,22 @@ mod work_dispatch {
             )
         };
         assert!(capture(Some([refusal_start + 1, end])).is_err());
+        let mut failed = evidence.clone();
+        failed.disposition = Disposition::Failed;
+        let (_, failed) = capture_evidence(
+            store.settlement().attempt(&id).unwrap(),
+            &id,
+            &failed,
+            (!observe).then(|| row.clone()),
+            Some([refusal_start, end]),
+            None,
+            true,
+        )
+        .expect("a refusal after an error row still closes as a refusal");
+        assert!(matches!(
+            failed.reason,
+            EffectReason::ClassifierRefused { .. }
+        ));
         if case == "large" {
             let path = f.ticket.source.as_ref().unwrap().transcript.clone();
             let _grown = after_next_read(move |_| append(&path, "later row"));
@@ -2225,10 +2241,56 @@ async fn completion_records_only_its_own_run_once() {
     fixture.close().await;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaudeResultBatch {
+    Original,
+    Reordered,
+    SharedUuid,
+    MissingUuid,
+    SingleWithoutUuid,
+    DuplicateResult,
+    MismatchedSource,
+    OrdinaryReordered,
+    OrdinarySharedUuid,
+    PastLimitClaimsChild,
+}
+
 #[tokio::test]
 async fn native_claude_tool_offsets_persist_pg() {
+    use ClaudeResultBatch::Original;
+    check_native_claude_tool_offsets(&[
+        (855601, "herdr", None, true, Original),
+        (855602, "tmux", Some(855600), true, Original),
+        (855603, "herdr", None, false, Original),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn native_claude_result_uuid_survives_reordering_pg() {
+    use ClaudeResultBatch::*;
+    check_native_claude_tool_offsets(&[
+        (855604, "herdr", None, true, Reordered),
+        (855605, "herdr", None, true, Original),
+        (855606, "herdr", None, true, SharedUuid),
+        (855607, "herdr", None, true, MissingUuid),
+        (855608, "herdr", None, true, SingleWithoutUuid),
+        (855609, "herdr", None, true, DuplicateResult),
+        (855610, "herdr", None, true, MismatchedSource),
+        (855611, "herdr", None, true, OrdinaryReordered),
+        (855612, "herdr", None, true, OrdinarySharedUuid),
+        (855613, "herdr", None, true, PastLimitClaimsChild),
+    ])
+    .await;
+}
+
+async fn check_native_claude_tool_offsets(
+    cases: &[(u64, &str, Option<u64>, bool, ClaudeResultBatch)],
+) {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     use crate::services::tui_o::writer::input_facts::native::Projection;
+    use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
+    use ClaudeResultBatch::*;
     use sha2::{Digest, Sha256};
 
     let fixture = CompletionFixture::new().await;
@@ -2238,7 +2300,7 @@ async fn native_claude_tool_offsets_persist_pg() {
         json!({"type":"user","uuid":id,"sessionId":"native","timestamp":timestamp,
             "message":{"role":"user","content":body}})
     };
-    let assistant = |id, block, timestamp: Option<&str>| {
+    let assistant = |id: &str, block, timestamp: Option<&str>| {
         json!({"type":"assistant","uuid":id,"sessionId":"native","apiBlockIndex":0,
             "timestamp":timestamp,"message":{"id":id,"role":"assistant","model":"claude-sonnet","content":[block]}})
     };
@@ -2250,13 +2312,8 @@ async fn native_claude_tool_offsets_persist_pg() {
         )
     };
     let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
-    let cases = [
-        (855601, "herdr", None, Some(started_at)),
-        (855602, "tmux", Some(855600), Some(started_at)),
-        (855603, "herdr", None, None),
-    ];
-    for (channel, host, parent, opener_time) in cases {
-        use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
+    for &(channel, host, parent, timed, batch) in cases {
+        let opener_time = timed.then_some(started_at);
         let (f, id, owner) = super::terminal::effect_fixture(
             &shared,
             &fixture.root.join(format!("{channel}.json")),
@@ -2279,36 +2336,84 @@ async fn native_claude_tool_offsets_persist_pg() {
             row = on_disk(channel).unwrap();
         }
         let source = f.ticket.source.as_ref().unwrap();
-        let records = [
+        let agent_call = |span: &str, name, description| {
+            json!({
+                "type":"tool_use","id":span,"name":name,"input":{"description":description}
+            })
+        };
+        let mut a = assistant(
+            "agent-a",
+            agent_call("toolu_agent_a", "Agent", "first child"),
+            Some("2026-12-05T03:00:00.300Z"),
+        );
+        let past_limit = matches!(batch, OrdinaryReordered | PastLimitClaimsChild);
+        let ordinary = past_limit || batch == OrdinarySharedUuid;
+        let shared_uuid = matches!(batch, SharedUuid | OrdinarySharedUuid);
+        let b = if ordinary {
+            json!({"type":"tool_use","id":"toolu_agent_b","name":"Bash","input":{"command":"pwd"}})
+        } else {
+            agent_call("toolu_agent_b", "Task", "second child")
+        };
+        let mut records = vec![
             prompt("before", "earlier prompt", Some("2026-12-05T02:59:00Z")),
             tool("earlier", Some("toolu_earlier"), Some(started_at)),
             close.clone(),
             prompt("own", "한국어 원본 입력", opener_time),
             tool("first", Some("toolu_first"), Some(started_at)),
-            assistant(
-                "agent-a",
-                json!({"type":"tool_use","id":"toolu_agent_a","name":"Agent",
-                "input":{"description":"first child"}}),
-                Some("2026-12-05T03:00:00.300Z"),
-            ),
-            assistant(
-                "agent-b",
-                json!({"type":"tool_use","id":"toolu_agent_b","name":"Task",
-                "input":{"description":"second child"}}),
-                Some("2026-12-05T03:00:00.400Z"),
-            ),
+        ];
+        let b_uuid = if shared_uuid {
+            a["message"]["content"].as_array_mut().unwrap().push(b);
+            records.push(a);
+            "agent-a"
+        } else {
+            records.push(a);
+            if past_limit {
+                records.extend((0..64).map(|i| {
+                    let call = agent_call(&format!("toolu_pad_{i}"), "Agent", "pad");
+                    assistant(&format!("pad-{i}"), call, None)
+                }));
+            }
+            records.push(assistant("agent-b", b, Some("2026-12-05T03:00:00.400Z")));
+            "agent-b"
+        };
+        let result_a = json!({"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"});
+        let mut result_b =
+            json!({"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done"});
+        if !ordinary {
+            result_b["sourceToolAssistantUUID"] = json!(b_uuid);
+            result_b["toolUseResult"] =
+                json!({"agentId":"child-b","isAsync":true,"totalDurationMs":20,"totalTokens":1});
+        }
+        let content = match batch {
+            Reordered => vec![result_b, result_a],
+            OrdinaryReordered | PastLimitClaimsChild => {
+                let mut pad = json!({"type":"tool_result","tool_use_id":"toolu_pad_63"});
+                if batch == PastLimitClaimsChild {
+                    pad["toolUseResult"] = json!({"agentId":"child-a"});
+                }
+                vec![result_b, pad, result_a]
+            }
+            SingleWithoutUuid => vec![result_a],
+            DuplicateResult => vec![result_a.clone(), result_b, result_a],
+            _ => vec![result_a, result_b],
+        };
+        let mut result = json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
+            "toolUseResult":{"agentId":"child-a","totalDurationMs":415,"totalTokens":23},
+            "message":{"role":"user","content":content}});
+        if !matches!(batch, MissingUuid | SingleWithoutUuid) {
+            result["sourceToolAssistantUUID"] = json!(if batch == MismatchedSource {
+                "other"
+            } else {
+                "agent-a"
+            });
+        }
+        records.extend([
             json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
             "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
                 "type":"assistant","sessionId":"different-parent-session",
                 "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
             }}}),
-            json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
-            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a","totalDurationMs":415,"totalTokens":23},
-            "message":{"role":"user","content":[
-                {"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"},
-                {"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done",
-                 "sourceToolAssistantUUID":"agent-b","toolUseResult":{"agentId":"child-b","isAsync":true,"totalDurationMs":20,"totalTokens":1}}
-            ]}}),
+            result,
             tool(
                 "second",
                 Some("toolu_second"),
@@ -2326,7 +2431,7 @@ async fn native_claude_tool_offsets_persist_pg() {
             prompt("after", "later prompt", None),
             tool("later", Some("toolu_later"), None),
             close.clone(),
-        ];
+        ]);
         let transcript: String = records.iter().map(|record| format!("{record}\n")).collect();
         std::fs::write(&source.transcript, &transcript).unwrap();
         let child_dir = source.transcript.with_extension("").join("subagents");
@@ -2444,7 +2549,8 @@ async fn native_claude_tool_offsets_persist_pg() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|event| event["kind"] == "tool_use");
+            .filter(|event| event["kind"] == "tool_use")
+            .filter(|event| !event["span_id"].to_string().contains("toolu_pad_"));
         let actual: Vec<_> = tools
             .map(|event| {
                 (
@@ -2454,11 +2560,34 @@ async fn native_claude_tool_offsets_persist_pg() {
                 )
             })
             .collect();
+        let owns_shared = matches!(
+            batch,
+            Original | Reordered | SingleWithoutUuid | OrdinaryReordered
+        );
+        let rows = events.as_array().unwrap();
+        let agent = rows
+            .iter()
+            .find(|e| e["span_id"] == "toolu_agent_a")
+            .unwrap();
+        assert_eq!(
+            agent.get("exec_ms").cloned(),
+            owns_shared.then(|| json!(415)),
+            "{channel}"
+        );
+        assert_eq!(
+            agent.get("tokens").cloned(),
+            owns_shared.then(|| json!(23)),
+            "{channel}"
+        );
         let expected = [
             (Some("toolu_first"), Some(0), None),
             (Some("toolu_agent_a"), Some(200), None),
             (Some("toolu_child_a"), Some(400), Some("toolu_agent_a")),
-            (Some("toolu_agent_b"), Some(300), None),
+            (
+                Some("toolu_agent_b"),
+                Some(if shared_uuid { 200 } else { 300 }),
+                None,
+            ),
             (Some("toolu_child_b"), Some(500), Some("toolu_agent_b")),
             (Some("toolu_second"), Some(1356), None),
             (Some("toolu_untimed"), None, None),
@@ -2466,7 +2595,11 @@ async fn native_claude_tool_offsets_persist_pg() {
             (None, Some(2000), None),
         ]
         .into_iter()
-        .filter(|(id, _, _)| opener_time.is_some() || *id != Some("toolu_child_b"))
+        .filter(|(id, _, _)| match *id {
+            Some("toolu_child_a") => owns_shared,
+            Some("toolu_child_b") => timed && !ordinary && batch != SingleWithoutUuid,
+            _ => true,
+        })
         .map(|(id, offset, parent)| {
             (
                 id.map(|id| json!(id)),
@@ -2476,13 +2609,6 @@ async fn native_claude_tool_offsets_persist_pg() {
         })
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
-        let rows = events.as_array().unwrap();
-        let agent = rows
-            .iter()
-            .find(|e| e["span_id"] == "toolu_agent_a")
-            .unwrap();
-        assert_eq!(agent["exec_ms"], 415);
-        assert_eq!(agent["tokens"], 23);
         assert!(
             rows.iter()
                 .filter(|e| e["span_id"] != "toolu_agent_a")

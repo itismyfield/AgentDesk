@@ -251,6 +251,16 @@ fn assert_stale_backlog_ledger(harness: &Harness) {
     }
 }
 
+fn spool_backlog(harness: &Harness) {
+    let mut store = harness.channel();
+    let source = store.cursors().next().unwrap().source.clone();
+    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("expected captured backlog")
+    };
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+}
+
 async fn drain_backlog_actor() {
     for _ in 0..6 {
         for _ in 0..16 {
@@ -292,15 +302,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         append(&path, &backlog_prompt(3));
         append(&path, &bare_tool("tool-3", "Bash"));
     }
-    {
-        let mut store = harness.channel();
-        let source = store.cursors().next().unwrap().source.clone();
-        let mut capture = SourceCapture::open(source, 0).unwrap();
-        let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
-            panic!("expected captured backlog")
-        };
-        store.append_spool(&batch, &capture.prefix_hash()).unwrap();
-    }
+    spool_backlog(&harness);
     if stop_in_native_tail {
         append_backlog_stop(&path, 2, session);
     }
@@ -385,6 +387,98 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
 #[tokio::test(start_paused = true)]
 async fn boot_posts_two_ended_answers_and_excludes_six_stale_progress_units() {
     stale_backlog_case(8_801_101, BacklogCase::FirstBoot).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause() {
+    use crate::services::tui_o::shadow::SourceBinding;
+    use crate::services::tui_o::store::restart_end::{self, RestartEnd, TurnFailure};
+    use crate::services::tui_o::writer::input_facts::InputFacts;
+
+    let channel = 8_801_106;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(channel, &[]);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    admission::set_ready_for_tests(channel, false);
+    harness.gate.acquired();
+    let target = BindingTarget::Source(source.clone());
+    let mut binding = bound(1, None, target, BindingCause::Startup, None);
+    binding.channel_id = channel;
+    binding.execution_nonce = "e".repeat(32);
+
+    append_backlog_turn(&path, 1, "first final answer", None);
+    append_backlog_stop(&path, 1, None);
+    append_backlog_turn(&path, 2, "second answer", None);
+    let bytes = std::fs::read(&path).unwrap();
+    let mut facts = InputFacts::open(SourceBinding {
+        channel_id: channel,
+        provider: ShadowProvider::Claude,
+        source: source.clone(),
+    })
+    .unwrap();
+    facts.read_through(bytes.len() as u64).unwrap();
+    let (open_after, native_turn_id) = facts.open_window().unwrap();
+    restart_end::append(
+        harness._runtime.path(),
+        &RestartEnd {
+            end_id: "failed-turn".into(),
+            channel,
+            provider: ShadowProvider::Claude,
+            source,
+            tmux_session: binding.tmux_session.clone(),
+            execution_nonce: binding.execution_nonce.clone(),
+            binding_seq: binding.seq,
+            cutoff: open_after,
+            prefix_hash: hex::encode(Sha256::digest(&bytes[..open_after as usize])),
+            open_after,
+            native_turn_id,
+            failure: Some(TurnFailure {
+                error: Some("rate_limit".into()),
+            }),
+        },
+    )
+    .unwrap();
+    let error = "API Error: limit reached";
+    append(
+        &path,
+        &native(serde_json::json!({
+            "type": "assistant", "uuid": "error-2", "isApiErrorMessage": true,
+            "error": "rate_limit", "timestamp": "2026-11-01T15:55:29Z",
+            "message": {"id": "error-2", "role": "assistant",
+                "content": [{"type": "text", "text": error}]}
+        })),
+    );
+    spool_backlog(&harness);
+    let bindings = Arc::new(FakeBindings::new());
+    bindings.commit(binding);
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    polls(6).await;
+    assert_eq!(harness.alarms.taken(), []);
+    let posts = harness.port.posts();
+    for text in [
+        "first final answer",
+        "second answer",
+        error,
+        "계정 사용량 한도에 도달했어요.",
+        "진행 표시 5건을 생략",
+    ] {
+        let shown = posts.iter().filter(|post| post.contains(text)).count();
+        assert_eq!(shown, 1, "{text}: {posts:?}");
+    }
+    assert_eq!(posts.len(), 5, "{posts:?}");
+    halt(stop, task).await;
 }
 
 #[tokio::test(start_paused = true)]

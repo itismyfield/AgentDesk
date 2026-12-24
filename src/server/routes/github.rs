@@ -60,12 +60,8 @@ fn normalize_string_list(values: &[String]) -> Vec<String> {
 }
 
 fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, String> {
-    let Some(items) = body.block_on.as_ref() else {
-        return Ok(Vec::new());
-    };
-
     let mut numbers = BTreeSet::new();
-    for issue_number in items {
+    for issue_number in body.block_on.iter().flatten() {
         if *issue_number <= 0 {
             return Err("block_on issue numbers must be positive".to_string());
         }
@@ -144,17 +140,12 @@ fn render_issue_body(body: &CreateIssueBody, parts: &IssueBodyParts) -> String {
         .filter_map(render_dependency_line)
         .collect();
     dependencies.extend(parts.block_on.iter().map(|issue| format!("- #{issue}")));
-    let risks = body
-        .risks
-        .as_deref()
-        .map(normalize_string_list)
-        .unwrap_or_default();
-    let hints = body
-        .hints
-        .as_deref()
-        .map(normalize_string_list)
-        .unwrap_or_default();
-
+    let bullets = |items: Option<&[String]>| {
+        normalize_string_list(items.unwrap_or_default())
+            .into_iter()
+            .map(|item| format!("- {item}"))
+            .collect::<Vec<_>>()
+    };
     let mut lines = vec![
         "## 배경".to_string(),
         parts.background.clone(),
@@ -163,27 +154,18 @@ fn render_issue_body(body: &CreateIssueBody, parts: &IssueBodyParts) -> String {
     ];
     lines.extend(parts.content.iter().map(|item| format!("- {item}")));
 
-    if !dependencies.is_empty() {
-        lines.push(String::new());
-        lines.push("## 의존성".to_string());
-        lines.extend(dependencies);
-    }
-
-    if !risks.is_empty() {
-        lines.push(String::new());
-        lines.push("## 리스크".to_string());
-        lines.extend(risks.into_iter().map(|risk| format!("- {risk}")));
-    }
-
-    if !hints.is_empty() {
-        lines.push(String::new());
-        lines.push("## 착수 힌트".to_string());
-        lines.push(
-            "> ⚠️ 이 힌트는 참고용이며 전적으로 의존하지 마세요. 반드시 직접 코드를 확인한 후 작업하세요."
-                .to_string(),
-        );
-        lines.push(String::new());
-        lines.extend(hints.into_iter().map(|hint| format!("- {hint}")));
+    for (heading, items) in [
+        ("## 의존성", dependencies),
+        ("## 리스크", bullets(body.risks.as_deref())),
+        (
+            "## 착수 힌트\n> ⚠️ 이 힌트는 참고용이며 전적으로 의존하지 마세요. 반드시 직접 코드를 확인한 후 작업하세요.\n",
+            bullets(body.hints.as_deref()),
+        ),
+    ] {
+        if !items.is_empty() {
+            lines.extend([String::new(), heading.to_owned()]);
+            lines.extend(items);
+        }
     }
 
     lines.push(String::new());
@@ -703,6 +685,7 @@ pub async fn sync_repo(
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;
+    github::sync::sync_projects(pool, Some(&repo_id)).await;
 
     Ok(respond::ok(json!({
         "synced": true,

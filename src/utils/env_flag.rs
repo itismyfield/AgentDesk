@@ -2,12 +2,10 @@ use std::collections::HashSet;
 use std::env::VarError;
 use std::sync::{LazyLock, Mutex};
 
-/// Read a boolean env override, falling back on empty, missing or invalid values.
 pub fn env_flag(name: &str, default: bool) -> bool {
     read_env_flag(name, default).0
 }
 
-/// Pair the value with Unicode presence from the same environment read.
 pub(crate) fn read_env_flag(name: &str, default: bool) -> (bool, bool) {
     match std::env::var(name) {
         Ok(value) => (parse_value(name, &value, default), true),
@@ -56,24 +54,30 @@ mod tests {
         const NAME: &str = "ADK_ENV_FLAG_TABLE_TEST";
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let _restore = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(NAME);
+        let fallback = [
+            "",
+            " \t\n",
+            "unexpected",
+            "invalid",
+            "2",
+            "disable",
+            "enabled",
+        ];
+        let enabled = [
+            "1", "true", "yes", "on", " 1 ", " 1", " TrUe ", " YeS ", " ON ",
+        ];
+        let disabled = [
+            "0", "false", "no", "off", " 0 ", " FaLsE ", " No ", " NO ", " OFF ", "Off",
+        ];
         for default in [false, true] {
             unsafe { std::env::remove_var(NAME) };
             assert_eq!(env_flag(NAME, default), default);
-            for value in ["", " \t\n", "unexpected", "2", "disable", "enabled"] {
-                unsafe { std::env::set_var(NAME, value) };
-                assert_eq!(env_flag(NAME, default), default, "{value:?}");
-            }
             for (values, expected) in [
-                (
-                    ["1", "true", "yes", "on", " 1 ", " TrUe ", " YeS ", " ON "],
-                    true,
-                ),
-                (
-                    ["0", "false", "no", "off", " 0 ", " FaLsE ", " No ", " OFF "],
-                    false,
-                ),
+                (fallback.as_slice(), default),
+                (enabled.as_slice(), true),
+                (disabled.as_slice(), false),
             ] {
-                for value in values {
+                for &value in values {
                     unsafe { std::env::set_var(NAME, value) };
                     assert_eq!(env_flag(NAME, default), expected, "{value:?}");
                 }

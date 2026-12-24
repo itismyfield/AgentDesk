@@ -1,4 +1,3 @@
-//! Captured episode identity shared by normal finalize and operator recovery.
 use super::*;
 
 mod claim_rejection;
@@ -382,13 +381,17 @@ mod tests {
     async fn rowless_submission_transports_original_episode_without_snapshot() {
         let shared = super::super::super::make_shared_data_for_tests_with_storage(None);
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let channel = ChannelId::new(575406);
         let finalizer = TurnFinalizer {
-            tx,
+            lanes: channel_lanes::ChannelLanes {
+                lanes: Arc::new([(channel, tx)].into_iter().collect()),
+                runtime: None,
+            },
             guarded_finish_residues: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(
-            TurnKey::new(ChannelId::new(575406), 123, 0),
+            TurnKey::new(channel, 123, 0),
             ProviderKind::Codex,
             TerminalEvent::Complete,
             FinalizeContext::bridge(),
@@ -712,19 +715,16 @@ impl TurnFinalizer {
         let cleanup_snapshot = evidence.claim_snapshot.clone();
         let probed_tmux = evidence.probed_tmux_session.clone();
         let (ack, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(FinalizeMsg::Terminal {
-                key,
-                provider: provider.clone(),
-                event: event.clone(),
-                ctx,
-                evidence: Box::new(evidence),
-                shared: shared.clone(),
-                ack,
-            })
-            .is_err()
-        {
+        let terminal = FinalizeMsg::Terminal {
+            key,
+            provider: provider.clone(),
+            event: event.clone(),
+            ctx,
+            evidence: Box::new(evidence),
+            shared: shared.clone(),
+            ack,
+        };
+        if !self.lanes.send(key.channel_id, terminal) {
             return (FinalizeOutcome::AlreadyFinalized, none);
         }
         let Ok(out) = rx.await else {
@@ -763,12 +763,13 @@ impl TurnFinalizer {
         let trace = intent.request.trace.clone();
         trace.note(Point::SubmitAttempt, 1);
         let (ack, rx) = oneshot::channel();
+        let channel = intent.key.channel_id;
         let msg = FinalizeMsg::PolicyClose {
             intent: Box::new(intent),
             shared,
             ack,
         };
-        let sent = self.tx.send(msg).is_ok();
+        let sent = self.lanes.send(channel, msg);
         trace.note(Point::SendAccepted, u64::from(sent));
         if !sent {
             #[cfg(any(test, feature = "test-support"))]

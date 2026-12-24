@@ -76,6 +76,14 @@ it("lists models by tokens with share and cost, and switches to agents with the 
   expect(rows().map((row) => row.dataset.shareRow)).toEqual(["pm", "qa"]);
 });
 
+it("labels a model without a listed price instead of showing a zero cost", async () => {
+  const data = analytics();
+  Object.assign(data.receipt.models[1], { cost: null, cost_without_cache: null });
+  await render({ models: buildModelItems(data) });
+  expect(rows()[0].textContent).toContain("단가 없음");
+  expect(rows()[0].textContent).not.toContain("$");
+});
+
 it("opens the selected row's detail in a drawer with its facts and the agent's top skills", async () => {
   await render();
   const agentsTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.includes("에이전트"))!;

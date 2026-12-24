@@ -1,6 +1,7 @@
 use dashmap::DashMap;
 use poise::serenity_prelude::ChannelType::{NewsThread, PrivateThread, PublicThread, Unknown};
 use poise::serenity_prelude::{ChannelId, GuildChannel};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::{RoleProjection, resolve_agent_memory_settings, resolve_memory_settings};
@@ -29,6 +30,30 @@ pub fn default_prompt_path(role_id: &str) -> Option<String> {
 pub fn default_workspace(role_id: &str) -> Option<String> {
     let root = crate::config::runtime_root()?;
     Some(root.join("workspaces").join(role_id).display().to_string())
+}
+
+pub fn configured_workspaces() -> Vec<String> {
+    let Some(config) = crate::config::runtime_config_optional() else {
+        return Vec::new();
+    };
+
+    let mut seen = HashSet::new();
+    let mut workspaces = Vec::new();
+    for agent in &config.agents {
+        for (_provider_key, channel) in agent.channels.iter() {
+            let Some(workspace) = channel
+                .workspace()
+                .map(|value| expand_tilde(&value))
+                .or_else(|| default_workspace(&agent.id))
+            else {
+                continue;
+            };
+            if seen.insert(workspace.clone()) {
+                workspaces.push(workspace);
+            }
+        }
+    }
+    workspaces
 }
 
 fn match_channel(

@@ -4,7 +4,15 @@ use serde_json::Value;
 pub(super) fn render_markdown(container: &Value) -> Vec<String> {
     const PREFIX: &str = "-# 📇 카드 텍스트 보기\n";
     fn collect<'a>(node: &'a Value, out: &mut Vec<&'a str>) {
-        for path in ["/content", "/label", "/placeholder", "/items/0/media/url"] {
+        for path in [
+            "/content",
+            "/label",
+            "/placeholder",
+            "/items/0/media/url",
+            "/media/url",
+            "/url",
+            "/description",
+        ] {
             if let Some(text) = node.pointer(path).and_then(Value::as_str) {
                 out.push(text);
             }

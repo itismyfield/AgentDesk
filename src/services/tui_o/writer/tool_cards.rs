@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +41,7 @@ pub(super) struct ToolCardRun {
     deadline: Option<Instant>,
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
+    repl_calls: ReplCalls,
     pub(super) closed: Vec<Vec<Row>>,
     pub(super) edits: Edits,
 }
@@ -57,6 +58,7 @@ impl ToolCardRun {
             deadline: None,
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
+            repl_calls: ReplCalls::default(),
             closed: Vec::new(),
             edits: Edits::default(),
         }
@@ -98,6 +100,7 @@ impl ToolCardRun {
     }
 
     pub(super) fn observe(&mut self, value: &Value) -> Vec<Derived> {
+        self.repl_calls.observe(value);
         let cwd = value
             .get("cwd")
             .or_else(|| value.get("payload")?.get("cwd"));
@@ -155,19 +158,20 @@ impl ToolCardRun {
                 };
                 let summary = safe_tool_summary(name, &input, self.cwd.as_deref());
                 let (skill, detail) = tool_card_extras(name, &input, summary.as_deref());
+                let id = block
+                    .get("call_id")
+                    .or_else(|| block.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 ToolMeta {
-                    id: block
-                        .get("call_id")
-                        .or_else(|| block.get("id"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into(),
+                    id: id.into(),
                     label: tool_class(name),
                     summary,
                     repl_summary,
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
+                    repl_parent: self.repl_calls.parents.get(id).cloned(),
                 }
             })
             .collect()
@@ -285,6 +289,56 @@ impl ToolCardRun {
     }
 }
 
+#[derive(Default)]
+struct ReplCalls {
+    seen: HashSet<(String, u64)>,
+    pending: Vec<(String, String)>,
+    overlapped: bool,
+    parents: HashMap<String, String>,
+}
+
+impl ReplCalls {
+    fn observe(&mut self, value: &Value) {
+        self.parents.clear();
+        if value["type"] == "data-flow-records" {
+            let live = value["snapshot"] != true;
+            for call in value["records"].as_array().into_iter().flatten() {
+                self.record(call, live);
+            }
+        } else if value["type"] == "assistant" && value["isVirtual"] == true {
+            let content = value.pointer("/message/content").and_then(Value::as_array);
+            for block in content.into_iter().flatten() {
+                if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+                    && let Some(parent) = self.proven_parent(name)
+                {
+                    self.parents.insert(id.into(), parent);
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, call: &Value, live: bool) {
+        if let (Some(parent), Some(index), Some(name)) = (
+            call["tool_use_id"].as_str(),
+            call["inner_call_index"].as_u64(),
+            call["tool_name"].as_str(),
+        ) && self.seen.insert((parent.into(), index))
+            && live
+        {
+            self.overlapped |= self.pending.iter().any(|(other, _)| other != parent);
+            self.pending.push((parent.into(), name.into()));
+        }
+    }
+
+    fn proven_parent(&mut self, name: &str) -> Option<String> {
+        let at = self.pending.iter().position(|(_, call)| call == name)?;
+        let (parent, _) = self.pending.remove(at);
+        let proven = !self.overlapped;
+        self.overlapped &= !self.pending.is_empty();
+        proven.then_some(parent)
+    }
+}
+
 fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
     Derived::Piece(PieceWork {
         tool_card_members,
@@ -309,6 +363,7 @@ pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: 
         skill,
         detail,
         claude_poll: false,
+        repl_parent: None,
     };
     render_payload(
         std::iter::once(Line {
@@ -382,6 +437,10 @@ impl Line<'_> {
     fn hidden_poll(&self) -> bool {
         self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
     }
+
+    fn is_repl(&self) -> bool {
+        self.meta.label == "REPL" && self.meta.repl_parent.is_none()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -422,8 +481,37 @@ impl Layout {
     }
 }
 
+fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
+    let mut repls = rows.iter().filter(|row| row.is_repl());
+    let repl = repls.next()?.meta;
+    if repls.next().is_some() {
+        return None;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    rows.retain(|row| {
+        let folded = row.status == '✓' && row.meta.repl_parent.as_ref() == Some(&repl.id);
+        if folded {
+            let label = row.meta.label.as_str();
+            match counts.iter_mut().find(|(seen, _)| *seen == label) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((label, 1)),
+            }
+        }
+        !folded
+    });
+    let counts: Vec<_> = counts
+        .into_iter()
+        .map(|(label, count)| format!("{} {count}", label.replace('_', "\\_")))
+        .collect();
+    (!counts.is_empty()).then(|| format!("({})", counts.join(" · ")))
+}
+
 fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
-    let rows: Vec<_> = rows.collect();
+    let mut rows: Vec<_> = rows.collect();
+    let folded = match layout {
+        Layout::Boundary => None,
+        _ => fold_repl_calls(&mut rows),
+    };
     let mut lines = Vec::new();
     let mut at = 0;
     while let Some(row) = rows.get(at) {
@@ -452,8 +540,13 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
             .filter(|text| !text.chars().any(char::is_control) && !text.contains("://"))
             .map(|text| format!("  {text}"))
             .unwrap_or_default();
+        let calls = match &folded {
+            Some(calls) if row.is_repl() && summary.is_empty() => format!("  {calls}"),
+            Some(calls) if row.is_repl() => format!(" {calls}"),
+            _ => String::new(),
+        };
         lines.push(format!(
-            "-# ▸ {}{count_label}{summary}  {}",
+            "-# ▸ {}{count_label}{summary}{calls}  {}",
             layout.label(row).replace('_', "\\_"),
             row.status
         ));

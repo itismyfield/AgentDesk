@@ -42,6 +42,6 @@ workspaces:
       video_generate: {argv: [video_generate.py], resource: video_api, paid: {usd: 0.104, per: seconds}}
       video_probe: {argv: [video_probe.py], measures: [duration_error_s, height_px, black_ratio]}
       voice_generate: {params: {voice: []}, argv: [voice_generate.sh], paid: {usd: 0.00045, per: seconds}}
-      voice_check: {argv: [voice_check.py], measures: [word_error_rate, overrun_s]}
+      voice_check: {argv: [voice_check.py], measures: [word_error_rate, overrun_s], fail_classes: [overrun]}
       video_compose: {argv: [video_compose.sh]}
       av_check: {argv: [av_check.py], measures: [missing_scenes, av_offset_ms], fail_classes: [clip, voice]}

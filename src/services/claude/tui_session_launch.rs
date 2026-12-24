@@ -1,6 +1,8 @@
 //! Tui session launch.
 
 pub(super) mod prepared;
+#[cfg(unix)]
+mod project_trust;
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -70,7 +72,7 @@ pub fn prepare_herdr_for_login_test(
         system_prompt,
         (model_override, None, None),
         hook_endpoint,
-        auth_env_lines,
+        (auth_env_lines, None),
     )
 }
 
@@ -85,7 +87,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     system_prompt: Option<&str>,
     (model_override, effort, fast_mode): (Option<&str>, Option<&str>, Option<bool>),
     hook_endpoint: String,
-    auth_env_lines: &str,
+    (auth_env_lines, claude_home): (&str, Option<&std::path::Path>),
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
     use crate::services::claude_tui::session::{
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
@@ -134,6 +136,11 @@ pub(crate) fn prepare_claude_herdr_launch(
     let files =
         session::prepare_claude_tui_launch_with_continuation_owner(&launch_config, launch, false)?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
+    project_trust::record_before_launch(
+        claude_home,
+        working_dir_path,
+        &crate::services::channel_roles::config_projection::configured_workspaces(),
+    );
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
@@ -150,7 +157,8 @@ pub(crate) fn prepare_claude_herdr_launch(
     Ok(HerdrLaunchCommand {
         cwd: working_dir_path.to_path_buf(),
         command: crate::services::claude_tui::session::launch_script_command(&path),
-    })
+    }
+    .with_exit_status(&prepared.path))
 }
 
 #[cfg(all(test, unix))]
@@ -175,7 +183,7 @@ mod tests {
             None,
             (None, None, None),
             "http://localhost/unused".into(),
-            "",
+            ("", None),
         );
         result.map(|_| ())
     }
@@ -355,7 +363,7 @@ fi
             Some(system_prompt),
             (None, Some("ultra"), Some(true)),
             "http://127.0.0.1:1".into(),
-            &auth,
+            (&auth, None),
         )
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
@@ -630,7 +638,7 @@ invalid
                     Some(PROMPT),
                     (Some(MODEL), Some(EFFORT), None),
                     "http://127.0.0.1:1".into(),
-                    &auth,
+                    (&auth, None),
                 )
                 .unwrap();
                 let tag = format!("herdr-{case}");
@@ -663,6 +671,7 @@ invalid
                     flag_mode.map(|mode| if mode { "1" } else { "0" }),
                     "{tag}"
                 );
+                let plugin = argv.last().copied().expect("session state plugin argument");
                 assert_eq!(
                     argv,
                     [
@@ -677,9 +686,22 @@ invalid
                         PROMPT,
                         "--effort",
                         EFFORT,
+                        "--plugin-dir",
+                        plugin,
                     ],
                     "{tag}"
                 );
+                let hooks: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(Path::new(plugin).join("hooks/hooks.json")).unwrap(),
+                )
+                .unwrap();
+                let module = hooks["modules"][0].as_str().expect("one hooks module");
+                assert!(Path::new(plugin).join("hooks").join(module).is_file());
+                let relay = launch_settings["env"]["AGENTDESK_SESSION_STATE_HOOK"]
+                    .as_str()
+                    .expect("the plugin's relay command");
+                assert!(relay.contains("claude-hook-relay"), "{relay}");
+                assert!(relay.contains("--event SessionState"), "{relay}");
                 assert_eq!(
                     env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
                     home.to_str()
@@ -706,5 +728,217 @@ invalid
                 std::fs::remove_file(managed).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_launch_trusts_only_registered_workspaces_and_keeps_other_settings() {
+        crate::config::snapshot_reader_support::isolated(check_launch_trust);
+    }
+
+    fn check_launch_trust() {
+        use crate::config::TestEnvVarGuard as Guard;
+        use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, tests};
+        use serde_json::{Value, json};
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::path::{Path, PathBuf};
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _lock = crate::services::tui_prompt_dedupe::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (root, _env) = tests::fixture_after_shared_test_env_lock();
+        let root = root.path().canonicalize().unwrap();
+        let (home, outside) = (root.join("home"), root.join("home2"));
+        let git = |cwd: &Path, args: &[&str]| {
+            let mut command = crate::services::git::git_command();
+            command.args(["-c", "user.name=t", "-c", "user.email=t@example.com"]);
+            let output = command.args(args).current_dir(cwd).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        let repository = |path: PathBuf| {
+            std::fs::create_dir_all(&path).unwrap();
+            git(&path, &["init", "-q"]);
+            git(&path, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            path
+        };
+        let worktree = |repo: &Path, path: PathBuf| {
+            let target = path.to_str().unwrap();
+            git(repo, &["worktree", "add", "-q", "--detach", target]);
+            path
+        };
+        let repo = repository(home.join("repo"));
+        let unregistered = repository(home.join("unregistered"));
+        let foreign = repository(outside.join("foreign"));
+        let thread = worktree(&repo, home.join("worktrees/thread"));
+        let foreign_thread = worktree(&foreign, home.join("foreign-thread"));
+        let outside_thread = worktree(&repo, outside.join("thread"));
+        let (plain, escape) = (home.join("plain"), home.join("escape"));
+        let account = root.join("account");
+        std::fs::create_dir(&plain).unwrap();
+        std::fs::create_dir(&account).unwrap();
+        symlink(&foreign, &escape).unwrap();
+        let agents: Vec<_> = [&plain, &repo, &foreign, &escape, &foreign_thread, &home]
+            .iter()
+            .enumerate()
+            .map(|(at, path)| {
+                json!({"id": format!("agent-{at}"), "name": "Agent",
+                    "channels": {"claude": {"id": format!("7600{at}"), "workspace": path}}})
+            })
+            .collect();
+        let config = json!({"server": {}, "agents": agents}).to_string();
+        std::fs::write(root.join("config.yaml"), config).unwrap();
+        let claude = root.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\necho '2.1.357 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
+        let _home = Guard::set_path_after_shared_test_env_lock("HOME", &home);
+        let _config = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", &home);
+        for (claude_home, dir) in [(None, &home), (Some(account.as_path()), &account)] {
+            let launch = |cwd: &Path| -> Value {
+                let name = "AgentDesk-claude-trust";
+                let prepared =
+                    PreparedIncarnation::prepare("claude", name, None, Some(ID), false).unwrap();
+                super::prepare_claude_herdr_launch(
+                    &prepared,
+                    cwd,
+                    (ID, None),
+                    None,
+                    (None, None, None),
+                    "http://127.0.0.1:1".into(),
+                    ("", claude_home),
+                )
+                .unwrap();
+                let raw = std::fs::read(dir.join(".claude.json")).unwrap();
+                serde_json::from_slice(&raw).unwrap()
+            };
+            let mut expected = json!({
+                "oauthAccount": {"id": 1},
+                "mcpServers": {"kept": {"command": "true"}},
+                "projects": {
+                    "/other": {"hasTrustDialogAccepted": false},
+                    (plain.to_str().unwrap()): {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}
+                }
+            });
+            std::fs::write(dir.join(".claude.json"), expected.to_string()).unwrap();
+            for refused in [
+                &unregistered,
+                &foreign,
+                &escape,
+                &foreign_thread,
+                &outside_thread,
+                &home,
+            ] {
+                assert_eq!(launch(refused), expected, "{}", refused.display());
+            }
+            for (cwd, workspace) in [(&plain, &plain), (&thread, &repo)] {
+                expected["projects"][workspace.to_str().unwrap()]["hasTrustDialogAccepted"] =
+                    true.into();
+                assert_eq!(launch(cwd), expected, "{}", cwd.display());
+            }
+        }
+    }
+
+    #[test]
+    fn a_trust_record_and_a_running_claude_keep_each_others_writes() {
+        use super::project_trust::{ClaudeConfigLock, record};
+        use serde_json::{Value, json};
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(".claude.json");
+        let file = dir.path().join("real.json");
+        std::fs::write(&file, r#"{"mcpServers":{},"projects":{"/old":{"a":1}}}"#).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&file, &link).unwrap();
+        let load = || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for turn in 0..30 {
+                    assert!(record(&link, &format!("/work/{turn}"), WAIT).unwrap());
+                }
+            });
+            scope.spawn(|| {
+                for turn in 0..30 {
+                    let _lock = ClaudeConfigLock::acquire(&link, WAIT).unwrap();
+                    let mut config = load();
+                    config["mcpServers"][turn.to_string()] = json!({});
+                    let next = dir.path().join("claude.tmp");
+                    std::fs::write(&next, config.to_string()).unwrap();
+                    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                    std::fs::rename(next, &file).unwrap();
+                }
+            });
+        });
+        let config = load();
+        assert_eq!(config["projects"]["/old"]["a"], 1);
+        assert_eq!(config["projects"].as_object().unwrap().len(), 31);
+        assert_eq!(config["mcpServers"].as_object().unwrap().len(), 30);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!((link.is_symlink(), mode & 0o777), (true, 0o600));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_busy_or_broken_claude_config_is_left_as_it_was() {
+        use super::project_trust::{ClaudeConfigLock, record};
+        const NOW: std::time::Duration = std::time::Duration::ZERO;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude.json");
+        for body in ["{", r#"{"projects":[]}"#] {
+            std::fs::write(&file, body).unwrap();
+            assert!(record(&file, "/work", NOW).is_err(), "{body}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+        }
+        std::fs::write(&file, "{}").unwrap();
+        let _held = ClaudeConfigLock::acquire(&file, NOW).unwrap();
+        assert!(record(&file, "/work", NOW).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        assert!(dir.path().join(".claude.json.lock").is_dir());
+    }
+
+    #[test]
+    fn credentials_only_account_gets_private_workspace_trust() {
+        use super::project_trust::record;
+        use std::os::unix::fs::PermissionsExt;
+        let account = tempfile::tempdir().unwrap();
+        std::fs::write(account.path().join(".credentials.json"), "{}").unwrap();
+        let file = account.path().join(".claude.json");
+        let recorded = record(&file, "/work", std::time::Duration::ZERO);
+        assert!(recorded.as_ref().is_ok_and(|new| *new), "{recorded:?}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"projects": {"/work": {"hasTrustDialogAccepted": true}}})
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(account.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn config_alias_respects_the_target_lock() {
+        use super::project_trust::{ClaudeConfigLock, record};
+        use std::os::unix::fs::symlink;
+        const NOW: std::time::Duration = std::time::Duration::ZERO;
+        let root = tempfile::tempdir().unwrap();
+        let [real, alias] = ["real", "alias"].map(|name| root.path().join(name));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&alias).unwrap();
+        let [file, link] = [&real, &alias].map(|dir| dir.join(".claude.json"));
+        std::fs::write(&file, "{}").unwrap();
+        symlink(&file, &link).unwrap();
+        for locked in [&link, &file] {
+            let _held = ClaudeConfigLock::acquire(locked, NOW).unwrap();
+            assert!(record(&link, "/work", NOW).is_err(), "{}", locked.display());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        }
+        assert!(record(&link, "/work", NOW).unwrap());
+        let linked_dir = root.path().join("linked-dir");
+        symlink(&real, &linked_dir).unwrap();
+        assert!(record(&linked_dir.join(".claude.json"), "/next", NOW).unwrap());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&alias).unwrap().count(), 1);
     }
 }

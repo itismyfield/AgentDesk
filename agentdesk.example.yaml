@@ -135,6 +135,7 @@ review_mcp_allowlist: []
 
 agents:
   - id: ch-td
+    kind: null
     # Optional shared Memento workspace; missing/blank preserves legacy cwd scope.
     memory_group: cookingheart
     name: "TD"
@@ -403,4 +404,7 @@ projects:
   paused_providers: []
   resources: {}
   judge_eval: {min_samples: 15, min_agreement: 0.8, max_false_pass: 0.2}
+integrations:
+  google_calendar: null
+  reminders: null
 workspaces: {}

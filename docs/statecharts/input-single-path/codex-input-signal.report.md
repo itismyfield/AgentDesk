@@ -7,7 +7,7 @@
 ## 규칙
 
 1. **새로 띄운 세션의 첫 글**은 Codex가 쓴 창 제목이 보일 때까지 기다린다. 승인 창 제목은 시작으로 보지 않는다. 15초 안에 안 보이면 아무것도 넣지 않고, 폴더 이름을 적은 이유로 거절한다.
-2. **이미 떠 있는 세션**에는 바로 넣는다. 승인 창이 떠 있는 동안만 보류한다.
+2. **이미 떠 있는 세션**에는 바로 넣는다. 승인 창이 떠 있는 동안만 보류한다. 승인을 건너뛰는 기본 실행에서는 `Action Required` 제목만으로 보류하지 않는다.
 3. **들어갔는지**는 rollout(Codex 대화 기록)에 그 글이 생겼는지로만 본다. 그때까지, 또는 그 글을 기다리는 읽기가 끝날 때까지 다음 글을 막는다. dcserver가 재시작해 그 읽기가 없어졌으면, 다음 글이 Enter 뒤 15초까지 기록을 기다린 다음 앞 글을 미전달로 알리고 들어간다.
 4. 신호가 없는 창은 지원하지 않는다. 화면을 읽어 메우지 않는다.
 
@@ -27,6 +27,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 | 창 | 신호 | 처리 |
 |---|---|---|
 | 승인 창 | `PermissionRequest` 훅이 바로 오고, 제목의 `Action Required`가 0.83초 뒤에 온다. 답하면 제목이 약 1밀리초 안에 돌아온다 | 훅은 2초 동안, 그 뒤로는 제목으로 보류한다 |
+| 질문 창(승인을 건너뛰는 기본 실행) | 제목에 `Action Required`가 오고 `PermissionRequest` 훅은 없다 | 제목만으로는 보류하지 않고 글을 넣는다. 읽기 전용 실행과 실행 옵션 기록이 없는 실행은 지금처럼 제목으로 보류한다. `/stop`은 모든 실행에서 제목을 본다 |
 | 폴더 신뢰, 로그인, 업데이트 창 | Herdr로 닿는 신호가 없다 | 미지원. 첫 글이 규칙 1의 이유로 거절된다 |
 | 사람이 TUI에서 직접 연 메뉴 | 신호가 없다 | 미지원. 글이 메뉴로 들어갈 수 있다 |
 
@@ -47,7 +48,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 | 승인 창 때문에 보류된 글을 깨우는 감시 | `discord/queue_io/input_owner/effect/codex.rs:69`, `:99` | 화면 | `signal::admit` |
 | `/compact` | `codex_tui/input/compact.rs:16`, `:47` | 넣기 전과 Enter 전에 화면 | rollout에 열린 턴이 없고 `signal::admit` 통과 |
 | 재시작 뒤 다음 글 | `codex/herdr_turn.rs:181` → `codex/herdr_turn/input_hold.rs:89` | rollout에서 앞 글을 찾음 | 같음. 줄바꿈과 앞뒤 공백을 정리해 비교. Enter 뒤 15초까지 없으면 미전달 알림 1건을 남기고 보류를 끝냄 |
-| `/stop` | `discord/turn_stop/codex_stop_delivery.rs:193`, `:891`, `:914` | 화면에서 승인 창을 읽음 | 이 조각에서 바꾸지 않음 |
+| `/stop` | `discord/turn_stop/codex_stop_verdict.rs` `unasked` | 화면에서 승인 창을 읽음 | `signal::awaits_answer`. [중단 보고서](codex-readiness.report.md#8081-codex-stop-without-the-screen) |
 
 ## 모델 행동과 코드
 
@@ -55,7 +56,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 |---|---|
 | `Boot` | `codex/tui_session_launch/launch_policy.rs:214`(제목 비움), `:221`(제목 고정); `session_host/herdr_host.rs:210` `window_title`; `codex_tui/signal.rs:19` |
 | `AskOpens`, `HookExpires` | `claude_tui/hook_server.rs:508` → `codex_tui/readiness.rs:81` `note_hook`; `:142` `permission_asked`; `:23` 2초 |
-| `AskTitled`, `AskAnswered`, `Approval` | `codex_tui/signal.rs:23` `admit` |
+| `AskTitled`, `AskAnswered`, `Approval` | `codex_tui/signal.rs:23` `awaits_answer`, `:28` `admit` |
 | `Type`과 보류 시작 | `codex/herdr_turn.rs:879`, `codex/herdr_turn/first_input.rs:164` → `codex/herdr_turn/input_hold.rs:70` `record`; 키는 `codex_tui/host_input.rs:14` |
 | `Record`, `ReaderSees` | `codex_tui/rollout_tail/following_source.rs:317` → `codex/herdr_turn/input_hold.rs:26`, `:49` |
 | `ReadEnds` | `codex/herdr_turn/input_hold.rs:58` |

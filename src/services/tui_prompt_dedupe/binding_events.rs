@@ -109,6 +109,9 @@ pub struct HookSignal {
     /// The relay's publish time; publish times of one host are what order a pane's transitions.
     pub published_at: Option<DateTime<Utc>>,
 }
+pub(crate) fn refreshes_source(event: &str) -> bool {
+    matches!(event, "user_prompt_submit" | "stop" | "stop_failure")
+}
 impl HookSignal {
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_payload_for_test(event: &str, payload: &serde_json::Value) -> Self {
@@ -784,10 +787,11 @@ impl Writer {
             BindingTarget::Source(source) => {
                 if verified
                     && record.cause == BindingCause::SameSessionVerified
-                    && matches!(
-                        record.evidence.hook_event.as_deref(),
-                        Some("user_prompt_submit" | "stop")
-                    )
+                    && record
+                        .evidence
+                        .hook_event
+                        .as_deref()
+                        .is_some_and(refreshes_source)
                 {
                     pane.refreshed = Some(source.clone());
                 } else if pane.current.as_ref() != Some(source) {

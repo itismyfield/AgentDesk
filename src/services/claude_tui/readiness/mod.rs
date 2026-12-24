@@ -96,6 +96,12 @@ struct Ledger {
     starts: HashMap<(String, String), (DateTime<Utc>, Source)>,
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
+    dialogs: HashMap<String, Dialog>,
+}
+struct Dialog {
+    nonce: String,
+    at: DateTime<Utc>,
+    open: bool,
 }
 pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
@@ -172,8 +178,10 @@ pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
         .or_else(|| observe_restored_reply(session, path))
 }
 pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
-    observe_restored(session, None)
-        .is_some_and(|proof| nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce)))
+    !dialog_open(session)
+        && observe_restored(session, None).is_some_and(|proof| {
+            nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce))
+        })
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
@@ -198,6 +206,23 @@ fn launched_before_run(nonce: &str) -> bool {
     crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         .is_ok_and(|ctx| ctx.created_at < *STARTED)
 }
+pub type FailedOpener = fn(&BindingContext, &str, &Path, (u64, u64)) -> Option<u64>;
+static FAILED_OPENER: std::sync::OnceLock<FailedOpener> = std::sync::OnceLock::new();
+pub fn install_failed_opener(read: FailedOpener) {
+    let _ = FAILED_OPENER.set(read);
+}
+fn recorded_failure(source: &Source, tail: &evidence::Tail) -> Option<()> {
+    let nonce = (source.nonce.as_deref()).filter(|_| tail.end == End::Failed)?;
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce);
+    let opener = FAILED_OPENER.get()?(
+        &context.ok()?,
+        &source.native,
+        &source.path,
+        tail.stamp.file,
+    )?;
+    evidence::turn_failed(&source.path, opener, tail.terminal, &source.native)?.then_some(())
+}
 fn evidence(
     session: &str,
     path: Option<&Path>,
@@ -215,9 +240,11 @@ fn evidence(
     }) {
         return None;
     }
-    let native_idle = tail
-        .as_ref()
-        .is_none_or(|tail| idle_reading(&source.path, tail));
+    let failed = (tail.as_ref()).is_some_and(|tail| recorded_failure(&source, tail).is_some());
+    let native_idle = failed
+        || tail
+            .as_ref()
+            .is_none_or(|tail| idle_reading(&source.path, tail));
     let launched_before = restart_ok && launched_before_start(&source);
     let restorable = || {
         ledger()
@@ -307,7 +334,8 @@ fn evidence(
         && let (Some(tail), Some(nonce)) = (&tail, source.nonce.as_deref())
         && let Ok(ctx) =
             crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
-        && closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at)
+        && (failed
+            || closed_turn::closed_since(&source.path, &tail.stamp, &source.native, ctx.created_at))
     {
         entry.recovery = None;
     }
@@ -378,7 +406,8 @@ fn evidence(
                     let after_continuation = blocked.is_none_or(|(floor, at)| {
                         ends_after(floor) && tail.activity_at.is_some_and(|seen| seen > at)
                     });
-                    let terminal = matches!(tail.end, End::Hard | End::Reply)
+                    let terminal = failed
+                        || matches!(tail.end, End::Hard | End::Reply)
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
@@ -508,7 +537,7 @@ fn reserve_source(
     clear: Option<clear::Evidence>,
     proof: Option<(ProofOrigin, u64)>,
 ) -> Option<Reservation> {
-    if !clear::claim(&source, clear.as_ref()) {
+    if dialog_open(&source.session) || !clear::claim(&source, clear.as_ref()) {
         return None;
     }
     let mut state = ledger();
@@ -610,6 +639,44 @@ impl Reservation {
             entry.submitted = true;
         }
     }
+}
+
+pub(super) fn note_session_state(
+    context: Option<&BindingContext>,
+    published: Option<DateTime<Utc>>,
+    payload: &Value,
+) {
+    let (Some(ctx), Some(at)) = (context, published) else {
+        return;
+    };
+    if ctx.provider != "claude"
+        || source::nonce(&ctx.tmux_session) != Some(Some(ctx.execution_nonce.clone()))
+    {
+        return;
+    }
+    let mut state = ledger();
+    if state
+        .dialogs
+        .get(&ctx.tmux_session)
+        .is_some_and(|seen| seen.nonce == ctx.execution_nonce && seen.at >= at)
+    {
+        return;
+    }
+    let dialog = Dialog {
+        nonce: ctx.execution_nonce.clone(),
+        at,
+        open: payload["waiting_for"] == "dialog open",
+    };
+    state.dialogs.insert(ctx.tmux_session.clone(), dialog);
+    changed(&mut state);
+}
+
+pub(crate) fn dialog_open(session: &str) -> bool {
+    let nonce = source::nonce(session).flatten();
+    ledger()
+        .dialogs
+        .get(session)
+        .is_some_and(|dialog| dialog.open && Some(&dialog.nonce) == nonce.as_ref())
 }
 
 /// Both root output blocking and feedback continuation use this same fence before replying.

@@ -231,12 +231,8 @@ async fn observed_amend_or_forget_allows_backend_to_restore_previously_stored_fa
         .remember_guarded(&config, family_fact(), dir.path())
         .await
         .unwrap();
-    super::super::memento_writer_guard::invalidate_writer_receipts(
-        dir.path(),
-        &config.endpoint,
-        &config.access_key,
-    )
-    .unwrap();
+    super::super::memento_writer_guard::invalidate_writer_receipts(dir.path(), &config.endpoint)
+        .unwrap();
     backend
         .remember_guarded(&config, family_fact(), dir.path())
         .await

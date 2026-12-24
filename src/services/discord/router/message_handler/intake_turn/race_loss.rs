@@ -146,6 +146,7 @@ pub(super) async fn handle_race_loss_enqueue(
     pending_uploads: &[crate::services::cluster::attachment_transfer::uploads::Upload],
     reply_to_user_message: bool,
     preserve_on_cancel: bool,
+    verified_human_origin: bool,
     cause: QueuedIntakeCause,
     route: crate::services::turn_orchestrator::QueuedRoute,
 ) -> Result<(), Error> {
@@ -176,6 +177,7 @@ pub(super) async fn handle_race_loss_enqueue(
             merge_consecutive,
             pending_uploads.to_vec(),
         )
+        .with_verified_human_origin(verified_human_origin)
         .with_route(route),
         cause,
     )
