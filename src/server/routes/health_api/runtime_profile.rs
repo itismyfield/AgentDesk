@@ -11,9 +11,11 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
 
 pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
     use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
+
     with_boot_migration(|metadata| {
         let view = |boot: &BootSessionHosts| {
-            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
+            let channel_endpoints = boot.channel_endpoints();
+            let channels: Vec<String> = channel_endpoints.keys().map(u64::to_string).collect();
             let admission = match channels.is_empty() {
                 true => "not_evaluated".to_string(),
                 false => match crate::services::herdr_admission::check() {
@@ -35,6 +37,7 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
             }
             let mut view = serde_json::json!({
                 "configured_channels": channels,
+                "channel_endpoints": channel_endpoints,
                 "admission": admission,
                 "endpoints": endpoints,
                 "restart_required": metadata.map_or(boot.config() != &config.session_hosts, |m| m.restart_required(config)),
@@ -43,16 +46,11 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                 && let Some(migration) = metadata.migration()
             {
                 let candidate = metadata.candidate();
-                let candidate_channels: std::collections::BTreeMap<_, _> = candidate
-                    .channels()
-                    .iter()
-                    .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
-                    .collect();
                 view["migration_refused"] =
                     (migration.reason == "session_hosts_migration_refused").into();
                 view["migration"] = serde_json::json!(migration);
                 view["candidate"] = serde_json::json!(candidate.config());
-                view["candidate_channels"] = serde_json::json!(candidate_channels);
+                view["candidate_channels"] = serde_json::json!(candidate.channel_endpoints());
                 view["applied"] = serde_json::json!(boot.config());
             }
             attach_local_herdr(&mut view);
@@ -162,7 +160,7 @@ mod tests {
     fn health_projects_the_boot_session_hosts_and_admission() {
         let live = crate::config::Config::default();
         let _empty = force_for_test(None, &[]);
-        let quiet = json!({"configured_channels": [], "admission": "not_evaluated",
+        let quiet = json!({"configured_channels": [], "channel_endpoints": {}, "admission": "not_evaluated",
             "endpoints": {}, "restart_required": false});
         assert_eq!(herdr(&live), quiet);
 
@@ -180,6 +178,7 @@ mod tests {
             })
         };
         let mut expected = json!({"configured_channels": ["41", "42"], "admission": "stopped(env)",
+            "channel_endpoints": {"41": "mac-mini-endpoint", "42": "mac-book-endpoint"},
             "endpoints": {"mac-book-endpoint": endpoint("mac-book", false),
                 "mac-mini-endpoint": endpoint("mac-mini", true)},
             "restart_required": false});
@@ -189,6 +188,29 @@ mod tests {
             herdr(&live),
             expected,
             "the live section differs from the booted one"
+        );
+    }
+
+    #[test]
+    fn herdr_health_publishes_resolved_default_and_explicit_channel_bindings() {
+        let live = serde_json::from_value(json!({
+            "server": {}, "cluster": {"instance_id": "observer"},
+            "agents": [{"id": "fixture", "name": "fixture", "channels": {
+                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
+            }}],
+            "session_hosts": {"herdr": {
+                "endpoints": {
+                    "book-user": {"mode": "user_default", "execution_node": "book"},
+                    "mini-user": {"mode": "user_default", "execution_node": "mini"}
+                },
+                "default_endpoint": "book-user", "channels": {"42": "mini-user"}
+            }}
+        }))
+        .unwrap();
+        let _hosts = crate::config::session_hosts::force_config_for_test(&live);
+        assert_eq!(
+            herdr(&live)["channel_endpoints"],
+            json!({"41": "book-user", "42": "mini-user"})
         );
     }
 
