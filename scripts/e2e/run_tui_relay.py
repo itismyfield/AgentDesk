@@ -1733,7 +1733,7 @@ def _assert_health_target_idle(
               and mailbox["active_user_message_id"] not in (None, 0)
               and mailbox["active_user_message_id"] == relay["mailbox_active_user_msg_id"])
     if active:
-        permitted = ("agent_turn_status=", "has_cancel_token=", "active_dispatch_present=",
+        permitted = ("agent_turn_status=", "has_cancel_token=",
                      "active_user_message_id=", "relay_health.active_turn=", "relay_health.delivery_active=",
                      "relay_health.mailbox_has_cancel_token=", "relay_health.mailbox_active_user_msg_id=",
                      "relay_stall_state=")

@@ -100,7 +100,7 @@ export function canReconcileStaleSession(s: DispatchedSession, now = Date.now())
 }
 
 export function canCleanupStaleIdleSession(s: DispatchedSession, now = Date.now()): boolean {
-  return Boolean(s.session_key.trim()) && s.status === "idle" && !s.active_dispatch_id && isStaleIdleSession(s, now);
+  return Boolean(s.session_key.trim()) && s.status === "idle" && isStaleIdleSession(s, now);
 }
 
 export type SessionSummaryBucket = "working" | "background" | "stale" | "resting" | "closed";

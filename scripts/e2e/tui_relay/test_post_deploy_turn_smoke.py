@@ -906,7 +906,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.queue_holds_input["333"] = True
         for key, value in (("queue_holds_input", None), ("queue_holds_input", 1), ("queue_holds_input", "false"),
                            ("has_cancel_token", True), ("agent_turn_status", "turn_active"), ("queue_depth", 1),
-                           ("active_dispatch_present", True), ("recovery_started", True)):
+                           ("recovery_started", True)):
             with self.subTest(key=key, value=value):
                 self.mailbox_overrides["333"] = {key: value}
                 with self.assertRaisesRegex(ValueError, "!clear refused"):

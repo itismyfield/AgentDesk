@@ -115,7 +115,6 @@ pub mod tests {
             let span = session_span(
                 "builder-consumer",
                 None,
-                None,
                 Some(Cow::Borrowed("builder-channel")),
                 Some("builder-session"),
             );
@@ -473,7 +472,6 @@ fn copy_tail(source: &Path, dest: &Path, max_bytes: u64) -> io::Result<()> {
 
 pub fn session_span(
     name: &'static str,
-    dispatch_id: Option<&str>,
     agent_id: Option<&str>,
     channel_id: Option<Cow<'_, str>>,
     session_key: Option<&str>,
@@ -481,7 +479,6 @@ pub fn session_span(
     tracing::info_span!(
         "trace_context",
         span_name = name,
-        dispatch_id = field::debug(dispatch_id),
         agent_id = field::debug(agent_id),
         channel_id = field::debug(channel_id),
         session_key = field::debug(session_key),

@@ -55,13 +55,13 @@ async fn health_batch_queries_preserve_main_semantics() {
     assert_same(&pool, "runtime config").await;
     assert_eq!(batched(&pool).await.dispatch_gate_overrides().1, Some(77));
 
-    exec(&pool, "INSERT INTO sessions (session_key, provider, status, active_dispatch_id, thread_channel_id, last_heartbeat) VALUES
-        ('a-old', 'claude', 'idle', NULL, '101', NOW() - INTERVAL '1 hour'),
-        ('a-new', 'claude', 'turn_active', 'd-1', '101', NOW()),
-        ('a-null', 'codex', 'turn_active', NULL, '101', NULL),
-        ('b-null', 'codex', 'idle', NULL, '102', NULL),
-        ('c-tie-1', 'claude', 'idle', NULL, '103', '2026-10-01T00:00:00Z'),
-        ('c-tie-2', 'codex', 'awaiting_user', ' ', '103', '2026-10-01T00:00:00Z')").await;
+    exec(&pool, "INSERT INTO sessions (session_key, provider, status, thread_channel_id, last_heartbeat) VALUES
+        ('a-old', 'claude', 'idle', '101', NOW() - INTERVAL '1 hour'),
+        ('a-new', 'claude', 'turn_active', '101', NOW()),
+        ('a-null', 'codex', 'turn_active', '101', NULL),
+        ('b-null', 'codex', 'idle', '102', NULL),
+        ('c-tie-1', 'claude', 'idle', '103', '2026-10-01T00:00:00Z'),
+        ('c-tie-2', 'codex', 'awaiting_user', '103', '2026-10-01T00:00:00Z')").await;
     let channels = [101, 102, 103, 104, 101];
     let bulk = load_mailbox_session_states(Some(&pool), &channels).await;
     assert_eq!(bulk.len(), 4);

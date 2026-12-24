@@ -80,7 +80,6 @@ fn provider_session_body(
         model: None,
         tokens: None,
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: None,
         claude_session_id: Some(session_id.to_string()),
         session_id: raw_provider_session_id.map(str::to_string),
