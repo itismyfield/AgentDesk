@@ -529,11 +529,24 @@ async fn close_action(
             checkpoint,
             last_result,
             decision,
+            screen,
         } => {
             let result_json =
                 result_json.or_else(|| reason.as_ref().map(|reason| json!({ "reason": reason })));
             let last_result = last_result.as_deref().or(reason.as_deref());
             let closed = match &decision {
+                None if screen => match store.pause_for_screen(&claimed, checkpoint).await {
+                    Ok(closed) => closed,
+                    Err(error) => {
+                        return claimed::fail_tick(
+                            store,
+                            claimed,
+                            error,
+                            pause_on_terminal_failure,
+                        )
+                        .await;
+                    }
+                },
                 None => {
                     store
                         .pause_after_run(

@@ -61,7 +61,7 @@ fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
     })
 }
 
-pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
+pub(in crate::server::routes) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     Ok(RoutineStore::new_with_timezone_and_checkpoint_limit(
         routine_pool(state)?,
         state.config.routines.default_timezone.clone(),

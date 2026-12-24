@@ -86,3 +86,41 @@ reported invariant violations (`STEP_RC=12`). The shortest traces contained
 6 for RefusalConsumesProgress; 7 for LateSubmit and Resend; and 9 for
 ExpireAdmitted. The model runner separately verifies the full expected
 violation sets, including secondary violations after the first one is removed.
+
+## Screen continuation (#9014)
+
+The `screen_fixed` script policy adds `screen_wait`, `screen_ready`,
+and `screen_resuming`. The original due claim increments the run ID. An
+AskScreen saves the next screen generation and checkpoint; completion
+records the generation before the resume claim. ResumeClaim leaves the run
+ID and placement unchanged, consumes its saved checkpoint and marks that
+generation claimed. A screen-resumed script can request another generation
+or finish without rechecking the original trigger. The interrupted branch
+closes the run; it does not retry a started lease. The decision-wait model
+separately checks the linked reference, deadline and two-worker competition.
+
+The old admission, input deduplication, checkpoint, check-window, target and
+placement rules remain unchanged. Screen-specific invariants check the same
+run and placement during the wait and claim, claims only after completion,
+checkpoint preservation, and no ordinary input receipt. The finite model
+permits two distinct due run IDs and up to two screen generations per run.
+Expiry bookkeeping is abstracted to terminal outcome; the distinction
+between link expiry and routine expiry is checked in RoutineDecisionWait.
+
+| Transition | Implementation anchor |
+|---|---|
+| AskScreen | `src/services/routines/runtime.rs:538` → `store/screen_wait.rs:64` |
+| CompleteScreen | `src/services/routines/store/screen_wait.rs:144,166` |
+| ExpireScreen | `src/server/routine_runtime.rs:63` → `src/services/routines/store/screen_wait.rs:238` |
+| ResumeClaim | `src/services/routines/store/scheduled_claim.rs:51,117` → `store/screen_wait.rs:185` |
+| ResumeTick | `src/services/routines/runtime/claimed.rs:57–94` |
+| FinishScreenRun | `src/services/routines/runtime/claimed.rs:214` |
+| RecoverScreenInterrupted | `src/server/routine_runtime.rs:75` → `src/services/routines/store.rs:738` |
+
+Direct TLC 1.7.4, one worker, fingerprint seed 0:
+`RoutineRunScreenFixed.cfg` returned rc=0, 7,366 generated / 3,950 distinct
+states, no outstanding queue. Existing expected violation sets are retained.
+This is model evidence, not Rust build, PG test or live desktop evidence.
+
+The targeted two-model runner matched every expected result: 26/26 configs,
+0 incomplete, 53.9 seconds, final `STEP_RC=0`.
