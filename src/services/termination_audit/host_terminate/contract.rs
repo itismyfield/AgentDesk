@@ -1,5 +1,3 @@
-//! Opaque host-close proof and reply data; issuer policy stays with the parent.
-
 use std::borrow::Cow;
 
 #[cfg(unix)]
@@ -11,11 +9,8 @@ use super::herdr_terminate::{
 use crate::services::codex::herdr_turn::ChangedOptions;
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
-/// Operation name carried by the `Unsupported` refusal.
 pub const TERMINATE_OP: &str = "terminate";
 
-/// Proof that the existing owners cleared this exact target. Not a lease or a
-/// new authority: it only carries their verdicts and is consumed by one call.
 pub struct HostTerminateWarrant<'a> {
     pub(super) proof: TerminateProof<'a>,
 }
@@ -80,7 +75,6 @@ impl<'a> HostTerminateWarrant<'a> {
     }
 }
 
-/// A physical close reply retains every detail; only the service can confirm disappearance.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostTerminateEffect {
     Refused(HostRefusal),

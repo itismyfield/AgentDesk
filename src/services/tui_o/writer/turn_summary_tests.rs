@@ -302,7 +302,6 @@ mod public_translations {
                     "content":[{"type":"output_text","text":body}]
                 }})
             }
-            ShadowProvider::Antigravity => unreachable!(),
         })
     }
 

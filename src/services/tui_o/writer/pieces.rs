@@ -571,7 +571,6 @@ impl UnitDeriver {
                             .filter(|failed| *failed)
                             .or_else(|| code_mode_exec_failed(&value))
                             .or_else(|| self.cards.as_ref()?.script_failed(&value)),
-                        ShadowProvider::Antigravity => None,
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
