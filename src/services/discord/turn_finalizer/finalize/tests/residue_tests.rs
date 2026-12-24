@@ -68,10 +68,10 @@ fn seed_inflight_row(channel_id: ChannelId) -> std::path::PathBuf {
     path
 }
 
-async fn reconcile_once(shared: &Arc<SharedData>) {
+async fn reconcile_once(shared: &Arc<SharedData>, channel_id: ChannelId) {
     let mut ledger = HashMap::new();
     let mut pending_admission = HashMap::new();
-    reconcile::reconcile(&mut ledger, &mut pending_admission, shared).await;
+    reconcile::reconcile(channel_id, &mut ledger, &mut pending_admission, shared).await;
 }
 
 async fn seed_active_with_queue(
@@ -247,7 +247,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                     "backstop must clear its valid owned row after an ID-only mailbox miss"
                 );
             }
-            reconcile_once(&shared).await;
+            reconcile_once(&shared, channel).await;
             assert!(
                 shared
                     .mailbox(channel)
@@ -324,7 +324,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
                 ..
             }
         ));
-        reconcile_once(&shared).await;
+        reconcile_once(&shared, channel).await;
         assert!(token.cancelled.load(Ordering::Acquire));
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
@@ -515,7 +515,7 @@ async fn issue_shape_surviving_inflight_row_holds_recovery_on_every_tick() {
 
             // The report's escalation budget spans ~24s of 1s reconcile ticks.
             for _ in 0..5 {
-                reconcile_once(&shared).await;
+                reconcile_once(&shared, channel_id).await;
             }
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
@@ -569,7 +569,7 @@ async fn guarded_miss_residue_reconcile_preserves_live_newer_episode() {
                 }
             ));
 
-            reconcile_once(&shared).await;
+            reconcile_once(&shared, channel_id).await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(
@@ -638,7 +638,7 @@ async fn guarded_miss_residue_without_terminal_nonce_is_held() {
                 observed.active_turn_nonce.is_none(),
                 "this fixture exists to exercise the both-nonces-absent shape"
             );
-            reconcile_once(&shared).await;
+            reconcile_once(&shared, channel_id).await;
 
             let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(

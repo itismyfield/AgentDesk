@@ -559,6 +559,86 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
     }
 }
 
+async fn background_speech(first: &str, more: &[Value]) -> Resumed {
+    let tool = |kind: &str, status: &str| {
+        update(
+            json!({"sessionUpdate": kind, "toolCallId": "one", "kind": "execute",
+            "status": status, "rawInput": {"CommandLine": "git status"}}),
+        )
+    };
+    let usage = update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}));
+    let middle = [tool("tool_call", "in_progress"), says(first), usage];
+    let ended = tool("tool_call_update", "completed");
+    let mut finish = more.to_vec();
+    finish.extend([ended, says("결론"), stops("end_turn")]);
+    let mut turn = Resumed::with_updates(&middle, &finish).await;
+    turn.proceed();
+    let read = async || {
+        output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
+            .map_err(|error| error.to_string())?
+            .filter(|prompt| prompt.output.usage.is_some())
+            .ok_or_else(|| "waiting for usage".to_owned())
+    };
+    let open = poll_within(read, WAIT_CAP, "usage").await.unwrap();
+    let mut live = turn.live();
+    let root = turn.turn.root.path();
+    live.capture(root, &open.output, None).unwrap();
+    live.drain_all(&turn.port, &Delivery).await.unwrap();
+    drop(live);
+    assert_eq!(messages(&turn.port).last().unwrap().1, first.trim_start());
+    turn.proceed();
+    (&mut turn.running).await.unwrap().unwrap();
+    turn.settle().await;
+    turn
+}
+
+#[tokio::test]
+async fn waiting_speech_after_a_blank_chunk_is_delivered_once() {
+    let first = format!("\n\n{}", "a".repeat(1989));
+    let turn = background_speech(&first, &[says("Part three."), thinks(SECOND)]).await;
+    let (shown, stored) = turn.shown_and_stored();
+    assert_eq!(
+        shown,
+        [
+            "Part one.",
+            "git status",
+            first.trim(),
+            "Part three.",
+            &thought(SECOND),
+            "결론"
+        ]
+    );
+    assert_eq!(stored, Some(format!("Part one. {first}Part three.결론")));
+}
+
+#[tokio::test]
+async fn stored_reply_preserves_separately_posted_waiting_speech() {
+    let first = "[System Message]: 미완성";
+    let next = "\n[End System Message]\n중간";
+    let turn = background_speech(first, &[says(next), thinks(SECOND)]).await;
+    let (shown, stored) = turn.shown_and_stored();
+    assert_eq!(
+        shown,
+        [
+            "Part one.",
+            "git status",
+            first,
+            next.trim(),
+            &thought(SECOND),
+            "결론"
+        ]
+    );
+    assert_eq!(stored, Some(format!("Part one. {first}{next}결론")));
+}
+
+#[tokio::test]
+async fn text_said_while_a_background_tool_runs_is_posted_before_the_tool_ends() {
+    let turn = background_speech("Part two.", &[]).await;
+    let (shown, stored) = turn.shown_and_stored();
+    assert_eq!(shown, ["Part one.", "git status", "Part two.", "결론"]);
+    assert_eq!(stored.as_deref(), Some("Part one. Part two.결론"));
+}
+
 #[tokio::test]
 async fn text_already_posted_before_a_tool_is_not_posted_again_when_the_turn_ends() {
     let (shown, stored) = Resumed::finished(&[runs("git status")], "end_turn").await;

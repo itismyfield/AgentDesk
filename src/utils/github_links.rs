@@ -63,6 +63,17 @@ pub fn normalize_github_issue_url(raw: &str) -> Option<String> {
     ))
 }
 
+pub fn pull_request(url: &str, repo: &str) -> Option<(String, i64)> {
+    let segments = github_path_segments(url)?;
+    let same = normalize_github_repo_id(url)?.eq_ignore_ascii_case(repo);
+    let ["pull", number] = segments.get(2..4)? else {
+        return None;
+    };
+    let number = number.parse().ok().filter(|_| same)?;
+    let url = format!("https://github.com/{repo}/pull/{number}");
+    Some((url, number))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
