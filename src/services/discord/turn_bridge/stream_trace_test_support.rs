@@ -40,6 +40,7 @@ mod tests {
             &'a self,
             _: ChannelId,
             content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async move {
                 self.0.lock().unwrap().push(("send", content.into()));
@@ -52,6 +53,7 @@ mod tests {
             _: ChannelId,
             _: MessageId,
             content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.0.lock().unwrap().push(("edit", content.into()));

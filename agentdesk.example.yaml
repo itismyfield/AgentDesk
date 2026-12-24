@@ -140,6 +140,7 @@ agents:
     name: "TD"
     name_ko: "테크니컬 디렉터"
     provider: claude
+    link_previews: false
     # Optional. Defaults to false for new Claude TUI sessions.
     claude:
       code_mode: false

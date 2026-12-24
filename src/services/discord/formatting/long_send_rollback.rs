@@ -442,67 +442,23 @@ async fn send_rollback_channel_message(
             .map(|(returned, message_id)| transport_receipt(channel_id, returned, message_id));
     }
 
-    match (reference, require_reference, nonce) {
-        (Some((reference_channel_id, reference_message_id)), true, Some(nonce)) => {
-            super::super::http::send_channel_message_with_required_reference_and_nonce(
-                http,
-                channel_id,
-                content,
-                reference_channel_id,
-                reference_message_id,
-                nonce,
-            )
-            .await
-            .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-            .map_err(Into::into)
+    use super::super::http::{send_agent_text, send_channel_message_with_required_reference};
+    let message = match (reference, require_reference, nonce) {
+        (Some(anchor), true, _) => {
+            send_channel_message_with_required_reference(http, channel_id, content, anchor, nonce)
+                .await?
         }
-        (Some((reference_channel_id, reference_message_id)), true, None) => {
-            super::super::http::send_channel_message_with_required_reference(
-                http,
-                channel_id,
-                content,
-                reference_channel_id,
-                reference_message_id,
-            )
-            .await
-            .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-            .map_err(Into::into)
+        (Some(_), false, None) => {
+            send_channel_message_with_optional_reference(http, channel_id, content, reference)
+                .await?
         }
-        (Some((reference_channel_id, reference_message_id)), false, Some(nonce)) => {
-            super::super::http::send_channel_message_with_reference_and_nonce(
-                http,
-                channel_id,
-                content,
-                reference_channel_id,
-                reference_message_id,
-                nonce,
-            )
-            .await
-            .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-            .map_err(Into::into)
-        }
-        (Some((reference_channel_id, reference_message_id)), false, None) => {
-            send_channel_message_with_optional_reference(
-                http,
-                channel_id,
-                content,
-                Some((reference_channel_id, reference_message_id)),
-            )
-            .await
-            .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-            .map_err(Into::into)
-        }
-        (None, _, Some(nonce)) => {
-            super::super::http::send_channel_message_with_nonce(http, channel_id, content, nonce)
-                .await
-                .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-                .map_err(Into::into)
-        }
-        (None, _, None) => super::super::http::send_channel_message(http, channel_id, content)
-            .await
-            .map(|message| transport_receipt(channel_id, message.channel_id, message.id))
-            .map_err(Into::into),
-    }
+        _ => send_agent_text(http, channel_id, content, reference, nonce).await?,
+    };
+    Ok(transport_receipt(
+        channel_id,
+        message.channel_id,
+        message.id,
+    ))
 }
 
 pub(super) async fn delete_rollback_channel_message(

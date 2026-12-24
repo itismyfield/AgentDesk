@@ -170,10 +170,10 @@ async fn image_delivery_distinguishes_discord_refusal_from_retry() {
             WAIT_CAP,
         )
         .await;
-        let client = SerenityManualOutboundClient {
-            http: api.http.clone(),
-            untrusted_text: false,
-        };
+        let client =
+            crate::services::discord::outbound::send_gate::production_manual_outbound_client(
+                api.http.clone(),
+            );
         let (actual, body) = await_within(
             send_image(
                 &client,

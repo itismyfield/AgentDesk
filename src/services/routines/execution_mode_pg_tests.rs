@@ -700,6 +700,15 @@ impl RoutineBotHttpPort for InputBotHttp {
     ) -> BoxFuture<'a, anyhow::Result<u64>> {
         Box::pin(async move {
             assert!(Arc::ptr_eq(&target.owner_http, &self.http));
+            if channel != PARENT {
+                assert_eq!(
+                    crate::services::channel_roles::config_projection::known_thread_parent(
+                        ChannelId::new(channel)
+                    ),
+                    Some(PARENT),
+                    "parent must be available for the first notice before the turn starts",
+                );
+            }
             let message = ChannelId::new(channel)
                 .send_message(&*target.owner_http, CreateMessage::new().content(content))
                 .await;
