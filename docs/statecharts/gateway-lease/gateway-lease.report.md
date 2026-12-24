@@ -112,7 +112,7 @@ intake and posting boundary.
 | `NStandbyTake` | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs` `spawn_standby_gateway_retry` starts the standby acquisition loop. |
 | `NKeepaliveYield` | `src/services/discord/runtime_bootstrap/gateway_lease.rs:804` decides to hand back and `src/services/discord/runtime_bootstrap/gateway_lease.rs:822` releases. |
 | `Arrive` | `src/services/discord/router/intake_gate.rs:585` checks for a remote writer before attachments and busy queue effects. `src/services/discord/router/intake_dispatch/writer_hold.rs:4` checks direct admission and its asynchronous placement recheck is at `src/services/discord/router/intake_dispatch/writer_hold.rs:18`. |
-| `Deliver` | `src/services/discord/catch_up.rs:552` runs both sweeps. `src/services/discord/catch_up/phase1_sweep.rs:703` and `src/services/discord/catch_up/phase2_sweep.rs:468` enqueue under the current owner observation and claim token. |
+| `Deliver` | `run_catch_up_sweep_after_registration` in `src/services/discord/catch_up.rs` runs both sweeps. Both call `recover_messages` in `src/services/discord/catch_up/recovery.rs`, which enqueues under the current owner observation and claim token. |
 
 ### Entry points that affect the modeled intake
 
@@ -128,7 +128,7 @@ paths below.
 | Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` calls `boot_catch_up` in `src/services/discord/catch_up/tenure_gate.rs`. The implementation (`boot_catch_up` in `src/services/discord/catch_up.rs`) schedules the retry for provisional tenure. |
 | Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs`. |
 | Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |
-| Both sweep phases | `src/services/discord/catch_up/o_threads.rs:20` discovers active O children. `src/services/discord/catch_up/o_threads.rs:70` skips remote candidates without moving their recovery cursor. `src/services/discord/catch_up/o_threads.rs:119` prepares any original attachments and rechecks the owner at enqueue. The phases advance the durable frontier at `src/services/discord/catch_up/phase1_sweep.rs:242` and `src/services/discord/catch_up/phase2_sweep.rs:213`. |
+| Both sweep phases | `collect` in `src/services/discord/catch_up/o_threads.rs` discovers active O children. `candidate_allowed` there skips remote candidates without moving their recovery cursor. `enqueue_recovered_message` there prepares any original attachments and rechecks the owner at enqueue. `recover_messages` in `src/services/discord/catch_up/recovery.rs` calls it for both phases. The `scan_channel` functions in `src/services/discord/catch_up/phase1_sweep.rs` and `src/services/discord/catch_up/phase2_sweep.rs` advance the durable frontier. |
 
 ### Rust contracts
 

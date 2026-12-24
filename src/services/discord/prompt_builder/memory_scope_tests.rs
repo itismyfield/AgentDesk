@@ -757,7 +757,7 @@ fn moved_base_template_matches_pre_move_body() {
             headless,
             docs: false,
         }
-        .render()
+        .render(false)
         .expect("base template");
         assert_eq!(
             rendered.text,

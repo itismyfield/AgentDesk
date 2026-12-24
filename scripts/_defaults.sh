@@ -731,8 +731,8 @@ _health_json_deploy_nonblocking_ere() {
   # $1 allow_reconcile_degraded, $2 deploy verdict, $3 cluster_standby proven,
   # $4 providers whose TUI gateway restriction the body verifies (alternation).
   # A relay verdict label cycles with placeholder state, so it cannot judge a
-  # deploy (2026-09-07 measurement). Queue and deferred-hook depths are backlog,
-  # so they only stop counting for a deploy verdict. Standby tokens join the set
+  # deploy (2026-09-07 measurement). Deferred-hook depth is backlog,
+  # so it only stops counting for a deploy verdict. Standby tokens join the set
   # once the body proves the node or the individual provider is standby. A TUI gateway reason is
   # accepted only for a provider whose role the body verifies. A TUI O channel
   # released to Legacy before any store write keeps its output there, so it never
@@ -745,7 +745,6 @@ _health_json_deploy_nonblocking_ere() {
   # smoke's own known failure, so it does not block a deploy verdict either.
   local ere='^(relay_verdict_[^,]+|tui_o:released:[0-9]+|tui_o:binding_missing:[0-9]+|turn_presence_unknown:(claude|codex):(~|([A-Za-z0-9_.-]|%[0-9A-F]{2})+):[a-z][a-z0-9_]*:[a-z][a-z0-9_]*:[1-9][0-9]*:[0-9]+' ids_re='^[0-9]+([|][0-9]+)*$'
   [ "${1:-0}" = "1" ] && ere="$ere|provider:[^:,]+:reconcile_in_progress"
-  [ "${2:-0}" = "1" ] && ere="$ere|provider:[^:,]+:pending_queue_depth:[0-9]+"
   [ "${2:-0}" = "1" ] && ere="$ere|provider:[^:,]+:deferred_hooks_backlog:[1-9][0-9]*"
   [ "${2:-0}" = "1" ] && [[ "${5:-}" =~ $ids_re ]] && ere="$ere|tui_o:too_many_readers:(${5})"
   [ "${2:-0}" = "1" ] && [[ "${6:-}" =~ $ids_re ]] && ere="$ere|tui_o:boundary_pending:(${6})"

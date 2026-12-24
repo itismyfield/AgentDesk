@@ -210,6 +210,11 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
     let (status, reply) =
         post_local_with(&base, path, &body, LOCAL_POST_READ, media).map_err(failure)?;
     if !(200..300).contains(&status) {
+        if action == "discord-sendcard"
+            && let Some(detail) = reply["detail"].as_str()
+        {
+            return Err(format!("invalid_card: {detail}"));
+        }
         if action == "send-to-agent"
             && let Some(line) = crate::domain::agent_handoff::one_line(&reply)
         {

@@ -96,6 +96,10 @@ impl SpoolFrame {
         }
     }
 
+    fn misplaced_skip(&self, origin: u64) -> bool {
+        matches!(self, Self::Skipped { start, .. } if *start != origin || origin == 0)
+    }
+
     /// One line: `r <start> <end> <raw>` or `s <start> <end>`; raw lines never hold a newline.
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
@@ -133,6 +137,15 @@ struct SegmentHeader {
     identity_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_copy: Option<BodyCopy>,
+}
+
+impl SegmentHeader {
+    fn continues(&self, source: &SourceId, start: u64, newest_version: u32) -> bool {
+        self.start_offset == start
+            && self.source_id == *source
+            && READABLE_IDENTITY_VERSIONS.contains(&self.identity_version)
+            && self.identity_version >= newest_version
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -497,19 +510,14 @@ fn recover_source(
             None => scan_segment(&path, |frame| {
                 *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)));
                 at_boundary |= frame.end() == through;
-                bad_skip |= matches!(frame, SpoolFrame::Skipped { start, .. } if start != origin || origin == 0);
+                bad_skip |= frame.misplaced_skip(origin);
                 if frame.start() >= through {
                     tail.push(frame);
                 }
             })?,
         };
         let header = &scan.header;
-        if header.start_offset != start
-            || header.source_id != cursor.source
-            || !READABLE_IDENTITY_VERSIONS.contains(&header.identity_version)
-            || header.identity_version < newest_version
-            || bad_skip
-        {
+        if !header.continues(&cursor.source, start, newest_version) || bad_skip {
             return Err(damage(format!(
                 "{}: header or frames disagree",
                 path.display()
@@ -605,6 +613,18 @@ pub(super) fn recover_sources(
     init: &Initialized,
     ledger: &LedgerState,
 ) -> Result<(BTreeMap<String, SourceSpool>, u64), StoreError> {
+    let mut records = 0;
+    let sources = visit_sources(dir, init, |key, cursor, origin, paths| {
+        recover_source(dir, key, cursor, origin, ledger, &mut records, paths)
+    })?;
+    Ok((sources, records))
+}
+
+fn visit_sources<T>(
+    dir: &Path,
+    init: &Initialized,
+    mut visit: impl FnMut(&str, StoredCursor, u64, Vec<(u64, PathBuf)>) -> Result<T, StoreError>,
+) -> Result<BTreeMap<String, T>, StoreError> {
     let mut cursors = BTreeMap::new();
     for source in &init.sources {
         cursors.insert(
@@ -642,13 +662,18 @@ pub(super) fn recover_sources(
         }
         segments.entry(key).or_default().push((start, path));
     }
-    let (mut spools, mut read_records) = (BTreeMap::new(), 0);
-    for (key, (cursor, origin)) in cursors {
-        let paths = segments.remove(&key).unwrap_or_default();
-        let spool = recover_source(dir, &key, cursor, origin, ledger, &mut read_records, paths)?;
-        spools.insert(key, spool);
-    }
-    Ok((spools, read_records))
+    cursors
+        .into_iter()
+        .map(|(key, (cursor, origin))| {
+            let value = visit(
+                &key,
+                cursor,
+                origin,
+                segments.remove(&key).unwrap_or_default(),
+            )?;
+            Ok((key, value))
+        })
+        .collect()
 }
 
 /// Frames a batch contiguously after the spool end. One leading skip is allowed: the torn first
@@ -1279,6 +1304,166 @@ mod tests {
             reason: "fixture settled".into(),
             settled_coord: Some(coord),
         }
+    }
+
+    #[test]
+    fn foreign_store_requires_a_complete_settlement_proof_for_raw_spool() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let settled = || {
+            let provider = Some(crate::services::tui_o::shadow::ShadowProvider::Claude);
+            OStore::foreign_output_settled(fixture.runtime.path(), 7, provider)
+        };
+        let source = &fixture.source;
+        assert_ne!(settled(), Some(true));
+        channel.backfill_replay(source, (0, 0, 0), &[0..3]).unwrap();
+        assert_ne!(settled(), Some(true));
+        let mut last = SettledCoord::new(source.clone(), 0..3);
+        channel
+            .certify_settlement(&mut last, (0, 0, 0), &[])
+            .unwrap();
+        channel.append_ledger(exclude(last)).unwrap();
+        assert_eq!(settled(), Some(true));
+        fixture.grow(b"uncaptured\n");
+        assert_ne!(settled(), Some(true));
+    }
+
+    #[test]
+    fn foreign_store_settles_a_captured_tail_only_without_undelivered_output() {
+        use crate::services::tui_o::shadow::ShadowProvider::{Claude, Codex};
+
+        let snapshot = r#"{"type":"file-history-snapshot","messageId":"m","snapshot":{}}"#;
+        let tokens = r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+        let question = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_question","delivery":"async","questions":[{"title":"Which scope?"}]}}}"#;
+        let ended = r#"{"type":"system","subtype":"turn_duration","uuid":"e"}"#;
+        let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
+        let refusal = r#"{"type":"assistant","uuid":"r","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[]}}"#;
+        let typed = r#"{"type":"user","uuid":"u","promptId":"p","promptSource":"typed","message":{"role":"user","content":"typed in the terminal"}}"#;
+        for (proven, provider, row, expected) in [
+            (true, Claude, snapshot, true),
+            (true, Codex, tokens, true),
+            (true, Claude, ended, true),
+            (false, Claude, snapshot, true),
+            (true, Claude, body, false),
+            (false, Claude, body, false),
+            (true, Claude, refusal, false),
+            (true, Claude, typed, false),
+            (true, Claude, "torn", false),
+            (true, Codex, question, true),
+        ] {
+            let fixture = Fixture::new(b"{}\n", None);
+            let mut channel = fixture.open().unwrap();
+            channel.attach_source(&fixture.source).unwrap();
+            let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            if proven {
+                channel
+                    .backfill_replay(&fixture.source, (0, 0, 0), &[])
+                    .unwrap();
+            }
+            fixture.grow(format!("{row}\n").as_bytes());
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            let settled = OStore::foreign_output_settled(fixture.runtime.path(), 7, Some(provider));
+            assert_eq!(settled == Some(true), expected, "proven={proven} {row}");
+        }
+    }
+
+    #[test]
+    fn foreign_store_judges_open_cards_delivery_start_and_damage() {
+        use crate::services::tui_o::shadow::ShadowProvider::Claude;
+        use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+        use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink};
+
+        let snapshot = r#"{"type":"file-history-snapshot","messageId":"m","snapshot":{}}"#;
+        let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
+        let tool = r#"{"type":"assistant","uuid":"t","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"tool-m1","name":"Bash","input":{"command":"ls"}}]},"apiBlockIndex":0}"#;
+        let settled = |fixture: &Fixture| {
+            OStore::foreign_output_settled(fixture.runtime.path(), 7, Some(Claude)) == Some(true)
+        };
+        let spooled = |first: &str, second: &str| {
+            let fixture = Fixture::new(format!("{first}\n").as_bytes(), None);
+            let mut channel = fixture.open().unwrap();
+            channel.segment_max = 1;
+            channel.attach_source(&fixture.source).unwrap();
+            let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            fixture.grow(format!("{second}\n").as_bytes());
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            (fixture, channel)
+        };
+        let excluded = |native_key: &str, reason: &str| LedgerEntry::Excluded {
+            unit_key: UnitKey {
+                channel_id: 7,
+                provider: Claude,
+                native_key: native_key.into(),
+                kind: UnitKind::Tool,
+            },
+            reason: reason.into(),
+            settled_coord: None,
+        };
+
+        let (fixture, mut channel) = spooled(snapshot, tool);
+        channel
+            .append_ledger(excluded("m1:0", "tool_call_card"))
+            .unwrap();
+        let open_card = settled(&fixture);
+        channel
+            .append_ledger(excluded("m1:0#card", "tool_card_empty"))
+            .unwrap();
+        let closed_card = settled(&fixture);
+
+        let (fixture, mut channel) = spooled(body, snapshot);
+        let link = SourceLink {
+            source: fixture.source.clone(),
+            seq: 1,
+            parent: None,
+            committed_at: Utc::now(),
+            boundary: Boundary::Owed {
+                from: body.len() as u64 + 1,
+            },
+            hot_candidate: None,
+        };
+        let mut rotation = Rotation::default();
+        rotation.links.insert(source_key(&fixture.source), link);
+        channel.write_rotation(&rotation).unwrap();
+        let before_delivery_start = settled(&fixture);
+        fixture
+            .store
+            .seed_boundary_resolved(7, &fixture.source, 0)
+            .unwrap();
+        assert!(
+            !settled(&fixture),
+            "conflicting delivery boundaries must not suppress the alarm"
+        );
+
+        let (fixture, _channel) = spooled("{}", "{}");
+        let intact = settled(&fixture);
+        let segments = fixture.segments();
+        set_version(&segments[0], 3);
+        set_version(&segments[1], 2);
+        let regressed = settled(&fixture);
+
+        assert_eq!(
+            [
+                ("open card", open_card),
+                ("closed card", closed_card),
+                ("body before the delivery start", before_delivery_start),
+                ("intact segments", intact),
+                ("regressing segment versions", regressed),
+            ],
+            [
+                ("open card", false),
+                ("closed card", true),
+                ("body before the delivery start", true),
+                ("intact segments", true),
+                ("regressing segment versions", false),
+            ]
+        );
     }
 
     #[test]
