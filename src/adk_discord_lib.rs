@@ -178,7 +178,6 @@ pub mod services {
         pub mod bot_settings_state;
         pub mod command_audit;
         pub mod completion_footer_metadata;
-        pub mod delete_ownership;
         pub mod discord_io;
         #[cfg(unix)]
         pub mod external_adopt;

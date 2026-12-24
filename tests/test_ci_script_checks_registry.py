@@ -54,7 +54,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Discord REST admission (#10742)'),
     ('guards', 'Dependency crate test-only cfg ratchet'),
     ('guards', 'Production-only Rust cfg ratchet (#9106)'),
-    ('guards', 'TUI O activation and retired panel boot wiring'),
+    ('guards', 'TUI O activation'),
     ('guards', 'Config snapshot disk-reader zero guard'),
     ('guards', 'Dormant boot retirement census'),
     ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
