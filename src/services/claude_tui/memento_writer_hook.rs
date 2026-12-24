@@ -145,7 +145,7 @@ fn process(
     if is_mutation(payload) {
         // Pre invalidates already confirmed writes; Post invalidates writes
         // confirmed while the mutation was in flight. Neither event denies.
-        invalidate_writer_receipts(dir, endpoint, identity)?;
+        invalidate_writer_receipts(dir, endpoint)?;
         return Ok(None);
     }
     let args = payload
