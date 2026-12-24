@@ -36,6 +36,10 @@ pub(super) fn revalidated(
 ) -> crate::error::AppResult<Response> {
     let body = serde_json::to_string(&body)
         .map_err(|err| crate::error::AppError::internal(err.to_string()))?;
+    Ok(revalidated_serialized(headers, body))
+}
+
+pub(super) fn revalidated_serialized(headers: &HeaderMap, body: String) -> Response {
     let etag = json_etag(&body);
     let mut response = revalidate(headers, &etag, || {
         ([(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -43,7 +47,7 @@ pub(super) fn revalidated(
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(response)
+    response
 }
 
 fn if_none_match_hits(headers: &HeaderMap, etag: &str) -> bool {
