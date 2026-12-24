@@ -377,45 +377,18 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   equivalent.
 - status: active in-band observation and health composition. The external
   input is retired; composition retains the absent-input `Unknown` behavior.
-- invariants: obligation production is independent of the inflight row
-  (4987 §-1.5 I14), and no verdict authorizes a destructive action or a
+- invariants: no verdict authorizes a destructive action or a
   redelivery (4987 §7.1 I15, S7 stays NO-GO). `TransportUnknown` is neither
   health nor a redelivery warrant: it contributes to degraded and its alarm text
   must carry the explicit "do not redeliver by hand" notice, because the
   success→commit crash window looks like a loss and is not one (4987 §-1.3b).
   `ReachabilityVerdict != Reachable` denies GREEN whatever the structural
   signals say (4987 §4.1); the converse does not hold.
-- non_guarantees: `scripts/check_reachability_row_independence.py` (run by
-  `scripts/ci-script-checks.sh`) enforces I14 as a source **lint, not a type
-  proof** — `InflightTurnState` is `pub(in crate::services::discord)`, so the
-  compiler accepts an import this gate rejects. The scan is lexical over
-  neutralized Rust, and it closes two routes around that text: it follows
-  `include!("...")` into the included file, transitively, and refuses an
-  argument it cannot resolve to a file on disk; and it forbids every name a
-  `pub use` anywhere under `src/**` launders out of the inflight module —
-  expanded leaf by leaf, closed transitively across further `pub use` hops,
-  with a `*` re-export forbidding the laundering module's own name because its
-  exports cannot be enumerated, and with a `self::<name>` head first rewritten
-  through that same file's own `use` bindings (`use path as alias;` and the
-  bare `use path::Name;` alike, chained), so a re-export laid over a private
-  file-local alias is not a way out. That rewrite is file-local and stops
-  there — the gate is a bounded lexical closure, not a resolver. What it still
-  does not see: `#[path = "..."]` module
-  redirections (resolving one depends on inline-module nesting, and this tree's
-  own uses point inside its own directory, which the file scan already owns),
-  glob imports (`use x::*;` binds a set this scan cannot enumerate, so a name
-  arriving through one is not resolved), any other macro, a launderer outside
-  `src/**`, and an inflight path a macro
-  assembles from string fragments. The name closure is by spelling, so a tree
-  item that merely shares a laundered name is a false positive it accepts
-  rather than a hole it leaves.
-  Its ghost-path check is lexical too: `not yet on disk` exempts only the
-  concrete source path immediately before the marker in the same bullet,
-  before another concrete path appears.
-  Real enforcement needs a crate boundary and is out of this series' scope.
-  I15 is likewise a convention plus a lint: 4987 §-1.5 records the decision not
-  to move the destructive `RelayRecoveryActionKind` variants behind a private
-  constructor.
+- non_guarantees: I15 is a convention, not a sealed capability. The ghost-path
+  check of `scripts/check_reachability_change_surface.py` (run by
+  `scripts/ci-script-checks.sh`) is lexical: `not yet on disk` exempts only the
+  concrete source path immediately before the marker in the same bullet, before
+  another concrete path appears.
 - do_not_edit_without_migration_plan: n/a (no giant file). The transcript
   observation task that wrote the ledger went away with the tmux host (#7651 T3);
   composition reads whatever ledger file is already there.
@@ -435,7 +408,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
   `scripts/check_destructive_call_site_ratchet.py`, whose four categories are
   exactly 4987's destructive surfaces.
 - tests: `services::discord::health::reachability::composite::tests` in the
-  nextest lib run; `tests/test_reachability_row_independence.py` and
+  nextest lib run; `tests/test_reachability_change_surface.py` and
   `tests/test_reachability_canonical_equivalence.py` for the gates themselves.
 - related_issues: #5071, #4987, #4986, #4974.
 

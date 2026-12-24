@@ -33,7 +33,6 @@ def _mirror_sources() -> tuple[tuple[Path, ...], tuple[tuple[Path, bytes], ...]]
         Path("scripts/check_clippy_allow_ratchet.py"),
         Path("src/services/discord/health/reachability.rs"),
         *map(Path, GATE.DECLARATION_ONLY_TREE_REFERENCES),
-        *map(Path, GATE.SANCTIONED_TREE_CONSUMERS),
         *map(Path, GATE.JUDGMENT_TREE_CONSUMERS),
         *map(Path, GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS),
     }
@@ -67,11 +66,6 @@ def _mirror_repo(tmp: str) -> Path:
 # not appear in any allowance set, or the cases below would be testing the
 # allowances instead of the scan.
 INTRUDER_REL = "src/services/discord/health/stall_liveness.rs"
-
-# The sanctioned tier is empty since #5071 T4-B6 promoted its only member, so
-# the T4-B4 contract cases patch this synthetic member into the set. The path
-# must not exist in the repo and must not appear in any other allowance set.
-SANCTIONED_PROBE_REL = "src/services/discord/health/divergence_probe.rs"
 
 # A real judgment consumer (#5071 T4-B6) the judgment-contract cases overwrite.
 # Named literally rather than via `sorted(...)`: if it ever leaves the set, the
@@ -148,70 +142,6 @@ class SyntheticRootTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertProblem(_run(root), "grew a consumer")
-
-    def test_a_sanctioned_consumer_naming_the_tree_in_a_use_item_is_reported(self):
-        """#5071 T4-B4's sanction is for fully-qualified reads only.
-
-        The same alias laundering as above, launched from INSIDE a sanctioned
-        file: `use super::reachability as rx;` would let every later read hide
-        behind `rx::`, and a `pub use` would republish the tree to files the
-        scan then reports as clean. Both spellings live in `use` items, so a
-        sanctioned file with a tree-naming `use` item must be reported even
-        though its qualified reads are allowed.
-
-        The tier is empty since #5071 T4-B6 promoted `health/snapshot.rs` to a
-        judgment consumer, so a synthetic member holds the rule for the next
-        divergence-only reader."""
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            sanctioned = SANCTIONED_PROBE_REL
-            (root / sanctioned).write_text(
-                "#[cfg(unix)]\n"
-                "use super::reachability as rx;\n"
-                "\n"
-                "#[cfg(unix)]\n"
-                "fn observe() -> &'static str {\n"
-                "    rx::divergence::RowCoordinateDivergence::Unknown.as_str()\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            with mock.patch.object(
-                GATE, "SANCTIONED_TREE_CONSUMERS", {sanctioned}
-            ):
-                problems = _run(root)
-            self.assertProblem(problems, "fully-qualified paths only")
-
-    def test_the_sanctioned_consumer_cannot_read_a_verdict(self):
-        """The sanction names ONE read — the descriptive `divergence` record.
-
-        A fully-qualified `verdict` read contains no `use` item, so the alias
-        scan alone would pass it, and the sanction would be covering more than
-        its slice landed. This is the mutation that keeps the tier honest: the
-        qualified read that IS sanctioned stays clean, the sibling path is
-        reported. Same synthetic member as above — the tier is empty since
-        #5071 T4-B6."""
-        with TemporaryDirectory() as tmp:
-            root = _mirror_repo(tmp)
-            sanctioned = SANCTIONED_PROBE_REL
-            (root / sanctioned).write_text(
-                "#[cfg(unix)]\n"
-                "fn observe() -> &'static str {\n"
-                "    super::reachability::divergence::RowCoordinateDivergence"
-                "::Unknown.as_str()\n"
-                "}\n"
-                "\n"
-                "#[cfg(unix)]\n"
-                "fn forbidden() {\n"
-                "    let _ = super::reachability::verdict::ReachabilityVerdict"
-                "::Unknown;\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            with mock.patch.object(
-                GATE, "SANCTIONED_TREE_CONSUMERS", {sanctioned}
-            ):
-                problems = _run(root)
-            self.assertProblem(problems, "this sanction covers exactly")
 
     def test_a_stale_consumer_allowance_is_reported(self):
         """The allowance and the read it allows must move together, exactly
@@ -353,11 +283,11 @@ class SyntheticRootTests(unittest.TestCase):
             self.assertEqual(_run(root), [])
 
     def test_a_judgment_consumer_reading_the_ledger_is_reported(self):
-        """T4-B6 unlocks four paths; the ledger is not one of them.
+        """T4-B6 unlocks two paths; the ledger is not one of them.
 
         A consumer that reads the ledger is rebuilding the classification
         outside `composite`, which is exactly the judgment-authority sprawl the
-        four-path list exists to refuse."""
+        path list exists to refuse."""
         with TemporaryDirectory() as tmp:
             root = _mirror_repo(tmp)
             (root / JUDGMENT_CONSUMER_REL).write_text(
@@ -372,8 +302,8 @@ class SyntheticRootTests(unittest.TestCase):
     def test_a_judgment_consumer_may_import_and_read_the_verdict(self):
         """The allowance itself, next to its three refusals.
 
-        A plain private `use` plus fully-qualified `verdict` and `divergence`
-        reads is exactly the shape T4-B6 landed in `health/snapshot.rs`; if
+        A plain private `use` plus a fully-qualified `verdict`
+        read is exactly the shape T4-B6 landed in `health/snapshot.rs`; if
         this scans dirty, the gate is refusing the slice it was amended to
         admit."""
         with TemporaryDirectory() as tmp:
@@ -384,8 +314,8 @@ class SyntheticRootTests(unittest.TestCase):
                 "\n"
                 "#[cfg(unix)]\n"
                 "fn compose() -> ReachabilityVerdict {\n"
-                "    let _ = super::reachability::divergence"
-                "::RowCoordinateDivergence::Unknown;\n"
+                "    let _ = super::reachability::verdict"
+                "::ReachabilityVerdict::Reachable;\n"
                 "    ReachabilityVerdict::Unknown\n"
                 "}\n",
                 encoding="utf-8",
