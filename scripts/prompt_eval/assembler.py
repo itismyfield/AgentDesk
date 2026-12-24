@@ -11,7 +11,6 @@ else:
 
 RULES = {
     "prompts/review-rules.md": ("review_rules", ""),
-    "prompts/review-tuning.md": ("review_tuning", "{{guidance}}"),
     "prompts/lite-channel-rules.md": ("lite_channel_rules", ""),
     "prompts/shared-agent-rules.md": ("shared_agent_rules", "{{rules}}"),
     "prompts/channel-role-binding.md": ("role_binding_contract", ""),

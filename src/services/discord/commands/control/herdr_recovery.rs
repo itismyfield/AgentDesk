@@ -1,8 +1,7 @@
 //! A replaced-root clear discards waiting input independently of execution retirement.
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
@@ -81,10 +80,8 @@ pub(super) async fn clear(
         pool, provider, channel, &row,
     )
     .await;
-    let (original, excluded) = original_execution(shared, channel).await;
-    let reason = original.err();
-    let logical = record.owner.logical_key.as_str();
-    discard_waiting(shared, provider, channel, logical, &excluded, report).await;
+    let reason = original_execution(shared, channel).await.err();
+    discard_waiting(shared, provider, channel, report).await;
     if via_parent.is_some() && record.state == HostedState::Retired {
         use super::clear_teardown::{HerdrEnd, end_herdr};
         if reason.is_some() || guard.is_none() {
@@ -205,38 +202,28 @@ async fn commit_conversation_reset(
     native::clear_process_reset_pending(shared, channel).await;
 }
 
-async fn original_execution(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-) -> (Result<(), String>, BTreeSet<MessageId>) {
-    let mut excluded = BTreeSet::new();
-    let mut reason = None;
-    if let Some(mailbox) = shared.mailbox_peek(channel) {
-        match mailbox.try_snapshot().await {
-            Ok(s) => {
-                excluded.extend(s.active_user_message_id);
-                excluded.extend(s.active_absorbed_source_ids.iter().copied());
-                if s.cancel_token.is_some()
-                    || s.active_user_message_id.is_some()
-                    || s.active_turn_nonce.is_some()
-                    || s.active_request_owner.is_some()
-                    || !s.active_absorbed_source_ids.is_empty()
-                {
-                    reason = Some("original actor is active".into());
-                }
-            }
-            Err(_) => reason = Some("original mailbox unreadable".into()),
-        }
+async fn original_execution(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return Ok(());
+    };
+    let Ok(s) = mailbox.try_snapshot().await else {
+        return Err("original mailbox unreadable".into());
+    };
+    if s.cancel_token.is_some()
+        || s.active_user_message_id.is_some()
+        || s.active_turn_nonce.is_some()
+        || s.active_request_owner.is_some()
+        || !s.active_absorbed_source_ids.is_empty()
+    {
+        return Err("original actor is active".into());
     }
-    (reason.map_or(Ok(()), Err), excluded)
+    Ok(())
 }
 
 async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    logical: &str,
-    excluded: &BTreeSet<MessageId>,
     report: &mut ClearReport,
 ) {
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -251,27 +238,13 @@ async fn discard_waiting(
     )
     .await;
     match discarded {
-        Ok(mut cleared) => {
+        Ok(cleared) => {
             super::super::super::queue_io::clear_discarded_early(
                 shared,
                 channel,
                 &cleared.discarded_message_ids,
             )
             .await;
-            let mut excluded = excluded.clone();
-            excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
-                provider.as_str(),
-                channel.get(),
-                logical,
-                &excluded,
-            ) {
-                Ok(ids) => cleared.discarded_message_ids.extend(ids),
-                Err(error) => {
-                    cleared.persistence.count_unknown = true;
-                    report.fail("legacy_pending_discard", &error);
-                }
-            }
             super::super::super::catch_up::retry_state::discard_cleared_backlog(
                 shared,
                 provider,

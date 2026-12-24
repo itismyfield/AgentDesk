@@ -20,14 +20,6 @@ impl TuiInputAction {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptReadinessSnapshot {
-    pub prompt_marker_detected: bool,
-    pub tmux_pane_alive: bool,
-    pub capture_available: bool,
-    pub pane_tail: String,
-}
-
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;

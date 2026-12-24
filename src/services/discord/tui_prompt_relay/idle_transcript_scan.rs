@@ -1,71 +1,24 @@
-//! #3479 rank-10: the PURE transcript/rollout scanners that the Claude/Codex
-//! idle relay loops use to find the next (or newest) operator-typed prompt.
-//!
-//! These functions are byte-stream parsers with no Discord-IO or `SharedData`
-//! coupling — they only read a transcript/rollout file and delegate prompt
-//! extraction to `crate::services::tui_prompt_dedupe`. They live in a capped
-//! sibling module; the scan-result enums and the helpers are re-imported by the
-//! parent so the stateful idle-relay call sites stay byte-identical.
-
 use std::io::Read;
 
 use super::*;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum CodexIdleRolloutScan {
-    NoPrompt {
-        offset: u64,
-    },
-    Prompt {
-        prompt: String,
-        line_end_offset: u64,
-        entry_id: Option<String>,
-        /// The turn and creation time the record names itself.
-        evidence: crate::services::tui_prompt_dedupe::RecordEvidence,
-    },
-}
-
-#[cfg(test)]
-pub(super) fn scan_codex_idle_rollout_for_prompt(
-    rollout_path: &Path,
-    start_offset: u64,
-) -> Result<CodexIdleRolloutScan, String> {
-    scan_codex_records(
-        std::fs::File::open(rollout_path).map_err(|error| error.to_string())?,
-        start_offset,
-        None,
-        true,
-        start_offset,
-    )
-    .map(|batch| batch.0)
-}
+use crate::services::codex_tui::session::checkpoint::{ScanStats, boundary};
 
 pub(super) fn scan_codex_records(
     mut file: std::fs::File,
     start_offset: u64,
     end: Option<u64>,
-    find_prompt: bool,
-    stats_floor: u64,
-) -> Result<
-    (
-        CodexIdleRolloutScan,
-        crate::services::codex_tui::session::checkpoint::ScanStats,
-    ),
-    String,
-> {
+) -> Result<(u64, ScanStats), String> {
     let len = file.metadata().map_err(|error| error.to_string())?.len();
     let end = end.unwrap_or(len);
     if start_offset > end || end > len {
         return Err("Codex scan range beyond source".to_string());
     }
-    let mut offset =
-        crate::services::codex_tui::session::checkpoint::boundary(&mut file, start_offset)
-            .map_err(|error| error.to_string())?;
+    let mut offset = boundary(&mut file, start_offset).map_err(|error| error.to_string())?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| error.to_string())?;
     let mut reader = std::io::BufReader::new(file.take(end - offset));
     let mut line = String::new();
-    let mut stats = crate::services::codex_tui::session::checkpoint::ScanStats::default();
+    let mut stats = ScanStats::default();
     loop {
         line.clear();
         let line_start_offset = offset;
@@ -73,12 +26,7 @@ pub(super) fn scan_codex_records(
             .read_line(&mut line)
             .map_err(|error| error.to_string())?;
         if bytes_read == 0 || !line.ends_with('\n') {
-            return Ok((
-                CodexIdleRolloutScan::NoPrompt {
-                    offset: line_start_offset,
-                },
-                stats,
-            ));
+            return Ok((line_start_offset, stats));
         }
         offset = offset.saturating_add(bytes_read as u64);
         let json = serde_json::from_str::<serde_json::Value>(line.trim()).ok();
@@ -89,26 +37,7 @@ pub(super) fn scan_codex_records(
                 json,
             );
         }
-        if find_prompt
-            && let Some((prompt, entry_id, evidence)) = json.as_ref().and_then(|json| {
-                crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt_with_evidence(
-                    json,
-                )
-            })
-        {
-            return Ok((
-                CodexIdleRolloutScan::Prompt {
-                    prompt,
-                    line_end_offset: offset,
-                    entry_id,
-                    evidence,
-                },
-                stats,
-            ));
-        }
-        if line_start_offset >= stats_floor {
-            stats.observe(bytes_read, json.as_ref());
-        }
+        stats.observe(bytes_read, json.as_ref());
     }
 }
 
@@ -125,12 +54,9 @@ mod tests {
             "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\"";
         std::fs::write(&rollout, format!("{complete}{partial}")).expect("write rollout");
 
-        assert_eq!(
-            scan_codex_idle_rollout_for_prompt(&rollout, 0).expect("scan partial"),
-            CodexIdleRolloutScan::NoPrompt {
-                offset: complete.len() as u64,
-            }
-        );
+        let file = std::fs::File::open(&rollout).expect("open rollout");
+        let (end, _) = scan_codex_records(file, 0, None).expect("scan partial");
+        assert_eq!(end, complete.len() as u64);
     }
 
     #[test]
@@ -140,71 +66,10 @@ mod tests {
         let prompt = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"after shrink\"}]}}\n";
         std::fs::write(&rollout, prompt).expect("write rollout");
 
+        let file = std::fs::File::open(&rollout).expect("open rollout");
         assert!(
-            scan_codex_idle_rollout_for_prompt(&rollout, 99_999).is_err(),
+            scan_codex_records(file, 99_999, None).is_err(),
             "a stale source cursor must not grant a scan from zero"
-        );
-    }
-
-    #[test]
-    fn codex_idle_rollout_scan_threads_entry_id_into_replay_dedupe() {
-        let _guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        let dir = tempfile::tempdir().expect("temp dir");
-        let rollout = dir.path().join("rollout.jsonl");
-        let entry_id = "codex-user-entry-3676";
-        let prompt = format!(
-            "{{\"type\":\"response_item\",\"payload\":{{\"id\":\"{entry_id}\",\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"direct codex prompt\"}}]}}}}\n"
-        );
-        std::fs::write(&rollout, &prompt).expect("write rollout");
-
-        let (text, line_end_offset, scanned_entry_id) =
-            match scan_codex_idle_rollout_for_prompt(&rollout, 0).expect("scan") {
-                CodexIdleRolloutScan::Prompt {
-                    prompt,
-                    line_end_offset,
-                    entry_id,
-                    ..
-                } => (prompt, line_end_offset, entry_id),
-                other => panic!("expected Codex prompt, got {other:?}"),
-            };
-        assert_eq!(text, "direct codex prompt");
-        assert_eq!(line_end_offset, prompt.len() as u64);
-        assert_eq!(scanned_entry_id.as_deref(), Some(entry_id));
-
-        let first = crate::services::tui_prompt_dedupe::observe_prompt_by_tmux_with_entry_id_at(
-            crate::services::provider::ProviderKind::Codex.as_str(),
-            "AgentDesk-codex-entry-id",
-            &text,
-            scanned_entry_id.as_deref(),
-            chrono::Utc::now(),
-        );
-        assert_eq!(
-            first,
-            crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-        );
-
-        let (re_prompt, re_entry_id) =
-            match scan_codex_idle_rollout_for_prompt(&rollout, 0).expect("rescan") {
-                CodexIdleRolloutScan::Prompt {
-                    prompt, entry_id, ..
-                } => (prompt, entry_id),
-                other => panic!("expected rescan prompt, got {other:?}"),
-            };
-        assert_eq!(re_prompt, text);
-        assert_eq!(re_entry_id.as_deref(), Some(entry_id));
-        let second = crate::services::tui_prompt_dedupe::observe_prompt_by_tmux_with_entry_id_at(
-            crate::services::provider::ProviderKind::Codex.as_str(),
-            "AgentDesk-codex-entry-id",
-            &re_prompt,
-            re_entry_id.as_deref(),
-            chrono::Utc::now(),
-        );
-        assert_eq!(
-            second,
-            crate::services::tui_prompt_dedupe::PromptObservation::SuppressedReplayedEntry
         );
     }
 }

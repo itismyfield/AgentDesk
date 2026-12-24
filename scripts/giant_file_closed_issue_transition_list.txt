@@ -17,7 +17,6 @@ gate for three consecutive nightly runs. None of them is a giant any more --
 measured production LoC against the 1000-line threshold:
   - server/worker_registry.rs                             483  (#5688)
   - services/discord/outbound/turn_output_controller.rs   996  (#5679)
-  - services/discord/tui_direct_pending_start.rs          935  (#5699)
   - services/discord/turn_finalizer.rs                    844
 (paths above are relative to src/, so that this prose is not parsed as entries)
 See the TRANSITION-LIST CLEANUP note in scripts/giant_file_registry.toml: it
@@ -78,7 +77,6 @@ src/services/routines/store.rs
 src/services/codex_tui/rollout_tail.rs
 src/services/discord/catch_up.rs
 src/services/discord/health/recovery.rs
-src/services/discord/outbound/delivery_record.rs
 src/services/discord/router/intake_gate.rs
 src/services/discord/router/message_handler/intake_turn.rs
 src/services/discord/tui_prompt_relay/synthetic_start.rs

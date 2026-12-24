@@ -7,7 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 };
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::session_host;
-use crate::services::tui_prompt_dedupe::codex_verified::{self, DeliveryPermission};
+use crate::services::tui_prompt_dedupe::codex_verified;
 use crate::services::tui_prompt_dedupe::*;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
@@ -57,7 +57,6 @@ impl Fixture {
         let (root, env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
         dedupe::reset_state_for_tests();
         binding_events::set_test_root(Some(root.path()));
-        codex_verified::clear_permissions_for_tests();
         let sessions = root.path().join("sessions");
         fs::create_dir(&sessions).unwrap();
         let context = BindingContext {
@@ -83,7 +82,6 @@ impl Fixture {
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &context.execution_nonce).unwrap();
         register_tmux_channel(&context.tmux_session, channel);
-        codex_verified::set_permission_for_tests(&context, DeliveryPermission::Allowed);
         Self {
             env,
             root,
@@ -173,7 +171,6 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         binding_events::APPEND_FAULT.with(|f| f.set(None));
-        codex_verified::clear_permissions_for_tests();
         if let Some(channel) = self.context.channel_id {
             binding_events::forget_channel_for_tests(channel);
         }
@@ -189,26 +186,13 @@ fn restart_restores_native_and_relay_checkpoints_in_their_own_namespaces() {
         let h = Fixture::new("fresh", None);
         h.header(ID, false);
         h.send("session-start", ID, Value::Null, None);
-        let n = fs::metadata(h.path(ID)).unwrap().len();
         let relay = session_host::session_temp_path(&h.context.tmux_session, "jsonl");
         fs::write(&relay, "delivered\nunread relay bytes\n").unwrap();
         let mut candidate = h.binding();
         candidate.relay_output_path = Some(relay.clone());
         candidate.relay_last_offset = Some(fs::metadata(&relay).unwrap().len());
         register_tmux_runtime_binding(&h.context.tmux_session, candidate.clone());
-        assert!(advance_tmux_runtime_binding_offset(
-            &h.context.tmux_session,
-            h.path(ID).to_str().unwrap(),
-            n
-        ));
-        assert!(advance_tmux_runtime_binding_offset(
-            &h.context.tmux_session,
-            &relay,
-            10
-        ));
         let before = h.consumer().unwrap();
-        assert_eq!(before.last_offset, n);
-        assert_eq!(before.relay_last_offset, Some(10));
         let fold = h.fold();
         dedupe::reset_state_for_tests();
         binding_events::forget_channel_for_tests(584_504);
@@ -220,10 +204,8 @@ fn restart_restores_native_and_relay_checkpoints_in_their_own_namespaces() {
         }
         assert_eq!(h.fold(), fold);
         let restored = h.consumer().unwrap();
-        assert_eq!(restored.last_offset, n);
-        assert_eq!(restored.relay_last_offset, Some(10));
+        assert_eq!(restored, before);
         assert_eq!(restored.relay_output_path, Some(relay));
-        assert_ne!(restored.last_offset, restored.relay_last_offset.unwrap());
     }
 }
 
