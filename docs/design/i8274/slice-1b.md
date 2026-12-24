@@ -7,7 +7,7 @@
 
 ## 설계 델타
 
-조각 1의 `AgyForeground::from_claim`은 실제 Discord 메시지, `Foreground`, inflight 저장 성공과 일치하는 nonce를 요구한다. headless 생산자는 `agy_foreground: None`을 전달한다. `AgySpool::reserve`는 숫자 메시지 ID를 create-once 디렉터리 이름으로 쓰고 `open`에 `discord_foreground`를 기록한다. agy HTTP의 직접 시작과 큐 등록은 서로 다른 합성 ID를 만들 수 있으므로 숫자만 넘기면 같은 GUID의 재입장을 차단할 수 없다. 좌표는 `provider_dispatch/stream_json_turn.rs:39,68,94,125`, `headless_turn.rs:1004,1133`, `store/agy_spool.rs:20,82,93,107`, `health/turn_deliver.rs:330,338,478`이다.
+조각 1의 `AgyForeground::from_claim`은 실제 Discord 메시지, `Foreground`, inflight 저장 성공과 일치하는 nonce를 요구한다. headless 생산자는 `agy_foreground: None`을 전달한다. `AgySpool::reserve`는 숫자 메시지 ID를 create-once 디렉터리 이름으로 쓰고 `open`에 `discord_foreground`를 기록한다. agy HTTP의 직접 시작과 큐 등록은 서로 다른 합성 ID를 만들 수 있으므로 숫자만 넘기면 같은 GUID의 재입장을 차단할 수 없다. 좌표는 `provider_dispatch/stream_json_turn.rs,68,94,125`, `headless_turn.rs:1004,1133`, `store/agy_spool.rs:20,82,93,107`, `health/turn_deliver.rs:330,338,478`이다.
 
 승인된 두 계약이다.
 
