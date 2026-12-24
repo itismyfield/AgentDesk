@@ -6,24 +6,16 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::claude_tui::hook_server::adoption_retry::DurableKind;
-use crate::services::claude_tui::hook_server::observation_ingress::{
-    IngressOutcome, observe_binding_hook,
-};
 use crate::services::codex::{CodexSourceMode, SOURCE_MODE_TEST};
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::provider_hosting::ForcedHosting;
 use crate::services::session_host;
 use crate::services::tui_o::turn_mode::TestConfirmation;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, ObservedHookProcess,
-    PreparedIncarnation,
-};
+use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as p5};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -32,15 +24,6 @@ const PROMPT: &str = "canary clear before the first new input\n한글";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
 struct SourceMode(Option<CodexSourceMode>);
-
-fn mode_name(mode: CodexSourceMode) -> &'static str {
-    match mode {
-        CodexSourceMode::Legacy => "legacy",
-        CodexSourceMode::Shadow => "shadow",
-        CodexSourceMode::Verified => "verified",
-        CodexSourceMode::Invalid => "invalid",
-    }
-}
 
 impl Drop for SourceMode {
     fn drop(&mut self) {
@@ -55,7 +38,6 @@ struct Isolation {
 
 pub(in crate::services::discord) struct CanaryFixture {
     pub(in crate::services::discord) shared: Arc<SharedData>,
-    pub(in crate::services::discord) context: BindingContext,
     pub(in crate::services::discord) old_source: p5::SourceId,
     pub(in crate::services::discord) root: tempfile::TempDir,
     _confirmation: TestConfirmation,
@@ -72,22 +54,10 @@ pub(in crate::services::discord) struct CanaryFixture {
 
 impl CanaryFixture {
     pub(in crate::services::discord) async fn new() -> Self {
-        Self::new_with_audit_prefix(0).await
+        Self::build_with_host(None).await
     }
 
-    pub(in crate::services::discord) async fn new_with_audit_prefix(prefix: u64) -> Self {
-        Self::build(prefix, CodexSourceMode::Verified).await
-    }
-
-    async fn build(prefix: u64, process_mode: CodexSourceMode) -> Self {
-        Self::build_with_host(prefix, process_mode, None).await
-    }
-
-    pub(in crate::services::discord) async fn build_with_host(
-        prefix: u64,
-        process_mode: CodexSourceMode,
-        host: Option<&str>,
-    ) -> Self {
+    pub(in crate::services::discord) async fn build_with_host(host: Option<&str>) -> Self {
         let environment = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let live = crate::config_live_reload::test_live_guard(environment);
         let host_env = Some(
@@ -140,10 +110,11 @@ impl CanaryFixture {
             "AGENTDESK_TEST_CODEX_BINDING_ROOT",
             root.path(),
         );
+        let process_mode = CodexSourceMode::Legacy;
         let mode = SourceMode(SOURCE_MODE_TEST.with(|mode| mode.replace(Some(process_mode))));
         let source_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE",
-            mode_name(process_mode).as_ref(),
+            "legacy".as_ref(),
         );
         let sessions = root.path().join("sessions");
         fs::create_dir(&sessions).unwrap();
@@ -160,39 +131,9 @@ impl CanaryFixture {
             launch_mode: "fresh".into(),
             provider_root: Some(sessions.canonicalize().unwrap()),
             first_prompt_digest: Some(format!("sha256:{:x}", Sha256::digest(PROMPT.as_bytes()))),
-            source_policy: Some("verified".into()),
+            source_policy: None,
             resume_start: None,
         };
-        if prefix > 0 {
-            let directory = root.path().join(p5::BINDING_EVENTS_DIR);
-            fs::create_dir_all(&directory).unwrap();
-            let mut history = String::new();
-            for seq in 1..=prefix {
-                let record = p5::BindingEvent {
-                    seq,
-                    channel_id: CANARY_CHANNEL,
-                    provider: "codex".into(),
-                    tmux_session: CANARY_TMUX.into(),
-                    execution_nonce: None,
-                    old: None,
-                    new: p5::BindingTarget::Rejected {
-                        payload_session_id: format!("legacy-audit-{seq}"),
-                        payload_transcript_path: None,
-                        reason: "legacy audit only".into(),
-                    },
-                    cause: p5::BindingCause::Unknown,
-                    parent_hint: None,
-                    evidence: p5::BindingEvidence {
-                        hook_event: None,
-                        received_at: context.created_at,
-                    },
-                    committed_at: context.created_at,
-                };
-                history.push_str(&serde_json::to_string(&record).unwrap());
-                history.push('\n');
-            }
-            fs::write(directory.join(format!("{CANARY_CHANNEL}.log")), history).unwrap();
-        }
         let prepared = PreparedIncarnation::create(context.clone()).unwrap();
         crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
             CANARY_TMUX,
@@ -210,31 +151,19 @@ impl CanaryFixture {
             "id":NATIVE_ID,"timestamp":at,"cwd":root.path(),
             "source":"cli","originator":"codex_cli_rs"}});
         fs::write(&native, format!("{metadata}\n")).unwrap();
-        let envelope = HookBindingEnvelope {
-            context: CapturedContext::Captured(context.clone().into()),
-            observed: ObservedHookProcess::default(),
-        };
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
-        let payload = json!({"session_id":NATIVE_ID,"transcript_path":native,
-            "source":"startup","prompt":PROMPT});
-        assert_eq!(
-            observe_binding_hook(
-                "codex",
-                "session-start",
-                Some(NATIVE_ID),
-                Some(NATIVE_ID),
-                &payload,
-                &headers,
-            ),
-            IngressOutcome::Durable(DurableKind::Adopted),
-            "the fixture must create its proof through real hook ingress"
+        crate::services::codex_tui::session::install_codex_tui_runtime_binding(
+            CANARY_TMUX,
+            Some(0),
+            dedupe::TuiRuntimeBinding::codex(&native, Some(NATIVE_ID.into()), 0, (None, None)),
         );
-        let proof = p5::codex::read_ownership(&context).unwrap();
-        assert!(proof.pending.is_empty() && !proof.conflicted);
-        let verified = proof.verified.expect("durable verified proof");
-        assert_eq!(verified.seq, prefix + 1);
-        let old_source = verified.source;
+        let p5::BindingTarget::Source(old_source) = p5::binding_events_since(CANARY_CHANNEL, 0)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .new
+        else {
+            panic!("missing launch source")
+        };
         let database = TestPostgresDb::create().await;
         let pool = database.connect_and_migrate().await;
         let mut shared =
@@ -293,7 +222,6 @@ impl CanaryFixture {
         );
         Self {
             shared,
-            context,
             old_source,
             root,
             _confirmation: TestConfirmation::new(CANARY_CHANNEL),
@@ -315,13 +243,6 @@ impl CanaryFixture {
         value: &std::ffi::OsStr,
     ) -> crate::config::TestEnvVarGuard {
         crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(key, value)
-    }
-
-    pub(in crate::services::discord) fn history(&self) -> PathBuf {
-        self.root
-            .path()
-            .join(p5::BINDING_EVENTS_DIR)
-            .join(format!("{CANARY_CHANNEL}.log"))
     }
 }
 

@@ -152,7 +152,6 @@ where
     B: BindingEvents,
 {
     let run = || {
-        let commands = codex_submission::take_spawn_receiver();
         let projections = (unsettled, owing);
         tokio::spawn(run_publishing(
             writer,
@@ -161,7 +160,6 @@ where
             (stop, resumed),
             projections,
             (None, readers, config.producer_absent, native),
-            commands,
         ))
     };
     config.enabled.then(run)

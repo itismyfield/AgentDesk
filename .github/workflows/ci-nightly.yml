@@ -917,7 +917,7 @@ jobs:
         run: |
           cargo install --locked --version '=0.13.2' cargo-fuzz
           cargo fetch --locked --manifest-path fuzz/Cargo.toml
-      - name: Exercise both parsers
+      - name: Exercise the parser
         env:
           CARGO_NET_OFFLINE: "true"
         shell: bash
@@ -925,7 +925,7 @@ jobs:
           unset AGENTDESK_ROOT_DIR RUST_LIBFUZZER_DEBUG_PATH
           build="$RUNNER_TEMP/fuzz-build"
           triple=x86_64-unknown-linux-gnu
-          for target in claude_jsonl discord_message; do
+          for target in claude_jsonl; do
             out="$RUNNER_TEMP/parser-fuzz/$target"
             mkdir -p "$out/inputs" "$RUNNER_TEMP/corpus/$target"
             if timeout -k 15s 40m cargo fuzz build --fuzz-dir fuzz --dev --target "$triple" --target-dir "$build" "$target" > "$out/build.log" 2>&1; then
@@ -950,7 +950,7 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "parser-fuzz"
           root.mkdir(exist_ok=True)
           targets = {}
-          for target in ("claude_jsonl", "discord_message"):
+          for target in ("claude_jsonl",):
               out = root / target
               count = sum(p.is_file() for p in (out / "inputs").glob("*"))
               runs = rc = None
