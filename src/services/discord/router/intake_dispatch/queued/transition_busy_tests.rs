@@ -23,6 +23,7 @@ fn item(id: u64) -> Intervention {
             queued_generation: 7,
             enqueued_at_epoch_us: Some(123456),
             preserve_on_cancel: true,
+            verified_human: false,
             route: None,
             origin: None,
             origin_id: None,

@@ -135,6 +135,7 @@ review_mcp_allowlist: []
 
 agents:
   - id: ch-td
+    kind: null
     # Optional shared Memento workspace; missing/blank preserves legacy cwd scope.
     memory_group: cookingheart
     name: "TD"

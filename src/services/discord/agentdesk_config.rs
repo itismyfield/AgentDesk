@@ -72,6 +72,7 @@ pub fn ensure_agent_setup_config(
     let mut next_agents = config.agents.clone();
     next_agents.push(AgentDef {
         id: input.agent_id.clone(),
+        kind: None,
         name: input.agent_id.clone(),
         name_ko: None,
         provider: input.provider.clone(),

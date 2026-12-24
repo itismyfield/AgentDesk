@@ -167,7 +167,8 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         let terminal = local_end
             || row["type"] == "result"
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
-            || interrupted;
+            || interrupted
+            || record.failed_reply(&source.native);
         if terminal {
             frame.terminal = offset;
             frame.uses.clear();
