@@ -2370,14 +2370,12 @@ mod fake_discord {
             let next = t.send("next8691");
             let mark: Value = serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
             let ended: chrono::DateTime<chrono::Utc> = serde_json::from_value(mark["at"].clone()).unwrap();
-            let sent: chrono::DateTime<chrono::Utc> = serde_json::from_value(next["d"]["timestamp"].clone()).unwrap();
-            assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
+            t.assert_background_followup(&next, "next8691", ended).await;
             t.visible("parent-done8691").await;
             t.visible("next-done8691").await;
             t.upgrade_completed(&first).await;
             t.upgrade_completed(&next).await;
             t.assert_inputs(&["first8691", "next8691"]);
-            t.assert_injection_delay(&next, "next8691");
             let acks: Vec<_> = t.reaction_changes(&first).into_iter().filter(|(_, emoji)| emoji == "✅").map(|(added,_)| added).collect();
             assert_eq!(acks, [true]);
             assert_eq!(t.count("첫 전달 시도 중"), 0);
