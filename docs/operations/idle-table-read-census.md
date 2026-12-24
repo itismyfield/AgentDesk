@@ -4,13 +4,13 @@ The input was a 27-second delta of PostgreSQL table scan counters after 47 hours
 
 | Path | What the patch removes | What still needs a read |
 | --- | --- | --- |
-| Campaign live status and agent list | Per-card probes of empty dispatch/queue tables; per-agent probes of empty dispatches. The empty-table guard is evaluated once per statement, not cached across calls. | A new queue can exist without any dispatch; an older working dispatch can exist behind a newer one. A populated list may pay one extra existence probe per guarded table. |
+| Campaign live status, agent list and detail, routine tick | All dispatch and automatic queue lookups on these paths, even with historical rows. Dispatch, queue and linked session fields return null, running returns false and agent current task returns null. | Campaigns still resolve issue cards. Agents retain completion counts, token totals and live session information. Routines still check active sessions. |
 | Session update/delete replay fence | Lookup for a NULL dispatch or receipt link. | A non-NULL link still consults the actual disposition; withheld replay still fences update and deletion. |
 | Repost tick | Per-key expiration, payload and attempt reads for keys that have a durable receipt and no open slot. | Attribution still includes all keys. A receipted key with an open slot is not done. Grants, lease checks, pending work and recovery stay authoritative. |
 | Session identity and owner refresh | Alias lookup with no supplied key; one empty active-owner scan per channel in a refresh batch. | Keyed alias lookup, conflicting identity, provider and generation checks remain. Owner batches read the matching active set at the statement snapshot. |
 | Remote mailbox | A normal outbox entry, an all-synthetic input batch and Discord events that cannot have been admitted do not need a request-history lookup. | An eligible real input can have remote custody even after a rebind or body pruning, including on another node. The outbox marker only selects a lookup: the ownership lookup by outbox ID still supplies the original destination and verifies the content digest. Configured or draining workers still run. |
 
-**Retirement decision:** do not drop `task_dispatches` or `auto_queue_entries` here. The former still supplies transcript ownership, dashboard metadata and replay protection; the latter still supplies campaign queue status and participates in the replay fence. [#7438](https://github.com/itismyfield/AgentDesk/issues/7438) makes old-ledger retirement conditional on the transition and user confirmation; lack of recent writes is not that confirmation.
+**Retirement decision.** No product code inserts rows into `task_dispatches` or `auto_queue_entries`, so these status joins can be removed now. [#7438 r10](https://github.com/itismyfield/AgentDesk/issues/7438) records that the automatic queue is gone. Its confirmation requirement concerns the campaign ledger. Dropping the tables and retiring replay fences require separate review and confirmation.
 
 ## Direct SQL locations before the patch
 
