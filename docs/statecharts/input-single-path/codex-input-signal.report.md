@@ -58,7 +58,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 | `AskOpens`, `HookExpires` | `claude_tui/hook_server.rs:508` → `codex_tui/readiness.rs:81` `note_hook`; `:142` `permission_asked`; `:23` 2초 |
 | `AskTitled`, `AskAnswered`, `Approval` | `codex_tui/signal.rs:23` `awaits_answer`, `:28` `admit` |
 | `Type`과 보류 시작 | `codex/herdr_turn.rs:879`, `codex/herdr_turn/first_input.rs:164` → `codex/herdr_turn/input_hold.rs:70` `record`; 키는 `codex_tui/host_input.rs:14` |
-| `Record`, `ReaderSees` | `codex_tui/rollout_tail/following_source.rs:317` → `codex/herdr_turn/input_hold.rs:26`, `:49` |
+| `Record`, `ReaderSees` | `codex_tui/rollout_tail/following_source.rs` `tail_with_clock` → `codex/herdr_turn/input_hold.rs:26`, `:49` |
 | `ReadEnds` | `codex/herdr_turn/input_hold.rs:58` |
 | `Restart`, `NextFinds` | `codex/herdr_turn/input_hold.rs:89` `admit_next`, `:168` `in_rollout` |
 | `NextSettles` | `codex/herdr_turn/input_hold.rs:31` `submitted`(Enter 확인 시각), `:89` `admit_next` → `claude/herdr_turn/hold_resolve.rs:129` `judge_with` |

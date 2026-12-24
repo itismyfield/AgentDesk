@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::pieces::{Derived, UnitDeriver};
-use crate::services::tui_o::shadow::capture::{SourceCapture, file_identity};
+use crate::services::tui_o::shadow::capture::{SourceCapture, file_identity, stat};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId,
 };
@@ -63,7 +63,7 @@ pub fn scan_claude_transcripts(
 
 /// `None` means the candidate was skipped. A verdict requires a stable source.
 fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<ReplayVerdict>> {
-    let meta = match fs::metadata(path) {
+    let meta = match stat::path(path) {
         Ok(meta) => meta,
         Err(error)
             if error.kind() == io::ErrorKind::NotFound

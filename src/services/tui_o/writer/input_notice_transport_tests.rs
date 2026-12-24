@@ -26,8 +26,9 @@ pub(crate) fn materialized_notice_in(
     let mut bytes = raw.clone();
     bytes.push(b'\n');
     std::fs::write(&path, bytes).unwrap();
-    let (dev, ino) =
-        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+        &crate::services::tui_o::shadow::capture::stat::path(&path).unwrap(),
+    );
     let source = SourceId {
         session_id: "native-session".into(),
         path,

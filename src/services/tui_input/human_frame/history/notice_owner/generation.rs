@@ -19,7 +19,7 @@ pub(super) fn retry_delay(repeats: u32) -> Duration {
 pub(crate) fn fingerprint(path: &Path) -> Option<Fingerprint> {
     #[cfg(any(test, feature = "test-support"))]
     super::context_observation::tests::stat(path);
-    Fingerprint::of(&std::fs::metadata(path).ok()?).ok()
+    Fingerprint::of(&crate::services::tui_o::shadow::capture::stat::path(path).ok()?).ok()
 }
 
 #[derive(Clone, PartialEq, Eq)]
