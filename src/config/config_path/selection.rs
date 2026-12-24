@@ -25,10 +25,7 @@ pub(super) fn resolve_with(
         .into_iter()
         .flatten()
         .collect();
-    search(explicit, &roots).unwrap_or_else(|| match runtime_root {
-        Some(root) => config_file_path(&root),
-        None => config_file_path(Path::new("")),
-    })
+    search(explicit, &roots).unwrap_or_else(|| config_file_path(&runtime_root.unwrap_or_default()))
 }
 
 pub(super) fn search(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Option<PathBuf> {

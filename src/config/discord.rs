@@ -4,31 +4,28 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
 pub struct DiscordConfig {
-    #[serde(default)]
     pub bots: std::collections::HashMap<String, BotConfig>,
-    #[serde(default)]
     pub guild_id: Option<String>,
     #[serde(
-        default,
         rename = "dm_default_agent",
         deserialize_with = "ignore_retired_dm_agent",
         skip_serializing
     )]
     pub retired_dm_agent: (),
     /// Additional channel or thread IDs whose messages may be read through the API.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub message_read_channel_ids: Vec<NonZeroU64>,
     #[serde(
-        default,
         deserialize_with = "deserialize_optional_u64",
         skip_serializing_if = "Option::is_none"
     )]
     pub owner_id: Option<u64>,
-    #[serde(default, skip_serializing_if = "super::is_default")]
+    #[serde(skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
     /// Channel IDs that receive secretary delegation guidance in their prompts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,
 }
 
@@ -94,13 +91,13 @@ pub struct BotConfig {
     // (`tracing::debug!("{:?}", state.config)`) would otherwise echo the raw
     // Discord secret. `skip_serializing` drops the field from JSON output and
     // the manual `Debug` impl below masks the value as `<redacted>`.
-    #[serde(default, skip_serializing)]
+    #[serde(skip_serializing)]
     pub token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "super::is_default")]
+    #[serde(skip_serializing_if = "super::is_default")]
     pub auth: DiscordBotAuthConfig,
 }
 
@@ -132,29 +129,25 @@ impl std::fmt::Debug for BotConfig {
 #[serde(default)]
 pub struct DiscordBotAuthConfig {
     #[serde(
-        default,
         deserialize_with = "deserialize_optional_u64_vec",
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_channel_ids: Option<Vec<u64>>,
     #[serde(
-        default,
         deserialize_with = "deserialize_optional_u64_vec",
         skip_serializing_if = "Option::is_none"
     )]
     pub require_mention_channel_ids: Option<Vec<u64>>,
     #[serde(
-        default,
         deserialize_with = "deserialize_optional_u64_vec",
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_user_ids: Option<Vec<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_all_users: Option<bool>,
     #[serde(
-        default,
         deserialize_with = "deserialize_optional_u64_vec",
         skip_serializing_if = "Option::is_none"
     )]
