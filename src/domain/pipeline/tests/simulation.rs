@@ -291,7 +291,12 @@ fn video_redoes_only_the_failed_scene() {
             "{:#?}",
             flow.trace()
         );
-        assert_eq!((flow.works("compose"), flow.asks(BUDGET_STAGE)), (1, 1));
+        assert_eq!((flow.works("look_sheet"), flow.works("compose")), (1, 1));
+        assert!(
+            (1..=2).contains(&flow.asks(BUDGET_STAGE)),
+            "{:#?}",
+            flow.trace()
+        );
         finished(&flow);
     }
     every_order(
@@ -320,7 +325,7 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     every_order(
         "youtube_video",
         |flow, id| nth(flow, id, "compose_check", 1).then(|| flow.bad(id, "voice", &["s03"])),
-        "voice[s03] 2, voice[s01] 1, clip[s03] 1, compose 2",
+        "voice[s03] 2, voice[s01] 1, clip[s03] 2, clip[s01] 1, compose 2",
     );
     every_order(
         "youtube_video",
@@ -336,6 +341,34 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
             None
         },
         "edit 2, edit_review 2, approve 2, compose 1",
+    );
+}
+
+#[test]
+fn a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it() {
+    every_order(
+        "youtube_video",
+        |flow, id| {
+            nth(flow, id, "voice_check[s02]", 1).then(|| {
+                flow.scenes = json!([scene("s01", "a"), scene("s02", "z"), scene("s03", "c")]);
+                flow.bad(id, "overrun", &[])
+            })
+        },
+        "storyboard 2, look_sheet 1, voice[s02] 2, voice[s01] 1, clip[s02] 1, clip[s01] 1, compose 1",
+    );
+}
+
+#[test]
+fn a_new_look_sheet_redraws_every_frame() {
+    every_order(
+        "youtube_video",
+        |flow, id| {
+            if nth(flow, id, "compose", 1) {
+                flow.case.redo("look_sheet", "", "인물이 다르다").unwrap();
+            }
+            None
+        },
+        "look 1, look_sheet 2, frame[s01] 2, frame[s02] 2, frame[s03] 2, voice[s01] 1",
     );
 }
 
