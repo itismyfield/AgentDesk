@@ -1,4 +1,4 @@
-import type { SelectableOnboardingGuild as Guild } from "../onboardingDraft";
+import type { AgentDef, SelectableOnboardingGuild as Guild } from "../onboardingDraft";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
 import { Select } from "../../kit/free/select-clean";
@@ -7,6 +7,7 @@ import type { ChannelAssignment } from "../onboardingDraft";
 import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
 import {
   ChecklistPanel,
+  secretaryDescription,
   StepIntro,
   type ChecklistItem,
 } from "./OnboardingWizardSections";
@@ -15,6 +16,7 @@ type Tr = (ko: string, en: string) => string;
 
 interface Step4ChannelSetupProps {
   actionRow: string;
+  agents: AgentDef[];
   borderInput: string;
   btnPrimary: string;
   btnSecondary: string;
@@ -37,6 +39,7 @@ interface Step4ChannelSetupProps {
 
 export function Step4ChannelSetup({
   actionRow,
+  agents,
   borderInput,
   btnPrimary,
   btnSecondary,
@@ -96,57 +99,66 @@ export function Step4ChannelSetup({
 
       {channelAssignments.length > 0 ? (
         <div className="border-t border-[var(--line-soft)]">
-          {channelAssignments.map((assignment, index) => (
-            <div key={assignment.agentId} className="grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-1.5 border-b border-[var(--line-soft)] py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-              <span className="min-w-0 text-[13.5px] leading-5 font-medium text-[var(--fg)] [overflow-wrap:anywhere]">{assignment.agentName}</span>
-              {guild && guild.channels.length > 0 ? (
-                <Select
-                  aria-label={tr(
-                    `${assignment.agentName} 채널`,
-                    `Channel for ${assignment.agentName}`,
-                  )}
-                  size="lg"
-                  className={`${SELECT_TOKEN_CLASS} w-full min-w-0`}
-                  value={assignment.channelId}
-                  onChange={(nextChannelId) => {
-                    const channel = guild.channels.find((candidate) => candidate.id === nextChannelId);
-                    setChannelAssignments((current) => {
-                      const copy = [...current];
-                      copy[index] = {
-                        ...assignment,
-                        channelId: nextChannelId,
-                        channelName: channel?.name || assignment.recommendedName,
-                      };
-                      return copy;
-                    });
-                  }}
-                  options={[
-                    {
-                      value: "",
-                      label: tr(`새 채널: #${assignment.recommendedName}`, `New: #${assignment.recommendedName}`),
-                    },
-                    ...guild.channels.map((channel) => ({
-                      value: channel.id,
-                      label: `#${channel.name}`,
-                    })),
-                  ]}
-                />
-              ) : (
-                <input
-                  type="text"
-                  aria-label={tr(
-                    `${assignment.agentName} 채널 이름`,
-                    `Channel name for ${assignment.agentName}`,
-                  )}
-                  value={assignment.channelName || assignment.recommendedName}
-                  readOnly
-                  className={inputStyle}
-                  style={{ borderColor: borderInput }}
-                  placeholder={assignment.recommendedName}
-                />
-              )}
-            </div>
-          ))}
+          {channelAssignments.map((assignment, index) => {
+            const kind = agents.find((agent) => agent.id === assignment.agentId)?.kind;
+            return (
+              <div key={assignment.agentId} className="grid min-w-0 grid-cols-1 items-center gap-x-4 gap-y-1.5 border-b border-[var(--line-soft)] py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  <span className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{assignment.agentName}</span>
+                  <Cap className="block leading-[18px]">
+                    {kind === "secretary" ? tr("비서", "Secretary") : kind === "general" ? tr("일반", "General") : tr("기존 종류 유지 (새 에이전트: 일반)", "Keep existing kind (new: General)")}
+                    {kind === "secretary" ? ` · ${secretaryDescription(tr)}` : null}
+                  </Cap>
+                </div>
+                {guild && guild.channels.length > 0 ? (
+                  <Select
+                    aria-label={tr(
+                      `${assignment.agentName} 채널`,
+                      `Channel for ${assignment.agentName}`,
+                    )}
+                    size="lg"
+                    className={`${SELECT_TOKEN_CLASS} w-full min-w-0`}
+                    value={assignment.channelId}
+                    onChange={(nextChannelId) => {
+                      const channel = guild.channels.find((candidate) => candidate.id === nextChannelId);
+                      setChannelAssignments((current) => {
+                        const copy = [...current];
+                        copy[index] = {
+                          ...assignment,
+                          channelId: nextChannelId,
+                          channelName: channel?.name || assignment.recommendedName,
+                        };
+                        return copy;
+                      });
+                    }}
+                    options={[
+                      {
+                        value: "",
+                        label: tr(`새 채널: #${assignment.recommendedName}`, `New: #${assignment.recommendedName}`),
+                      },
+                      ...guild.channels.map((channel) => ({
+                        value: channel.id,
+                        label: `#${channel.name}`,
+                      })),
+                    ]}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    aria-label={tr(
+                      `${assignment.agentName} 채널 이름`,
+                      `Channel name for ${assignment.agentName}`,
+                    )}
+                    value={assignment.channelName || assignment.recommendedName}
+                    readOnly
+                    className={inputStyle}
+                    style={{ borderColor: borderInput }}
+                    placeholder={assignment.recommendedName}
+                  />
+                )}
+              </div>
+            );
+          })}
           <Cap className="block pt-2.5 leading-[18px] break-keep">
             {guild
               ? tr("‘새 채널’을 고르면 설정을 마칠 때 커맨드 봇이 채널을 만들어요.", "Selecting \"New\" makes the command bot create that channel automatically during onboarding.")

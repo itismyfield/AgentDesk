@@ -6,6 +6,7 @@ import {
   type SetStateAction,
 } from "react";
 import {
+  agentToServerDraft,
   clearOnboardingDraft,
   isMeaningfulOnboardingDraft,
   pickPreferredOnboardingDraft,
@@ -395,15 +396,7 @@ export function useOnboardingDraftLifecycle({
           notify_bot_info: nextDraft.notifyBotInfo,
           provider_statuses: nextDraft.providerStatuses,
           selected_template: nextDraft.selectedTemplate,
-          agents: nextDraft.agents.map((agent) => ({
-            id: agent.id,
-            name: agent.name,
-            name_en: agent.nameEn ?? null,
-            description: agent.description,
-            description_en: agent.descriptionEn ?? null,
-            prompt: agent.prompt,
-            custom: Boolean(agent.custom),
-          })),
+          agents: nextDraft.agents.map(agentToServerDraft),
           custom_name: nextDraft.customName,
           custom_desc: nextDraft.customDesc,
           custom_name_en: nextDraft.customNameEn,
