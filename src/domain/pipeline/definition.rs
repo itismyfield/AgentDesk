@@ -13,6 +13,7 @@ pub(super) const DEFAULT_CLASS: &str = "default";
 const MAX_ELEMENTS: usize = 100;
 const UNKNOWN: &str = "unknown_name";
 const NOT_HERE: &str = "not_allowed_here";
+pub(super) static RETRY_OR_STOP: [LimitChoice; 2] = [LimitChoice::Retry, LimitChoice::Stop];
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,8 +74,8 @@ pub struct Maker {
     pub each: Option<String>,
     pub outputs: BTreeMap<String, OutputKind>,
     pub candidates: Option<usize>,
-    #[serde(default = "retry_or_stop")]
-    pub on_limit: Vec<LimitChoice>,
+    #[serde(default)]
+    pub on_limit: OnLimit,
     #[serde(default)]
     pub optional: bool,
 }
@@ -123,6 +124,7 @@ pub struct Question {
 pub struct Choice {
     pub key: String,
     pub label: String,
+    pub detail: Option<String>,
     pub result: ChoiceResult,
 }
 
@@ -178,6 +180,14 @@ pub struct Criterion {
     pub text: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnLimit {
+    Best,
+    #[serde(untagged)]
+    Choices(Vec<LimitChoice>),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum LimitChoice {
@@ -225,10 +235,6 @@ pub struct Problem {
 
 pub fn digest(value: &impl Serialize) -> String {
     hex::encode(Sha256::digest(json!(value).to_string()))
-}
-
-pub(super) fn retry_or_stop() -> Vec<LimitChoice> {
-    vec![LimitChoice::Retry, LimitChoice::Stop]
 }
 
 fn stages<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<Stage>, D::Error> {
@@ -312,6 +318,21 @@ impl TryFrom<Map<String, Value>> for Part {
     }
 }
 
+impl Default for OnLimit {
+    fn default() -> Self {
+        Self::Choices(RETRY_OR_STOP.to_vec())
+    }
+}
+
+impl OnLimit {
+    pub(super) fn choices(&self) -> &[LimitChoice] {
+        match self {
+            Self::Best => &RETRY_OR_STOP,
+            Self::Choices(choices) => choices,
+        }
+    }
+}
+
 impl Question {
     pub(super) fn options<'a>(&self, drafts: impl Iterator<Item = &'a String>) -> Vec<AskOption> {
         let picks = drafts.map(|name| {
@@ -323,7 +344,7 @@ impl Question {
                 ChoiceResult::Pass => "이 단계를 통과시키고 다음 단계로 넘어갑니다.",
                 ChoiceResult::Fail => "이 단계를 떨어뜨리고 정해진 단계로 되돌립니다.",
             };
-            option(&by.key, &by.label, detail)
+            option(&by.key, &by.label, by.detail.as_deref().unwrap_or(detail))
         });
         picks.chain(written).collect()
     }
@@ -346,14 +367,15 @@ impl Stage {
             }
         };
         let choices = stage.maker().is_none_or(|maker| {
-            let times = |choice| maker.on_limit.iter().filter(|by| **by == choice).count();
+            let listed = maker.on_limit.choices();
+            let times = |choice| listed.iter().filter(|by| **by == choice).count();
             let ends = [LimitChoice::Retry, LimitChoice::Stop].map(times);
             ends == [1, 1] && times(LimitChoice::Accept) <= 1
         });
         let rules = [
             (named, "id takes 1 to 64 letters, digits, _ and -"),
             (limited, "limit takes 1 to 10"),
-            (choices, "on_limit is retry, stop and maybe accept"),
+            (choices, "on_limit is best, or retry, stop and maybe accept"),
             (stage.needs.len() <= 10, "needs takes up to 10 stages"),
             ((1..=3).contains(&stage.drafts()), "candidates takes 1 to 3"),
             (
@@ -390,6 +412,11 @@ impl Stage {
             Part::Maker(maker) => Some(maker),
             Part::Judge(_) => None,
         }
+    }
+
+    pub(super) fn takes_best(&self) -> bool {
+        let maker = self.maker();
+        maker.is_some_and(|maker| matches!(maker.on_limit, OnLimit::Best))
     }
 
     pub fn optional(&self) -> bool {
