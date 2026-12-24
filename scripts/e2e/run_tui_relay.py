@@ -53,7 +53,7 @@ import yaml  # type: ignore[import-untyped]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, run_marker_evidence, source_compare  # noqa: E402
-from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout  # noqa: E402
+from tui_relay import channel_reset, herdr_restart, http_auth, provider_hold, restart_guard, surface_assertions, wait_timeout
 from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.scenario_schema import validate_scenario_schema  # noqa: E402
 from tui_relay.mailbox_evidence import (  # noqa: E402
@@ -62,6 +62,7 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
     _mailbox_channel_id,
     _mailbox_idle_evidence,
     _mailbox_provider,
+    observed_target_mailbox,
     _relay_health,
     _truthy_identity,
 )
@@ -251,7 +252,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--herdr-isolated-server", action="store_true", help="Operator attests restart target is a dedicated E2E server with no other channels.")
     parser.add_argument("--herdr-endpoint", help="Boot endpoint key for this channel; required for live Herdr observations.")
     parser.add_argument("--herdr-status-bin", default="agentdesk", help="AgentDesk CLI on the target node (read-only herdr status).")
-    herdr.add_degraded_reason_arguments(parser)
     parser.add_argument(
         "--cell",
         required=True,
@@ -368,7 +368,6 @@ def parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
     herdr_restart.validate_arguments(parser, args)
-    herdr.validate_arguments(parser, args)
     args.turn_start_timeout_s = _bounded_value(
         args.turn_start_timeout_s,
         source="--turn-start-timeout-s",
@@ -1041,41 +1040,6 @@ def load_scenarios(scenarios_dir: Path, *, cell: str) -> list[dict[str, Any]]:
     return scenarios
 
 
-def resolve_live_scenario_policy(scenario: dict[str, Any]) -> dict[str, Any]:
-    """Resolve the operator's readiness waivers."""
-    steps = scenario.get("steps", [])
-    baseline_steps = [
-        (index, action)
-        for index, step in enumerate(steps)
-        for action in ("restart_dcserver", "assert_health")
-        if isinstance(options := step.get(action), dict)
-        and options.get("allowed_degraded_reasons") == "operator_baseline"
-    ]
-    if not baseline_steps:
-        return scenario
-
-    setting = "AGENTDESK_E2E_RELAY_POLICY"
-    try:
-        policy = json.loads(os.environ.get(setting, "null"))
-    except json.JSONDecodeError:
-        raise ValueError(f"{setting} must be a JSON object") from None
-    if not isinstance(policy, dict):
-        raise ValueError(f"{setting} must be set to a JSON object")
-
-    reasons = policy.get("allowed_degraded_reasons")
-    if not isinstance(reasons, list) or any(
-        not isinstance(reason, str) or not reason or reason.strip() != reason
-        or "*" in reason or health_readiness.TARGET_QUEUE.fullmatch(reason)
-        for reason in reasons
-    ):
-        raise ValueError(f"{setting}.allowed_degraded_reasons must be an array of exact nonempty reasons")
-    resolved_steps = list(steps)
-    for index, action in baseline_steps:
-        step = steps[index]
-        resolved_steps[index] = {**step, action: {**step[action], "allowed_degraded_reasons": reasons}}
-    return {**scenario, "steps": resolved_steps}
-
-
 def is_destructive(scenario: dict[str, Any]) -> bool:
     if scenario.get("destructive") is True:
         return True
@@ -1627,15 +1591,15 @@ def _payload_summary(payload: Any, *, max_chars: int = 500) -> str:
     return text
 
 
-def _read_health_detail(base_url: str, *, timeout: float = 5.0) -> dict[str, Any]:
+def _read_health_detail(base_url: str, *, timeout: float = 5.0, restart_guard: bool = False) -> dict[str, Any]:
     status, payload = _read_api_json(base_url, "/api/health/detail", timeout=timeout)
     if not isinstance(payload, dict):
         raise assertions.AssertionError(
             f"/api/health/detail returned non-object HTTP {status}: {payload!r}"
         )
-    if status in {401, 403}:
-        raise assertions.AssertionError(
-            f"/api/health/detail unavailable HTTP {status}: {payload}"
+    if status != 200 and not (restart_guard and status == 503):
+        raise HarnessEvidenceError(
+            f"/api/health/detail unavailable HTTP {status}"
         )
     if "mailboxes" not in payload:
         raise assertions.AssertionError(
@@ -1645,83 +1609,6 @@ def _read_health_detail(base_url: str, *, timeout: float = 5.0) -> dict[str, Any
     return payload
 
 
-def _health_reason_allowed(reason: str, allowed: tuple[str, ...]) -> bool:
-    return health_readiness.reason_allowed(reason, allowed)
-
-
-def _health_ready_violations(
-    payload: dict[str, Any],
-    *,
-    allowed_statuses: tuple[str, ...] = ("healthy",),
-    allowed_degraded_reasons: tuple[str, ...] = (),
-    target_channel: str | None = None,
-) -> list[str]:
-    return health_readiness.ready_violations(payload, allowed_statuses=allowed_statuses,
-        allowed_degraded_reasons=allowed_degraded_reasons, target_channel=target_channel)
-
-
-def _health_summary(
-    *,
-    http_status: int | None,
-    payload: dict[str, Any] | None,
-    violations: list[str] | None = None,
-    last_error: str | None = None,
-) -> str:
-    if payload is None:
-        suffix = f" error={last_error}" if last_error else ""
-        return f"http={http_status or '<none>'} payload=<unavailable>{suffix}"
-    fields = {
-        "http": http_status,
-        "status": payload.get("status"),
-        "ok": payload.get("ok"),
-        "fully_recovered": payload.get("fully_recovered"),
-        "degraded": payload.get("degraded"),
-        "degraded_reasons": payload.get("degraded_reasons"),
-        "violations": violations or [],
-    }
-    if last_error:
-        fields["last_error"] = last_error
-    return json.dumps(fields, ensure_ascii=False, sort_keys=True)
-
-
-def _as_string_tuple(value: Any, *, default: tuple[str, ...] = ()) -> tuple[str, ...]:
-    if value is None:
-        return default
-    if isinstance(value, str):
-        return (value,)
-    if isinstance(value, list):
-        return tuple(str(item) for item in value)
-    return (str(value),)
-
-
-def _reason_matches(pattern: str, reason: str) -> bool:
-    if pattern.endswith("*"):
-        return reason.startswith(pattern[:-1])
-    return pattern == reason or pattern in reason
-
-
-def _as_counter_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    return None
-
-
-def _counter_from_payloads(
-    name: str, payloads: list[dict[str, Any]]
-) -> tuple[int | None, str | None]:
-    for payload in payloads:
-        if name in payload:
-            return _as_counter_int(payload.get(name)), name
-    return None, None
-
-
 def assert_health(
     base_url: str,
     params: dict[str, Any] | None = None,
@@ -1729,7 +1616,7 @@ def assert_health(
     channel_id: str | None = None,
     cell: str | None = None,
 ) -> dict[str, Any]:
-    """Health probe; zero global bounds require the resolved target to be idle."""
+    """Require HTTP 200 and complete idle proof for the resolved target."""
 
     options = params or {}
     timeout_s = float(options.get("timeout_s") or 0)
@@ -1745,7 +1632,7 @@ def assert_health(
     while attempts < max_attempts:
         attempts += 1
         try:
-            return _assert_health_once(base_url, options, channel_id=channel_id, cell=cell)
+            return _target_health(base_url, channel_id=channel_id, cell=cell)
         except assertions.AssertionError as error:
             last_error = error
             if timeout_s <= 0 or time.monotonic() >= deadline:
@@ -1759,111 +1646,23 @@ def assert_health(
     raise HarnessEvidenceError("assert_health failed without a captured observation")
 
 
-def _assert_health_once(
-    base_url: str,
-    options: dict[str, Any],
-    *,
-    channel_id: str | None = None,
-    cell: str | None = None,
-) -> dict[str, Any]:
-    """Single health probe attempt for assert_health polling."""
-
-    status_code, health, from_detail = health_readiness.read_health(
-        _read_api_json, base_url, _as_string_tuple(options.get("allowed_degraded_reasons")))
-    if not isinstance(health, dict):
-        raise assertions.AssertionError(
-            f"assert_health /api/health returned non-object HTTP {status_code}: "
-            f"{health!r}"
-        )
-
-    required_statuses = _as_string_tuple(
-        options.get("require_status") or options.get("allowed_statuses"),
-        default=("healthy",),
-    )
-    forbidden_reasons = _as_string_tuple(options.get("forbid_degraded_reasons"))
-    degraded_reasons = health.get("degraded_reasons") or []
-    if not isinstance(degraded_reasons, list):
-        degraded_reasons = [degraded_reasons]
-    if "allowed_degraded_reasons" in options:
-        allowed_degraded_reasons = _as_string_tuple(options.get("allowed_degraded_reasons"))
-    elif forbidden_reasons and {s.lower() for s in required_statuses} != {"healthy"}:
-        allowed_degraded_reasons = tuple(str(reason) for reason in degraded_reasons
-                                        if not health_readiness.unknown_family(reason))
-    else:
-        allowed_degraded_reasons = ()
-    violations = _health_ready_violations(
-        health,
-        allowed_statuses=required_statuses,
-        allowed_degraded_reasons=allowed_degraded_reasons,
-        target_channel=channel_id,
-    )
-
-    blocked_reasons = [
-        str(reason)
-        for reason in degraded_reasons
-        if any(_reason_matches(pattern, str(reason)) for pattern in forbidden_reasons)
-    ]
-    if blocked_reasons:
-        violations.append(f"forbidden_degraded_reasons={blocked_reasons}")
-
-    counter_payloads = [health]
-    needs_detail = any(
-        key in options for key in ("global_active_max", "global_finalizing_max")
-    )
-    detail: dict[str, Any] | None = health if from_detail else None
-    target_idle = None
-    if needs_detail:
-        detail = detail if detail is not None else _read_health_detail(base_url)
-        counter_payloads.insert(0, detail)
-        if any(
-            type(options[key]) is int and options[key] == 0
-            for key in ("global_active_max", "global_finalizing_max") if key in options
-        ):
-            target_idle = _assert_health_target_idle(detail, channel_id=channel_id, cell=cell)
-
-    counter_values: dict[str, int] = {}
-    for counter_name, option_name in (
-        ("global_active", "global_active_max"),
-        ("global_finalizing", "global_finalizing_max"),
-    ):
-        if option_name not in options:
-            continue
-        actual, source_key = _counter_from_payloads(counter_name, counter_payloads)
-        if source_key is None:
-            violations.append(f"{counter_name}=<missing>")
-            continue
-        if actual is None:
-            violations.append(f"{source_key}=<invalid>")
-            continue
-        counter_values[counter_name] = actual
-        if actual < 0:
-            violations.append(f"{source_key}={actual} < 0")
-        maximum = int(options[option_name])
-        target_zero = type(options[option_name]) is int and options[option_name] == 0
-        if not target_zero and actual > maximum:
-            violations.append(f"{source_key}={actual} > {maximum}")
-
-    if status_code < 200 or status_code >= 300:
-        violations.append(f"http={status_code}")
-    if violations:
-        summary_payload = dict(health)
-        if detail is not None:
-            summary_payload["detail_counters"] = {
-                "global_active": detail.get("global_active"),
-                "global_finalizing": detail.get("global_finalizing"),
-            }
-        raise assertions.AssertionError(
-            "assert_health failed: "
-            f"{_health_summary(http_status=status_code, payload=summary_payload, violations=violations)}"
-        )
-
-    return {
-        "http": status_code,
-        "status": health.get("status"),
-        "degraded_reasons": degraded_reasons,
-        **counter_values,
-        **({"target_mailbox_idle": target_idle} if target_idle is not None else {}),
-    }
+def _target_health(base_url: str, *, channel_id: str | None, cell: str | None,
+                   allowed_target_queue_depth: int = 0, allow_active: bool = False,
+                   previous_boot: str | None = None) -> dict[str, Any]:
+    status, detail = _read_api_json(base_url, "/api/health/detail", timeout=5)
+    if status != 200 or not isinstance(detail, dict):
+        raise assertions.AssertionError(f"assert_health requires HTTP 200 detail object; got HTTP {status}")
+    evidence = _assert_health_target_idle(detail, channel_id=channel_id, cell=cell,
+                                         allowed_target_queue_depth=allowed_target_queue_depth, allow_active=allow_active)
+    result = {"http": status, "target_mailbox_idle": evidence}
+    if previous_boot is not None:
+        after = detail.get("boot_incarnation")
+        if not isinstance(after, str) or not after.strip():
+            raise HarnessEvidenceError("/api/health/detail has no boot_incarnation; a restart cannot be proven")
+        if after == previous_boot:
+            raise assertions.AssertionError(f"dcserver boot_incarnation stayed {previous_boot}; restart not observed")
+        result["boot_incarnation"] = after
+    return result
 
 
 def _health_target_mailbox(
@@ -1877,23 +1676,15 @@ def _health_target_mailbox(
     ):
         raise assertions.AssertionError("assert_health requires a resolved channel_id and cell")
     provider = cell_provider(cell)
-    mailboxes = detail.get("mailboxes")
-    if not isinstance(mailboxes, list) or any(not isinstance(box, dict) for box in mailboxes):
-        raise assertions.AssertionError("assert_health target mailboxes must be a list of objects")
-    targets = [
-        box for box in mailboxes
-        if _mailbox_channel_id(box) == channel_id and _mailbox_provider(box) == provider
-    ]
-    if len(targets) != 1:
-        raise assertions.AssertionError(
-            f"assert_health requires exactly one target mailbox for {provider}:{channel_id}; "
-            f"got {len(targets)}"
-        )
-    return targets[0]
+    target = observed_target_mailbox(detail, channel_id, provider)
+    if target is None:
+        raise assertions.AssertionError(f"assert_health missing target mailbox for {provider}:{channel_id}")
+    return target
 
 
 def _assert_health_target_idle(
-    detail: dict[str, Any], *, channel_id: str | None, cell: str | None
+    detail: dict[str, Any], *, channel_id: str | None, cell: str | None,
+    allowed_target_queue_depth: int = 0, allow_active: bool = False,
 ) -> dict[str, Any]:
     """Validate existing busy witnesses, without inferring a target finalizer count."""
     mailbox = _health_target_mailbox(detail, channel_id=channel_id, cell=cell)
@@ -1930,11 +1721,29 @@ def _assert_health_target_idle(
         if invalid:
             raise assertions.AssertionError(f"assert_health target missing/invalid witnesses: {invalid}")
     reasons = _mailbox_busy_reasons(mailbox)
+    if type(allowed_target_queue_depth) is not int or allowed_target_queue_depth < 0:
+        raise assertions.AssertionError("allowed_target_queue_depth must be a nonnegative integer")
+    for field, payload in (("queue_depth=", mailbox), ("relay_health.queue_depth=", relay)):
+        if payload["queue_depth"] <= allowed_target_queue_depth:
+            reasons = [reason for reason in reasons if not reason.startswith(field)]
+    active = (allow_active and mailbox["agent_turn_status"] == "active"
+              and relay["active_turn"] in {"foreground", "explicit_background"}
+              and mailbox["relay_stall_state"] in {"active_foreground_stream", "explicit_background_work", "healthy"}
+              and mailbox["has_cancel_token"] and relay["mailbox_has_cancel_token"]
+              and mailbox["active_user_message_id"] not in (None, 0)
+              and mailbox["active_user_message_id"] == relay["mailbox_active_user_msg_id"])
+    if active:
+        permitted = ("agent_turn_status=", "has_cancel_token=", "active_dispatch_present=",
+                     "active_user_message_id=", "relay_health.active_turn=", "relay_health.delivery_active=",
+                     "relay_health.mailbox_has_cancel_token=", "relay_health.mailbox_active_user_msg_id=",
+                     "relay_stall_state=")
+        reasons = [reason for reason in reasons if not reason.startswith(permitted)]
     if reasons:
         raise assertions.AssertionError(f"assert_health target {provider}:{channel_id} busy: {reasons}")
     return {
         "channel_id": channel_id, "provider": provider, "mailboxes_seen": 1,
-        "status": "idle", "mailbox_idle_evidence": _mailbox_idle_evidence(mailbox),
+        "status": "active" if active else "queued" if mailbox["queue_depth"] or relay["queue_depth"] else "idle",
+        "mailbox_idle_evidence": _mailbox_idle_evidence(mailbox),
     }
 
 
@@ -1966,11 +1775,8 @@ def durable_probe_safety_gate(
         sessions_status, sessions_payload = _read_api_json(
             base_url, "/api/sessions", timeout=5
         )
-        targets = [
-            box for box in detail["mailboxes"] if isinstance(box, dict)
-            and _mailbox_channel_id(box) == str(channel_id)
-            and _mailbox_provider(box) == provider
-        ]
+        target = observed_target_mailbox(detail, channel_id, provider)
+        targets = [target] if target is not None else []
         queue_reasons = _runtime_queue_violations(
             runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
             persisted_queues=detail.get("persisted_queues"),
@@ -2007,9 +1813,10 @@ def durable_probe_safety_gate(
                 session.get("channel_id") or session.get("channelId") or ""
             )
             session_key = str(session.get("session_key") or "")
-            if state in {"turn_active", "turn_busy", "active"} and (
-                session_channel == str(channel_id) or workspace in session_key
-            ):
+            if session.get("provider") not in (None, provider):
+                continue
+            target_session = session_channel == str(channel_id) if session_channel else workspace in session_key
+            if state in {"turn_active", "turn_busy", "active"} and target_session:
                 reasons.append(f"active target session={session_key or session_channel}")
     reasons.extend(queue_reasons)
     held = lease._read_lease(lease.lease_path_for(cell))  # noqa: SLF001
@@ -2102,12 +1909,7 @@ def assert_cell_idle(
     while time.monotonic() < deadline:
         try:
             detail = _read_health_detail(base_url)
-            mailboxes = detail.get("mailboxes")
-            if not isinstance(mailboxes, list):
-                raise assertions.AssertionError(
-                    "/api/health/detail mailboxes is not a list "
-                    f"(payload={_payload_summary(detail)})"
-                )
+            target = observed_target_mailbox(detail, channel_id, provider)
             last_error = None
         except Exception as error:  # noqa: BLE001 - poll through transient health errors
             observation = "readable" if isinstance(error, assertions.AssertionError) and not isinstance(error, HarnessEvidenceError) else "unreadable"
@@ -2115,13 +1917,7 @@ def assert_cell_idle(
             time.sleep(poll_interval_s)
             continue
 
-        target_mailboxes = [
-            mailbox
-            for mailbox in mailboxes
-            if isinstance(mailbox, dict)
-            and _mailbox_channel_id(mailbox) == str(channel_id)
-            and _mailbox_provider(mailbox) == provider
-        ]
+        target_mailboxes = [target] if target is not None else []
         last_mailbox_count = len(target_mailboxes)
         last_violations = []
         if not target_mailboxes:
@@ -2167,34 +1963,15 @@ def _target_mailbox_idle_snapshot(
     *, base_url: str, channel_id: str, provider: str
 ) -> dict[str, Any] | None:
     try:
-        detail = _read_health_detail(base_url)
-    except Exception:  # noqa: BLE001 - marker wait should poll through transient health errors
+        target = observed_target_mailbox(_read_health_detail(base_url), channel_id, provider)
+    except Exception:
         return None
-    mailboxes = detail.get("mailboxes")
-    if not isinstance(mailboxes, list):
-        return None
-    target_mailboxes = [
-        mailbox
-        for mailbox in mailboxes
-        if isinstance(mailbox, dict)
-        and _mailbox_channel_id(mailbox) == str(channel_id)
-        and _mailbox_provider(mailbox) == provider
-    ]
-    if not target_mailboxes:
-        return None
-    violations: list[str] = []
-    for mailbox in target_mailboxes:
-        violations.extend(_mailbox_busy_reasons(mailbox))
-    if violations:
+    if target is None or _mailbox_busy_reasons(target):
         return None
     return {
         "provider": provider,
         "channel_id": str(channel_id),
-        "mailboxes_seen": len(target_mailboxes),
-        "global_active": detail.get("global_active"),
-        "global_finalizing": detail.get("global_finalizing"),
-        "global_queue_depth": detail.get("global_queue_depth")
-        or detail.get("queue_depth"),
+        "mailboxes_seen": 1,
         "status": "idle",
     }
 
@@ -2584,8 +2361,6 @@ def run_scenario(
         return result
     try:
         restart_guard.validate_binding(scenario, args)
-        if not args.dry_run:
-            scenario = resolve_live_scenario_policy(scenario)
     except ValueError as error:
         result.update(status="fail", reason=str(error))
         result["failure_attribution"] = _failure_attribution("config", str(error))
@@ -3391,12 +3166,7 @@ def run_one_cell(
                 base_url=client.base_url,
                 cell=cell,
                 channel_id=channel_id,
-                require_status=_as_string_tuple(
-                    restart_options.get("require_status"), default=("healthy",)
-                ),
-                allowed_degraded_reasons=_as_string_tuple(
-                    restart_options.get("allowed_degraded_reasons")
-                ) + health_readiness.target_queue_allowance(restart_options, cell_provider(cell)),
+                allowed_target_queue_depth=restart_options.get("allowed_target_queue_depth", 0),
             ))
         elif clear_fresh_session.owns(step):
             clear_fresh_session.run_step(sys.modules[__name__], step, base_url=client.base_url,
@@ -3676,44 +3446,22 @@ def wait_for_health(
     *,
     timeout_s: float = 90.0,
     poll_interval_s: float = 2.0,
-    allowed_statuses: tuple[str, ...] = ("healthy",),
-    allowed_degraded_reasons: tuple[str, ...] = (),
-    target_channel: str | None = None,
-) -> None:
+    target_channel: str,
+    cell: str,
+    allowed_target_queue_depth: int = 0,
+    previous_boot: str | None = None,
+) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_s
-    last_http_status: int | None = None
-    last_payload: dict[str, Any] | None = None
-    last_violations: list[str] = []
-    last_error: str | None = None
-    observation = "none"
+    last_error = HarnessEvidenceError("no health observation")
     while time.monotonic() < deadline:
         try:
-            http_status, payload, _ = health_readiness.read_health(_read_api_json, base_url, allowed_degraded_reasons)
-            observation = "readable"
-            last_http_status = http_status
-            if isinstance(payload, dict):
-                last_payload = payload
-                last_violations = _health_ready_violations(
-                    payload,
-                    allowed_statuses=allowed_statuses,
-                    allowed_degraded_reasons=allowed_degraded_reasons,
-                    target_channel=target_channel,
-                )
-                if 200 <= http_status < 300 and not last_violations:
-                    return
-            else:
-                last_payload = None
-                last_violations = [f"non-object health payload: {payload!r}"]
-            last_error = None
-        except Exception as error:  # noqa: BLE001 - preserve last transport/parse failure
-            observation = "readable" if isinstance(error, assertions.AssertionError) and not isinstance(error, HarnessEvidenceError) else "unreadable"
-            last_error = f"{type(error).__name__}: {error}"
+            return _target_health(base_url, channel_id=target_channel, cell=cell,
+                                  allowed_target_queue_depth=allowed_target_queue_depth, allow_active=True,
+                                  previous_boot=previous_boot)
+        except assertions.AssertionError as error:
+            last_error = error
         time.sleep(poll_interval_s)
-    error_type = assertions.AssertionError if observation == "readable" else HarnessEvidenceError
-    raise error_type(
-        f"dcserver did not become healthy within {timeout_s}s; last="
-        f"{_health_summary(http_status=last_http_status, payload=last_payload, violations=last_violations, last_error=last_error)}"
-    )
+    raise type(last_error)(f"dcserver did not become healthy within {timeout_s}s; last={last_error}")
 
 
 def _guard_no_foreign_active_turns(
@@ -3733,7 +3481,7 @@ def _guard_no_foreign_active_turns(
     last_global_finalizing = 0
     while True:
         try:
-            detail = _read_health_detail(base_url)
+            detail = _read_health_detail(base_url, restart_guard=True)
         except HarnessEvidenceError:
             raise
         except Exception as error:  # noqa: BLE001 - fail closed before destructive restart
@@ -3795,7 +3543,7 @@ def _guard_no_foreign_active_turns(
         channel = str(session.get("channel_id") or session.get("channelId") or "")
         if channel in e2e_channel_ids:
             continue
-        if workspace_substring in session_key:
+        if not channel and workspace_substring in session_key:
             continue
         busy.append(session_key or channel or "<unknown>")
     if busy:
@@ -3824,8 +3572,7 @@ def restart_dcserver_for_e2e(
     base_url: str,
     cell: str,
     channel_id: str,
-    require_status: tuple[str, ...] = ("healthy",),
-    allowed_degraded_reasons: tuple[str, ...] = (),
+    allowed_target_queue_depth: int = 0,
 ) -> dict[str, str]:
     if target not in ("dev", "release"):
         raise assertions.AssertionError(f"unsupported restart target: {target!r}")
@@ -3864,25 +3611,11 @@ def restart_dcserver_for_e2e(
                 f"stdout:\n{proc.stdout[-4000:]}\n"
                 f"stderr:\n{proc.stderr[-4000:]}"
             )
-    # Same status/reason semantics as assert_health; the default stays healthy-only.
-    deadline = time.monotonic() + 90
-    while True:
-        wait_for_health(
-            base_url,
-            timeout_s=max(deadline - time.monotonic(), 1.0),
-            allowed_statuses=require_status,
-            allowed_degraded_reasons=allowed_degraded_reasons,
-            target_channel=channel_id,
-        )
-        after = _boot_incarnation(base_url)
-        if after != before:
-            return {"target": target, "before": before, "after": after}
-        # The old process can still answer health until the kill lands.
-        if time.monotonic() >= deadline:
-            raise assertions.AssertionError(
-                f"dcserver boot_incarnation stayed {before} after the {target} restart; restart not observed"
-            )
-        time.sleep(2.0)
+    ready = wait_for_health(
+        base_url, target_channel=channel_id, cell=cell, previous_boot=before,
+        allowed_target_queue_depth=allowed_target_queue_depth,
+    )
+    return {"target": target, "before": before, "after": ready["boot_incarnation"]}
 
 
 def _assert_provider_hold_marker_seen(

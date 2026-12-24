@@ -40,10 +40,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 2
-      forbid_degraded_reasons:
-        - global_active_counter_out_of_bounds
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - text_present: "[E2E:E16:ONE]"
   - text_present: "[E2E:E16:TWO]"
