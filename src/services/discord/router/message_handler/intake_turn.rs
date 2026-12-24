@@ -28,8 +28,7 @@ pub(crate) use {
     crate::services::cluster::intake_turn::IntakeRequest,
 };
 
-mod context;
-pub(in crate::services::discord) use context::IntakeDeps;
+pub(in crate::services::discord) use crate::services::discord::queue_io::transport::IntakeDeps;
 
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
@@ -40,7 +39,7 @@ pub(super) async fn handle_text_message(
         Option<super::OwnerTurn>,
     ),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    (durable_reply_context, discord_message): (bool, Option<MessageId>),
+    durable_reply_context: bool,
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
     Box::pin(async move {
@@ -1115,7 +1114,7 @@ pub(super) async fn handle_text_message(
                 return stopped;
             }
         };
-        super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
+        super::agy_claim::stamp_http(&mut inflight_state);
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
         let mode = crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref());
         let existing_host = || crate::services::turn_host::for_key(
@@ -1154,7 +1153,6 @@ pub(super) async fn handle_text_message(
             ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
-        let mut inflight_saved = false;
         let original_registration = if writer_owned || recorded_selected {
             None
         } else {
@@ -1178,10 +1176,7 @@ pub(super) async fn handle_text_message(
                     };
                 }
             };
-            let admitted = {
-                let create = context::track_inflight_create(&mut inflight_saved, |state| crate::services::discord::inflight::save_inflight_state_create_new(state));
-                super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
-            };
+            let admitted = super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, |state| crate::services::discord::inflight::save_inflight_state_create_new(state)).await;
             if !matches!(admitted, Ok(true)) {
                 drop(original_registration);
                 discard_refused("foreign_row").await;
@@ -1255,9 +1250,7 @@ pub(super) async fn handle_text_message(
                 .first()
                 .map(|(_, v)| v.parse::<u64>().unwrap_or(0))
         };
-        // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-        let registration_origin = Some(false);
-        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message.filter(|_| !agy_dispatch), inflight_saved, &inflight_state, &cancel_token));
+        let agy_imessage = crate::services::imsg_reply::agy_input::claimed().is_some();
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();
         let execution_pool = shared.pg_pool.clone();
@@ -1304,8 +1297,7 @@ pub(super) async fn handle_text_message(
                                 #[cfg(unix)]
                                 native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
-                                registration_origin,
-                                agy_foreground,
+                                agy_imessage,
                                 shared: Some(&turn_shared),
                                 provider: &provider_for_blocking,
                                 prompt: &context_prompt,

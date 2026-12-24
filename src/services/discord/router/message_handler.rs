@@ -48,6 +48,18 @@ mod agy_recorded;
 #[cfg(unix)]
 pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
 mod agy_claim {
+    pub(super) fn stamp_http(state: &mut crate::services::discord::inflight::InflightTurnState) {
+        if let Some(claim) = crate::services::imsg_reply::agy_input::claimed() {
+            state.agy_imessage_source_sha256 = Some(claim.source.digest().to_string());
+            state
+                .input_origin_ids
+                .retain(|id| crate::services::agents::origin_metadata::is_receipt_reference(id));
+            state.input_origin_ids.push(claim.guid);
+            state.logical_channel_id = Some(claim.selection.logical_channel);
+        }
+    }
+
+    #[cfg(unix)]
     pub(super) fn matches(
         state: &crate::services::discord::inflight::InflightTurnState,
         claim: &crate::services::imsg_reply::agy_input::ClaimedInput,
@@ -245,16 +257,8 @@ pub(super) async fn finish_admitted_local(
         Option<OwnerTurn>,
     ),
     preloaded_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    discord_message: Option<serenity::MessageId>,
 ) -> Result<IntakeExecution, Error> {
-    intake_turn::handle_text_message(
-        deps,
-        request,
-        queued,
-        preloaded_uploads,
-        (false, discord_message),
-    )
-    .await
+    intake_turn::handle_text_message(deps, request, queued, preloaded_uploads, false).await
 }
 
 /// Test seam: holds the next provider effect on `channel` until the returned sender fires.

@@ -37,9 +37,8 @@ fn spawn_agy() -> Result<(), String> {
         cancel: None,
         auth_overlay: overlay,
     };
-    let prepared = crate::services::stream_json_cli::dialects::agy::tests::prepare(&request)?;
     let (sender, _receiver) = std::sync::mpsc::channel();
-    crate::services::stream_json_cli::runner::run_prepared(prepared, sender, request.timeout, None)
+    crate::services::stream_json_cli::dialects::agy::execute(request, sender)
 }
 
 #[test]

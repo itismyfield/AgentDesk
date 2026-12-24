@@ -238,8 +238,10 @@ impl ThreadTurnRuntime {
             crate::services::turn_host::for_turn(Some(pool), &shared.provider, channel, Some(&key))
                 .await;
         let live = match (record, host) {
-            (HostedRecord::Legacy, crate::services::turn_host::TurnHost::StreamJson) => {
-                return Ok(ThreadHost::Cold { channel_name });
+            (_, crate::services::turn_host::TurnHost::Refused(reason))
+                if cfg!(windows) && shared.provider == ProviderKind::Antigravity =>
+            {
+                return Err(reason.reason_code());
             }
             #[cfg(unix)]
             (record, crate::services::turn_host::TurnHost::Herdr(plan))
