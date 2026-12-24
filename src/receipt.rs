@@ -41,8 +41,8 @@ pub struct ModelLineItem {
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
     pub total_tokens: u64,
-    pub cost: f64,
-    pub cost_without_cache: f64,
+    pub cost: Option<f64>,
+    pub cost_without_cache: Option<f64>,
     pub provider: String,
 }
 
@@ -66,8 +66,8 @@ pub struct ProviderShare {
 pub struct AgentShare {
     pub agent: String,
     pub tokens: u64,
-    pub cost: f64,
-    pub cost_without_cache: f64,
+    pub cost: Option<f64>,
+    pub cost_without_cache: Option<f64>,
     pub input_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
@@ -155,6 +155,7 @@ struct CachedClaudeRecord {
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
+    cache_creation_1h_tokens: u64,
     cwd_count: usize,
     has_session_id: bool,
 }
@@ -241,6 +242,7 @@ struct UsageRecord {
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
+    cache_creation_1h_tokens: u64,
     provider: String,
     agent: String,
     session_id: Option<String>,
@@ -252,6 +254,7 @@ struct ModelAccum {
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
+    cache_creation_1h_tokens: u64,
     provider: String,
 }
 
@@ -267,8 +270,8 @@ struct DailyAccum {
 #[derive(Default)]
 struct AgentAccum {
     tokens: u64,
-    cost: f64,
-    cost_without_cache: f64,
+    cost: Option<f64>,
+    cost_without_cache: Option<f64>,
     input_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
@@ -279,6 +282,7 @@ struct Pricing {
     output_per_m: f64,
     cache_read_factor: f64,
     cache_create_factor: f64,
+    cache_create_1h_factor: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,6 +302,24 @@ struct ClaudeUsage {
     cache_read_input_tokens: Option<u64>,
     #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation: Option<ClaudeCacheCreation>,
+}
+
+impl ClaudeUsage {
+    fn cache_creation_1h_tokens(&self) -> u64 {
+        self.cache_creation
+            .as_ref()
+            .and_then(|creation| creation.ephemeral_1h_input_tokens)
+            .unwrap_or(0)
+            .min(self.cache_creation_input_tokens.unwrap_or(0))
+    }
+}
+
+#[derive(Deserialize)]
+struct ClaudeCacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -388,7 +410,29 @@ struct CodexLine<'a> {
 
 // ── Pricing table ──────────────────────────────────────────────
 
-const CLAUDE_PRICING: &[(&[&str], f64, f64, f64)] = &[
+type PricingTable = [(&'static [&'static str], f64, f64, f64)];
+
+const GPT_PRICING: &PricingTable = &[
+    (&["gpt-6.3-astra", "gpt-6.2-astra"], 8.0, 40.0, 0.05),
+    (&["gpt-6-astra"], 10.0, 50.0, 0.1),
+    (&["gpt-6.2-sol", "gpt-6.1-sol"], 2.0, 10.0, 0.05),
+    (&["gpt-6-sol"], 2.0, 10.0, 0.1),
+    (&["gpt-6.1-terra"], 1.0, 5.0, 0.05),
+    (&["gpt-6-luna"], 0.1, 0.5, 0.1),
+];
+
+const GEMINI_PRICING: &PricingTable = &[
+    (
+        &["gemini-3.1-pro-preview", "gemini-2.5-pro"],
+        2.0,
+        12.0,
+        0.1,
+    ),
+    (&["gemini-2.5-flash-lite"], 0.1, 0.4, 0.1),
+    (&["gemini-2.5-flash"], 0.3, 2.5, 0.1),
+];
+
+const CLAUDE_PRICING: &PricingTable = &[
     (&["fable-5-2", "fable-5.2"], 8.0, 40.0, 0.025),
     (&["fable-5-1", "fable-5.1"], 10.0, 50.0, 0.025),
     (&["opus-5-6", "opus-5.6"], 4.0, 20.0, 0.05),
@@ -403,69 +447,53 @@ const CLAUDE_PRICING: &[(&[&str], f64, f64, f64)] = &[
     (&["haiku-4-5", "haiku-4.5"], 1.0, 5.0, 0.1),
     (&["fable-5"], 10.0, 50.0, 0.1),
     (&["opus-5"], 5.0, 25.0, 0.1),
-    (&["opus-4"], 15.0, 75.0, 0.1),
+    (&["opus-4-1", "opus-4.1", "opus-4"], 15.0, 75.0, 0.1),
     (&["sonnet-5"], 2.0, 10.0, 0.1),
+    (&["sonnet-4-6", "sonnet-4.6"], 3.0, 15.0, 0.1),
+    (&["sonnet-4-5", "sonnet-4.5"], 3.0, 15.0, 0.1),
     (&["sonnet-4"], 3.0, 15.0, 0.1),
     (&["haiku-4"], 0.80, 4.0, 0.1),
 ];
 
-fn pricing_for(model: &str) -> Pricing {
-    match model {
-        // Gemini pricing (Google AI / ai.google.dev, USD per 1M tokens, ≤200K context)
-        // Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-04-15)
-        m if m.contains("gemini-3.1-pro-preview") || m.contains("gemini-2.5-pro") => Pricing {
-            input_per_m: 2.00,
-            output_per_m: 12.00,
-            cache_read_factor: 0.1,   // $0.20/$2.00
-            cache_create_factor: 0.0, // cache storage billed per-hour, not per-token
-        },
-        m if m.contains("gemini-2.5-flash-lite") || m.contains("flash-lite") => Pricing {
-            input_per_m: 0.10,
-            output_per_m: 0.40,
-            cache_read_factor: 0.1, // $0.01/$0.10
-            cache_create_factor: 0.0,
-        },
-        m if m.contains("gemini-2.5-flash") || (m.contains("gemini") && m.contains("flash")) => {
-            Pricing {
-                input_per_m: 0.30,
-                output_per_m: 2.50,
-                cache_read_factor: 0.1, // $0.03/$0.30
-                cache_create_factor: 0.0,
-            }
-        }
-        // Gemini fallback (unknown Gemini model) — N/A
-        m if m.contains("gemini") => Pricing {
-            input_per_m: 0.0,
-            output_per_m: 0.0,
-            cache_read_factor: 0.0,
-            cache_create_factor: 0.0,
-        },
-        m if m.contains("gpt-5") || m.contains("codex") => Pricing {
-            input_per_m: 2.0,
-            output_per_m: 8.0,
-            cache_read_factor: 0.5,
-            cache_create_factor: 1.0,
-        },
-        _ => {
-            let (_, input_per_m, output_per_m, cache_read_factor) = CLAUDE_PRICING
-                .iter()
-                .copied()
-                .find(|(patterns, ..)| patterns.iter().any(|pattern| model.contains(*pattern)))
-                .unwrap_or((&[], 3.0, 15.0, 0.1));
-            Pricing {
-                input_per_m,
-                output_per_m,
-                cache_read_factor,
-                cache_create_factor: 1.25,
-            }
-        }
-    }
+fn names_model(model: &str, listed: &str) -> bool {
+    model.split_once(listed).is_some_and(|(_, suffix)| {
+        suffix.is_empty()
+            || suffix.starts_with(['[', '@', ':'])
+            || suffix.strip_prefix('-').is_some_and(|tag| {
+                tag == "latest" || tag.bytes().take_while(u8::is_ascii_digit).count() >= 4
+            })
+    })
+}
+
+fn pricing_for(model: &str) -> Option<Pricing> {
+    [
+        (CLAUDE_PRICING, 1.25, 2.0),
+        (GPT_PRICING, 1.25, 1.25),
+        (GEMINI_PRICING, 0.0, 0.0),
+    ]
+    .into_iter()
+    .find_map(|(table, cache_create_factor, cache_create_1h_factor)| {
+        let &(_, input_per_m, output_per_m, cache_read_factor) = table
+            .iter()
+            .find(|(names, ..)| names.iter().any(|name| names_model(model, name)))?;
+        Some(Pricing {
+            input_per_m,
+            output_per_m,
+            cache_read_factor,
+            cache_create_factor,
+            cache_create_1h_factor,
+        })
+    })
 }
 
 fn actual_cost(acc: &ModelAccum, p: &Pricing) -> f64 {
     let inp = acc.input_tokens as f64 * p.input_per_m / 1e6;
     let cr = acc.cache_read_tokens as f64 * p.input_per_m * p.cache_read_factor / 1e6;
-    let cc = acc.cache_creation_tokens as f64 * p.input_per_m * p.cache_create_factor / 1e6;
+    let short_lived = acc.cache_creation_tokens - acc.cache_creation_1h_tokens;
+    let cc = (short_lived as f64 * p.cache_create_factor
+        + acc.cache_creation_1h_tokens as f64 * p.cache_create_1h_factor)
+        * p.input_per_m
+        / 1e6;
     let out = acc.output_tokens as f64 * p.output_per_m / 1e6;
     inp + cr + cc + out
 }
@@ -482,28 +510,17 @@ fn record_total_tokens(record: &UsageRecord) -> u64 {
         + record.cache_creation_tokens
 }
 
-fn record_cost(record: &UsageRecord) -> f64 {
-    let pricing = pricing_for(&record.model);
+fn record_costs(record: &UsageRecord) -> Option<(f64, f64)> {
+    let pricing = pricing_for(&record.model)?;
     let acc = ModelAccum {
         input_tokens: record.input_tokens,
         output_tokens: record.output_tokens,
         cache_read_tokens: record.cache_read_tokens,
         cache_creation_tokens: record.cache_creation_tokens,
+        cache_creation_1h_tokens: record.cache_creation_1h_tokens,
         provider: record.provider.clone(),
     };
-    actual_cost(&acc, &pricing)
-}
-
-fn record_no_cache_cost(record: &UsageRecord) -> f64 {
-    let pricing = pricing_for(&record.model);
-    let acc = ModelAccum {
-        input_tokens: record.input_tokens,
-        output_tokens: record.output_tokens,
-        cache_read_tokens: record.cache_read_tokens,
-        cache_creation_tokens: record.cache_creation_tokens,
-        provider: record.provider.clone(),
-    };
-    no_cache_cost(&acc, &pricing)
+    Some((actual_cost(&acc, &pricing), no_cache_cost(&acc, &pricing)))
 }
 
 fn codex_usage_delta(
@@ -537,6 +554,7 @@ fn codex_usage_record(
         output_tokens: usage.output_tokens,
         cache_read_tokens: usage.cached_input_tokens,
         cache_creation_tokens: 0,
+        cache_creation_1h_tokens: 0,
         provider: "Codex".into(),
         agent,
         session_id,
@@ -544,6 +562,7 @@ fn codex_usage_record(
 }
 
 fn shorten_model(model: &str) -> String {
+    let model = model.strip_prefix("ocx-claude-native--").unwrap_or(model);
     match model {
         m if m.contains("gemini-3.1-pro-preview") || m.contains("gemini-2.5-pro") => {
             "Gemini 2.5 Pro".into()
@@ -933,6 +952,7 @@ fn parse_claude_file(path: &Path) -> CachedClaudeFile {
             output_tokens: usage.output_tokens.unwrap_or(0),
             cache_read_tokens: usage.cache_read_input_tokens.unwrap_or(0),
             cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
+            cache_creation_1h_tokens: usage.cache_creation_1h_tokens(),
             cwd_count: cwds.len(),
             has_session_id: sid.is_some(),
         };
@@ -979,6 +999,7 @@ fn materialize_claude_records(
             output_tokens: rec.output_tokens,
             cache_read_tokens: rec.cache_read_tokens,
             cache_creation_tokens: rec.cache_creation_tokens,
+            cache_creation_1h_tokens: rec.cache_creation_1h_tokens,
             provider: "Claude".into(),
             agent,
             session_id: cached
@@ -1290,28 +1311,34 @@ fn build_receipt_data(
         acc.output_tokens += r.output_tokens;
         acc.cache_read_tokens += r.cache_read_tokens;
         acc.cache_creation_tokens += r.cache_creation_tokens;
+        acc.cache_creation_1h_tokens += r.cache_creation_1h_tokens;
         if acc.provider.is_empty() {
             acc.provider.clone_from(&r.provider);
         }
     }
 
-    let mut entries: Vec<_> = map.into_iter().collect();
+    let mut entries: Vec<_> = map
+        .into_iter()
+        .map(|(key, acc)| {
+            let pricing = pricing_for(&key.1);
+            let cost = pricing.as_ref().map(|p| actual_cost(&acc, p));
+            let sub = pricing.as_ref().map(|p| no_cache_cost(&acc, p));
+            (key, acc, cost, sub)
+        })
+        .collect();
     entries.sort_by(|a, b| {
-        let ca = actual_cost(&a.1, &pricing_for(&a.0.1));
-        let cb = actual_cost(&b.1, &pricing_for(&b.0.1));
-        cb.partial_cmp(&ca).unwrap_or(cmp::Ordering::Equal)
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
     });
 
     let mut models = Vec::new();
     let mut grand_sub = 0.0f64;
     let mut grand_total = 0.0f64;
 
-    for ((provider, model), acc) in &entries {
-        let p = pricing_for(model);
-        let cost = actual_cost(acc, &p);
-        let sub = no_cache_cost(acc, &p);
-        grand_sub += sub;
-        grand_total += cost;
+    for ((provider, model), acc, cost, sub) in &entries {
+        grand_sub += sub.unwrap_or(0.0);
+        grand_total += cost.unwrap_or(0.0);
         models.push(ModelLineItem {
             display_name: shorten_model(model),
             model: model.clone(),
@@ -1323,33 +1350,23 @@ fn build_receipt_data(
                 + acc.output_tokens
                 + acc.cache_read_tokens
                 + acc.cache_creation_tokens,
-            cost,
-            cost_without_cache: sub,
+            cost: *cost,
+            cost_without_cache: *sub,
             provider: provider.clone(),
         });
     }
 
-    let mut ap_stats: HashMap<(String, String), AgentAccum> = HashMap::new();
+    let mut agent_stats: HashMap<String, AgentAccum> = HashMap::new();
     for r in records {
-        let stats = ap_stats
-            .entry((r.agent.clone(), r.provider.clone()))
-            .or_default();
+        let stats = agent_stats.entry(r.agent.clone()).or_default();
         stats.tokens += record_total_tokens(r);
-        stats.cost += record_cost(r);
-        stats.cost_without_cache += record_no_cache_cost(r);
+        if let Some((cost, sub)) = record_costs(r) {
+            *stats.cost.get_or_insert(0.0) += cost;
+            *stats.cost_without_cache.get_or_insert(0.0) += sub;
+        }
         stats.input_tokens += r.input_tokens;
         stats.cache_read_tokens += r.cache_read_tokens;
         stats.cache_creation_tokens += r.cache_creation_tokens;
-    }
-    let mut agent_stats: HashMap<String, AgentAccum> = HashMap::new();
-    for ((agent, _prov), stats) in &ap_stats {
-        let entry = agent_stats.entry(agent.clone()).or_default();
-        entry.tokens += stats.tokens;
-        entry.cost += stats.cost;
-        entry.cost_without_cache += stats.cost_without_cache;
-        entry.input_tokens += stats.input_tokens;
-        entry.cache_read_tokens += stats.cache_read_tokens;
-        entry.cache_creation_tokens += stats.cache_creation_tokens;
     }
     let agent_total_tok: u64 = agent_stats.values().map(|stats| stats.tokens).sum();
     let mut agents: Vec<AgentShare> = agent_stats
@@ -1439,7 +1456,7 @@ fn build_daily_usage(
         entry.output_tokens += record.output_tokens;
         entry.cache_read_tokens += record.cache_read_tokens;
         entry.cache_creation_tokens += record.cache_creation_tokens;
-        entry.cost += record_cost(record);
+        entry.cost += record_costs(record).map_or(0.0, |(cost, _)| cost);
     }
 
     let mut daily = Vec::new();
@@ -1490,7 +1507,7 @@ fn build_heatmap(records: &[UsageRecord], end: DateTime<Utc>) -> Vec<TokenHeatma
         }
         let entry = by_date.entry(day).or_insert((0, 0.0));
         entry.0 += record_total_tokens(record);
-        entry.1 += record_cost(record);
+        entry.1 += record_costs(record).map_or(0.0, |(cost, _)| cost);
     }
 
     let mut positive = Vec::new();
@@ -1702,15 +1719,16 @@ mod tests {
         ] {
             let id = format!("claude-{version}");
             for model in [id.replace('.', "-"), id] {
-                let p = pricing_for(&model);
+                let p = pricing_for(&model).unwrap();
                 assert_eq!(
                     (
                         p.input_per_m,
                         p.output_per_m,
                         p.cache_read_factor,
-                        p.cache_create_factor
+                        p.cache_create_factor,
+                        p.cache_create_1h_factor
                     ),
-                    (input, output, read, 1.25),
+                    (input, output, read, 1.25, 2.0),
                     "{model}"
                 );
             }
@@ -1860,6 +1878,7 @@ mod tests {
                 output_tokens: usage.output_tokens.unwrap_or(0),
                 cache_read_tokens: usage.cache_read_input_tokens.unwrap_or(0),
                 cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
+                cache_creation_1h_tokens: usage.cache_creation_1h_tokens(),
                 provider: "Claude".into(),
                 agent: agent_name.clone().unwrap_or_else(|| "claude".into()),
                 session_id: sid.clone(),
@@ -2068,7 +2087,7 @@ mod tests {
         });
         let rollout = [
             r#"{"type":"session_meta","payload":{"id":"s2"}}"#,
-            r#"{"type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
             &event.to_string(),
         ];
         fs::write(codex.join("rollout.jsonl"), rollout.join("\n")).unwrap();
@@ -2083,14 +2102,104 @@ mod tests {
         assert_eq!(claude.provider, "Claude");
         assert_eq!(claude.display_name, "Sonnet 4.5");
         assert_eq!(claude.total_tokens, 15);
-        assert!((claude.cost - 0.000105).abs() < f64::EPSILON);
+        assert!((claude.cost.unwrap() - 0.000105).abs() < f64::EPSILON);
         assert_eq!(codex.provider, "Codex");
-        assert_eq!(codex.display_name, "GPT-5.4");
+        assert_eq!(codex.display_name, "gpt-6.2-sol");
         assert_eq!((codex.input_tokens, codex.cache_read_tokens), (12, 8));
         assert_eq!(codex.total_tokens, 25);
-        assert!((codex.cost - 0.000072).abs() < f64::EPSILON);
-        assert!((receipt.total - 0.000177).abs() < f64::EPSILON);
+        assert!((codex.cost.unwrap() - 0.0000748).abs() < f64::EPSILON);
+        assert!((receipt.total - 0.0001798).abs() < f64::EPSILON);
         assert_eq!(fs::read_to_string(qwen).unwrap(), contents);
+    }
+
+    #[test]
+    fn receipt_prices_gpt6_and_hour_cache_and_leaves_unlisted_models_unpriced() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude/projects");
+        let codex = home.path().join(".codex/sessions");
+        fs::create_dir_all(&claude).unwrap();
+        fs::create_dir_all(&codex).unwrap();
+        let stamp = "2026-10-03T00:00:00Z";
+        let claude_lines = [
+            "ocx-claude-native--gpt-6.3-astra",
+            "ocx-claude-native--gpt-6.2-sol",
+            "claude-opus-5-6",
+            "claude-opus-5-9",
+        ]
+        .map(|model| {
+            let usage = if model == "claude-opus-5-6" {
+                serde_json::json!({
+                    "cache_creation_input_tokens": 1_000_000,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 600_000}
+                })
+            } else {
+                serde_json::json!({
+                    "input_tokens": 1_000_000,
+                    "cache_read_input_tokens": 1_000_000,
+                    "output_tokens": 1_000_000
+                })
+            };
+            serde_json::json!({
+                "type": "assistant", "timestamp": stamp, "sessionId": "s1",
+                "message": {"model": model, "usage": usage}
+            })
+            .to_string()
+        });
+        fs::write(claude.join("session.jsonl"), claude_lines.join("\n")).unwrap();
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+            "gpt-6.3-astra-law",
+        ] {
+            let rollout = [
+                serde_json::json!({"type": "turn_context", "payload": {"model": model}}),
+                serde_json::json!({
+                    "type": "event_msg", "timestamp": stamp,
+                    "payload": {"type": "token_count", "info": {"total_token_usage": {
+                        "input_tokens": 2_000_000,
+                        "cached_input_tokens": 1_000_000,
+                        "output_tokens": 1_000_000
+                    }}}
+                }),
+            ];
+            fs::write(
+                codex.join(format!("{model}.jsonl")),
+                rollout.map(|line| line.to_string()).join("\n"),
+            )
+            .unwrap();
+        }
+
+        let time: DateTime<Utc> = stamp.parse().unwrap();
+        let receipt = collect_from_home(home.path(), time, time, "window");
+        let json = serde_json::to_value(&receipt).unwrap();
+        let mut rows: Vec<_> = json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let cents = row["cost"]
+                    .as_f64()
+                    .map(|cost| (cost * 100.0).round() as u64);
+                let name = row["display_name"].as_str().unwrap();
+                (row["provider"].as_str().unwrap(), name, cents)
+            })
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                ("Claude", "claude-opus-5-6", Some(680)),
+                ("Claude", "claude-opus-5-9", None),
+                ("Claude", "gpt-6.2-sol", Some(1210)),
+                ("Claude", "gpt-6.3-astra", Some(4840)),
+                ("Codex", "gpt-6-luna", Some(61)),
+                ("Codex", "gpt-6.2-sol", Some(1210)),
+                ("Codex", "gpt-6.3-astra", Some(4840)),
+                ("Codex", "gpt-6.3-astra-law", None),
+            ]
+        );
+        assert!((receipt.total - 128.41).abs() < 1e-9, "{}", receipt.total);
     }
 
     fn usage_line(timestamp: &str) -> String {
@@ -2330,7 +2439,7 @@ mod tests {
             .to_string(),
             serde_json::json!({
                 "type": "turn_context",
-                "payload": {"model": "gpt-5.4"}
+                "payload": {"model": "gpt-6.2-sol"}
             })
             .to_string(),
             serde_json::json!({
@@ -2386,7 +2495,7 @@ mod tests {
             .to_string(),
             serde_json::json!({
                 "type": "turn_context",
-                "payload": {"model": "gpt-5.3-codex"}
+                "payload": {"model": "gpt-6-luna"}
             })
             .to_string(),
             serde_json::json!({
@@ -2434,7 +2543,7 @@ mod tests {
         assert_eq!(my_proj.tokens, 215);
         assert_eq!(codex_agent.tokens, 205);
 
-        let expected_total_cost = 0.0009435 + 0.000315 + 0.000410 + 0.000290;
+        let expected_total_cost = 0.0009435 + 0.000443 + 0.0000166;
         assert!(
             (receipt.total - expected_total_cost).abs() < 1e-12,
             "got {}, expected {}",
@@ -2612,6 +2721,13 @@ mod tests {
         all
     }
 
+    fn costs_match(left: Option<f64>, right: Option<f64>) -> bool {
+        match (left, right) {
+            (Some(left), Some(right)) => (left - right).abs() < 1e-12,
+            _ => left == right,
+        }
+    }
+
     fn assert_receipt_equivalent(left: &ReceiptData, right: &ReceiptData) {
         assert_eq!(left.period_label, right.period_label);
         assert_eq!(left.period_start, right.period_start);
@@ -2630,8 +2746,8 @@ mod tests {
             assert_eq!(a.cache_read_tokens, b.cache_read_tokens);
             assert_eq!(a.cache_creation_tokens, b.cache_creation_tokens);
             assert_eq!(a.total_tokens, b.total_tokens);
-            assert!((a.cost - b.cost).abs() < 1e-12);
-            assert!((a.cost_without_cache - b.cost_without_cache).abs() < 1e-12);
+            assert!(costs_match(a.cost, b.cost));
+            assert!(costs_match(a.cost_without_cache, b.cost_without_cache));
         }
         assert_eq!(left.providers.len(), right.providers.len());
         for (a, b) in left.providers.iter().zip(right.providers.iter()) {
@@ -2643,7 +2759,7 @@ mod tests {
         for (a, b) in left.agents.iter().zip(right.agents.iter()) {
             assert_eq!(a.agent, b.agent);
             assert_eq!(a.tokens, b.tokens);
-            assert!((a.cost - b.cost).abs() < 1e-12);
+            assert!(costs_match(a.cost, b.cost));
             assert!((a.percentage - b.percentage).abs() < 1e-12);
         }
     }

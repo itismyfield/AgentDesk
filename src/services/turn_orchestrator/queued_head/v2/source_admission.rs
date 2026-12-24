@@ -96,6 +96,7 @@ pub(super) fn canonical(original: &PendingQueueItem) -> serde_json::Value {
         {
             for source in sources.iter_mut().filter_map(|s| s.as_object_mut()) {
                 source.remove("enqueued_at_epoch_us");
+                source.remove("verified_human");
             }
         }
     }

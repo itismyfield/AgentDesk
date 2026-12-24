@@ -204,14 +204,6 @@ impl BootBacklog {
                     },
                 );
             }
-            for end in store.durable_restart_ends().unwrap_or_default() {
-                if end.channel == channel
-                    && end.provider == provider
-                    && let Some(scan) = scan.get_mut(&end.source)
-                {
-                    scan.physical_ends.insert(end.cutoff);
-                }
-            }
         }
         Self { provider, scan }
     }
@@ -242,7 +234,6 @@ impl BootBacklog {
     pub(super) fn physical_end(&mut self, source: &SourceId, cutoff: u64) {
         if let Some(scan) = self.scan.get_mut(source)
             && scan.through == Some(cutoff)
-            && scan.physical_ends.remove(&cutoff)
         {
             scan.close(cutoff, None);
         }

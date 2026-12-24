@@ -1,4 +1,4 @@
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::{ChannelId, Message, MessageId, MessageType, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnKind {
@@ -19,6 +19,35 @@ pub enum IntakeExecution {
     ConsumedProtected,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IntakePromptOrigin {
+    #[default]
+    Unknown,
+    DiscordHuman,
+}
+
+impl IntakePromptOrigin {
+    pub fn from_discord_message(message: &Message) -> Self {
+        if crate::services::tui_input::input_key::is_real_discord_message_id_value(message.id.get())
+            && !message.author.bot
+            && !message.author.system
+            && message.webhook_id.is_none()
+            && matches!(
+                message.kind,
+                MessageType::Regular | MessageType::InlineReply
+            )
+        {
+            Self::DiscordHuman
+        } else {
+            Self::Unknown
+        }
+    }
+
+    pub const fn verified_human(self) -> bool {
+        matches!(self, Self::DiscordHuman)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntakeRequest {
     pub intake_outbox_id: Option<i64>,
@@ -37,5 +66,6 @@ pub struct IntakeRequest {
     pub has_reply_boundary: bool,
     pub dm_hint: Option<bool>,
     pub turn_kind: TurnKind,
+    pub prompt_origin: IntakePromptOrigin,
     pub preserve_on_cancel: bool,
 }

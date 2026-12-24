@@ -139,7 +139,7 @@ impl Projection {
             if evidence.membership_row.is_some()
                 || !matches!(
                     evidence.disposition,
-                    Disposition::Executed | Disposition::Cancelled
+                    Disposition::Executed | Disposition::Failed | Disposition::Cancelled
                 )
             {
                 continue;

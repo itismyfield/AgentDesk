@@ -37,8 +37,13 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
     let mut proofs = if let Some(seed) = live.notice_projection(cursor, source_stamp) {
         seed.notice_absorptions(&registrations, consumed).ok()?
     } else {
-        let (capture, projection) =
-            Projection::reopen(binding, cursor.captured_through, &cursor.prefix_hash).ok()?;
+        let (capture, projection) = Projection::reopen_with_failures(
+            binding,
+            cursor.captured_through,
+            &cursor.prefix_hash,
+            live.native_failed_openers(source),
+        )
+        .ok()?;
         let proofs = projection
             .ok()?
             .notice_absorptions(&registrations, consumed)
@@ -79,7 +84,7 @@ fn verified_attempts(
             };
             if matches!(
                 outcome.disposition,
-                Disposition::Executed | Disposition::Cancelled
+                Disposition::Executed | Disposition::Failed | Disposition::Cancelled
             ) && proof.get("membership_row") == Some(&serde_json::Value::Null)
                 && let Ok(range) =
                     serde_json::from_value::<(u64, u64)>(proof["membership_range"].clone())

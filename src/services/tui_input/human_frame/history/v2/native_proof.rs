@@ -59,14 +59,14 @@ impl RawWitness {
 
     pub fn seals(&self, evidence: &Evidence) -> bool {
         let kind = match self.aborted {
-            true => Disposition::Cancelled,
-            false => Disposition::Executed,
+            true => evidence.disposition == Disposition::Cancelled,
+            false => evidence.disposition.ran(),
         };
         self.version == 1
             && self.tail.through < self.tail.fingerprint.len
             && self.tail.digest.len() == 64
             && evidence.closer_range == Some(self.range())
-            && evidence.disposition == kind
+            && kind
             && evidence.ticket.source.as_ref().is_some_and(|source| {
                 source.file[1] == self.tail.fingerprint.ino
                     && source.target["execution_nonce"] == self.execution_nonce
