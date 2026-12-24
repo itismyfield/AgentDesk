@@ -1124,9 +1124,20 @@ mod tests {
         let current = due().await;
         assert_ne!(current.id, lease.id);
         assert!(
-            !store::commit(&pool, "owner", "calendar", &lease, true, &[], &[], "wrong")
-                .await
-                .unwrap()
+            !store::commit(
+                &pool,
+                "owner",
+                "calendar",
+                &lease,
+                true,
+                &store::Batch {
+                    events: vec![],
+                    cancelled: vec![],
+                    token: "wrong".to_owned()
+                }
+            )
+            .await
+            .unwrap()
         );
         assert_eq!(token().await.as_deref(), Some("next-four"));
         assert_eq!(entries().await, [("c".to_owned(), "fresh".to_owned())]);

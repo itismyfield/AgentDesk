@@ -23,6 +23,12 @@ pub struct Lease {
     pub sync_token: Option<String>,
 }
 
+pub struct Batch {
+    pub events: Vec<GoogleEvent>,
+    pub cancelled: Vec<String>,
+    pub token: String,
+}
+
 pub async fn claim(
     pool: &PgPool,
     owner: &str,
@@ -96,9 +102,7 @@ pub async fn commit(
     calendar: &str,
     lease: &Lease,
     full: bool,
-    events: &[GoogleEvent],
-    cancelled: &[String],
-    token: &str,
+    batch: &Batch,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let fenced = sqlx::query_scalar::<_, bool>(
@@ -114,7 +118,7 @@ pub async fn commit(
         return Ok(false);
     }
     if full {
-        let ids: Vec<_> = events.iter().map(|e| e.event_id.clone()).collect();
+        let ids: Vec<_> = batch.events.iter().map(|e| e.event_id.clone()).collect();
         sqlx::query(
             "DELETE FROM google_calendar_events WHERE owner_id=$1 AND calendar_id=$2
              AND NOT(event_id=ANY($3))",
@@ -130,7 +134,7 @@ pub async fn commit(
         )
         .bind(owner)
         .bind(calendar)
-        .bind(cancelled)
+        .bind(&batch.cancelled)
         .execute(&mut *tx)
         .await?;
     }
@@ -149,7 +153,7 @@ pub async fn commit(
     )
     .bind(owner)
     .bind(calendar)
-    .bind(sqlx::types::Json(events))
+    .bind(sqlx::types::Json(&batch.events))
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -159,7 +163,7 @@ pub async fn commit(
     )
     .bind(owner)
     .bind(calendar)
-    .bind(token)
+    .bind(&batch.token)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::db::integration_sync::{self, GoogleEvent, Lease};
+use crate::db::integration_sync::{self, Batch, GoogleEvent, Lease};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncError {
@@ -42,12 +42,6 @@ pub(crate) trait CalendarSource: Send + Sync {
         sync_token: Option<&str>,
         page_token: Option<&str>,
     ) -> Result<Page, SyncError>;
-}
-
-struct Batch {
-    events: Vec<GoogleEvent>,
-    cancelled: Vec<String>,
-    token: String,
 }
 
 async fn read_all(source: &impl CalendarSource, token: Option<&str>) -> Result<Batch, SyncError> {
@@ -136,17 +130,7 @@ pub(crate) async fn run_claimed(
     .await;
     match result {
         Ok(Ok(Some((full, Ok(batch))))) => {
-            integration_sync::commit(
-                pool,
-                owner,
-                calendar,
-                lease,
-                full,
-                &batch.events,
-                &batch.cancelled,
-                &batch.token,
-            )
-            .await?;
+            integration_sync::commit(pool, owner, calendar, lease, full, &batch).await?;
         }
         Ok(Ok(Some((_, Err(err))))) => {
             integration_sync::fail(pool, owner, calendar, lease, err.reason()).await?;
