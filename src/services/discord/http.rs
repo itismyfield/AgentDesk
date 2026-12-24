@@ -175,15 +175,11 @@ pub async fn send_channel_message_reply(
     original: &Message,
     content: impl Into<String>,
 ) -> serenity::Result<Message> {
-    original
-        .channel_id
-        .send_message(
-            http,
-            text_message(None)
-                .content(content)
-                .reference_message(original)
-                .allowed_mentions(relay_allowed_mentions().replied_user(false)),
-        )
+    let reply = text_message(None)
+        .content(content)
+        .reference_message(original)
+        .allowed_mentions(relay_allowed_mentions().replied_user(false));
+    adk_runtime::services::discord_http::admitted(original.channel_id.send_message(http, reply))
         .await
 }
 

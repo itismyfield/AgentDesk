@@ -66,17 +66,18 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
                 )
             })?;
         wait_if_shared(self.shared.as_ref(), channel_id).await;
-        channel_id
-            .edit_message(
+        adk_runtime::services::discord_http::admitted(
+            channel_id.edit_message(
                 &self.http,
                 message_id,
                 serenity::EditMessage::new()
                     .suppress_embeds(true)
                     .content(content),
-            )
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+            ),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }
 
@@ -245,9 +246,10 @@ async fn render_channel_monitoring_from_store(
     let Some(content) = format_monitoring_message(&entries) else {
         if let Some(msg_id) = rendered_msg_id {
             wait_if_shared(shared, channel_id).await;
-            let result = channel_id
-                .delete_message(http, MessageId::new(msg_id))
-                .await;
+            let result = adk_runtime::services::discord_http::admitted(
+                channel_id.delete_message(http, MessageId::new(msg_id)),
+            )
+            .await;
             if let Err(error) = &result {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(

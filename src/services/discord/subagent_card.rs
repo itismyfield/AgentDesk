@@ -668,7 +668,7 @@ async fn join(http: &serenity::Http, id: CardId, thread: ChannelId, user: sereni
     crate::services::channel_roles::config_projection::remember_thread_parent(thread, id.0);
     let view = CARDS.get(&id.1).map(|entry| entry.2.clone());
     let joined = async {
-        thread.add_thread_member(http, user).await?;
+        adk_runtime::services::discord_http::admitted(thread.add_thread_member(http, user)).await?;
         if let Some(view) = view {
             let mut view = view.lock().await;
             view.connected = Some(true);
@@ -728,11 +728,12 @@ async fn existing_thread(
     parent: ChannelId,
     message: MessageId,
 ) -> Option<ChannelId> {
-    let thread = http
-        .get_channel(ChannelId::new(message.get()))
-        .await
-        .ok()?
-        .guild()?;
+    let thread = adk_runtime::services::discord_http::admitted(
+        http.get_channel(ChannelId::new(message.get())),
+    )
+    .await
+    .ok()?
+    .guild()?;
     (thread.parent_id == Some(parent)
         && matches!(
             thread.kind,
@@ -766,9 +767,10 @@ pub(super) async fn connect_card(
     let name = view.lock().await.title.replace('\\', "");
     let name: String = name.chars().take(100).collect();
     let builder = serenity::CreateThread::new(name);
-    let thread = match channel
-        .create_thread_from_message(http, message, builder)
-        .await
+    let thread = match adk_runtime::services::discord_http::admitted(
+        channel.create_thread_from_message(http, message, builder),
+    )
+    .await
     {
         Ok(thread) => thread.id,
         Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,

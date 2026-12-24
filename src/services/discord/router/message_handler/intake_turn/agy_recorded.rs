@@ -359,10 +359,13 @@ impl Candidate {
                 .await
                 .map_err(|error| error.to_string())?,
         );
-        let bot = tokio::time::timeout(Duration::from_secs(5), http.get_current_user())
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        let bot = tokio::time::timeout(
+            Duration::from_secs(5),
+            adk_runtime::services::discord_http::admitted(http.get_current_user()),
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         let port = GatewayPort::new(http.clone(), bot.id.get()).with_owner_scope(scope);
         let session = state
             .session_key

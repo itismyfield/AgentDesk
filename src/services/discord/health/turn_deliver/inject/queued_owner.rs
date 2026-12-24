@@ -448,13 +448,15 @@ async fn author_name(
                 return Err(AUTHOR_MISMATCH);
             }
         }
-        let place = channel
-            .to_channel(&http)
+        let place = adk_runtime::services::discord_http::admitted(channel.to_channel(&http))
             .await
             .map_err(|_| NAME_UNRESOLVED)?;
         let (nick, user) = match place.guild() {
             Some(place) => {
-                let member = place.guild_id.member(&http, user).await;
+                let member = adk_runtime::services::discord_http::admitted(
+                    place.guild_id.member(&http, user),
+                )
+                .await;
                 let member = member.map_err(|_| NAME_UNRESOLVED)?;
                 (member.nick, member.user)
             }

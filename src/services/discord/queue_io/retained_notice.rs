@@ -72,7 +72,12 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, channel.to_channel(http)).await {
+        None => match timeout_at(
+            until,
+            adk_runtime::services::discord_http::admitted(channel.to_channel(http)),
+        )
+        .await
+        {
             Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
             Ok(Ok(Channel::Private(c))) if c.id == channel => None,
             _ => return Some(detail),

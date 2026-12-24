@@ -389,7 +389,11 @@ impl AlarmRouter {
             };
             format!("[tui_o] {kind} on channel {channel}: {alarm:?}{guidance}")
         } else {
-            "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned()
+            let made = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul);
+            format!(
+                "{}에 이 채널의 답이 올라가지 않기 시작했습니다. 아래에 답이 이어지면 풀린 것이니 다시 보내지 않으셔도 됩니다.",
+                made.format("%H:%M")
+            )
         };
         notifier.notify(
             alert_channel,
@@ -675,12 +679,10 @@ mod tests {
             detail: "private ledger detail".into(),
         };
         alarms.raise(FAILING, ledger());
-        let line = "이 채널의 응답 전달이 지연되고 있습니다. 관리자에게 알려 주세요.".to_owned();
-        let mut notices = sent(&recorder).into_iter();
-        for channel in [FAILING, FAILING + 1, FAILING] {
-            assert_eq!(notices.next(), Some((channel, line.clone())));
-        }
-        assert!(notices.next().is_none());
+        let notices = sent(&recorder);
+        let channels: Vec<_> = notices.iter().map(|(channel, _)| *channel).collect();
+        assert_eq!(channels, [FAILING, FAILING + 1, FAILING]);
+        assert!(notices.iter().all(|(_, text)| !text.contains("private")));
 
         let (operator, recorder, _) = router(Some(ALERT));
         operator.raise(ALERT, ledger());
@@ -704,7 +706,7 @@ mod tests {
         let (alarms, recorder, _) = router(None);
         alarms.raise(FAILING, WriterAlarm::BoundaryPending { source: source() });
         assert!(
-            matches!(sent(&recorder).as_slice(), [(FAILING, text)] if text.contains("응답 전달") && !text.contains("private"))
+            matches!(sent(&recorder).as_slice(), [(FAILING, text)] if text.contains("올라가지 않") && !text.contains("private"))
         );
     }
 

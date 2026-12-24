@@ -477,7 +477,10 @@ pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> Disc
 async fn bot_id(http: &serenity::Http, shared: &super::SharedData) -> Option<serenity::UserId> {
     match shared.http.cached_serenity_ctx.get() {
         Some(ctx) => Some(ctx.cache.current_user().id),
-        None => http.get_current_user().await.ok().map(|bot| bot.id),
+        None => adk_runtime::services::discord_http::admitted(http.get_current_user())
+            .await
+            .ok()
+            .map(|bot| bot.id),
     }
 }
 
@@ -937,7 +940,8 @@ async fn drain_one(
     ) {
         return false;
     }
-    let delete_result = channel.delete_message(http, message).await;
+    let delete_result =
+        adk_runtime::services::discord_http::admitted(channel.delete_message(http, message)).await;
     let terminal = terminal_delete_outcome(&delete_result, native);
     emit_orphan_drain_delete(
         provider,

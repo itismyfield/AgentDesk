@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-/// Bot identity each local REST client proved, keyed by provider and token fingerprint.
-type Prepared = HashMap<(String, String), (u64, Instant)>;
-static PREPARED: LazyLock<Mutex<Prepared>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type Proof = Arc<tokio::sync::Mutex<Option<(u64, Instant)>>>;
+static PREPARED: LazyLock<Mutex<HashMap<(String, String), Proof>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const PREPARED_FOR: Duration = Duration::from_secs(60);
 
 fn key(provider: &str, http: &serenity::Http) -> (String, String) {
@@ -17,22 +17,26 @@ fn key(provider: &str, http: &serenity::Http) -> (String, String) {
 
 /// A REST client is ready only once it names its bot; a failure clears the earlier proof.
 async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> {
-    let key = key(provider, http);
-    if let Some((bot, at)) = PREPARED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+    let proof = Arc::clone(
+        PREPARED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key(provider, http))
+            .or_default(),
+    );
+    let mut proof = proof.lock().await;
+    if let Some((bot, at)) = *proof
         && at.elapsed() < PREPARED_FOR
     {
-        return Ok(*bot);
+        return Ok(bot);
     }
-    let result = match tokio::time::timeout(Duration::from_secs(3), http.get_current_user()).await {
+    let lookup = tokio::time::timeout(Duration::from_secs(3), http.get_current_user());
+    let result = match adk_runtime::services::discord_http::admitted(lookup).await {
         Ok(Ok(user)) => Ok(user.id.get()),
         Ok(Err(error)) => Err(format!("owner REST identity: {error}")),
         Err(_) => Err("owner REST identity timed out".to_string()),
     };
-    let mut prepared = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
-    match &result {
-        Ok(bot) => prepared.insert(key, (*bot, Instant::now())),
-        Err(_) => prepared.remove(&key),
-    };
+    *proof = result.as_ref().ok().map(|bot| (*bot, Instant::now()));
     result
 }
 

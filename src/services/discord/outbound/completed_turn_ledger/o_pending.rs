@@ -360,7 +360,12 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
         return;
     };
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    let Ok(Ok(bot)) = tokio::time::timeout_at(deadline, http.get_current_user()).await else {
+    let Ok(Ok(bot)) = tokio::time::timeout_at(
+        deadline,
+        adk_runtime::services::discord_http::admitted(http.get_current_user()),
+    )
+    .await
+    else {
         return;
     };
     let port = GatewayPort::new(http, bot.id.get());

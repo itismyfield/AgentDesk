@@ -21,7 +21,11 @@ pub(super) async fn run_bot_framework_setup(
         .known_slash_commands
         .set(cmd_names.clone());
     for guild in &ready.guilds {
-        if let Err(e) = poise::builtins::register_in_guild(ctx, commands, guild.id).await {
+        if let Err(e) = adk_runtime::services::discord_http::admitted(
+            poise::builtins::register_in_guild(ctx, commands, guild.id),
+        )
+        .await
+        {
             tracing::warn!(
                 "  ⚠ Failed to register commands in guild {}: {}",
                 guild.id,
