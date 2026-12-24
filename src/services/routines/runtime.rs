@@ -624,6 +624,9 @@ async fn close_action(
                     result,
                     claimed_input,
                 } => {
+                    if claimed_input && !store.input_admission_live(&claimed.run_id).await? {
+                        return store.reject_input(&claimed, true).await;
+                    }
                     let pause = terminal_failure_should_pause(pause_on_terminal_failure);
                     let closed = store
                         .fail_claimed_run(
@@ -637,10 +640,7 @@ async fn close_action(
                     (closed, "failed", result, Some(error))
                 }
                 InputOutcome::Inactive => {
-                    return Ok(store
-                        .expire_run_if_due(&claimed.run_id)
-                        .await?
-                        .then(|| expired_outcome(claimed)));
+                    return store.reject_input(&claimed, false).await;
                 }
             };
             match closed {

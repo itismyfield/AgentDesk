@@ -3293,6 +3293,30 @@
   },
   {
     "category": "routines",
+    "description": "Report whether the one-shot watch input recorded for a run was accepted. Returns a bare JSON boolean. Only the node that delivered the input can answer; other nodes call this route on that node before they evaluate the watch again. Any error means the delivery is unconfirmed, not that it failed.",
+    "example": {
+      "request": {
+        "path": {
+          "run": "run-1"
+        }
+      },
+      "response": true,
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "run": {
+        "description": "Routine run id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/routines/runs/{run}/receipt"
+  },
+  {
+    "category": "routines",
     "description": "Search recent routine runs by `routine_runs.result_json` text with optional agent, status, time-window, and limit filters.",
     "example": {
       "request": {

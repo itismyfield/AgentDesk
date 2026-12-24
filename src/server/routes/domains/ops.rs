@@ -28,6 +28,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/routines",
                 get(routines::list_routines).post(routines::attach_routine),
             )
+            .route("/routines/runs/{run}/receipt", get(routines::watch_receipt))
             .route("/routines/metrics", get(routines::routine_metrics))
             .route("/routines/runs/archive", get(routines::routine_run_archive))
             .route(
