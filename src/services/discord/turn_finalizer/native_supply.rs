@@ -178,7 +178,7 @@ pub(in crate::services::discord::turn_finalizer) fn source_evidence(
         return Err("native proof source/range mismatch".into());
     }
     match evidence.disposition {
-        Disposition::Executed | Disposition::Cancelled => {
+        Disposition::Executed | Disposition::Failed | Disposition::Cancelled => {
             let membership = evidence
                 .membership_range
                 .ok_or("native membership missing")?;

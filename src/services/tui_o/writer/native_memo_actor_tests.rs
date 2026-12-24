@@ -246,6 +246,7 @@ async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
             prefix_hash: hex::encode(Sha256::digest(&body)),
             open_after: body.len() as u64,
             native_turn_id: None,
+            failure: None,
         },
     )
     .unwrap();

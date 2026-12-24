@@ -37,11 +37,11 @@ pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool
         RelayFailure::Status(502..=504) | RelayFailure::Transport(_) => true,
         RelayFailure::Status(_) | RelayFailure::Other(_) => false,
     };
-    let transition = matches!(
+    let evidence = matches!(
         HookEventKind::from_path(event),
-        HookEventKind::SessionStart | HookEventKind::SessionState
+        HookEventKind::SessionStart | HookEventKind::SessionState | HookEventKind::StopFailure
     );
-    if !(provider == "claude" && transition && transport) {
+    if !(provider == "claude" && evidence && transport) {
         return false;
     }
     std::thread::sleep(TRANSPORT_RETRY_BACKOFF);

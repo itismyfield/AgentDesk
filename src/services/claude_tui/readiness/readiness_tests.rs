@@ -309,6 +309,111 @@ fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_failed_turn_admits_the_next_input_until_that_input_starts() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (channel, hook_first, restarted) in [
+        (8_651_011, false, false),
+        (8_651_012, true, false),
+        (8_651_013, false, true),
+    ] {
+        let created = *STARTED - chrono::Duration::hours(1);
+        let r = match restarted {
+            true => Rig::launched(Some(channel), created),
+            false => Rig::for_channel(Some(channel)),
+        };
+        let note = |kind: HookEventKind, at: DateTime<Utc>| {
+            note_hook(
+                "claude",
+                &kind,
+                &r.session,
+                &json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,"error":"rate_limit"}),
+                Some(&r.ctx),
+                Some(at),
+                false,
+            );
+        };
+        let error = || {
+            r.append(
+                json!({"type":"assistant","timestamp":Utc::now(),"isApiErrorMessage":true,
+                "error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence",
+                "content":[{"type":"text","text":"API Error: Rate limit reached"}]}}),
+            );
+        };
+        let fail = |opener: u64| {
+            record_failed_turn(&r, opener);
+            note(HookEventKind::StopFailure, Utc::now());
+        };
+        note(HookEventKind::UserPromptSubmit, Utc::now());
+        typed(&r);
+        let opener = fs::metadata(&r.path).unwrap().len();
+        if hook_first {
+            fail(opener);
+            assert!(!r.ready(), "the error row is not written yet");
+            error();
+        } else {
+            error();
+            assert!(!r.ready(), "Claude has not reported the end yet");
+            fail(opener);
+        }
+        r.append(json!({"type":"last-prompt"}));
+        if restarted {
+            daemon_restart(&r.session);
+            assert!(
+                observe_restored(&r.session, Some(&r.path)).is_some(),
+                "the restart kept the evidence"
+            );
+            continue;
+        }
+        assert!(r.ready(), "hook_first={hook_first}");
+        let sent = Utc::now();
+        if !hook_first {
+            note(HookEventKind::UserPromptSubmit, sent);
+            assert!(!r.ready(), "the next input was submitted");
+        }
+        typed(&r);
+        if hook_first {
+            note(HookEventKind::UserPromptSubmit, sent);
+        }
+        error();
+        assert!(!r.ready(), "the earlier hook ends no later turn");
+    }
+}
+
+#[cfg(all(test, unix))]
+fn record_failed_turn(r: &Rig, opener: u64) {
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::shadow::{ShadowProvider, capture};
+    use crate::services::tui_o::store::restart_end::{RestartEnd, TurnFailure, append};
+    use sha2::Digest;
+
+    install_failed_opener(crate::services::tui_o::writer::physical_end::failed_opener);
+    let native = r.ctx.expected_native_session_id.as_deref().unwrap();
+    let file = fs::File::open(&r.path).unwrap();
+    let (prefix, _) = capture::hash_prefix_into(&file, opener, &mut ()).unwrap();
+    append(
+        &crate::config::runtime_root().unwrap(),
+        &RestartEnd {
+            end_id: format!("failed-{native}-{opener}"),
+            channel: r.ctx.channel_id.unwrap(),
+            provider: ShadowProvider::Claude,
+            tmux_session: r.session.clone(),
+            execution_nonce: r.ctx.execution_nonce.clone(),
+            binding_seq: 1,
+            source: source_id_for(native, &r.path).unwrap(),
+            cutoff: opener,
+            prefix_hash: hex::encode(prefix.finalize()),
+            open_after: opener,
+            native_turn_id: None,
+            failure: Some(TurnFailure {
+                error: Some("rate_limit".into()),
+            }),
+        },
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
 #[path = "restored_reply_tests.rs"]
 mod restored_reply_tests;
 

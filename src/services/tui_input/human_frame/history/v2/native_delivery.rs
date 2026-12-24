@@ -61,7 +61,7 @@ fn has_delivery_evidence(settlement: &native::Settlement, entry: Option<&Entry>)
     settlement
         .outcome
         .as_ref()
-        .is_some_and(|o| o.disposition == native::Disposition::Executed)
+        .is_some_and(|o| o.disposition.ran())
         || (settlement.extra.is_true("any_key")
             && entry.is_some_and(|entry| {
                 entry.events.iter().any(|event| {
@@ -114,7 +114,7 @@ fn settled_in(snapshot: &Snapshot, provider: &str) -> Result<HashSet<(u64, u64, 
             && settlement
                 .outcome
                 .as_ref()
-                .is_some_and(|o| o.disposition == native::Disposition::Executed)
+                .is_some_and(|o| o.disposition.ran())
             && let Some(episode) = &settlement.ticket.owning_episode
         {
             settled.insert((
