@@ -189,6 +189,11 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
+    if reservation.agy_compact && (!recorded_ready || provider != ProviderKind::Antigravity) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "agy recorded writer unavailable".into(),
+        ));
+    }
     let cold_parent_name = early_thread_parent
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
@@ -243,6 +248,7 @@ async fn start_reserved_headless_turn_admitted(
     shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm);
     #[cfg(unix)]
     if owner.is_none()
+        && !reservation.agy_compact
         && let Some(outcome) = owner_start(
             (shared, channel_id, &reservation),
             prompt,
@@ -633,11 +639,13 @@ async fn start_reserved_headless_turn_admitted(
             fresh: expired_provider_session || session_was_cleared,
         })
         .await;
-    let system_prompt_owned = built_system_prompt.for_launch(
-        (shared, &provider, channel_id, &turn_id),
-        Some((cancel_token.as_ref(), None)),
-        channel_recent_context,
-    );
+    let (context_prompt, system_prompt_owned) = reservation.recorded_input(context_prompt, || {
+        built_system_prompt.for_launch(
+            (shared, &provider, channel_id, &turn_id),
+            Some((cancel_token.as_ref(), None)),
+            channel_recent_context,
+        )
+    });
     let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
     let memory_backend_label = memory_settings.backend.as_str();
     let provider_label = provider.as_str();

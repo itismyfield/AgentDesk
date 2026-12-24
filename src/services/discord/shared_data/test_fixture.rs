@@ -9,6 +9,8 @@ fn unexpected_port(port: &str) -> ! {
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
+    agy_compact: |_, _, _, _, _| unexpected_port("agy_compact"),
+    #[cfg(unix)]
     owner_wake: |_, _| unexpected_port("owner_wake"),
     promote_readiness_blocked: |_, _, _| Box::pin(async { false }),
     admit_and_finish_queued: |_, _, _| unexpected_port("admit_and_finish_queued"),

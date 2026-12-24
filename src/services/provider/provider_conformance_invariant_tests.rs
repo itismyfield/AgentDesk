@@ -62,7 +62,7 @@ fn provider_exec_registry_conformance_invariant() {
                 );
                 assert!(!provider.compact_cli_config(80, 100_000).is_empty());
             }
-            ProviderCompactionAdapter::StreamJsonDisabled(_) => {
+            ProviderCompactionAdapter::AgyRecorded => {
                 assert!(matches!(
                     execution_adapter,
                     crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(_)
