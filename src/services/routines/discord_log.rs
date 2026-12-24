@@ -203,7 +203,6 @@ impl RoutineDiscordLogger {
         }
         let subject = RoutineLogSubject::new(store, routine);
         if subject.thread_id.and_then(parse_channel_id).is_none() {
-            // No thread: never silently swallow the stall.
             tracing::warn!(
                 routine_id = %routine.id,
                 routine = %routine.name,
