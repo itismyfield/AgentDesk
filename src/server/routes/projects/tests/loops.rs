@@ -259,6 +259,30 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
 }
 
 #[tokio::test]
+async fn the_third_attempt_still_sees_why_the_first_one_failed_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "제목").await;
+    for text in ["빈 글", "초안"] {
+        let turn = world.turn().await;
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        world.report(&turn, report).await;
+    }
+    let turn = world.turn().await;
+    let work = world.write(&turn).await;
+    assert_eq!(reasons(&work), ["제목이 빠졌습니다"]);
+    let earlier = work["earlier"].as_array().unwrap().iter();
+    let earlier: Vec<_> = earlier
+        .map(|by| (&by["attempt"], &by["failures"][0]["reasons"][0]))
+        .collect();
+    let (first, second) = (json!("초안이 빠졌습니다"), json!("제목이 빠졌습니다"));
+    assert_eq!(earlier, [(&json!(1), &first), (&json!(2), &second)]);
+    world.steps("code", "fix").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
     const IDS: [&str; 2] = ["thread", "headless"];
