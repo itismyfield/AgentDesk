@@ -211,7 +211,7 @@ python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-restart-model-a --jobs 2
 |---|---|
 | Discord 목록 | `discord/commands/session/autocomplete.rs:41` → `session_resume/catalog.rs:186,277` |
 | Discord 직접 ID와 자동 선택 | `discord/commands/session.rs:78` → `session_resume.rs:172,283` |
-| HTTP 직접 ID와 자동 선택 | `src/server/routes/dispatched_sessions.rs:225` → `session_resume.rs:172,283` |
+| HTTP 직접 ID와 자동 선택 | `src/server/routes/dispatched_sessions.rs:146` → `session_resume.rs:172,283` |
 | 호스팅 세션 및 스레드 | `session_resume.rs:406` → `discord/health/consumer_ports.rs:287` → H:461,486,707,790. 스레드 부모와 역할을 확인한 뒤 같은 선택을 사용한다. |
 | 채널 입력 및 headless 입력 | `discord/router/message_handler/intake_turn.rs:530`, `discord/router/message_handler/headless_turn.rs:462` → `discord/previous_provider_session.rs:411,823` |
 | 교체 서버 | `discord/recovery_engine/herdr_server_replaced.rs:252,280` → `discord/herdr_terminate/root_replaced.rs:272,352` |

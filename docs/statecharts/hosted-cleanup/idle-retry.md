@@ -21,7 +21,7 @@ stateDiagram-v2
 |---|---|
 | 5분 스캔 | src/server/maintenance_tick.rs:166,177 → src/services/dispatched_sessions/idle_candidates.rs:408,524 |
 | 조회 전용 후보 API 및 전달받은 조회 | src/server/routes/dispatched_sessions.rs:158 → src/services/dispatched_sessions/idle_candidates.rs:78,166,66 |
-| 정리 API 및 전달받은 정리 | src/server/routes/dispatched_sessions.rs:169 → src/services/dispatched_sessions/idle_candidates.rs:231,252,278 |
+| 정리 API 및 전달받은 정리 | src/server/routes/dispatched_sessions.rs → src/services/dispatched_sessions/idle_candidates.rs:231,252,278 |
 | 스캔과 API의 소유자 | src/services/dispatched_sessions/idle_candidates.rs:295 → src/services/discord/health/consumer_ports.rs:137,146 |
 | 런타임 등록 및 미등록 | src/services/discord/herdr_terminate.rs:1417,1458,1474 → src/services/discord/herdr_terminate.rs:1126,1155 |
 
