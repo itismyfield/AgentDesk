@@ -970,19 +970,26 @@ mod ticketless_run {
             "joined",
         )
         .await;
+        let frame = crate::services::tui_input::human_frame::plain_inject(
+            "discord",
+            "7",
+            "Ada",
+            "abc12345",
+            "next prompt",
+        );
         let next = follower(
             &shared,
             &fixture,
             1_585_470_000_000_000_003,
-            "next prompt",
-            "next",
+            &frame,
+            "abc12345",
         )
         .await;
         script.queue("enqueue", json!({"content": FRAME}));
         script.queue("dequeue", json!({}));
         script.row(json!({"type":"user", "uuid":"owner", "message":{"content":FRAME}}));
         script.queue("enqueue", json!({"content":JOINED}));
-        script.queue("enqueue", json!({"content":"next prompt"}));
+        script.queue("enqueue", json!({"content":frame}));
         script.queue(
             "remove",
             json!({"content":JOINED,"reason":"absorbed_mid_turn"}),
@@ -990,13 +997,23 @@ mod ticketless_run {
         script.command("joined", JOINED);
         script.answer("first-answer", "joined answer");
         script.close();
-        script.queue("dequeue", json!({}));
-        script
-            .row(json!({"type":"user", "uuid":"standalone", "message":{"content":"next prompt"}}));
-        script.answer("second-answer", "independent answer");
-        script.close();
         let mut capture = SupplyCapture::new(&fixture, &rig.root.join("writer"), true);
         poll_until_stored(&mut capture, &shared, &rig.pool, &owner).await;
+        let mut blocked = rig.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE session_transcripts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocked)
+            .await
+            .unwrap();
+        script.queue("dequeue", json!({}));
+        script.row(json!({"type":"user", "uuid":"standalone", "message":{"content":frame}}));
+        script.answer("second-answer", "independent answer");
+        let closed = script.close();
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(5), capture.poll(&shared))
+                .await
+                .expect("a waiting save must not hold the writer");
+        }
+        blocked.rollback().await.unwrap();
         poll_until_stored(&mut capture, &shared, &rig.pool, &next).await;
         let rows = stored(&rig.pool).await;
         assert_eq!(rows.len(), 2);
@@ -1006,6 +1023,7 @@ mod ticketless_run {
             "joined answer"
         );
         let independent = rows.iter().find(|r| r.0 == next).unwrap();
+        assert_eq!(independent.3, closed);
         assert_eq!(
             (&*independent.1, &*independent.2),
             ("next prompt", "independent answer")
@@ -1033,6 +1051,13 @@ mod ticketless_run {
         script.own();
         script.notice("notice");
         script.answer("front", "notification prefix");
+        for n in 0..17 {
+            script.row(json!({
+                "type":"progress", "uuid":format!("progress-{n}"),
+                "parentToolUseID":"toolu_long",
+                "data":{"type":"bash_progress","fullOutput":"x".repeat(1 << 20)}
+            }));
+        }
         script.queue("enqueue", json!({"content":JOINED}));
         script.queue(
             "remove",
@@ -1042,6 +1067,9 @@ mod ticketless_run {
         script.answer("back", "discord suffix");
         script.close();
         let mut capture = SupplyCapture::new(&fixture, &rig.root.join("writer"), true);
+        for _ in 0..20 {
+            read(&mut capture);
+        }
         let notice = format!("claude-run:{channel}:notice");
         for turn in [&owner, &notice, &joined] {
             poll_until_stored(&mut capture, &shared, &rig.pool, turn).await;
