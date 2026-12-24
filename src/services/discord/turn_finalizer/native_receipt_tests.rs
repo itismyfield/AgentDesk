@@ -1690,7 +1690,10 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
             "!stop",
         )
         .await;
-        assert!(matches!(refused, HerdrStop::Refused(_)), "{refused:?}");
+        assert!(
+            matches!(refused, Some(HerdrStop::Refused(_))),
+            "{refused:?}"
+        );
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
         for message in originals {
             assert_eq!(
