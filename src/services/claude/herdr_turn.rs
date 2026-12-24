@@ -1005,7 +1005,7 @@ pub fn herdr_terminal_frame(
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
-pub(crate) fn is_turn_prompt(line: &str) -> bool {
+fn is_turn_prompt(line: &str) -> bool {
     serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
 }
 
