@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 33
-- Commands including nested subcommands: 66
+- Commands including nested subcommands: 67
 
 ## Global options
 
@@ -89,6 +89,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk project`](#agentdesk-project) |  |  |
 | [`agentdesk project run`](#agentdesk-project-run) | Read or submit one run |  |
 | [`agentdesk project artifact`](#agentdesk-project-artifact) | Store a file a run made |  |
+| [`agentdesk project item`](#agentdesk-project-item) | Change one item |  |
 | [`agentdesk project ask`](#agentdesk-project-ask) | Ask the operator before a stage starts |  |
 | [`agentdesk o`](#agentdesk-o) | Read-only checks of the O writer against local transcripts |  |
 | [`agentdesk o replay`](#agentdesk-o-replay) | Re-derive recent transcripts through the writer's parser, seals and block rules |  |
@@ -752,6 +753,7 @@ Subcommands:
 
 - `run` — Read or submit one run
 - `artifact` — Store a file a run made
+- `item` — Change one item
 - `ask` — Ask the operator before a stage starts
 
 ### `agentdesk project run`
@@ -765,6 +767,12 @@ Usage: `agentdesk project run`
 Store a file a run made
 
 Usage: `agentdesk project artifact`
+
+### `agentdesk project item`
+
+Change one item
+
+Usage: `agentdesk project item`
 
 ### `agentdesk project ask`
 
