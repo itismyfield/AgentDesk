@@ -605,16 +605,21 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
 
     let mut paths = Vec::new();
-    for id in ["blocked-first", "asked-first", "unbound"] {
+    for (id, attempt) in [
+        ("blocked-first", 0),
+        ("asked-first", 0),
+        ("unbound", 0),
+        ("blocked-first", 1),
+    ] {
         let mut body = ask_body("착지할까요?");
-        body["idempotency_key"] = json!(id);
+        body["idempotency_key"] = json!(format!("{id}-{attempt}"));
         body["options"] = json!([
             {"label": "승인", "key": "approve"},
             {"label": "거절", "key": "reject"},
         ]);
         if id != "unbound" {
             body["campaign_wait"] = json!({"campaign_id": "gate", "node_id": id,
-                "phase": "landing_prep", "head_sha": sha, "attempt": 0, "approve": "approve"});
+                "phase": "landing_prep", "head_sha": sha, "attempt": attempt, "approve": "approve"});
         }
         let post = ("POST", "/api/decisions");
         let (status, asked) = call(&app, post, Some(&mine), &body).await;
@@ -637,7 +642,7 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     }
     assert_eq!(
         json!(deadlines),
-        json!(["2100-01-01T00:00:00Z", "2100-02-01T00:00:00Z", null])
+        json!(["2100-01-01T00:00:00Z", "2100-02-01T00:00:00Z", null, null])
     );
 
     let elapsed = json!({"expected_revision": 2, "due_at": "2020-01-01T00:00:00Z"});
@@ -658,7 +663,12 @@ async fn campaign_decision_takes_the_blocked_node_deadline_and_expires_pg() {
     }
     assert_eq!(
         json!(ended),
-        json!([["open", null], ["closed", "기한 만료"], ["open", null]])
+        json!([
+            ["open", null],
+            ["closed", "기한 만료"],
+            ["open", null],
+            ["open", null]
+        ])
     );
     let (_, detail) = call(&app, ("GET", "/api/campaigns/gate"), None, &Value::Null).await;
     assert_eq!(detail["stale"][0]["node_id"], "asked-first", "{detail}");
