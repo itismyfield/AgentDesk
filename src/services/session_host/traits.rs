@@ -31,7 +31,7 @@ pub trait InteractiveSessionHost: Send + Sync {
     ) -> Result<bool, super::IdleCleanupPreserved> {
         self.idle_cleanup_support()
             .map_err(|reason| (reason, None))?;
-        super::idle_cleanup::cleanup(request)
+        super::idle_cleanup::cleanup(self.kind(), request)
     }
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence;
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness;

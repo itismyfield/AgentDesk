@@ -34,9 +34,11 @@ pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<
     }
 }
 
-pub(super) fn cleanup(request: IdleCleanupRequest<'_>) -> Result<bool, IdleCleanupPreserved> {
-    super::with_tmux_source_authority(request.session_name, request.prove_idle)?;
-    Ok(true)
+pub(super) fn cleanup(
+    _kind: HostKind,
+    _request: IdleCleanupRequest<'_>,
+) -> Result<bool, IdleCleanupPreserved> {
+    Err(("host_idle_cleanup_unsupported", None))
 }
 
 #[derive(Clone, Copy)]

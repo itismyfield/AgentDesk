@@ -446,7 +446,6 @@ impl IdleCleanupScan {
                     tracing::debug!(session_key = %key, reason = ?decision.reason, "[idle-kill] candidate preserved");
                     continue;
                 }
-                checked += 1;
                 // Let the executing owner finish an admitted request even if this scan times out.
                 // Its rechecks and cleanup remain the same ones used for HTTP requests.
                 let elapsed_seconds = (chrono::Utc::now() - seen).num_seconds().max(0) as u64;
@@ -462,7 +461,7 @@ impl IdleCleanupScan {
                 let reason = format!("idle {idle_duration}{unit} 초과 — 자동 정리");
                 let request_context = context.clone();
                 let hosted = self.hosted.clone();
-                let attempted = tokio::spawn(async move {
+                let (attempted, deferred) = tokio::spawn(async move {
                     let (status, Json(body)) = cleanup_with_context(
                         &request_context,
                         hosted.as_deref(),
@@ -472,11 +471,15 @@ impl IdleCleanupScan {
                         Some(minimum_idle_minutes),
                     )
                     .await;
-                    count_kill_attempt(&key, status, &body)
+                    let deferred = body["preserved_reason"] == "idle_retry_deferred";
+                    (count_kill_attempt(&key, status, &body), deferred)
                 })
                 .await
                 .map_err(|error| error.to_string())?;
 
+                if !deferred {
+                    checked += 1;
+                }
                 if attempted {
                     kill_attempts += 1;
                 }

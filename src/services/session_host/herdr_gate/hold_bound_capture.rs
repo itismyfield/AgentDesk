@@ -46,24 +46,54 @@ fn require(proven: bool, why: IdleCleanupRefusal) -> Result<(), IdleCleanupRefus
     proven.then_some(()).ok_or(why)
 }
 
-use crate::services::session_host::{
-    IdleCleanupRequest, InteractiveSessionHost, herdr_endpoints, herdr_host::HostedIdleGuard,
-};
-use crate::services::tui_prompt_dedupe::{
-    TuiRuntimeBinding, runtime_binding_for_tmux_session_under_source_authority,
-};
+use crate::services::session_host::{herdr_endpoints, herdr_host::HostedIdleGuard};
+use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, binding_events::SourceId};
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(PartialEq, Eq)]
 struct Evidence {
-    context: binding_context::BindingContext,
-    binding: TuiRuntimeBinding,
-    path: std::path::PathBuf,
-    modified: Option<std::time::SystemTime>,
-    last: Option<i64>,
-    witness: ServerWitness,
+    marker: binding_context::SpawnNonceMarker,
+    context: Option<binding_context::BindingContext>,
+    binding: Option<TuiRuntimeBinding>,
+    pin: Option<SourceId>,
+    files: Vec<Option<(SystemTime, u64)>>,
+}
+
+impl Evidence {
+    fn observe(record: &HostedExecution) -> Self {
+        let (owner, nonce) = (&record.owner, &record.execution_nonce);
+        let session = &owner.logical_key;
+        let context = binding_context::execution_context(&owner.provider, nonce).ok();
+        let binding = runtime_binding_for_tmux_session(session);
+        let pin = context
+            .as_ref()
+            .filter(|_| owner.provider == "claude")
+            .and_then(|context| context.channel_id)
+            .and_then(|channel| {
+                binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+            })
+            .map(|(_, pin)| pin);
+        let pinned = pin.iter().map(|pin| pin.path.as_path());
+        let bound = binding.iter().flat_map(|binding| {
+            [binding.output_path.as_str(), binding.relay_output_path()].map(Path::new)
+        });
+        let files = pinned
+            .chain(bound)
+            .map(|path| {
+                let meta = path.metadata().ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
+            .collect();
+        Self {
+            marker: binding_context::observe_spawn_nonce_marker(session),
+            context,
+            binding,
+            pin,
+            files,
+        }
+    }
 }
 
 struct Refusal {
@@ -74,83 +104,83 @@ struct Refusal {
     until: Instant,
 }
 
+const FIRST_DELAY: Duration = Duration::from_secs(10 * 60);
 const MAX_DELAY: Duration = Duration::from_secs(60 * 60);
 static REFUSALS: LazyLock<Mutex<HashMap<String, Refusal>>> = LazyLock::new(Default::default);
+
+fn refusals() -> MutexGuard<'static, HashMap<String, Refusal>> {
+    REFUSALS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl HostedIdleGuard {
     pub async fn retry_deferred(&self) -> bool {
         let session = &self.record.owner.logical_key;
-        let previous = {
-            let mut refusals = REFUSALS.lock().unwrap();
-            let Some(previous) = refusals.get(session) else {
-                return false;
-            };
-            if previous.guard != *self {
-                refusals.remove(session);
-                return false;
-            }
-            if Instant::now() >= previous.until {
-                return false;
-            }
-            refusals.remove(session).unwrap()
-        };
+        let waits = refusals()
+            .get(session)
+            .is_some_and(|last| last.guard == *self && Instant::now() < last.until);
+        if !waits {
+            return false;
+        }
+        let guard = self.clone();
         tokio::task::spawn_blocking(move || {
-            let guard = &previous.guard;
             let record = &guard.record;
-            let registry = herdr_endpoints();
-            let (Some(target), Some(view)) = (registry.target(record), registry.view(record))
-            else {
-                return false;
-            };
-            if view.ended(record, &view.read_execution()) {
-                return false;
-            }
-            let mut evidence = None;
-            let result = target.idle_execution(record, Some(guard.minutes()), &mut evidence);
-            if result != Err(previous.why)
-                || evidence.as_ref() != Some(&previous.evidence)
-                || Instant::now() >= previous.until
-            {
-                return false;
-            }
-            let key = record.owner.logical_key.clone();
-            REFUSALS.lock().unwrap().entry(key).or_insert(previous);
-            true
+            let alive = herdr_endpoints()
+                .view(record)
+                .is_some_and(|view| !view.ended(record, &view.read_execution()));
+            let evidence = Evidence::observe(record);
+            alive
+                && refusals()
+                    .get(&record.owner.logical_key)
+                    .is_some_and(|last| last.guard == guard && last.evidence == evidence)
         })
         .await
         .unwrap_or(false)
     }
 
     pub fn prove_before_close(&self, target: &HerdrTarget) -> Result<(), IdleCleanupRefusal> {
-        let mut evidence = None;
-        let result = target.idle_execution(&self.record, Some(self.minutes()), &mut evidence);
+        let evidence = Evidence::observe(&self.record);
+        let result = target.idle_cleanup_proven(&self.record, self.minutes());
         let now = Instant::now();
-        let mut refusals = REFUSALS.lock().unwrap();
+        let mut refusals = refusals();
         refusals.retain(|_, last| last.until + MAX_DELAY > now);
         let session = &self.record.owner.logical_key;
         let previous = refusals.remove(session);
-        if let (
-            Err(why @ (TooRecent | Record | ClaudeBackgroundUnknown | ClaudeChildPending)),
-            Some(evidence),
-        ) = (result, evidence)
-        {
-            let delay = previous
-                .filter(|last| last.guard == *self && last.evidence == evidence && last.why == why)
-                .map_or(Duration::from_secs(10 * 60), |last| {
-                    (last.delay * 2).min(MAX_DELAY)
-                });
-            refusals.insert(
-                session.clone(),
-                Refusal {
-                    guard: self.clone(),
-                    evidence,
-                    why,
-                    delay,
-                    until: now + delay,
-                },
-            );
+        let Err(why) = result else { return result };
+        if why.changed_during_check() {
+            return result;
         }
+        let (delay, until) = previous
+            .filter(|last| last.guard == *self && last.evidence == evidence && last.why == why)
+            .map_or((FIRST_DELAY, now + FIRST_DELAY), |last| {
+                if now < last.until {
+                    return (last.delay, last.until);
+                }
+                let delay = (last.delay * 2).min(MAX_DELAY);
+                (delay, now + delay)
+            });
+        let refusal = Refusal {
+            guard: self.clone(),
+            evidence,
+            why,
+            delay,
+            until,
+        };
+        refusals.insert(session.clone(), refusal);
         result
+    }
+}
+
+impl IdleCleanupRefusal {
+    fn changed_during_check(self) -> bool {
+        matches!(
+            self,
+            RecheckWitness
+                | RecheckNonce
+                | RecheckBinding
+                | RecheckRecordUnavailable
+                | RecheckRecordAdvanced
+                | RecheckRecordRegressed
+        )
     }
 }
 
@@ -200,7 +230,7 @@ impl HerdrTarget {
     }
 
     pub fn closed_episode_process_idle(&self, record: &HostedExecution) -> bool {
-        self.idle_execution(record, None, &mut None).is_ok()
+        self.idle_execution(record, None).is_ok()
     }
 
     pub fn idle_cleanup_proven(
@@ -208,14 +238,13 @@ impl HerdrTarget {
         record: &HostedExecution,
         minimum_idle_minutes: u64,
     ) -> Result<(), IdleCleanupRefusal> {
-        self.idle_execution(record, Some(minimum_idle_minutes), &mut None)
+        self.idle_execution(record, Some(minimum_idle_minutes))
     }
 
     fn idle_execution(
         &self,
         record: &HostedExecution,
         cleanup_after: Option<u64>,
-        evidence: &mut Option<Evidence>,
     ) -> Result<(), IdleCleanupRefusal> {
         let owner = &record.owner;
         let session = &owner.logical_key;
@@ -251,20 +280,9 @@ impl HerdrTarget {
             None => Path::new(binding.relay_output_path()),
         };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
-        let last = latest();
+        let last = latest().ok_or(Record)?;
         let server = || self.0.transport.server_witness();
         let witness = server().map_err(|_| Witness)?;
-        if cleanup_after.is_some() {
-            *evidence = Some(Evidence {
-                context: context.clone(),
-                binding: binding.clone(),
-                path: path.to_owned(),
-                modified: path.metadata().and_then(|meta| meta.modified()).ok(),
-                last,
-                witness: witness.clone(),
-            });
-        }
-        let last = last.ok_or(Record)?;
         require(context.tmux_session == *session, Session)?;
         require(context.owner_runtime_root == owner.runtime_root, Root)?;
         let channel = context.channel_id.map(|id| id.to_string());
@@ -292,25 +310,11 @@ impl HerdrTarget {
         }
         require(server().as_ref() == Ok(&witness), RecheckWitness)?;
         require(nonce_matches(), RecheckNonce)?;
-        if cleanup_after.is_some() {
-            let host = herdr_endpoints()
-                .host_for_execution(record)
-                .ok_or(RecheckWitness)?;
-            let proven = host.cleanup_idle(IdleCleanupRequest {
-                session_name: session,
-                reason: "idle session expiry",
-                prove_idle: Box::new(|authority| {
-                    (runtime_binding_for_tmux_session_under_source_authority(authority).as_ref()
-                        == Some(&binding))
-                    .then_some(())
-                    .ok_or((RecheckBinding.as_str(), None))
-                }),
-            });
-            require(proven == Ok(true), RecheckBinding)?;
-        } else {
-            require(read_binding().as_ref() == Some(&binding), RecheckBinding)?;
-        }
-        require(read_pin() == pin, RecheckBinding)?;
+        let current = read_binding();
+        require(
+            current.as_ref() == Some(&binding) && read_pin() == pin,
+            RecheckBinding,
+        )?;
         match latest() {
             Some(observed) if observed == last => Ok(()),
             Some(observed) if observed > last => Err(RecheckRecordAdvanced),
