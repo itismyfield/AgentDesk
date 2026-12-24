@@ -299,6 +299,13 @@ async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>
     if before.map(place) == Some(place(next)) {
         return Ok(());
     }
+    sqlx::query(
+        "UPDATE projects SET umbrella_title = NULL, umbrella_state = NULL,
+             github_synced_at = NULL, github_error = NULL WHERE id = $1",
+    )
+    .bind(&next.id)
+    .execute(&mut *conn)
+    .await?;
     let Some(repo) = &next.repo else {
         return match next.umbrella_issue {
             Some(_) => Err(invalid(

@@ -264,9 +264,16 @@ pub(super) async fn sync_sub_issues(
         .bind(&project.id)
         .execute(&mut *tx)
         .await?;
-    let newer = "SELECT COALESCE(github_synced_at >= $2, false) FROM projects WHERE id = $1";
-    let newer = sqlx::query_scalar(newer).bind(&project.id).bind(read_at);
-    if newer.fetch_one(&mut *tx).await? {
+    let current = sqlx::query_scalar(
+        "SELECT COALESCE(github_synced_at < $2, true)
+                AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4)
+         FROM projects WHERE id = $1",
+    )
+    .bind(&project.id)
+    .bind(read_at)
+    .bind(&project.repo)
+    .bind(project.umbrella_issue);
+    if !current.fetch_one(&mut *tx).await? {
         return Ok(None);
     }
     let mut refused = None;
