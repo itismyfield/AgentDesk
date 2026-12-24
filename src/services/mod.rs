@@ -1,5 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub(crate) mod agent_prompt;
+pub(crate) mod automation;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::decision_gate;

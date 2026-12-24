@@ -133,7 +133,7 @@ pub use queued_head::RetryWaitCause;
 pub use queued_head::assert_original_and_ticket_kept;
 pub use queued_head::{
     DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
-    SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
+    SeedStopAuthority, TurnBind, Waiting, live_origins, v2_queue, waiting_origin,
 };
 #[cfg(unix)]
 pub mod restart_operation;

@@ -29,6 +29,7 @@ const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
+const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
 const TARGET_PREFIX: &str = "channel=";
 const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
@@ -67,6 +68,8 @@ pub struct DelegationTerms {
     pub parent_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_user: Option<String>,
     #[serde(default)]
     pub report_by: ReportBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,7 @@ impl DelegationTerms {
         Ok(Self {
             parent_turn_id: None,
             requester_agent: Some(requester_agent.trim().to_string()),
+            requester_user: None,
             report_by: report_by.unwrap_or_default(),
             next_check_at_ms,
             thread_parent: None,
@@ -130,6 +134,7 @@ impl DelegationTerms {
 struct RecordedDelegation {
     origin: DelegationOrigin,
     requester_agent: Option<String>,
+    requester_user: Option<String>,
     channel: Option<DelegatedChannel>,
 }
 
@@ -174,9 +179,10 @@ async fn recorded_delegation(
         return Ok(None);
     };
     let own_thread = (terms.as_ref()).is_some_and(|terms| terms.0.thread_parent.is_some());
-    let named = route
-        .map(|route| route.requester_agent)
-        .or_else(|| terms.and_then(|terms| terms.0.requester_agent));
+    let (named, requester_user) = terms
+        .map(|terms| (terms.0.requester_agent, terms.0.requester_user))
+        .unwrap_or_default();
+    let named = route.map(|route| route.requester_agent).or(named);
     let requester_agent = match named {
         Some(agent) => Some(agent),
         None => sole_agent_on(pool, origin.requester_channel).await?,
@@ -184,6 +190,7 @@ async fn recorded_delegation(
     Ok(Some(RecordedDelegation {
         origin,
         requester_agent,
+        requester_user,
         channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
     }))
 }
@@ -204,6 +211,83 @@ pub async fn requester_agent(pool: &PgPool, origin_id: &str) -> Result<String, S
         .await?
         .and_then(|recorded| recorded.requester_agent)
         .ok_or_else(|| "delegation_requester_unrecorded".to_string())
+}
+
+pub async fn requester_user(pool: &PgPool, origin_id: &str) -> Result<Option<String>, String> {
+    let recorded = recorded_delegation(pool, origin_id).await?;
+    Ok(recorded.and_then(|recorded| recorded.requester_user))
+}
+
+#[derive(Debug)]
+pub struct DelegationRow {
+    pub origin_id: String,
+    pub worker_agent: String,
+    pub requester_agent: Option<String>,
+    pub requester_user: Option<String>,
+    pub channel: Option<u64>,
+    pub next_check_at_ms: Option<i64>,
+    pub outcome: Option<String>,
+}
+
+pub async fn delegation_rows(
+    pool: &PgPool,
+    origin_id: Option<&str>,
+) -> Result<Vec<DelegationRow>, String> {
+    type Row = (
+        String,
+        String,
+        Option<sqlx::types::Json<DelegationTerms>>,
+        Option<sqlx::types::Json<CallerRoute>>,
+        Option<String>,
+    );
+    let entities: Option<Vec<String>> =
+        origin_id.map(|origin| vec![origin.to_string(), receipt_reference(origin)]);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT asked.entity_id, asked.action, asked.detail, route.value::JSONB, ended.terminal_outcome
+           FROM (SELECT DISTINCT ON (entity_id) id, entity_id, action, detail FROM audit_logs
+                  WHERE entity_type = $1
+                    AND CASE WHEN $2::TEXT[] IS NULL
+                             THEN timestamp > NOW() - make_interval(days => $3)
+                             ELSE entity_id = ANY($2) END
+                  ORDER BY entity_id, id) asked
+           LEFT JOIN kv_meta route
+                  ON route.key = asked.entity_id AND starts_with(asked.entity_id, $4)
+           LEFT JOIN LATERAL (
+                SELECT terminal_outcome FROM (
+                    SELECT terminal_outcome FROM turns
+                     WHERE consumed_origin_ids @> ARRAY[asked.entity_id]::TEXT[]
+                    UNION ALL
+                    SELECT terminal_outcome FROM turns_archive
+                     WHERE consumed_origin_ids @> ARRAY[asked.entity_id]::TEXT[]) consumed
+                 WHERE terminal_outcome IS NOT NULL LIMIT 1) ended ON TRUE
+          ORDER BY asked.id",
+    )
+    .bind(TARGET_AUDIT_TYPE)
+    .bind(entities)
+    .bind(LISTED_DAYS)
+    .bind(REFERENCE_PREFIX)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("read delegations failed: {error}"))?;
+    let rows = rows
+        .into_iter()
+        .filter_map(|(entity, action, terms, route, outcome)| {
+            let origin = match &route {
+                Some(route) => route.0.origin(),
+                None => DelegationOrigin::parse(&entity)?,
+            };
+            let terms = terms.map(|terms| terms.0).unwrap_or_default();
+            Some(DelegationRow {
+                origin_id: origin.id(),
+                requester_agent: route.map(|r| r.0.requester_agent).or(terms.requester_agent),
+                worker_agent: origin.worker_agent,
+                requester_user: terms.requester_user,
+                channel: recorded_target(&action),
+                next_check_at_ms: terms.next_check_at_ms,
+                outcome,
+            })
+        });
+    Ok(rows.collect())
 }
 
 impl RecordedDelegation {
@@ -676,6 +760,15 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
     Some((click, origin))
 }
 
+pub fn channel_owner(
+    config: Option<&Config>,
+    channel: ChannelId,
+    thread_parent: Option<ChannelId>,
+) -> Option<u64> {
+    let bound_owner = |channel| find_channel_binding(config?, channel, None)?.2.owner_id;
+    bound_owner(channel).or_else(|| thread_parent.and_then(bound_owner))
+}
+
 pub struct Actor {
     owner: Option<u64>,
     user: u64,
@@ -690,10 +783,7 @@ impl Actor {
         channel: ChannelId,
         thread_parent: Option<ChannelId>,
     ) -> Self {
-        let bound_owner = |channel| find_channel_binding(config?, channel, None)?.2.owner_id;
-        let owner = bound_owner(channel)
-            .or_else(|| thread_parent.and_then(bound_owner))
-            .or(bot_owner);
+        let owner = channel_owner(config, channel, thread_parent).or(bot_owner);
         Self {
             owner,
             user,

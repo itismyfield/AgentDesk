@@ -19,6 +19,7 @@ use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
 };
 use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
+use crate::services::automation::list::Automations;
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::health::turn_busy;
@@ -852,7 +853,13 @@ pub async fn agent_handoff(
             .await
         }
     };
-    let terms = terms.with_parent(parent_turn_id.as_deref());
+    let mut terms = terms.with_parent(parent_turn_id.as_deref());
+    if let Some(delegation) = &delegation
+        && let Ok(automations) = Automations::new(&state)
+    {
+        let asked_in = delegation.origin.requester_channel;
+        terms.requester_user = automations.channel_user(asked_in).await;
+    }
     let header = body
         .prefix
         .unwrap_or(true)
