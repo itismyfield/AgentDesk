@@ -25,9 +25,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
-const BORDER: &str = "────────────────────────────────────────────────────────────";
-const BUSY_SCREEN: &str = "⏺ Working on it.\n\n✻ Thinking… (12s · esc to interrupt)\n\n";
-const FOOTER: &str = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
 const OPEN_QUESTION: &str =
     "Which way?\n❯ 1. Left\n  2. Right\n\nEnter to select · ↑/↓ to navigate · Esc to cancel";
 
@@ -40,13 +37,6 @@ fn runtime() -> tokio::runtime::Runtime {
     open();
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     runtime.enable_all().on_thread_start(open).build().unwrap()
-}
-
-/// The busy Claude screen with an empty composer, as Herdr reads the pane.
-fn busy_screen() -> Value {
-    pane_read(&format!(
-        "{BUSY_SCREEN}{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}"
-    ))
 }
 
 fn pane_read(text: &str) -> Value {
@@ -148,7 +138,6 @@ async fn herdr_channel(
     let logical = pane.session();
     let marker = session_host::session_temp_path(&logical, "host_kind");
     std::fs::write(marker, "herdr").unwrap();
-    rig.answer("pane.read", busy_screen());
     bind_row(rig, pool, token, channel, &logical).await;
     pane
 }

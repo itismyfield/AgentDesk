@@ -6,10 +6,17 @@ pub enum TuiInputAction {
     PasteBuffer(String),
     Enter,
     Escape,
-    CtrlU,
-    Backspace(usize),
-    Left,
-    Right,
+    EmptyComposer,
+}
+
+impl TuiInputAction {
+    pub fn command(text: &str) -> [Self; 3] {
+        [
+            Self::EmptyComposer,
+            Self::Literal(text.to_owned()),
+            Self::Enter,
+        ]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

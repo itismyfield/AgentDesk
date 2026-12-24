@@ -1134,13 +1134,6 @@ async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts, rig:
     let _registry =
         rig.registry_as_on_this_thread(&ep.execution_node, &ep.config_key, &ep.herdr_session);
     rig.show_panes(&[]);
-    let idle = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
-    rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-            "pane_id":PANE,"source":"recent_unwrapped","text":idle,"revision":1,"truncated":false
-        }}),
-    );
     let original = turn.session_id.unwrap();
     let delivery = Arc::new(RebootDelivery {
         host: ports.host.clone(),

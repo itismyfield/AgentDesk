@@ -1,5 +1,5 @@
 //! The v2 input hold: what the write that made it knew, never the prompt text itself.
-use super::{InputRun, hold_path, unlink_path};
+use super::{InputRun, hold_path};
 use crate::services::claude_tui::host_input::StopCause;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,7 +51,6 @@ pub struct HoldRecord {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) hold_id: String,
     pub(crate) frame_sha256: String,
-    pub(crate) screen_exact: bool,
     pub(crate) transcript: String,
     pub(crate) file: Option<(u64, u64)>,
     pub(crate) offset_before: u64,
@@ -77,9 +76,6 @@ pub struct HoldRecord {
     pub(crate) unclear_passes: u32,
     pub(crate) notice_intent_at: Option<String>,
     pub(crate) notice_enqueued_at: Option<String>,
-    /// Recoverable framed prefixes, stored as digests without trailing blanks and character counts.
-    #[serde(default)]
-    pub(crate) residue: Vec<(String, usize)>,
 }
 
 /// A hold as read: a pre-deploy v1 file holds only a time.
@@ -94,15 +90,6 @@ pub enum Held {
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-/// A frame the screen can show without loss: no tab, control byte, or row ending in blanks.
-pub(crate) fn screen_exact(frame: &str) -> bool {
-    !frame.is_empty()
-        && frame.lines().count() == frame.split('\n').count()
-        && frame
-            .split('\n')
-            .all(|line| line == line.trim_end() && !line.chars().any(char::is_control))
 }
 
 /// `None` when execution `nonce` holds nothing; a v1 hold's identity is its file content.
@@ -132,38 +119,8 @@ pub fn read(nonce: &str) -> Result<Option<Held>, String> {
 
 /// Temp file, sync, rename, directory sync: a crash leaves the old or the new record whole.
 pub fn write(record: &HoldRecord) -> Result<PathBuf, String> {
-    write_at(record, hold_path(&record.execution_nonce)?)
-}
-
-/// A released hold's frame left on screen keeps its clearing evidence here, apart from holds.
-fn leftover_path(nonce: &str) -> Result<PathBuf, String> {
-    let hold = hold_path(nonce)?;
-    let runtime = (hold.parent().and_then(Path::parent)).ok_or("herdr turn: no runtime dir")?;
-    Ok(runtime.join("herdr_input_leftovers").join(nonce))
-}
-
-pub(crate) fn write_leftover(record: &HoldRecord) -> Result<PathBuf, String> {
-    write_at(record, leftover_path(&record.execution_nonce)?)
-}
-
-pub(crate) fn read_leftover(nonce: &str) -> Result<Option<HoldRecord>, String> {
-    match std::fs::read(leftover_path(nonce)?) {
-        Ok(text) => serde_json::from_slice(&text)
-            .map(Some)
-            .map_err(|error| format!("herdr turn: leftover frame malformed: {error}")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("herdr turn: leftover frame unreadable: {error}")),
-    }
-}
-
-pub(crate) fn remove_leftover(nonce: &str) -> Result<(), String> {
-    unlink_path(&leftover_path(nonce)?)
-        .map(|_| ())
-        .map_err(|error| format!("herdr turn: leftover frame not removed: {error}"))
-}
-
-fn write_at(record: &HoldRecord, path: PathBuf) -> Result<PathBuf, String> {
     use std::io::Write;
+    let path = hold_path(&record.execution_nonce)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let temp = dir.join(format!(".{}.tmp", record.execution_nonce));
     let body = serde_json::to_vec(record).map_err(|error| error.to_string())?;

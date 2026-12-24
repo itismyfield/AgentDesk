@@ -3,9 +3,6 @@ mod receipt;
 pub use receipt::{exact as exact_receipt, pasted_inner};
 #[cfg(test)]
 mod receipt_interleave_tests;
-pub(crate) mod screen;
-#[cfg(test)]
-mod screen_tests;
 
 use crate::services::tui_input::human_frame::history;
 use std::io::{BufRead, Seek, SeekFrom};
@@ -20,12 +17,18 @@ pub enum Veto {
     InvalidInput,
     LockContended,
     PaneUnavailable,
-    Modal,
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-    /// The pane is in copy mode, where Enter copies instead of submitting.
-    CopyMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Ready,
+    Blocked,
+    ActiveTurn,
+    Gone,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,17 +167,6 @@ fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
         _ => None,
     }
 }
-
-pub use screen::modal;
-
-/// The composer's whole text when it reads without loss, for matching a recorded frame.
-pub(crate) fn typed_body(capture: &str) -> Option<String> {
-    screen::typed_body(capture)
-}
-
-pub(crate) use screen::ModalScan;
-
-pub use screen::Screen;
 
 pub(crate) fn confirm_sent(
     request: &Request<'_>,

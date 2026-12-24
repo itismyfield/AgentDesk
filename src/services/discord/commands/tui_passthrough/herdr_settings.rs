@@ -14,7 +14,6 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
-use crate::services::claude_tui::busy_inject::modal;
 use crate::services::claude_tui::{
     composer_lock, hook_bundle::statusline, host_input, input, readiness,
 };
@@ -214,49 +213,33 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
     }
 }
 
-/// The pane's last 80 rows, or why Herdr's reply was refused.
-fn screen(pane: &HerdrTarget) -> Result<String, String> {
-    pane.capture_ansi_checked(-80)
-        .map_err(|why| format!("pane 읽기 실패: {why:?}"))
-}
-
-/// Ok once the pane shows a ready composer under no dialog.
 fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
-    (readiness::control_composer_clear(&screen(pane)?)
-        && readiness::control_ready(logical, Some(pane.execution_nonce())))
-    .then_some(())
-    .ok_or("pane ready 대기 시간 초과".into())
+    readiness::control_ready(logical, Some(pane.execution_nonce()))
+        .then_some(())
+        .ok_or("pane ready 대기 시간 초과".into())
 }
 
-fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
-    let closed = if screen(pane).is_ok_and(|c| modal(&c)) {
-        host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
-    } else {
-        Ok(())
-    };
-    match closed.and_then(|()| {
-        wait(timeout, || {
-            (!modal(&screen(pane)?))
-                .then_some(())
-                .ok_or("확인 창 닫힘 미확인".into())
-        })
-    }) {
+fn close_after(pane: &HerdrTarget, logical: &str, reason: String) -> String {
+    if ready_pane(pane, logical).is_err() {
+        return reason;
+    }
+    let escape = [input::TuiInputAction::Escape];
+    match host_input::run_herdr(pane, &escape, None).into_legacy() {
         Ok(()) => reason,
         Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
     }
 }
 
 fn submit(
-    pane: &HerdrTarget,
+    (pane, logical): (&HerdrTarget, &str),
     timeout: Duration,
-    command: String,
+    command: &str,
     applied: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    use input::TuiInputAction::{Enter, Literal};
-    host_input::run_herdr(pane, &[Literal(command), Enter], None)
+    host_input::run_herdr(pane, &input::TuiInputAction::command(command), None)
         .into_legacy()
         .and_then(|()| wait(timeout, applied))
-        .map_err(|reason| close_after(pane, timeout, reason))
+        .map_err(|reason| close_after(pane, logical, reason))
 }
 
 fn with_next_step(error: String) -> String {
@@ -331,13 +314,18 @@ pub(super) async fn effort(
     channel: ChannelId,
     level: &'static str,
 ) -> Result<(), String> {
-    let apply = move |pane: &HerdrTarget, _logical: &str, native: &str, after, timeout| {
-        submit(pane, timeout, format!("/effort {level}"), || {
-            let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
-            (seen.as_str() == Some(level))
-                .then_some(())
-                .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-        })
+    let apply = move |pane: &HerdrTarget, logical: &str, native: &str, after, timeout| {
+        submit(
+            (pane, logical),
+            timeout,
+            &format!("/effort {level}"),
+            || {
+                let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
+                (seen.as_str() == Some(level))
+                    .then_some(())
+                    .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
+            },
+        )
     };
     let key = channel.get().to_string();
     with_ready_pane(shared, (token, channel), apply, |(), settings| {
@@ -376,7 +364,7 @@ pub(in crate::services::discord::commands) async fn fast(
             .as_secs_f64();
         let command = format!("/fast {}", if next { "on" } else { "off" });
         ready_pane(pane, logical)?;
-        submit(pane, timeout, command, || {
+        submit((pane, logical), timeout, &command, || {
             let seen = read(sent_at)?;
             (seen == next)
                 .then_some(())
