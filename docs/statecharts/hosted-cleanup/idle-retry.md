@@ -32,7 +32,7 @@ stateDiagram-v2
 | 전이 | 조건 및 코드 |
 |---|---|
 | 시작 또는 보존 → 후보 | src/services/dispatched_sessions/idle_candidates.rs:408,521 에서 재조회 |
-| 후보 → 보존 또는 재확인 | src/services/session_host/idle_cleanup.rs:159,200 에서 동일한 자격, 한도, heartbeat 확인 |
+| 후보 → 보존 또는 재확인 | src/services/session_host/idle_cleanup.rs:157,198 에서 동일한 자격, 한도, heartbeat 확인 |
 | 재확인 → 거부 | src/services/session_host/herdr_gate/hold_bound_capture.rs:124,214 에서 기록 소실, 시간 미달, Claude 백그라운드 미확인과 자식 대기만 저장 |
 | 거부 → 거부 | src/services/session_host/herdr_gate/hold_bound_capture.rs:81,105,109 에서 같은 행, 실행 전체, 시각, 한도, 문맥, 바인딩, 경로, 수정 시각, 마지막 기록, 서버 증거와 같은 사유이면 기한을 늘리지 않고 보존 |
 | 거부 → 재확인 | src/services/session_host/herdr_gate/hold_bound_capture.rs:92,124 에서 10분 뒤 재시도하고 같은 거부가 이어질 때 20분, 40분, 최대 60분 적용 |

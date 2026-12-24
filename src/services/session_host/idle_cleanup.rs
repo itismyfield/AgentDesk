@@ -34,9 +34,7 @@ pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<
     }
 }
 
-pub(super) fn cleanup(
-    request: IdleCleanupRequest<'_>,
-) -> Result<bool, IdleCleanupPreserved> {
+pub(super) fn cleanup(request: IdleCleanupRequest<'_>) -> Result<bool, IdleCleanupPreserved> {
     super::with_tmux_source_authority(request.session_name, request.prove_idle)?;
     Ok(true)
 }
