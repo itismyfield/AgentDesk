@@ -128,7 +128,6 @@
 # Python ThirdFileReExportTest::* | removed | #7651: 도달성 코드가 inflight 행을 읽지 않는지 보던 검사가 행 모듈과 함께 사라졌다.
 # Vitest settings catalog > lets the Claude-only compact value go back to following the shared one | removed | #7651: Claude 자동 압축 설정이 삭제됐다. 기본값으로 되돌리기는 resets a config value to its baseline이 검사한다.
 adk-base domain::lifecycle::tests::* | removed | #7651: 값을 읽던 곳이 옛 중계 본체와 행뿐이라 enum·토큰 필드를 함께 지웠다
-adk-base utils::redact::tests::sensitive_header_prefix_detector_distinguishes_suffix_names | removed | #7651: 턴 행에서 읽던 최근 출력과 반복 의심 값을 삭제했다. 헤더 가림은 utils::redact 시험이 지킨다.
 adk-discord services::discord::a2ui::tests::a2ui_fence_only_reply_has_one_notice | removed | Refs #8603 removes inline fence notices. Explicit publications use marked text chunks tested by oversize_surface_posts_fallback.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_top_level_creates_in_order | removed | Refs #8603 removes inline fence detection in favor of explicit JSON publication.
 adk-discord services::discord::a2ui::tests::a2ui_pg_capture_waits_for_body_and_keeps_one_winner | removed | Refs #8603 drops the body projection tables. a2ui_openui_card_post_and_single_delivery checks the replacement revision claim.

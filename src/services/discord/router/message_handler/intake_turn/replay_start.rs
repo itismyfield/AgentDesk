@@ -6,14 +6,14 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
 #[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
+type Checked = Result<(), Result<IntakeExecution, Error>>;
+
 pub(super) fn check<'a>(
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(), Result<IntakeExecution, Error>>> + Send + 'a>,
-> {
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
             .pg_pool
