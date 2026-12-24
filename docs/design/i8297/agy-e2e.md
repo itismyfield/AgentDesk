@@ -138,8 +138,7 @@ cat > ~/.adk/dev/agy-cell/profile.json <<'JSON'
 {"schema_version": 1, "name": "agy-headless",
  "bots": {"antigravity": "1687925866667000000", "driver": "<NOTIFY_APP_ID>"},
  "channels": ["<AGY_CHANNEL_ID>"],
- "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
-                      "ADK_QUEUED_HEAD_INJECT": "0",
+ "features": {"env": {"ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
                       "ADK_TURN_PRESENCE_TAIL": "0", "ADK_INTAKE_ROUTING_MODE": "disabled",
                       "ADK_IMSG_OBLIGATIONS": "0"},
               "tui_writer": false, "tui_turn": false, "capacity_aware": true, "preferred_node": "local"}}

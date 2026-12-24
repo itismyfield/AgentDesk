@@ -1,8 +1,8 @@
-use super::{Data, InjectAttempt, LiveText, body, offerable, readiness};
+use super::{BusyOffer, Data, LiveText, body, offerable, readiness};
 use crate::services::agy_acp::{recorded_steering, steering::owns_message};
 use crate::services::provider::ProviderKind;
 
-pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAttempt> {
+pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     let shared = &data.shared;
     if data.provider != ProviderKind::Antigravity
@@ -30,8 +30,8 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
     .await?;
     match result {
         Queue => None,
-        Joined => Some(InjectAttempt::Injected { turn_id: None }),
-        Held => Some(InjectAttempt::OwnerFailed { turn_id: None }),
+        Joined => Some(BusyOffer::Joined),
+        Held => Some(BusyOffer::Held),
     }
 }
 

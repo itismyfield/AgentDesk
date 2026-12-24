@@ -1045,3 +1045,5 @@ git grep -nE 'new-session|has-session|kill-pane|send-keys|capture-pane|display-m
 <!-- doc-path-refs: removed src/services/discord/queue_io/input_owner/hold_bound/witness.rs -->
 
 <!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds_tests.rs src/config/session_hosts/migration/consent_returns_tests.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/return_input_tests.rs src/services/discord/router/herdr_consent/startup.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->

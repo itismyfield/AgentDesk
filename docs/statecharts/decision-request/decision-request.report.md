@@ -291,3 +291,5 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 | DiscussionRemindAnswered | 게시 직전 재확인 없음 | `NoReminderAfterAnswer` 반례 |
 
 확인을 마친 뒤 POST가 나가는 사이에 온 답은 막지 못한다. 이때도 안내는 한 번뿐이고 입력은 만들어지지 않는다.
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/queued_head_inject.rs -->

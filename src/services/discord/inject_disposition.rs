@@ -133,15 +133,16 @@ pub fn note_terminal(
     table.prune(now);
 }
 
-/// When each channel's latest unconfirmed injection may have reached its pane, whatever its message.
-type Deliveries = HashMap<(String, u64), Instant>;
-static DELIVERIES: OnceLock<Mutex<Deliveries>> = OnceLock::new();
-
-/// Records that an injection into `channel` may have reached its pane unrecorded, `now`.
-pub(crate) fn note_unconfirmed_delivery(provider: &ProviderKind, channel: ChannelId, now: Instant) {
-    let deliveries = DELIVERIES.get_or_init(Default::default);
-    let mut deliveries = deliveries.lock().unwrap_or_else(|e| e.into_inner());
-    deliveries.insert((provider.as_str().to_string(), channel.get()), now);
+pub async fn record_observed(provider: &ProviderKind, channel: ChannelId, message: MessageId) {
+    let outcome = InjectionOutcome::Observed;
+    note_terminal(provider, channel, Some(message), outcome, Instant::now());
+    let (provider, now_ms) = (provider.clone(), chrono::Utc::now().timestamp_millis());
+    let record = move || record_terminal(&provider, channel, message, outcome, now_ms);
+    match tokio::task::spawn_blocking(record).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "injected input not recorded"),
+        Err(error) => tracing::warn!(%error, "injected input record panicked"),
+    }
 }
 
 /// `message`'s live terminal. With no provider (an actor that has not seen its persistence yet)

@@ -129,9 +129,7 @@ impl Environment {
         if flags.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "ADK_BUSY_INJECT"
-                    | "ADK_QUEUED_HEAD_INJECT"
-                    | "ADK_TURN_PRESENCE_TAIL"
+                "ADK_TURN_PRESENCE_TAIL"
                     | "ADK_INTAKE_ROUTING_MODE"
                     | "ADK_IMSG_OBLIGATIONS"
                     | "ADK_BUSY_INJECT_DISCORD_CHANNELS"

@@ -2,7 +2,6 @@
 #[path = "backstop_hook_test_support.rs"]
 pub mod hook_tests;
 
-use super::auto_queue_eligibility::{QueuedReach, queued_reach};
 use super::*;
 
 /// One task owns this slot until all arm requests have been evaluated.
@@ -311,19 +310,6 @@ async fn release_cancelled_backstop_anchor(
     .released
 }
 
-fn queued_lane_backlog_units(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> usize {
-    if queued_reach(shared, provider, channel_id, snapshot) == QueuedReach::NoCandidate {
-        0
-    } else {
-        snapshot.intervention_queue.len()
-    }
-}
-
 /// An input owner's queue is woken by its own events, never by a backstop timer.
 async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
     #[cfg(unix)]
@@ -346,9 +332,7 @@ pub async fn arm_event_backstop_after_no_start_if_queue_nonempty(
         return false;
     }
     let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    if idle_queue_backstop_backlog_units(shared, provider, channel_id, &snapshot) == 0
-        && queued_lane_backlog_units(shared, provider, channel_id, &snapshot) == 0
-    {
+    if idle_queue_backstop_backlog_units(shared, provider, channel_id, &snapshot) == 0 {
         return false;
     }
     let Some(guard) = DeferredHookBacklogGuard::claim(shared, channel_id, Schedule::Slow) else {
@@ -456,49 +440,22 @@ async fn run_single_slow_idle_queue_backstop(
     let backlog_units =
         idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
     if backlog_units == 0 || idle_queue_snapshot_blocked_by_live_turn(&snapshot) {
-        // No idle start is due. The queued-only lane may still paste; it never reclaims an anchor.
-        match queued_reach(shared, provider, channel_id, &snapshot) {
-            QueuedReach::Ready(_) => {
-                if timed_out {
-                    let queue_len = snapshot.intervention_queue.len();
-                    tracing::info!(
-                        target: IDLE_QUEUE_BACKSTOP_WARN_TARGET,
-                        provider = provider.as_str(),
-                        channel_id = channel_id.get(),
-                        reason,
-                        queue_len,
-                        cause = "queued_busy_backstop",
-                        "Idle queue slow backstop offers the first ready input to the busy TUI"
-                    );
-                }
-                kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason)
-                    .await;
-            }
-            QueuedReach::Wait => {}
-            QueuedReach::NoCandidate => return None,
-        }
-    } else {
-        if timed_out {
-            emit_idle_queue_backstop_warn(
-                provider,
-                Some(channel_id),
-                reason,
-                backlog_units,
-                "channel_backstop",
-            );
-        }
-        let may_kick = !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-            || release_cancelled_backstop_anchor(shared, provider, channel_id).await;
-        if may_kick {
-            let kickoff =
-                kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason);
-            #[cfg(any(test, feature = "test-support"))]
-            let kickoff = queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(
-                "idle_queue_backstop",
-                kickoff,
-            );
-            let _ = kickoff.await;
-        }
+        return None;
+    }
+    if timed_out {
+        emit_idle_queue_backstop_warn(
+            provider,
+            Some(channel_id),
+            reason,
+            backlog_units,
+            "channel_backstop",
+        );
+    }
+    let may_kick = !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+        || release_cancelled_backstop_anchor(shared, provider, channel_id).await;
+    if may_kick {
+        let _ = kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason)
+            .await;
     }
 
     // A reported start can still have re-preserved the message at the hosted-TUI gate, and the
@@ -507,14 +464,10 @@ async fn run_single_slow_idle_queue_backstop(
         return None;
     }
     let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    let mut backlog_units =
+    let backlog_units =
         idle_queue_backstop_backlog_units(shared.as_ref(), provider, channel_id, &snapshot);
     if backlog_units == 0 || idle_queue_snapshot_blocked_by_live_turn(&snapshot) {
-        // Whatever the paste left behind is judged afresh, not by what it reported.
-        backlog_units = queued_lane_backlog_units(shared, provider, channel_id, &snapshot);
-        if backlog_units == 0 {
-            return None;
-        }
+        return None;
     }
     Some(IdleQueueBackstopRearm { backlog_units })
 }
