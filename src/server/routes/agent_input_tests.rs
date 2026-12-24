@@ -1044,11 +1044,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 4096,
             );
         assert_eq!(
-            crate::services::routines::CHECK_NOW
-                .scope(
-                    chrono::Utc::now() + chrono::Duration::hours(1),
-                    restart.expire_screen_waits()
-                )
+            restart
+                .expire_screen_waits(Some(chrono::Utc::now() + chrono::Duration::hours(1)))
                 .await
                 .unwrap(),
             0
@@ -1116,6 +1113,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(due - chrono::Duration::microseconds(1)))
+                .await
+                .unwrap(),
+            0
+        );
         let mut owner = fx.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM routines WHERE id=$1 FOR UPDATE")
             .bind(&fx.id)
@@ -1124,7 +1128,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             .unwrap();
         let skipped = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            crate::services::routines::CHECK_NOW.scope(due, fx.store.expire_screen_waits()),
+            fx.store.expire_screen_waits(Some(due)),
         )
         .await
         .expect("expiry must skip a locked routine")
@@ -1132,8 +1136,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!(skipped, 0);
         owner.rollback().await.unwrap();
         assert_eq!(
-            crate::services::routines::CHECK_NOW
-                .scope(due, fx.store.expire_screen_waits())
+            fx.store.expire_screen_waits(Some(due))
                 .await
                 .unwrap(),
             1
@@ -1168,8 +1171,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_ne!(first.handoff_ref, second.handoff_ref);
         let (done, cookie) = fx.link(&second).await;
         assert!(
-            !fx.store
-                .complete_screen(&first, "handoff-agent")
+            !first
+                .complete(&fx.pool, "handoff-agent")
                 .await
                 .unwrap()
         );
