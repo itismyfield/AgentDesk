@@ -53,6 +53,18 @@ agents:
             with self.assertRaises(smoke.SmokeConfigError):
                 smoke.channel_is_herdr(path, "claude-herdr", "222")
 
+    def test_default_never_masks_an_invalid_or_ambiguous_explicit_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.yaml"
+            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
+            config += "session_hosts: {herdr: {default_endpoint: fallback, channels: %s}}"
+            for mapping in ("{222: null}", "{222: primary, '222': primary}", "{'0222': primary}", "[]"):
+                path.write_text(config % mapping)
+                with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                    smoke.cell_herdr_endpoint(path, "claude-herdr", "222")
+            path.write_text(config % "{222: primary}")
+            self.assertEqual(smoke.cell_herdr_endpoint(path, "claude-herdr", "222"), "primary")
+
     def test_strict_self_check_requires_restart_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "fixture.yaml"

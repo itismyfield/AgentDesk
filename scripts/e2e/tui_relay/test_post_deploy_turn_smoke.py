@@ -618,35 +618,15 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.assertEqual(path_cli(), (2, ""))
 
     def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
-        self.config.write_text(
-            "agents:\n"
-            "  - id: adk-claude-tui-e2e\n"
-            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
-            "session_hosts:\n"
-            "  herdr:\n"
-            "    default_endpoint: mac-book-user\n"
-            "    channels: {}\n",
-            encoding="utf-8",
-        )
-        output = io.StringIO()
-        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", SAVED_CHANNEL])
-        self.assertEqual((rc, output.getvalue().strip()), (0, "herdr"))
-        self.config.write_text(
-            "agents:\n"
-            "  - id: adk-claude-tui-e2e\n"
-            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
-            "session_hosts:\n"
-            "  herdr:\n"
-            "    channels: {}\n",
-            encoding="utf-8",
-        )
-        output = io.StringIO()
-        with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-            rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                  "--channel-id", SAVED_CHANNEL])
-        self.assertEqual((rc, output.getvalue().strip()), (2, ""))
+        agent = {"id": "adk-claude-tui-e2e", "channels": {"claude": {"id": SAVED_CHANNEL}}}
+        for extra, expected in (({"default_endpoint": "mac-book-user"}, (0, "herdr")), ({}, (2, "")),
+                                ({"default_endpoint": "  "}, (2, "")), ({"default_endpoint": 17}, (2, ""))):
+            self.config.write_text(json.dumps({"agents": [agent], "session_hosts": {"herdr": {"channels": {}, **extra}}}))
+            output = io.StringIO()
+            with self.subTest(extra=extra), redirect_stdout(output), patch("sys.stderr", io.StringIO()):
+                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                                      "--channel-id", SAVED_CHANNEL])
+                self.assertEqual((rc, output.getvalue().strip()), expected)
 
 
 class StepTimings(unittest.TestCase):
@@ -862,6 +842,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.queue_holds_input = {"222": False, "333": False}
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
+        self.boot_channels = ["222", "333"]
+        self.boot_endpoints = {"local": {"local": True}}
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.codex_exhausted = False
         self.presence = {f"/api/agents/{driver.cell_default_agent(cell)}/turn": None
@@ -895,8 +877,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                             and "E-1" in injected.read_text().splitlines()):
                         writers = fixture.writers_after_e1
                     reconnect = dict.fromkeys(("channels", "published", "withheld", "unknown", "pending"), 0)
-                    herdr = {"admission": "open", "restart_required": False, "endpoints": {"local": {"local": True}},
-                             "configured_channels": ["222", "333"], "input_holds": 0, "reconnect": reconnect}
+                    herdr = {"admission": "open", "restart_required": False, "endpoints": fixture.boot_endpoints,
+                             "configured_channels": fixture.boot_channels, "input_holds": 0, "reconnect": reconnect}
                     self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
                         "herdr": herdr, "providers": [
                         {"name": "claude", "runtime_role": "gateway", "connected": True}],
@@ -962,6 +944,24 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
 
     def mutations(self):
         return [call for call in self.calls if call[0] == "POST"]
+
+    def test_cell_reset_with_default_endpoint_runs_e50_and_e51(self):
+        agents = self.config.read_text().split("session_hosts:")[0]
+        self.config.write_text(agents + "session_hosts: {herdr: {channels: {}, default_endpoint: mac-book-user}}\n")
+        self.boot_endpoints = {"mac-book-user": {"local": True}}
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.cleared, {"222", "333"})
+        self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
+
+    def test_cell_reset_rejects_missing_boot_binding_before_clear(self):
+        for channels, endpoints in ((["333"], {"local": {"local": True}}), (["222"], {"other": {"local": True}})):
+            with self.subTest(channels=channels, endpoints=endpoints):
+                self.calls.clear()
+                self.boot_channels, self.boot_endpoints = channels, endpoints
+                with self.assertRaisesRegex(ValueError, "boot"):
+                    self.reset()
+                self.assertEqual(self.mutations(), [])
 
     def test_busy_residue_reset_then_real_preflight_idle_for_both_providers(self):
         for cell, channel in (("claude-herdr", "222"), ("codex-herdr", "333")):
