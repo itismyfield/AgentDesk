@@ -90,10 +90,7 @@ fn clear_owned(
     }
     let owned = || {
         !nonce.is_empty()
-            && matches!(
-                session_host::read_host_kind_marker(logical),
-                session_host::HostKindMarker::Known(host) if host.is_hosted()
-            )
+            && session_host::read_host_kind_marker(logical).names_a_session_host()
             && std::fs::read_to_string(session_host::session_temp_path(logical, "spawn_nonce"))
                 .is_ok_and(|stored| stored.trim() == nonce)
     };

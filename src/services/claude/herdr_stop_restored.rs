@@ -27,14 +27,14 @@ pub(crate) fn clear_put_back(
 
 /// The best-effort cleanup after a delivered stop, off the stop's own thread.
 pub fn spawn(
-    target: impl HostedPane + 'static,
+    target: Box<dyn HostedPane>,
     logical: String,
     transcript: String,
     submitted_at: chrono::DateTime<chrono::Utc>,
 ) {
     let cleanup = move || {
         std::thread::sleep(PUT_BACK);
-        let run = clear_put_back(&target, &logical, &transcript, submitted_at);
+        let run = clear_put_back(&*target, &logical, &transcript, submitted_at);
         tracing::info!(
             event = "herdr_stop_restored_input",
             logical = %logical,

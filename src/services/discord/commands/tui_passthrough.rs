@@ -48,20 +48,13 @@ pub(super) async fn effort_save_notice(
             Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
         };
     }
-    let (saved, applies) = match save_dormant_effort(shared, token, channel_id, level).await {
-        Some(saved) => (saved, "다음 글부터 적용됩니다"),
+    match save_dormant_effort(shared, token, channel_id, level).await {
+        Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
+        Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
         None => match herdr_settings::effort(shared, token, channel_id, level).await {
-            Ok(true) => return format!("effort를 `{level}`로 적용했습니다."),
-            Ok(false) => (
-                save(shared, token, channel_id, provider, level).await,
-                "다음 세션을 시작할 때 적용됩니다",
-            ),
-            Err(error) => return format!("effort 적용 미확인: {error}"),
+            Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
+            Err(error) => format!("effort 적용 미확인: {error}"),
         },
-    };
-    match saved {
-        Ok(_) => format!("effort를 `{level}`로 저장했습니다. {applies}."),
-        Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
 }
 

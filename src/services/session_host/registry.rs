@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use sqlx::PgPool;
 
 use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
-use super::herdr_gate::{admit_recorded, close_recorded};
+use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef, HostStatusObservation, Osc7501State, SubmitAck, TerminateOutcome,
+    HostSessionRef, HostStatusObservation, SubmitAck, TerminateOutcome,
 };
 use super::traits::InteractiveSessionHost;
 #[cfg(unix)]
@@ -15,10 +15,11 @@ use super::{
     HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
     SocketHerdrReader,
 };
-use super::{HerdrGateRefusal, PaneReading, TerminationFence, herdr_endpoints};
+use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence, herdr_endpoints};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLocation, HostedObservation, HostedRecord, ProcessStamp,
+    ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
+    ProcessStamp,
 };
 #[cfg(unix)]
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
@@ -98,7 +99,7 @@ pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
     at: HostedLocation,
     nonce: String,
-    root: Option<ProcessStamp>,
+    expected: ExpectedExecution,
 }
 
 #[derive(Debug)]
@@ -108,9 +109,39 @@ pub enum NotEnded {
     Unanswered,
 }
 
+pub fn end_session(
+    host: &dyn InteractiveSessionHost,
+    session: HostSessionRef<'_>,
+    liveness: &dyn Fn() -> HostLiveness,
+) -> Result<(), NotEnded> {
+    match liveness() {
+        HostLiveness::DeadOrAbsent => return Ok(()),
+        HostLiveness::ProbeError => {
+            return Err(NotEnded::Refused("session host did not answer".into()));
+        }
+        HostLiveness::Live => {}
+    }
+    match host.terminate(session) {
+        Ok(TerminateOutcome::Refused(why)) => {
+            return Err(NotEnded::Refused(format!("{why:?}")));
+        }
+        Err(error) => return Err(NotEnded::Refused(format!("{error:?}"))),
+        Ok(_) => {}
+    }
+    let deadline = Instant::now() + EXIT_WAIT;
+    loop {
+        match liveness() {
+            HostLiveness::DeadOrAbsent => return Ok(()),
+            _ if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
+            HostLiveness::Live => return Err(NotEnded::StillRuns),
+            HostLiveness::ProbeError => return Err(NotEnded::Unanswered),
+        }
+    }
+}
+
 impl CoreExecution {
     pub fn of(record: &HostedExecution) -> Option<Self> {
-        let at = record.location.as_ref()?;
+        let (at, expected) = record.location.as_ref().zip(record.expected.as_ref())?;
         let kind = HostKind::from_persisted(&at.host)?;
         let here = local_node().as_deref() == Some(at.execution_node.as_str());
         let host = core_host(kind, Path::new(&at.socket_addr)).ok()??;
@@ -118,7 +149,7 @@ impl CoreExecution {
             host,
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
-            root: (record.expected.as_ref()).map(|expected| expected.root.clone()),
+            expected: expected.clone(),
         })
     }
 
@@ -131,6 +162,10 @@ impl CoreExecution {
             kind: self.host.kind(),
             name: &self.at.pane_id,
         }
+    }
+
+    pub fn execution_nonce(&self) -> &str {
+        &self.nonce
     }
 
     pub fn writer(&self) -> String {
@@ -177,40 +212,28 @@ impl CoreExecution {
     }
 
     pub fn end(&self) -> Result<(), NotEnded> {
-        match self.liveness() {
-            HostLiveness::DeadOrAbsent => return Ok(()),
-            HostLiveness::ProbeError => {
-                return Err(NotEnded::Refused("session host did not answer".into()));
-            }
-            HostLiveness::Live => {}
-        }
-        match self.host.terminate(self.session()) {
-            Ok(TerminateOutcome::Refused(why)) => {
-                return Err(NotEnded::Refused(format!("{why:?}")));
-            }
-            Err(error) => return Err(NotEnded::Refused(format!("{error:?}"))),
-            Ok(_) => {}
-        }
-        let deadline = Instant::now() + EXIT_WAIT;
-        loop {
-            match self.liveness() {
-                HostLiveness::DeadOrAbsent => return Ok(()),
-                _ if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
-                HostLiveness::Live => return Err(NotEnded::StillRuns),
-                HostLiveness::ProbeError => return Err(NotEnded::Unanswered),
-            }
-        }
+        end_session(self.host(), self.session(), &|| self.liveness())
     }
 
     pub fn liveness(&self) -> HostLiveness {
         match live_process(self.host(), self.session()) {
-            Ok(Some(process)) => self
-                .root
-                .as_ref()
-                .is_none_or(|root| *root == process)
-                .into(),
+            Ok(Some(process)) => (self.expected.root == process).into(),
             Ok(None) => HostLiveness::DeadOrAbsent,
             Err(_) => HostLiveness::ProbeError,
+        }
+    }
+
+    #[cfg(unix)]
+    fn reading(&self) -> PaneReading {
+        match self.liveness() {
+            HostLiveness::Live => PaneReading::Present {
+                root: self.expected.root.clone(),
+                provider: PaneProvider::Execution(self.expected.provider_process.clone()),
+            },
+            HostLiveness::DeadOrAbsent => PaneReading::Missing,
+            HostLiveness::ProbeError => {
+                PaneReading::Unreadable("the session core did not answer".into())
+            }
         }
     }
 
@@ -224,8 +247,7 @@ impl CoreExecution {
 
     pub fn at_rest(&self) -> bool {
         matches!(self.host().observe_status(self.session()),
-            HostStatusObservation::Reported(now)
-                if !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked))
+            HostStatusObservation::Reported(now) if now.rests())
     }
 
     pub fn working_dir(&self) -> Option<PathBuf> {
@@ -234,15 +256,16 @@ impl CoreExecution {
     }
 }
 
-pub fn execution_host(
-    record: &HostedExecution,
-) -> Option<(Box<dyn InteractiveSessionHost>, String)> {
-    let Some(core) = CoreExecution::of(record) else {
-        let pane = herdr_endpoints().target(record)?;
-        let handle = pane.pane_id().to_owned();
-        return Some((Box::new(pane), handle));
-    };
-    Some((core.host, core.at.pane_id))
+pub enum Execution {
+    Core(Box<CoreExecution>),
+    Herdr(HerdrTarget),
+}
+
+pub fn execution_host(record: &HostedExecution) -> Option<Execution> {
+    match CoreExecution::of(record) {
+        Some(core) => Some(Execution::Core(Box::new(core))),
+        None => herdr_endpoints().target(record).map(Execution::Herdr),
+    }
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
@@ -270,11 +293,10 @@ pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
 }
 
 pub fn live_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> bool + Send>> {
-    if let Some(core) = CoreExecution::of(record) {
-        return Some(Box::new(move || core.liveness() == HostLiveness::Live));
-    }
-    let target = herdr_endpoints().target(record)?;
-    Some(Box::new(move || target.execution_alive()))
+    Some(match execution_host(record)? {
+        Execution::Core(core) => Box::new(move || core.liveness() == HostLiveness::Live),
+        Execution::Herdr(target) => Box::new(move || target.execution_alive()),
+    })
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
@@ -287,15 +309,10 @@ pub async fn execution_alive(record: &HostedExecution) -> bool {
 #[cfg(unix)]
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
     if let Some(core) = CoreExecution::of(record) {
-        return Some(Box::new(move || match core.liveness() {
-            HostLiveness::DeadOrAbsent => Proof {
-                reading: PaneReading::Missing,
-                ended: true,
-            },
-            live => Proof {
-                reading: PaneReading::Unreadable(format!("session: {live:?}")),
-                ended: false,
-            },
+        return Some(Box::new(move || {
+            let reading = core.reading();
+            let ended = matches!(reading, PaneReading::Missing);
+            Proof { reading, ended }
         }));
     }
     let view = herdr_endpoints().view(record)?;
@@ -378,12 +395,10 @@ impl HerdrExecutionReader for CoreReader {
         if handle != self.core.at.pane_id {
             return HerdrPaneReading::Unreadable("not the recorded session".into());
         }
-        match self.core.liveness() {
-            HostLiveness::Live => HerdrPaneReading::Present(self.running.clone()),
-            HostLiveness::DeadOrAbsent => HerdrPaneReading::Missing,
-            HostLiveness::ProbeError => {
-                HerdrPaneReading::Unreadable("the session core did not answer".into())
-            }
+        match self.core.reading() {
+            PaneReading::Present { .. } => HerdrPaneReading::Present(self.running.clone()),
+            PaneReading::Missing => HerdrPaneReading::Missing,
+            PaneReading::Unreadable(why) => HerdrPaneReading::Unreadable(why),
         }
     }
 

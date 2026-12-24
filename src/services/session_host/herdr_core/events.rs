@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::transport::{CoreSocket, Lines, READ_WAIT};
+use super::transport::{CoreSocket, Lines, READ_WAIT, answered};
 use crate::services::session_host::call_failure::found;
 use crate::services::session_host::event_stream::{
     OscConnection, OscRawConnection, OscRawConnector,
@@ -14,6 +14,7 @@ const SILENCE: Duration = Duration::from_secs(45);
 pub(super) struct Connector {
     pub(super) socket: CoreSocket,
     pub(super) terminal: String,
+    pub(super) opening: Option<(Instant, Lines)>,
 }
 
 struct Connection {
@@ -28,10 +29,21 @@ pub(super) fn status_record(status: &Value, turn: Option<u64>) -> Option<Osc7501
 }
 
 impl OscRawConnector for Connector {
-    fn connect(&mut self) -> Result<OscConnection, HostError> {
-        let params = json!({"terminal": self.terminal});
-        let opened = self.socket.open("events.subscribe", params, READ_WAIT);
-        let Some((snapshot, lines)) = found(opened)? else {
+    fn connect(&mut self, deadline: Instant) -> Result<OscConnection, HostError> {
+        const METHOD: &str = "events.subscribe";
+        let (until, mut lines) = match self.opening.take() {
+            Some(opening) => opening,
+            None => {
+                let params = json!({"terminal": self.terminal});
+                (Instant::now() + READ_WAIT, self.socket.ask(METHOD, params)?)
+            }
+        };
+        let reply = lines.next(deadline.min(until));
+        if reply == Err(HostError::Timeout) && deadline < until {
+            self.opening = Some((until, lines));
+            return Err(HostError::Timeout);
+        }
+        let Some(snapshot) = found(answered(METHOD, reply))? else {
             return Ok(OscConnection::Gone);
         };
         let record = &snapshot["terminals"][0];

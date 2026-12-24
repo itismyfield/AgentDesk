@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::Child;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -12,79 +12,122 @@ use crate::services::session_host::event_stream::{
 };
 use crate::services::session_host::model::{HostError, HostOscEvent, Osc7501Record};
 
-#[derive(Clone)]
+const STATUS_READS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_secs(1),
+];
+
 pub(super) struct Connector {
     pub(super) cli: RexCli,
     pub(super) handle: String,
+    pub(super) opening: Option<Box<Connection>>,
 }
 
-struct Connection {
+type Status = Option<Option<Osc7501Record>>;
+
+enum Heard {
+    Line(String),
+    Status(Result<Status, HostError>),
+}
+
+pub(super) struct Connection {
     child: Child,
-    lines: Receiver<String>,
-    source: Connector,
-    settled: bool,
+    heard: Receiver<Heard>,
+    block: String,
+    follows: bool,
 }
 
 impl Connector {
-    fn status(&self) -> Result<Option<Option<Osc7501Record>>, HostError> {
-        found(Terminal::of(&self.handle).and_then(|target| self.cli.status(target)))
-    }
-}
-
-impl OscRawConnector for Connector {
-    fn connect(&mut self) -> Result<OscConnection, HostError> {
-        let session = Terminal::of(&self.handle)?.session;
+    fn open(&self) -> Result<Connection, HostError> {
+        let target = Terminal::of(&self.handle)?;
         let mut child = self
             .cli
-            .command(&["events", "-s", session, "--json"])
+            .command(&["events", "-s", target.session, "--json"])
             .spawn()
             .map_err(|error| HostError::Transport(format!("rex events: {error}")))?;
         let stdout = child.stdout.take();
-        let (sender, lines) = channel();
+        let (sender, heard) = channel();
+        let (cli, handle, read) = (self.cli.clone(), self.handle.clone(), sender.clone());
+        std::thread::spawn(move || {
+            for pause in STATUS_READS {
+                std::thread::sleep(pause);
+                let status = Terminal::of(&handle).and_then(|target| cli.status(target));
+                if read.send(Heard::Status(found(status))).is_err() {
+                    break;
+                }
+            }
+        });
         std::thread::spawn(move || {
             let lines = stdout
                 .into_iter()
                 .flat_map(|out| BufReader::new(out).lines());
             for line in lines.map_while(Result::ok) {
-                if sender.send(line).is_err() {
+                if sender.send(Heard::Line(line)).is_err() {
                     break;
                 }
             }
         });
-        let connection = Connection {
+        Ok(Connection {
             child,
-            lines,
-            source: self.clone(),
-            settled: false,
-        };
-        Ok(match self.status()? {
-            Some(status) => OscConnection::Open(status, Box::new(connection)),
-            None => OscConnection::Gone,
+            heard,
+            block: target.block.to_owned(),
+            follows: false,
         })
     }
 }
 
-impl OscRawConnection for Connection {
-    fn next_raw(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.lines.recv_timeout(left) {
-            Ok(line) => Ok(self.event(&line)),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(HostError::Transport("rex events ended".into()))
-            }
-            Err(RecvTimeoutError::Timeout) if self.settled => Err(HostError::Timeout),
-            Err(RecvTimeoutError::Timeout) => {
-                self.settled = true;
-                Ok(match self.source.status()? {
-                    Some(status) => status.map(HostOscEvent::Status7501),
-                    None => Some(HostOscEvent::Exited { exit_code: None }),
-                })
+impl OscRawConnector for Connector {
+    fn connect(&mut self, deadline: Instant) -> Result<OscConnection, HostError> {
+        let connection = match self.opening.take() {
+            Some(opening) => opening,
+            None => Box::new(self.open()?),
+        };
+        loop {
+            match connection.next(deadline) {
+                Ok(Heard::Line(_)) => {}
+                Ok(Heard::Status(status)) => {
+                    return Ok(match status? {
+                        Some(status) => OscConnection::Open(status, connection),
+                        None => OscConnection::Gone,
+                    });
+                }
+                Err(HostError::Timeout) => {
+                    self.opening = Some(connection);
+                    return Err(HostError::Timeout);
+                }
+                Err(ended) => return Err(ended),
             }
         }
     }
 }
 
+impl OscRawConnection for Connection {
+    fn next_raw(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError> {
+        match self.next(deadline)? {
+            Heard::Line(line) => {
+                let event = self.event(&line);
+                self.follows |= event.is_some();
+                Ok(event)
+            }
+            Heard::Status(_) if self.follows => Ok(None),
+            Heard::Status(status) => Ok(match status? {
+                Some(status) => status.map(HostOscEvent::Status7501),
+                None => Some(HostOscEvent::Exited { exit_code: None }),
+            }),
+        }
+    }
+}
+
 impl Connection {
+    fn next(&self, deadline: Instant) -> Result<Heard, HostError> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.heard.recv_timeout(left).map_err(|error| match error {
+            RecvTimeoutError::Timeout => HostError::Timeout,
+            RecvTimeoutError::Disconnected => HostError::Transport("rex events ended".into()),
+        })
+    }
+
     fn event(&self, line: &str) -> Option<HostOscEvent> {
         let message: Value = serde_json::from_str(line).ok()?;
         if message["type"] == "session_destroyed" {
@@ -92,8 +135,7 @@ impl Connection {
         }
         let event = &message["payload"]["event"];
         let payload = &event["payload"];
-        let block = Terminal::of(&self.source.handle).ok()?.block;
-        if payload["block_id"].as_str()? != block {
+        if payload["block_id"].as_str()? != self.block {
             return None;
         }
         if event["type"] == "block_closed" {

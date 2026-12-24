@@ -13,7 +13,7 @@ use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::host_decision::HoldReason;
+use crate::services::session_host::host_decision::{self, HoldReason};
 use crate::services::session_host::thread_host;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
@@ -74,7 +74,7 @@ pub struct HerdrTurnPlan {
 
 impl HerdrTurnPlan {
     pub fn switched_on(&self, provider: &ProviderKind) -> bool {
-        switched_on(self.host, provider)
+        host_decision::takes_turns(self.host, provider)
     }
 
     pub fn places(&self, record: &HostedExecution) -> bool {
@@ -569,10 +569,6 @@ thread_local! {
     static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-fn switched_on(host: HostKind, provider: &ProviderKind) -> bool {
-    host != HostKind::Herdr || herdr_turn_switched_on_for(provider)
-}
-
 /// Whether a configured channel's turn of `provider` runs on Herdr; any other provider never does.
 pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
     match provider {
@@ -669,7 +665,9 @@ async fn configured_plan(
     // Execution checks the provider switch before any read; observation never starts a turn.
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
-        ProviderKind::Codex if !execution || switched_on(endpoint.host, provider) => {
+        ProviderKind::Codex
+            if !execution || host_decision::takes_turns(endpoint.host, provider) =>
+        {
             RuntimeHandoffKind::CodexTui
         }
         _ => {
@@ -786,7 +784,7 @@ fn first_child_launch(
         return false;
     };
     let unsent = |record: &HostedExecution| match record.state {
-        HostedState::Pending => endpoint.host != HostKind::Herdr,
+        HostedState::Pending => host_decision::finds_its_launches(endpoint.host),
         _ => unsent_child(record, parent).is_ok(),
     };
     let row = row

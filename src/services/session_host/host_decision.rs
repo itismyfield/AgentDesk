@@ -5,6 +5,7 @@ use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
+use crate::domain::host_observation::HostKind;
 use crate::services::{provider::ProviderKind, turn_host};
 
 /// Why no host is decided; every consumer leaves both hosts untouched.
@@ -197,6 +198,18 @@ async fn canonical_key(
         .await
         .map(|row| row.map(|(_, key)| key))
         .map_err(|error| format!("session row: {error:?}"))
+}
+
+pub fn takes_turns(host: HostKind, provider: &ProviderKind) -> bool {
+    match host {
+        HostKind::Process => false,
+        HostKind::Herdr => turn_host::herdr_turn_switched_on_for(provider),
+        HostKind::HerdrCore | HostKind::Rex => true,
+    }
+}
+
+pub fn finds_its_launches(host: HostKind) -> bool {
+    matches!(host, HostKind::HerdrCore | HostKind::Rex)
 }
 
 async fn observe_thread(

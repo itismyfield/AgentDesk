@@ -7,6 +7,7 @@ use super::super::session_temp_path;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::save_terminal;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
@@ -16,9 +17,11 @@ async fn moved(rig: &Rig, engine: &str) -> Switch {
     let at = (Some(&rig.pool), &rig.provider, rig.channel);
     let switch = Switch::admit(at, (engine, "1"), conversation).await;
     let switch = switch.unwrap_or_else(|why| panic!("{why}"));
-    let host = rig.record().location.unwrap().host;
+    let record = rig.record();
+    let resume = moved_conversation(&record, "restart-operation".into()).unwrap();
+    let host = record.location.unwrap().host;
     rig.end(HostKind::from_persisted(&host).unwrap());
-    switch.begin()();
+    switch.begin()(resume);
     switch
 }
 
@@ -268,7 +271,7 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     let at = (Some(&rig.pool), &rig.provider, parent);
     let switch = Switch::admit(at, ("rex", "1"), None).await;
-    switch.unwrap_or_else(|why| panic!("{why}")).begin()();
+    switch.unwrap_or_else(|why| panic!("{why}")).begin()(None);
     end_switch(parent, true);
     assert_eq!(policy_host(parent), Some(HostKind::Rex));
     assert_eq!(rig.turn(), Ok(()));

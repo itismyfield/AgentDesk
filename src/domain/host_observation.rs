@@ -36,6 +36,18 @@ impl HostKind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffortResume {
+    pub operation: String,
+    pub native_session: String,
+    pub retired_nonce: String,
+    pub required: bool,
+}
+
+pub fn hosts_sessions(persisted: &str) -> bool {
+    HostKind::from_persisted(persisted).is_some_and(HostKind::is_hosted)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKindMarker {
     Absent,
@@ -44,6 +56,12 @@ pub enum HostKindMarker {
     Unrecognized(String),
     /// Present but unreadable; never reported as absent.
     ReadFailed(String),
+}
+
+impl HostKindMarker {
+    pub fn names_a_session_host(&self) -> bool {
+        matches!(self, Self::Known(host) if host.is_hosted())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

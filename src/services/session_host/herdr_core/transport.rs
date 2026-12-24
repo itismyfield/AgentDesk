@@ -39,15 +39,11 @@ impl CoreSocket {
         params: Value,
         wait: Duration,
     ) -> Result<Value, CallFailure> {
-        self.open(method, params, wait).map(|(result, _)| result)
+        let mut lines = self.ask(method, params)?;
+        answered(method, lines.next(Instant::now() + wait))
     }
 
-    pub(super) fn open(
-        &self,
-        method: &str,
-        params: Value,
-        wait: Duration,
-    ) -> Result<(Value, Lines), CallFailure> {
+    pub(super) fn ask(&self, method: &str, params: Value) -> Result<Lines, CallFailure> {
         let not_sent = |error: std::io::Error| CallFailure::NotSent(error.to_string());
         let stream = UnixStream::connect(&self.0).map_err(not_sent)?;
         stream
@@ -57,22 +53,26 @@ impl CoreSocket {
         (&stream)
             .write_all(format!("{request}\n").as_bytes())
             .map_err(|error| CallFailure::Unknown(error.to_string()))?;
-        let mut lines = Lines {
+        Ok(Lines {
             reader: BufReader::new(stream),
             partial: Vec::new(),
-        };
-        let mut reply = lines
-            .next(Instant::now() + wait)
-            .map_err(|error| CallFailure::Unknown(format!("{method}: {error:?}")))?;
-        if let Some(error) = reply.get("error") {
-            return Err(refused(error));
-        }
-        match reply.get_mut("result") {
-            Some(result) if !result.is_null() => Ok((result.take(), lines)),
-            _ => Err(CallFailure::Unknown(format!(
-                "{method}: reply has no result"
-            ))),
-        }
+        })
+    }
+}
+
+pub(super) fn answered(
+    method: &str,
+    reply: Result<Value, HostError>,
+) -> Result<Value, CallFailure> {
+    let mut reply = reply.map_err(|error| CallFailure::Unknown(format!("{method}: {error:?}")))?;
+    if let Some(error) = reply.get("error") {
+        return Err(refused(error));
+    }
+    match reply.get_mut("result") {
+        Some(result) if !result.is_null() => Ok(result.take()),
+        _ => Err(CallFailure::Unknown(format!(
+            "{method}: reply has no result"
+        ))),
     }
 }
 

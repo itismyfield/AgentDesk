@@ -35,7 +35,8 @@ that have none and refuses to overwrite any existing rule file. Do not
 hand-edit or increase these approval files.
 The audit also compares approval hash counts against the PR base, so editing
 the source and approval files together cannot admit new debt. A rule whose
-file the PR base does not have yet starts with its first corpus.
+file the PR base does not have yet may approve only what a scan of that base's
+own sources finds.
 
 `HostKind` and `is_hosted` freeze the branches on a session host's kind outside
 `session_host`, `config` and `domain`: a caller asks the host, not its name.

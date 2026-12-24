@@ -120,6 +120,12 @@ pub struct Osc7501Record {
     pub turn: Option<u64>,
 }
 
+impl Osc7501Record {
+    pub fn rests(self) -> bool {
+        !matches!(self.state, Osc7501State::Working | Osc7501State::Blocked)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Osc7577ResumeRecord {
     pub argv: Vec<String>,
@@ -257,4 +263,18 @@ pub struct HostedRuntimeLocator {
     pub host_kind: HostKind,
     pub host_session_id: String,
     pub pane: Option<String>,
+}
+
+impl HostedRuntimeLocator {
+    pub fn is_whole(&self) -> bool {
+        let filled = |text: &Option<String>| text.as_deref().is_none_or(|it| !it.trim().is_empty());
+        !self.host_session_id.trim().is_empty()
+            && filled(&self.pane)
+            && filled(&self.execution_node)
+            && (self.pane.is_some() || !self.takes_native_input())
+    }
+
+    pub fn takes_native_input(&self) -> bool {
+        self.host_kind.is_hosted()
+    }
 }

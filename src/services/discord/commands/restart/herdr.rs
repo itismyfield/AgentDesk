@@ -13,6 +13,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
+use crate::domain::host_observation::EffortResume;
+use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
@@ -30,9 +32,11 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
+const UNMOVED: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
 
-type Move = Box<dyn FnOnce() + Send>;
+type Move = Box<dyn FnOnce(Option<EffortResume>) + Send>;
 
 pub(super) async fn run<Warn, WarnFut, Say, SayFut>(
     shared: Arc<SharedData>,
@@ -318,6 +322,23 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             (None, false, Some(false))
         }
     };
+    let moved = match (&switch, &target) {
+        (Some(_), _) if absent.is_some() => Err("no greeting carries the conversation".into()),
+        (Some(_), Some(target)) => {
+            let (record, id) = (target.record.clone(), operation.seed_identity().1);
+            tokio::task::spawn_blocking(move || moved_conversation(&record, id))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        }
+        _ => Ok(None),
+    };
+    let resume = match moved {
+        Ok(resume) => resume,
+        Err(why) => {
+            tracing::warn!(%why, channel_id = channel.get(), "terminal switch refused");
+            return (UNMOVED.into(), seed.filter(|_| own));
+        }
+    };
     let ended = match target {
         None => Ok(Applied::Vacant),
         // Already retired: nothing is ended again; the greeting's permit detaches what is left.
@@ -358,7 +379,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     if let Some(switch) = switch
         && let Ok(Applied::Vacant | Applied::Retired | Applied::Ended) = &ended
     {
-        switch();
+        switch(resume);
     }
     match ended {
         Ok(Applied::Cleared) => {

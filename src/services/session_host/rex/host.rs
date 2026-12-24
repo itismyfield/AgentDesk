@@ -97,29 +97,31 @@ impl RexHost {
         Ok(process.map(|_| CreatedSession { handle }))
     }
 
-    fn labelled(&self, label: &str) -> Result<Option<CreatedSession>, CallFailure> {
+    fn opened_with(&self, spec: &CreateSpec<'_>) -> Result<Option<CreatedSession>, CallFailure> {
+        let label = spec.host_name;
         let reply = self.cli.api("session.list", &json!({}), READ_WAIT)?;
         let sessions = reply["sessions"].as_array();
-        let mut named = sessions
-            .into_iter()
-            .flatten()
-            .filter(|session| session["label"] == label);
-        let (Some(session), None) = (named.next(), named.next()) else {
-            return match sessions {
-                Some(all) if all.iter().all(|session| session["label"] != label) => Ok(None),
-                _ => Err(CallFailure::Unknown(format!(
-                    "{label} names more than one session"
-                ))),
-            };
-        };
-        let id = session_id(session).unwrap_or_default();
-        let view = self
-            .cli
-            .api("session.view", &json!({"session_id": id}), READ_WAIT)?;
-        match first_block(&view) {
-            Some(block) => self.living(id, block),
-            None => Ok(None),
+        let mut sessions = sessions
+            .ok_or_else(|| CallFailure::Unknown("session.list named no sessions".into()))?
+            .iter();
+        if sessions.all(|session| session["label"] != label) {
+            return Ok(None);
         }
+        let replay = json!({"idempotency_key": spec.idempotency_key, "label": label});
+        let reply = self.cli.api("session.create", &replay, MUTATION_WAIT)?;
+        let session = session_id(&reply)
+            .ok_or_else(|| CallFailure::Unknown("session.create named no session".into()))?;
+        let own = json!({"session_id": session});
+        let view = match self.cli.api("session.view", &own, READ_WAIT) {
+            Err(CallFailure::Refused(HostRefusal::TargetMissing)) => return Ok(None),
+            view => view?,
+        };
+        if let Some(block) = first_block(&view) {
+            return self.living(session, block);
+        }
+        let empty = json!({"session_id": session, "undoable": false});
+        self.cli.api("session.destroy", &empty, MUTATION_WAIT)?;
+        Ok(None)
     }
 }
 
@@ -144,13 +146,10 @@ impl InteractiveSessionHost for RexHost {
         &self,
         spec: &CreateSpec<'_>,
     ) -> Result<Option<CreatedSession>, HostError> {
-        if !spec.argv.is_empty() {
-            match self.open(spec) {
-                Err(CallFailure::Unknown(_)) => {}
-                opened => return Ok(opened?),
-            }
-        }
-        Ok(self.labelled(spec.host_name)?)
+        Ok(match spec.argv {
+            [] => self.opened_with(spec)?,
+            _ => self.open(spec)?,
+        })
     }
 
     fn submit_input(
@@ -255,22 +254,8 @@ impl InteractiveSessionHost for RexHost {
         Ok(Box::new(ReconnectingOscStream::new(Connector {
             cli: self.cli.clone(),
             handle: session.name.to_owned(),
+            opening: None,
         })))
-    }
-
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        history_lines: u32,
-    ) -> Result<String, HostError> {
-        let target = Terminal::of(session.name)?;
-        let reply = self.cli.terminal(target, "format")?;
-        let screen = reply["content"]
-            .as_str()
-            .ok_or_else(|| HostError::Protocol("format has no content".into()))?;
-        let lines: Vec<_> = screen.trim_end().lines().collect();
-        let from = lines.len().saturating_sub(history_lines as usize);
-        Ok(lines[from..].join("\n"))
     }
 
     fn current_working_dir(

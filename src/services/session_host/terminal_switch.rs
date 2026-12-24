@@ -16,6 +16,7 @@ use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pending_pg,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::provider::ProviderKind;
@@ -36,7 +37,7 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
             PolicyHost::Unknown(_) => false,
         };
         if elsewhere && host != HostKind::Herdr {
-            begin_switch(channel, host);
+            begin_switch(channel, host, None);
         }
     }
     Ok(())
@@ -120,10 +121,10 @@ impl Switch {
         })
     }
 
-    pub fn begin(&self) -> Box<dyn FnOnce() + Send> {
+    pub fn begin(&self) -> Box<dyn FnOnce(Option<EffortResume>) + Send> {
         let (channel, host, begun) = (self.channel, self.host, Arc::clone(&self.begun));
-        Box::new(move || {
-            begin_switch(channel, host);
+        Box::new(move |resume| {
+            begin_switch(channel, host, resume);
             begun.store(true, Ordering::Release);
         })
     }

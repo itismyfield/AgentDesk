@@ -186,20 +186,8 @@ impl InteractiveSessionHost for HerdrCoreHost {
         Ok(Box::new(ReconnectingOscStream::new(Connector {
             socket: self.socket.clone(),
             terminal: session.name.to_owned(),
+            opening: None,
         })))
-    }
-
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        history_lines: u32,
-    ) -> Result<String, HostError> {
-        let params = json!({"terminal": session.name, "lines": history_lines});
-        let reply = self.socket.call("terminal.read", params, MUTATION_WAIT)?;
-        reply["text"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| HostError::Protocol("terminal.read has no text".into()))
     }
 
     fn current_working_dir(

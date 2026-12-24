@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+import io
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 if str(SCRIPTS) not in sys.path:
@@ -93,6 +96,15 @@ def _read_blobs(repo, oids):
     return texts
 
 
+def _scan_ref(repo, ref):
+    with TemporaryDirectory() as directory:
+        tree = subprocess.check_output(["git", "-C", str(repo), "archive", ref], stderr=subprocess.PIPE)
+        with tarfile.open(fileobj=io.BytesIO(tree)) as archive:
+            archive.extractall(directory, filter="data",
+                               members=[m for m in archive if m.name.endswith((".rs", ".toml"))])
+        return scan(Path(directory))
+
+
 def baseline_growth(repo, rows, *, base_ref=None):
     """Reject hand-edited approval growth against the PR base as well as generator growth."""
     if not (repo / ".git").exists():
@@ -117,12 +129,15 @@ def baseline_growth(repo, rows, *, base_ref=None):
             if {key: payload.get(key) for key in _header(rule)} != _header(rule):
                 return ["PR base accessor/owner metadata changed"]
             old.extend(payload["sites"])
+        new_rules = RULES.keys() - paths.keys()
+        if any(row["rule"] in new_rules for row in rows):
+            old.extend(row for row in _scan_ref(repo, base) if row["rule"] in new_rules)
         def counts(sites):
             result = Counter()
             for row in sites:
                 result[(row["rule"], row["normalized_hash"])] += row["count"]
             return result
-        before, after = counts(old), counts(row for row in rows if row["rule"] in paths)
+        before, after = counts(old), counts(rows)
         return [f"approval baseline grew against PR base: {key}" for key in sorted(after) if after[key] > before[key]]
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError) as exc:
         return [f"cannot verify accessor baseline PR base: {exc}"]
@@ -155,7 +170,7 @@ def main(argv=None):
         else:
             accepted = load_baselines(args.repo)
             errors = compare(accepted, rows, relabel=args.relabel)
-            errors += baseline_growth(args.repo, accepted)
+            errors += baseline_growth(args.repo, rows if args.reduce else accepted)
             if args.check_baseline:
                 errors += compare(rows, accepted)
             if errors:

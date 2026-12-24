@@ -7,6 +7,7 @@ use super::CodexHerdrTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, ResumeStart, execution_context,
@@ -33,16 +34,6 @@ pub fn scope<R>(operation: Option<String>, turn: impl FnOnce() -> R) -> R {
     turn()
 }
 
-/// The thread an effort restart ended with execution `retired_nonce`, which the next launch from
-/// that retired row resumes. `required`: a continuation waits for it and runs nowhere else.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EffortResume {
-    pub operation: String,
-    pub native_session: String,
-    pub retired_nonce: String,
-    pub required: bool,
-}
-
 pub(super) enum StartIntent {
     Fresh,
     Resume(String, ResumeStart),
@@ -53,11 +44,14 @@ pub(super) type ClearedSince<'a> = &'a dyn Fn(DateTime<Utc>) -> Result<bool, Str
 
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
+    moved: Option<EffortResume>,
     effort: impl FnOnce() -> Result<Option<EffortResume>, String>,
     cleared_since: ClearedSince<'_>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
-    if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
+    if moved.is_none()
+        && let Some(operation) = OPERATION.with(|slot| slot.borrow().clone())
+    {
         let resumed = match capture(turn, operation.clone()) {
             Ok(resumed) => Some(resumed),
             Err(_) => handed_on(turn, Some(operation), cleared_since)?,
@@ -67,7 +61,7 @@ pub(super) fn resume_of(
             |(id, boundary)| StartIntent::Resume(id, boundary),
         ));
     }
-    if let Some(intent) = effort()? {
+    if let Some(intent) = moved.map_or_else(effort, |moved| Ok(Some(moved)))? {
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
             let (session, start) = capture(turn, intent.operation)?;
@@ -175,6 +169,28 @@ pub(super) fn operator_resume(
         return Err("Codex operator resume target does not match the launch".into());
     }
     crate::services::herdr_launch::operator_codex_start(target)
+}
+
+pub fn moved_conversation(
+    record: &HostedExecution,
+    operation: String,
+) -> Result<Option<EffortResume>, String> {
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let channel = owner.channel_id.parse().map_err(|_| "no channel")?;
+    if owner.provider != "codex" || !super::hook_logged(channel, &owner.logical_key, nonce)? {
+        return Ok(None);
+    }
+    let native_session = match live_source(channel, record) {
+        Ok((_, source)) => source.session_id,
+        Err(_) if record.state == HostedState::Retired => return Ok(None),
+        Err(unread) => return Err(unread),
+    };
+    Ok(Some(EffortResume {
+        operation,
+        native_session,
+        retired_nonce: nonce.clone(),
+        required: true,
+    }))
 }
 
 /// The live O cursor of the exact execution, while older sources can still be draining.

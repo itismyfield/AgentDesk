@@ -4,13 +4,9 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{COMPACT, CompactAdapter, ProviderKind, SharedData, herdr_settings};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
-use crate::services::claude_tui::input::compact::{self, Outcome};
-use crate::services::claude_tui::readiness::control_ready;
+use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::session_host::host_decision::HostDecision;
-use crate::services::session_host::{
-    HostKey, HostMutation, herdr_endpoints, registry::CoreExecution,
-};
+use crate::services::session_host::hosted_run;
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Approved {
@@ -67,33 +63,10 @@ impl Approved {
             let Some(adapter) = CompactAdapter::for_provider(&self.provider) else {
                 return Outcome::Refused(super::unsupported_notice(&self.provider));
             };
-            if let Some(core) = CoreExecution::of(&self.record) {
-                let claude = adapter == CompactAdapter::Claude;
-                let nonce = self.record.execution_nonce.as_str();
-                let observe = || core.host().observe_status(core.session());
-                let ready = || !claude || control_ready(&self.logical, Some(nonce));
-                let send = |command: &str| {
-                    with_composer_mutation_lock(&self.logical, || {
-                        let aside = match claude {
-                            true => core.press(&[HostKey::CtrlS])?,
-                            false => HostMutation::Confirmed,
-                        };
-                        match aside {
-                            HostMutation::Confirmed => Ok(core.submit(command)?.mutation),
-                            kept => Ok(kept),
-                        }
-                    })
-                };
-                return compact::submit(observe, ready, send, &current);
-            }
-            let Some(pane) = herdr_endpoints().target(&self.record) else {
+            let Some(run) = hosted_run::of(&self.record) else {
                 return Outcome::Refused("pane endpoint 미확인".into());
             };
-            let send = match adapter {
-                CompactAdapter::Claude => compact::send,
-                CompactAdapter::Codex => crate::services::codex_tui::input::compact::send,
-            };
-            send(&pane, &self.logical, &current)
+            run.compact(adapter == CompactAdapter::Claude, &self.logical, &current)
         })
         .await
         .unwrap_or_else(|error| Outcome::Indeterminate(error.to_string()))

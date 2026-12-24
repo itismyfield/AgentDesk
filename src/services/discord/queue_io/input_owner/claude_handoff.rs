@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::claude_tui::host_input::busy::{self, BusyObservation, BusyState};
 use crate::services::codex_tui::signal::CodexPane;
+use crate::services::session_host::hosted_run::{self, HostedRun};
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
-use adk_runtime::services::session_host::registry::CoreExecution;
 
 pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, serde_json::Value)> {
     let HostedRecord::Known(record) = &plan.row.as_ref()?.record else {
@@ -15,10 +15,7 @@ pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, s
         .location
         .as_ref()
         .filter(|_| record.state == HostedState::Bound)?;
-    let pane: Arc<dyn CodexPane> = match CoreExecution::of(record) {
-        Some(core) => Arc::new(core),
-        None => Arc::new(crate::services::session_host::herdr_endpoints().target(record)?),
-    };
+    let pane: Arc<dyn HostedRun> = hosted_run::of(record)?.into();
     let target = serde_json::json!({"host":at.host,"owner":record.owner.logical_key,"root":at.socket_addr,"execution_nonce":record.execution_nonce});
     Some((pane, format!("{}#{}", at.socket_addr, at.pane_id), target))
 }

@@ -20,6 +20,7 @@ use crate::db::session_transcripts::{
     RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed};
 use crate::services::claude_tui::hook_server::{
@@ -28,7 +29,7 @@ use crate::services::claude_tui::hook_server::{
 use crate::services::claude_tui::owner_input::{CreatedSubmit, install_launch};
 use crate::services::claude_tui::readiness;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-use crate::services::codex::herdr_turn::restart_intent::{self, EffortResume};
+use crate::services::codex::herdr_turn::restart_intent;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::discord::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
@@ -978,7 +979,7 @@ async fn a_session_live_on_another_core_refuses_the_turn_and_settles_no_switch()
     let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, 7_583_181).await;
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
-    begin_switch(rig.channel, HostKind::Rex);
+    begin_switch(rig.channel, HostKind::Rex, None);
     let refused = rig.turn().unwrap_err();
     assert!(
         refused.contains("still runs on herdr_core; /terminal moves it"),
@@ -1000,7 +1001,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
         rig.end(kind);
-        begin_switch(channel, other);
+        begin_switch(channel, other, None);
         assert_eq!(rig.greeting(), Ok(()), "{case}");
         let record = rig.record();
         let at = record.location.unwrap();
@@ -1028,7 +1029,7 @@ async fn a_switch_whose_core_opens_nothing_is_dropped_and_the_old_core_goes_on()
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
         rig.end(kind);
-        begin_switch(channel, other);
+        begin_switch(channel, other, None);
         rig.core(other).reachable(false);
         assert!(rig.greeting().is_err(), "{case}");
         assert_eq!(switching(channel), None, "{case}");

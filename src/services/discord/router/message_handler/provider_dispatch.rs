@@ -443,14 +443,13 @@ mod herdr {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedLookupKey, HostedOwner,
     };
+    use crate::domain::host_observation::EffortResume;
     use crate::services::agent_protocol::StreamMessage;
     use crate::services::claude::herdr_turn::{
         self, AttachRequest, Confirmed, HerdrTurn, HerdrTurnPorts,
     };
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
-    use crate::services::codex::herdr_turn::{
-        CodexHerdrPorts, CodexHerdrTurn, restart_intent::EffortResume,
-    };
+    use crate::services::codex::herdr_turn::{CodexHerdrPorts, CodexHerdrTurn};
     use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;

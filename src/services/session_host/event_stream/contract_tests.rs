@@ -197,7 +197,7 @@ fn a_status_rex_reported_before_its_event_stream_began_is_read_again() {
 fn the_event_stream_fails_only_after_its_last_retry() {
     struct Unreachable(u32);
     impl OscRawConnector for Unreachable {
-        fn connect(&mut self) -> Result<OscConnection, HostError> {
+        fn connect(&mut self, _: Instant) -> Result<OscConnection, HostError> {
             self.0 += 1;
             Err(HostError::Transport(format!("attempt {}", self.0)))
         }
@@ -254,7 +254,7 @@ fn first_input(
         host,
         session,
         cancelled: &|| false,
-        recorded: &|| false,
+        recorded: &|| Ok(false),
     };
     first.submit_within(waits, || host.submit_input(session, text))
 }
@@ -331,7 +331,7 @@ fn a_cancel_after_the_first_input_is_not_a_started_turn() {
             host: &*host,
             session,
             cancelled: &|| cancelled.get(),
-            recorded: &|| false,
+            recorded: &|| Ok(false),
         };
         let outcome = first.submit_within(waits(200, 700), || {
             let sent = host.submit_input(session, "x");

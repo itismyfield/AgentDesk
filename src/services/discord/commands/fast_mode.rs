@@ -109,20 +109,19 @@ pub(in crate::services::discord) async fn fast_save_notice(
     if matches!(effective_provider, ProviderKind::Claude) && endpoint.is_some() {
         use super::tui_passthrough::herdr_settings;
         let store = settings_store_channel(channel_id, settings_channel).await;
-        let mut applies = "다음 글부터 적용됩니다";
         if !herdr_settings::dormant(shared, channel_id).await {
             let applied = herdr_settings::fast(shared, token, (channel_id, store), None).await;
-            if let Some((enabled, _)) = applied.map_err(std::io::Error::other)? {
-                return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
-            }
-            applies = "다음 세션을 시작할 때 적용됩니다";
+            let (enabled, _) = applied.map_err(std::io::Error::other)?;
+            return Ok(format!("fast mode를 `{enabled}`로 적용했습니다."));
         }
         let next = !channel_fast_mode_setting(shared, store)
             .await
             .unwrap_or(false);
         let (provider, runtime) = (effective_provider, channel_id);
         update_channel_fast_mode(shared, token, store, provider, next, runtime).await?;
-        return Ok(format!("fast mode를 `{next}`로 저장했습니다. {applies}."));
+        return Ok(format!(
+            "fast mode를 `{next}`로 저장했습니다. 다음 글부터 적용됩니다."
+        ));
     }
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;

@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 use super::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
-    HostSessionRef, HostStatusObservation, InterruptOutcome, SettingApplied, SettingRequest,
-    SubmitAck, TerminateOutcome,
+    HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 
 pub trait HostOscEventStream: Send {
@@ -67,14 +66,6 @@ pub trait InteractiveSessionHost: Send + Sync {
 
     fn terminate(&self, _session: HostSessionRef<'_>) -> Result<TerminateOutcome, HostError> {
         Err(HostError::Unsupported(self.kind(), "terminate"))
-    }
-
-    fn apply_setting(
-        &self,
-        _session: HostSessionRef<'_>,
-        _request: &SettingRequest<'_>,
-    ) -> Result<SettingApplied, HostError> {
-        Err(HostError::Unsupported(self.kind(), "apply_setting"))
     }
 
     fn observe_status(&self, _session: HostSessionRef<'_>) -> HostStatusObservation {

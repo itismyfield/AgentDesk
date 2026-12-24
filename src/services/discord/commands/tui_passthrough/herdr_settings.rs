@@ -14,7 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
-    HostError, HostSessionRef, LiveSetting, SettingApplied, SettingRequest, registry,
+    LiveSetting, SettingApplied, SettingRequest, hosted_run, registry,
 };
 
 tokio::task_local! {
@@ -195,7 +195,7 @@ async fn apply(
     (token, channel): (&str, ChannelId),
     setting: LiveSetting,
     save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
-) -> Result<Option<SettingApplied>, String> {
+) -> Result<SettingApplied, String> {
     let asked_at = SystemTime::now();
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
@@ -205,7 +205,7 @@ async fn apply(
         let handle = tokio::runtime::Handle::current();
         let original = handle.block_on(target(&reader, channel))?;
         let (record, logical, native) = &original;
-        let (host, session) = registry::execution_host(record).ok_or("pane endpoint 미확인")?;
+        let run = hosted_run::of(record).ok_or("pane endpoint 미확인")?;
         let request = SettingRequest {
             setting,
             logical_key: logical,
@@ -217,28 +217,17 @@ async fn apply(
             },
             timeout,
         };
-        let session = HostSessionRef {
-            kind: host.kind(),
-            name: &session,
-        };
-        match host.apply_setting(session, &request) {
-            Ok(applied) => Ok(Some(applied)),
-            Err(HostError::Unsupported(..)) => Ok(None),
-            Err(HostError::Protocol(why)) => Err(why),
-            Err(error) => Err(format!("{error:?}")),
-        }
+        hosted_run::apply_setting(&*run, &request)
     })
     .await
     .map_err(|e| e.to_string())??;
-    if let Some(applied) = &applied {
-        let mut settings = shared.settings.write().await;
-        let mut candidate = settings.clone();
-        save(applied.setting, &mut candidate);
-        candidate
-            .try_save_bot_settings(token)
-            .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
-        *settings = candidate;
-    }
+    let mut settings = shared.settings.write().await;
+    let mut candidate = settings.clone();
+    save(applied.setting, &mut candidate);
+    candidate
+        .try_save_bot_settings(token)
+        .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
+    *settings = candidate;
     Ok(applied)
 }
 
@@ -253,7 +242,7 @@ pub(super) async fn effort(
     token: &str,
     channel: ChannelId,
     level: &'static str,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let key = channel.get().to_string();
     let setting = LiveSetting::Effort(level);
     let applied = apply(shared, (token, channel), setting, |_, settings| {
@@ -261,8 +250,7 @@ pub(super) async fn effort(
             .channel_effort_levels
             .insert(key, level.to_string());
     });
-    let applied = applied.await.map_err(with_next_step)?;
-    Ok(applied.is_some())
+    applied.await.map(drop).map_err(with_next_step)
 }
 
 pub(in crate::services::discord::commands) async fn fast(
@@ -270,7 +258,7 @@ pub(in crate::services::discord::commands) async fn fast(
     token: &str,
     (channel, store): (ChannelId, ChannelId),
     desired: Option<bool>,
-) -> Result<Option<(bool, bool)>, String> {
+) -> Result<(bool, bool), String> {
     let mirror = &shared.overrides.fast_mode_channels;
     let mut enabled = false;
     let setting = LiveSetting::Fast(desired);
@@ -286,5 +274,5 @@ pub(in crate::services::discord::commands) async fn fast(
         }
     });
     let applied = applied.await.map_err(with_next_step)?;
-    Ok(applied.map(|applied| (enabled, applied.changed)))
+    Ok((enabled, applied.changed))
 }

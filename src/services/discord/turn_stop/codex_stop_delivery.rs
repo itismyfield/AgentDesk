@@ -13,20 +13,15 @@ use super::claude_stop_foreground::ForegroundEvidence;
 use super::codex_stop_verdict::CodexStopTurnIdentity;
 pub use super::codex_stop_verdict::HerdrNotSent;
 
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedRecord, HostedState,
-};
+use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
-use crate::services::codex_tui::signal::CodexPane;
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HerdrSubmission, LateStop, herdr_cancel_enabled,
     herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::registry::CoreExecution;
-use crate::services::session_host::{
-    self, HerdrMutation, HerdrTarget, HostLiveness, HostMutation, InterruptOutcome,
-};
+use crate::services::session_host::hosted_run::{self, HostedRun};
+use crate::services::session_host::{self, HostMutation};
 
 fn source_matches(
     channel: u64,
@@ -84,64 +79,11 @@ impl TurnIdentity {
     }
 }
 
-enum StopTarget {
-    Pane(HerdrTarget),
-    Core(Box<CoreExecution>),
-}
-
-const CORE_INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-impl StopTarget {
-    fn of(record: &HostedExecution) -> Option<Self> {
-        match CoreExecution::of(record) {
-            Some(core) => Some(Self::Core(Box::new(core))),
-            None => session_host::herdr_endpoints()
-                .target(record)
-                .map(Self::Pane),
-        }
-    }
-
-    fn pane(&self) -> &dyn CodexPane {
-        match self {
-            Self::Pane(pane) => pane,
-            Self::Core(core) => core.as_ref(),
-        }
-    }
-
-    fn ended(&self) -> bool {
-        match self {
-            Self::Pane(pane) => matches!(pane.provider_absent(), Ok(true)),
-            Self::Core(core) => core.gone(),
-        }
-    }
-
-    fn pin(&self) -> bool {
-        match self {
-            Self::Pane(pane) => pane.pin(HerdrMutation::Cancel).is_ok(),
-            Self::Core(core) => core.liveness() == HostLiveness::Live,
-        }
-    }
-
-    fn discard_pin(&self) {
-        if let Self::Pane(pane) = self {
-            pane.discard_pin();
-        }
-    }
-
-    fn interrupt(&self) -> HerdrDelivery {
-        let refused = HerdrDelivery::NotSent(HerdrNotSent::Gate);
-        match self {
-            Self::Pane(pane) => match pane.interrupt() {
-                Ok(HostMutation::Confirmed) => HerdrDelivery::Sent,
-                Ok(HostMutation::Indeterminate(_)) => HerdrDelivery::Indeterminate,
-                _ => refused,
-            },
-            Self::Core(core) => match core.host().interrupt(core.session(), CORE_INTERRUPT_WAIT) {
-                Ok(InterruptOutcome::Refused(_)) | Err(_) => refused,
-                Ok(InterruptOutcome::Indeterminate(_)) => HerdrDelivery::Indeterminate,
-                Ok(_) => HerdrDelivery::Sent,
-            },
-        }
+fn interrupt(target: &dyn HostedRun) -> HerdrDelivery {
+    match target.interrupt() {
+        Ok(HostMutation::Confirmed) => HerdrDelivery::Sent,
+        Ok(HostMutation::Indeterminate(_)) => HerdrDelivery::Indeterminate,
+        _ => HerdrDelivery::NotSent(HerdrNotSent::Gate),
     }
 }
 
@@ -226,7 +168,7 @@ pub(super) async fn stop_restarted(
     {
         return RestartedStop::Refused;
     }
-    let Some(target) = StopTarget::of(&record) else {
+    let Some(target) = hosted_run::of(&record) else {
         return RestartedStop::Refused;
     };
     let provider = provider.clone();
@@ -264,7 +206,7 @@ pub(super) async fn stop_restarted(
             if now.stopped(&nonce) {
                 return Err(RestartedStop::Idle);
             }
-            turn.unasked(&nonce, target.pane())
+            turn.unasked(&nonce, &*target)
                 .map_err(|_| RestartedStop::Refused)
         };
         let foreground = (provider == ProviderKind::Claude)
@@ -288,7 +230,10 @@ pub(super) async fn stop_restarted(
             },
             _ => false,
         };
-        if !active || !herdr_cancel_enabled() || !herdr_stop_settlement_available() || !target.pin()
+        if !active
+            || !herdr_cancel_enabled()
+            || !herdr_stop_settlement_available()
+            || !target.pin_cancel()
         {
             return RestartedStop::Refused;
         }
@@ -299,7 +244,7 @@ pub(super) async fn stop_restarted(
                 .as_ref()
                 .is_some_and(|evidence| !evidence.still_active(&logical, path, Some(&nonce)))
         {
-            target.discard_pin();
+            target.drop_pin();
             return RestartedStop::Refused;
         }
         if provider == ProviderKind::Codex {
@@ -308,15 +253,15 @@ pub(super) async fn stop_restarted(
                 action();
             }
             if let Err(verdict) = codex_verdict() {
-                target.discard_pin();
+                target.drop_pin();
                 return verdict;
             }
             if !source_matches(id, &logical, &nonce, &provider, path) {
-                target.discard_pin();
+                target.drop_pin();
                 return RestartedStop::Refused;
             }
         }
-        RestartedStop::Observed(target.interrupt() == HerdrDelivery::Sent)
+        RestartedStop::Observed(interrupt(&*target) == HerdrDelivery::Sent)
     })
     .await;
     sent.unwrap_or(RestartedStop::Refused)
@@ -368,8 +313,7 @@ fn herdr_command_eligible(
 }
 
 pub fn herdr_marked(name: &str) -> bool {
-    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
-    matches!(read_host_kind_marker(name), HostKindMarker::Known(host) if host.is_hosted())
+    session_host::read_host_kind_marker(name).names_a_session_host()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -760,7 +704,7 @@ async fn interrupt_herdr_on_row(
     if record.state != HostedState::Bound || record.owner != *owner {
         return HerdrDelivery::NotSent(Pending);
     }
-    let Some(target) = StopTarget::of(&record) else {
+    let Some(target) = hosted_run::of(&record) else {
         return HerdrDelivery::NotSent(Pending);
     };
     if !holder(channel) {
@@ -806,7 +750,7 @@ async fn interrupt_herdr_on_row(
 
 fn sent_to_claude(
     state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
-    target: StopTarget,
+    target: Box<dyn HostedRun>,
     logical: &str,
     transcript: &str,
 ) {
@@ -814,10 +758,7 @@ fn sent_to_claude(
     let _ = state.stop_sent.set(std::time::Instant::now());
     if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
         let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
-        match target {
-            StopTarget::Pane(pane) => spawn(pane, logical, transcript, submitted_at),
-            StopTarget::Core(core) => spawn(*core, logical, transcript, submitted_at),
-        }
+        spawn(target, logical, transcript, submitted_at);
     }
 }
 
@@ -838,7 +779,7 @@ impl Drop for SpentOnUnwind<'_> {
 fn deliver(
     token: &CancelToken,
     provider: &ProviderKind,
-    target: StopTarget,
+    target: Box<dyn HostedRun>,
     channel: u64,
     nonce: &str,
     attempted: &AtomicBool,
@@ -937,11 +878,11 @@ fn deliver(
                     if target.ended() {
                         return Err(Idle);
                     }
-                    turn.recheck(nonce, target.pane())?;
+                    turn.recheck(nonce, &*target)?;
                 }
                 _ => return Err(NotAdmitted),
             }
-            if !target.pin() {
+            if !target.pin_cancel() {
                 return Err(Gate);
             }
             if !source_current()
@@ -950,7 +891,7 @@ fn deliver(
                     !evidence.still_active(logical, &binding.output_path, Some(nonce))
                 })
             {
-                target.discard_pin();
+                target.drop_pin();
                 return Err(Identity);
             }
             if let Some(TurnIdentity::Codex(turn)) = &identity {
@@ -958,25 +899,25 @@ fn deliver(
                 if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
                     action();
                 }
-                if let Err(reason) = turn.recheck(nonce, target.pane()) {
-                    target.discard_pin();
+                if let Err(reason) = turn.recheck(nonce, &*target) {
+                    target.drop_pin();
                     return Err(reason);
                 }
                 if !source_current() {
-                    target.discard_pin();
+                    target.drop_pin();
                     return Err(Identity);
                 }
             }
             if !held() {
-                target.discard_pin();
+                target.drop_pin();
                 return Err(Holder);
             }
             if !herdr_cancel_enabled() {
-                target.discard_pin();
+                target.drop_pin();
                 return Err(SwitchOff);
             }
             attempted.store(true, Ordering::Release);
-            let result = match target.interrupt() {
+            let result = match interrupt(&*target) {
                 HerdrDelivery::NotSent(why) => Err(why),
                 delivery => Ok(delivery),
             };

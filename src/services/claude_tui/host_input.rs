@@ -536,7 +536,6 @@ pub fn run_herdr(
     run_plan(&plan_target, target, actions, cancel_token)
 }
 
-#[cfg(unix)]
 pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
     let last = text.split_whitespace().next_back();
     if last.is_some_and(|word| word.starts_with(['@', '$'])) {

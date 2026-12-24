@@ -207,9 +207,6 @@ impl World {
             "events.subscribe" => found
                 .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))
                 .ok_or("not_found"),
-            "terminal.read" => found
-                .map(|index| json!({"text": self.sessions[index].typed.join("\n")}))
-                .ok_or("not_found"),
             "terminal.send" => {
                 let index = live?;
                 let ready = self.sessions[index].status.is_some();
@@ -338,10 +335,6 @@ impl World {
                 };
                 let own = record(true, &session.conversation);
                 Ok(json!({"records": [record(false, "planted"), own]}))
-            }
-            "com.superlogical.terminal.format" => {
-                let index = block(field("block_id"))?;
-                Ok(json!({"content": self.sessions[index].typed.join("\n")}))
             }
             _ => Err((3, "method_not_found")),
         }

@@ -215,17 +215,14 @@ pub(in crate::services::discord) async fn update_channel_fast_mode(
         })
         .await;
         transition = shared.session_transition_locks.lock(runtime_channel_id);
-        let mut held = transition.lock().await;
+        let held = transition.lock().await;
         if !herdr_settings::dormant(shared, runtime_channel_id).await {
             drop(held);
             let channels = (runtime_channel_id, channel_id);
-            if let Some((_, changed)) = herdr_settings::fast(shared, token, channels, Some(enabled))
-                .await
-                .map_err(io::Error::other)?
-            {
-                return Ok(changed);
-            }
-            held = transition.lock().await;
+            let applied = herdr_settings::fast(shared, token, channels, Some(enabled)).await;
+            return applied
+                .map(|(_, changed)| changed)
+                .map_err(io::Error::other);
         }
         _held = Some(held);
     }

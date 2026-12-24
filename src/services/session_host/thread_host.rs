@@ -10,7 +10,7 @@ use super::surface_policy::{Relation, relation};
 use crate::config::session_hosts::boot::{
     ChannelEndpoint, core_endpoint, herdr_endpoint, local_cores, local_node,
 };
-use crate::domain::host_observation::HostKind;
+use crate::domain::host_observation::{EffortResume, HostKind};
 use crate::domain::provider::naming::build_hosted_session_name;
 
 /// The host a channel's next new execution follows. It grants no execution.
@@ -28,7 +28,7 @@ pub enum PolicyHost {
 #[derive(Default)]
 struct Choices {
     saved: HashMap<u64, HostKind>,
-    switching: HashMap<u64, HostKind>,
+    switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
     live: HashMap<u64, HostKind>,
 }
 
@@ -42,17 +42,21 @@ pub fn install_choices(saved: HashMap<u64, HostKind>) {
     choices().saved = saved;
 }
 
-pub fn begin_switch(channel: u64, host: HostKind) {
-    choices().switching.insert(channel, host);
+pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) {
+    choices().switching.insert(channel, (host, resume));
+}
+
+pub fn switch_resume(channel: u64) -> Option<EffortResume> {
+    choices().switching.get(&channel)?.1.clone()
 }
 
 pub fn switching(channel: u64) -> Option<HostKind> {
-    choices().switching.get(&channel).copied()
+    Some(choices().switching.get(&channel)?.0)
 }
 
 pub fn end_switch(channel: u64, committed: bool) {
     let mut choices = choices();
-    if let Some(host) = choices.switching.remove(&channel)
+    if let Some((host, _)) = choices.switching.remove(&channel)
         && committed
     {
         choices.saved.insert(channel, host);
@@ -76,8 +80,9 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         live,
     } = &*choices;
     let live = parent.and_then(|_| live.get(&channel));
-    let own = switching.get(&channel).or(live);
-    let inherited = || switching.get(&parent?).or_else(|| saved.get(&parent?));
+    let moving = |channel| switching.get(&channel).map(|(host, _)| host);
+    let own = moving(channel).or(live);
+    let inherited = || moving(parent?).or_else(|| saved.get(&parent?));
     own.or_else(|| saved.get(&channel))
         .or_else(inherited)
         .copied()

@@ -845,14 +845,12 @@ fn prompt_and_read<T: Seat>(
     sender: Sender<StreamMessage>,
     ports: &dyn HerdrTurnPorts,
 ) -> Result<(), String> {
-    let created = matches!(
-        lineage,
-        crate::services::claude_tui::owner_input::Lineage::Created
-            | crate::services::claude_tui::owner_input::Lineage::Replaced { .. }
-    );
+    use crate::services::claude_tui::owner_input::Lineage;
+    let created = matches!(lineage, Lineage::Created | Lineage::Replaced { .. });
+    let first = created || matches!(lineage, Lineage::PendingAttached { .. });
     let submitted = with_input_admission(|| {
         crate::services::claude_tui::owner_input::dispatch_owned_or_direct(
-            (attached, created),
+            (attached, first),
             |hook, attached| {
                 first_input::submit_owned(turn, hook, (lineage, notice), attached, &sender)
                     .map(Some)
@@ -990,7 +988,7 @@ pub fn herdr_terminal_frame(
     Some(read.frame(transcript, logical, token))
 }
 
-pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> bool {
+pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> std::io::Result<bool> {
     let read = std::fs::File::open(transcript).and_then(|mut file| {
         file.seek(SeekFrom::Start(before))?;
         for line in BufReader::new(file).split(b'\n') {
@@ -1001,7 +999,10 @@ pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> bool {
         }
         Ok(false)
     });
-    read.unwrap_or_else(|error| error.kind() != ErrorKind::NotFound)
+    match read {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        read => read,
+    }
 }
 
 fn never_spoke(record: &HostedExecution) -> bool {
@@ -1016,12 +1017,13 @@ fn never_spoke(record: &HostedExecution) -> bool {
         own.map(|event| &event.new).all(|target| match target {
             BindingTarget::Rejected { .. } => true,
             BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
-                !prompt_recorded(&source.path, 0)
+                matches!(prompt_recorded(&source.path, 0), Ok(false))
             }
             BindingTarget::Pending {
                 payload_transcript_path: path,
                 ..
-            } => (path.as_deref()).is_some_and(|path| !prompt_recorded(path.as_ref(), 0)),
+            } => (path.as_deref())
+                .is_some_and(|path| matches!(prompt_recorded(path.as_ref(), 0), Ok(false))),
         })
     })
 }

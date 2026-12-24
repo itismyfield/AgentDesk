@@ -6,8 +6,9 @@ use sqlx::PgPool;
 use tokio::runtime::Handle;
 
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
-use super::registry::{self, CoreExecution, core_host, live_process};
-use super::thread_host::{end_switch, herdr_parent, switching};
+use super::hosted_run::{taken, typed, unclear};
+use super::registry::{self, CoreExecution, core_host, end_session, live_process};
+use super::thread_host::{end_switch, herdr_parent, switch_resume, switching};
 use super::thread_launch::host_of;
 use super::traits::InteractiveSessionHost;
 use super::{
@@ -20,6 +21,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedObservation, HostedOwner, HostedRecord, HostedState, ProcessStamp,
     record_launch_evidence_pg,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::herdr_turn::first_input::{
@@ -323,14 +325,14 @@ impl<'a> Place<'a> {
             return Err(format!("launch {nonce} is still being created"));
         }
         let sought = CreateSpec::lookup(&self.endpoint.herdr_session, nonce);
-        let found = self.host()?.find_by_idempotency_key(&sought);
+        let host = self.host()?;
+        let found = host.find_by_idempotency_key(&sought);
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
-            let placed = HostedExecution {
-                location: Some(self.location(found.handle)),
-                ..record.clone()
+            let session = HostSessionRef {
+                kind: self.kind,
+                name: &found.handle,
             };
-            let core = CoreExecution::of(&placed).ok_or("the host is not on this node")?;
-            core.close()
+            end_session(&*host, session, &|| host.liveness(session))
                 .map_err(|why| format!("launch {nonce}: {why:?}"))?;
         }
         let retired = retire_own_pending(self.pool, self.owner, nonce, None);
@@ -418,31 +420,6 @@ fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     }
 }
 
-impl HostedPane for CoreExecution {
-    fn host(&self) -> &'static str {
-        self.session().kind.as_str()
-    }
-
-    fn alive(&self) -> bool {
-        self.liveness() == HostLiveness::Live
-    }
-
-    fn present(&self) -> bool {
-        !self.gone()
-    }
-
-    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
-        typed(match provider {
-            ProviderKind::Codex => self.submit(&past_completion(frame)),
-            _ => self.submit(frame),
-        })
-    }
-
-    fn empty_composer(&self) -> InputRun {
-        taken(self.press(&[HostKey::CtrlU; EMPTY_COMPOSER_KEYS]))
-    }
-}
-
 impl Seat for CoreExecution {
     fn of(record: &HostedExecution) -> Result<Self, String> {
         Self::of(record).ok_or_else(|| "the session's host is not on this node".into())
@@ -473,7 +450,9 @@ impl Seat for CoreExecution {
                 if !first {
                     return typed(core.submit(prompt));
                 }
-                let recorded = || prompt_recorded(&attached.transcript, before);
+                let recorded = || {
+                    prompt_recorded(&attached.transcript, before).map_err(|error| error.to_string())
+                };
                 first_prompt(core, cancel, &recorded, prompt).unwrap_or_else(|why| {
                     lost.replace(Some(why));
                     InputRun::Refused(InputRefusal::Unknown)
@@ -500,17 +479,11 @@ impl Seat for CoreExecution {
     }
 }
 
-impl CodexPane for CoreExecution {
-    fn asks_approval(&self) -> Result<bool, HostError> {
-        match self.host().observe_status(self.session()) {
-            HostStatusObservation::Unavailable(error) => Err(error),
-            HostStatusObservation::Reported(now) => Ok(now.state == Osc7501State::Blocked),
-            _ => Ok(false),
-        }
-    }
-}
-
 impl CodexSeat for CoreExecution {
+    fn moved(channel: u64) -> Option<EffortResume> {
+        switch_resume(channel)
+    }
+
     fn type_in(
         &self,
         (logical, channel, nonce): (&str, u64, &str),
@@ -521,7 +494,7 @@ impl CodexSeat for CoreExecution {
         let text = plan_text(plan);
         let prompt = past_completion(&text);
         let run = if first {
-            let recorded = || hook_logged(channel, logical, nonce).unwrap_or(true);
+            let recorded = || hook_logged(channel, logical, nonce);
             first_prompt(self, cancel, &recorded, &prompt).unwrap_or_else(|why| {
                 tracing::warn!(logical, why, "the first input was not delivered");
                 InputRun::Refused(InputRefusal::Unknown)
@@ -543,7 +516,7 @@ impl CodexSeat for CoreExecution {
 fn first_prompt(
     core: &CoreExecution,
     cancel: Option<&CancelToken>,
-    recorded: &dyn Fn() -> bool,
+    recorded: &dyn Fn() -> Result<bool, String>,
     prompt: &str,
 ) -> Result<InputRun, String> {
     let input = FirstInput {
@@ -558,34 +531,16 @@ fn first_prompt(
             return Ok(InputRun::Cancelled { confirmed: 0 });
         }
         FirstSubmitOutcome::NotSent(why) => return Err(format!("{why:?}")),
+        FirstSubmitOutcome::Indeterminate(why) => return Ok(unclear(why)),
         FirstSubmitOutcome::UnconfirmedNotDelivered(why) => why,
     };
     match core.close() {
-        Ok(()) if recorded() => Ok(InputRun::Applied),
-        Ok(()) => Err(why),
+        Ok(()) => match recorded() {
+            Ok(true) => Ok(InputRun::Applied),
+            Ok(false) => Err(why),
+            Err(unread) => Ok(unclear(format!("{why}; its record is unread: {unread}"))),
+        },
         Err(kept) => Ok(unclear(format!("{why}; its session still runs: {kept:?}"))),
-    }
-}
-
-fn typed(sent: Result<SubmitAck, HostError>) -> InputRun {
-    taken(sent.map(|ack| ack.mutation))
-}
-
-fn taken(sent: Result<HostMutation, HostError>) -> InputRun {
-    match sent {
-        Ok(HostMutation::Confirmed) => InputRun::Applied,
-        Ok(HostMutation::Indeterminate(why)) => unclear(why),
-        refused => {
-            tracing::warn!(?refused, "session input refused");
-            InputRun::Refused(InputRefusal::Unknown)
-        }
-    }
-}
-
-fn unclear(why: String) -> InputRun {
-    InputRun::Indeterminate {
-        confirmed: 1,
-        cause: StopCause::Send(why),
     }
 }
 

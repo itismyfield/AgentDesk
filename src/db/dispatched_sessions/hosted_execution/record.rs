@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::session_hosts::ChannelEndpoint;
-use crate::domain::host_observation::HostKind;
+use crate::domain::host_observation::{HostKind, hosts_sessions};
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const HERDR_HOST: &str = "herdr";
@@ -219,7 +219,7 @@ impl HostedExecution {
         let owner = &self.owner;
         let source = &self.source_ref;
         let location_ok = self.location.as_ref().is_none_or(|l| {
-            HostKind::from_persisted(&l.host).is_some_and(HostKind::is_hosted)
+            hosts_sessions(&l.host)
                 && filled(&[&l.execution_node, &l.endpoint_config_key, &l.socket_addr])
                 && filled(&[&l.named_session, &l.pane_id])
         });

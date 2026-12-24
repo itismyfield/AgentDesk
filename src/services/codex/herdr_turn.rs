@@ -28,6 +28,7 @@ use super::tui_session_launch::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState, resume_plan,
 };
+use crate::domain::host_observation::EffortResume;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
     Confirmed, HoldNotice, HoldRelease, Seat, composer, gate, launched, load, not_held,
@@ -118,12 +119,15 @@ pub trait CodexHerdrPorts {
     fn cancel_settings_resume(&self, _: String) -> Result<(), String> {
         Err("no Codex restart owner".into())
     }
-    fn effort_resume(&self) -> Result<Option<restart_intent::EffortResume>, String> {
+    fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
         Ok(None)
     }
 }
 
 pub(crate) trait CodexSeat: Seat + CodexPane {
+    fn moved(_channel: u64) -> Option<EffortResume> {
+        None
+    }
     fn await_start(&self, _cancel: Option<&CancelToken>, _working_dir: &str) -> Result<(), String> {
         Ok(())
     }
@@ -345,7 +349,7 @@ fn launch_of(
 }
 
 /// A new execution; hooks and daemon isolation are judged before its Pending row is written.
-fn fresh_launch<T: Seat>(
+fn fresh_launch<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
@@ -473,7 +477,9 @@ fn fresh_launch<T: Seat>(
         let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
         runtime.block_on(cleared).map_err(|error| error.to_string())
     };
-    let start = restart_intent::resume_of(turn, || ports.effort_resume(), &cleared_since, &root)?;
+    let moved = <T as CodexSeat>::moved(turn.channel_id);
+    let start =
+        restart_intent::resume_of(turn, moved, || ports.effort_resume(), &cleared_since, &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
     let prepare = Box::new(
@@ -673,7 +679,7 @@ pub fn launch_of_for_test(
     let root = provider_root.map(|home| home.join("sessions"));
     let start = match root.as_deref() {
         Some(root) => {
-            restart_intent::resume_of(turn, || ports.effort_resume(), &|_| Ok(false), root)?
+            restart_intent::resume_of(turn, None, || ports.effort_resume(), &|_| Ok(false), root)?
         }
         None => StartIntent::Fresh,
     };
@@ -692,7 +698,8 @@ pub fn pane_command_for_test(
     ),
 ) -> Result<HerdrLaunchCommand, String> {
     let root = launch.2.join("sessions");
-    let previous = match restart_intent::resume_of(turn, || Ok(None), &|_| Ok(false), &root)? {
+    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &|_| Ok(false), &root)?
+    {
         StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };

@@ -154,7 +154,9 @@ impl CodexHerdrPorts for Ports<'_> {
         self.boot.cancel_settings_resume(operation)
     }
 
-    fn effort_resume(&self) -> Result<Option<herdr_turn::restart_intent::EffortResume>, String> {
+    fn effort_resume(
+        &self,
+    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String> {
         self.boot.effort_resume()
     }
 

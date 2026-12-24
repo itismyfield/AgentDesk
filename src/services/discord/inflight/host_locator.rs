@@ -29,10 +29,6 @@ struct LocatorWire {
     execution_node: Option<String>,
 }
 
-fn non_blank(value: &Option<String>) -> bool {
-    value.as_deref().is_none_or(|text| !text.trim().is_empty())
-}
-
 impl PersistedHostLocator {
     fn from_raw(raw: serde_json::Value) -> Self {
         // serde reads a positional array into a struct; only an object can be a locator.
@@ -43,16 +39,13 @@ impl PersistedHostLocator {
             .ok()
             .and_then(|wire| {
                 let host_kind = HostKind::from_persisted(&wire.host_kind)?;
-                let complete = !wire.host_session_id.trim().is_empty()
-                    && non_blank(&wire.pane)
-                    && non_blank(&wire.execution_node)
-                    && (!host_kind.is_hosted() || wire.pane.is_some());
-                complete.then_some(HostedRuntimeLocator {
+                let locator = HostedRuntimeLocator {
                     execution_node: wire.execution_node,
                     host_kind,
                     host_session_id: wire.host_session_id,
                     pane: wire.pane,
-                })
+                };
+                locator.is_whole().then_some(locator)
             });
         known.map_or(Self::Unknown(raw), Self::Known)
     }
@@ -89,7 +82,7 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 impl InflightTurnState {
     pub(in crate::services::discord) fn has_native_herdr_input(&self) -> bool {
         matches!(&self.host_locator, Some(PersistedHostLocator::Known(locator))
-            if locator.host_kind.is_hosted())
+            if locator.takes_native_input())
     }
 }
 

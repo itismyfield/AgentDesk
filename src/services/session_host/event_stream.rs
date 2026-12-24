@@ -30,7 +30,7 @@ pub(super) enum OscConnection {
 }
 
 pub(super) trait OscRawConnector: Send {
-    fn connect(&mut self) -> Result<OscConnection, HostError>;
+    fn connect(&mut self, deadline: Instant) -> Result<OscConnection, HostError>;
 }
 
 pub(super) struct ReconnectingOscStream<C> {
@@ -85,7 +85,7 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
     fn next_event(&mut self, deadline: Instant) -> Result<Option<HostOscEvent>, HostError> {
         while !self.exited {
             let Some(connection) = &mut self.connection else {
-                match self.connector.connect() {
+                match self.connector.connect(deadline) {
                     Ok(OscConnection::Gone) => return self.exit(None),
                     Ok(OscConnection::Open(status, connection)) => {
                         self.connection = Some(connection);
@@ -94,6 +94,7 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
                             return Ok(Some(HostOscEvent::Status7501(status)));
                         }
                     }
+                    Err(HostError::Timeout) => return Err(HostError::Timeout),
                     Err(broken) => self.pause(broken, deadline)?,
                 }
                 continue;
@@ -120,13 +121,14 @@ pub enum FirstSubmitOutcome {
     Started,
     NotSent(HostRefusal),
     UnconfirmedNotDelivered(String),
+    Indeterminate(String),
 }
 
 pub struct FirstInput<'a> {
     pub host: &'a dyn InteractiveSessionHost,
     pub session: HostSessionRef<'a>,
     pub cancelled: &'a dyn Fn() -> bool,
-    pub recorded: &'a dyn Fn() -> bool,
+    pub recorded: &'a dyn Fn() -> Result<bool, String>,
 }
 
 pub(super) struct FirstInputWaits {
@@ -160,6 +162,7 @@ impl FirstInput<'_> {
         waits: FirstInputWaits,
         send: impl FnOnce() -> Result<SubmitAck, HostError>,
     ) -> FirstSubmitOutcome {
+        let started = || (self.recorded)() == Ok(true);
         let mut stream = self.events();
         let before = match self.wait(&mut stream, waits.ready, |_| true, &|| false) {
             Waited::Reported(status) => status,
@@ -190,7 +193,7 @@ impl FirstInput<'_> {
             HostMutation::Indeterminate(why) => Some(why),
             HostMutation::Confirmed => None,
         };
-        if ack.started == Some(true) || (self.recorded)() {
+        if ack.started == Some(true) || started() {
             return FirstSubmitOutcome::Started;
         }
         let turn = before.and_then(|before| before.turn).or(ack.turn);
@@ -198,9 +201,12 @@ impl FirstInput<'_> {
             &mut stream,
             waits.start,
             |now| began(before, turn, now),
-            self.recorded,
+            &started,
         ) {
-            Waited::Reported(_) | Waited::Cancelled => FirstSubmitOutcome::Started,
+            Waited::Reported(_) => FirstSubmitOutcome::Started,
+            Waited::Cancelled => FirstSubmitOutcome::Indeterminate(
+                "cancelled after the first input was typed".into(),
+            ),
             _ => FirstSubmitOutcome::UnconfirmedNotDelivered(
                 unclear.unwrap_or_else(|| "the first input was typed but no turn began".into()),
             ),
@@ -223,11 +229,11 @@ impl FirstInput<'_> {
     ) -> Waited {
         let deadline = Instant::now() + limit;
         loop {
-            if (self.cancelled)() {
-                return Waited::Cancelled;
-            }
             if settled() {
                 return Waited::Reported(None);
+            }
+            if (self.cancelled)() {
+                return Waited::Cancelled;
             }
             let now = Instant::now();
             if now >= deadline {

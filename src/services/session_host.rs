@@ -35,8 +35,8 @@ mod herdr_core;
 pub mod herdr_gate;
 pub mod herdr_host;
 pub mod herdr_registry;
-mod herdr_settings;
 pub mod host_decision;
+pub mod hosted_run;
 #[cfg(unix)]
 pub mod hosted_turn_launch;
 mod idle_cleanup;

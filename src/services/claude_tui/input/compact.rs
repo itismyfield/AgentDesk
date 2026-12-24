@@ -5,9 +5,7 @@ use crate::services::claude_tui::{
     host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
     readiness,
 };
-use crate::services::session_host::{
-    HerdrTarget, HostError, HostMutation, HostStatusObservation, Osc7501State,
-};
+use crate::services::session_host::{HerdrTarget, HostStatusObservation};
 use std::time::{Duration, Instant};
 
 const COMMAND: &str = "/compact";
@@ -24,7 +22,7 @@ pub enum Outcome {
 pub fn submit(
     observe: impl Fn() -> HostStatusObservation,
     ready: impl Fn() -> bool,
-    send: impl FnOnce(&str) -> Result<HostMutation, HostError>,
+    send: impl FnOnce(&str) -> InputRun,
     current: &dyn Fn() -> bool,
 ) -> Outcome {
     let refused = |what: &str| Outcome::Refused(format!("채널의 현재 {what} 확인하지 못했습니다"));
@@ -36,9 +34,7 @@ pub fn submit(
         let at_rest = match observe() {
             HostStatusObservation::Exited => return refused("실행을"),
             HostStatusObservation::Silent => true,
-            HostStatusObservation::Reported(now) => {
-                !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked)
-            }
+            HostStatusObservation::Reported(now) => now.rests(),
             HostStatusObservation::Unsupported | HostStatusObservation::Unavailable(_) => false,
         };
         if at_rest && ready() {
@@ -50,8 +46,8 @@ pub fn submit(
         std::thread::sleep(Duration::from_millis(500));
     }
     match send(COMMAND) {
-        Ok(HostMutation::Confirmed) => Outcome::Sent,
-        Ok(HostMutation::Indeterminate(cause)) => Outcome::Indeterminate(cause),
+        InputRun::Applied => Outcome::Sent,
+        InputRun::Indeterminate { cause, .. } => Outcome::Indeterminate(format!("{cause:?}")),
         not_sent => {
             tracing::warn!(?not_sent, "compact input refused");
             refused("세션이 입력을 받는지")
