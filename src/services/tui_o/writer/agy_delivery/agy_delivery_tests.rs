@@ -2070,24 +2070,12 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
             .unwrap();
     let replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
     record_custody_scan(root, [7]);
-    let recover = || {
-        recover_custody(
-            root,
-            7,
-            (root, &header, None, None),
-            &gate,
-            &port,
-            &Delivery,
-            &effects,
-        )
-    };
+    let relay = (root, &header, None, None);
+    let recover = || recover_custody(root, 7, relay, &gate, &port, &Delivery, &effects);
+    let finish = || finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects);
     let counts = || (port.posts(), effects.releases.get());
     assert!(!recover().await.unwrap());
-    assert!(
-        !finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects)
-            .await
-            .unwrap()
-    );
+    assert!(!finish().await.unwrap());
     assert_eq!(counts(), (0, 0));
     assert!(effects.calls.borrow().is_empty());
     assert!(
@@ -2103,6 +2091,17 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
     let pending = unfinished(root, 7).unwrap();
     assert!(matches!(pending.as_slice(), [turn] if turn.lease == lease && turn.sealed));
     drop(replay);
+    let lock = root.join("o_store/7/agy-delivery/100.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    for (result, step) in [
+        (recover().await, "agy activity custody held:"),
+        (finish().await, "agy replay custody held:"),
+    ] {
+        assert!(matches!(result, Err(StoreError::Rejected(message)) if message.starts_with(step)));
+    }
+    assert_eq!(counts(), (1, 0));
+    std::fs::remove_dir(&lock).unwrap();
     assert!(recover().await.unwrap());
     let completed = (plan.body.len() + 2, 1);
     assert_eq!(counts(), completed);
