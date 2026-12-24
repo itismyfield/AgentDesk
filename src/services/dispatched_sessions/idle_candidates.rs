@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use tokio::time::{Instant, timeout_at};
 
 use crate::app_state::AppState;
+use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, idle_cleanup_channel_scope, load_idle_cleanup_rows_pg,
@@ -27,6 +28,7 @@ use crate::services::session_host::herdr_host::{
     HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg,
     idle_cleanup_support,
 };
+use crate::services::session_host::operation_policy::terminate_enabled;
 
 use super::{error_reply, found_session, now_unix_nanos, resolve_forwarded_session};
 
@@ -62,14 +64,12 @@ impl Decision {
     }
 
     fn for_row(row: &CleanupRow, eligible: &[(i64, i64)]) -> Self {
-        match idle_cleanup_support(row, HostedIdlePolicy::CURRENT.local_owner_enabled) {
-            Ok(()) if row.is_legacy() || !eligible.iter().any(|(id, _)| *id == row.id) => {
-                Self::refused("session_occupied_or_recent")
-            }
-            Ok(()) => Self {
+        match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_owner_enabled) {
+            Ok(()) if eligible.iter().any(|(id, _)| *id == row.id) => Self {
                 supported: true,
                 reason: None,
             },
+            Ok(()) => Self::refused("session_occupied_or_recent"),
             Err(refusal) => Self::refused(refusal.candidate_reason()),
         }
     }
@@ -169,12 +169,8 @@ async fn local_decisions(
     headers: &HeaderMap,
     local_id: Option<&str>,
 ) -> DecisionMap {
-    let ids = rows
-        .iter()
-        .filter(|(row, _)| !row.is_legacy())
-        .map(|(row, _)| row.id)
-        .collect::<Vec<_>>();
-    let eligible = eligible_hosted_pg(pool, &ids, HostedIdlePolicy::CURRENT, 0).await;
+    let ids: Vec<_> = rows.iter().map(|(row, _)| row.id).collect();
+    let eligible = eligible_hosted_pg(pool, &ids, HOSTED_IDLE_POLICY, 0).await;
     rows.into_iter()
         .filter_map(|(row, owner)| {
             let decision = if enforce_receiver_fence(headers, owner.as_deref(), local_id).is_ok() {
@@ -226,6 +222,11 @@ async fn remote_decisions(
 fn unavailable(message: &str) -> Error {
     error_reply(StatusCode::SERVICE_UNAVAILABLE, message)
 }
+
+const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
+    local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
+    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
+};
 
 pub async fn cleanup_idle_session_impl<R: HostedIdlePort>(
     state: &AppState<R>,
@@ -295,7 +296,7 @@ async fn cleanup_with_context(
         pool,
         session_key,
         Some(minimum_idle_minutes.unwrap_or_default()),
-        HostedIdlePolicy::CURRENT,
+        HOSTED_IDLE_POLICY,
     )
     .await
     {
@@ -585,7 +586,7 @@ async fn read_scan_page(
         idle_cleanup_channel_scope(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
-        .bind((HostedIdlePolicy::CURRENT.minimum_idle_minutes)().to_string())
+        .bind((HOSTED_IDLE_POLICY.minimum_idle_minutes)().to_string())
         .bind(local_id)
         .bind(owners)
         .bind(after.map(|(seen, _)| seen))

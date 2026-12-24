@@ -1,5 +1,4 @@
 use super::{HostCapabilities, HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
-use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
     idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
@@ -49,13 +48,6 @@ pub struct HostedIdlePolicy {
 }
 
 impl HostedIdlePolicy {
-    pub const CURRENT: Self = Self {
-        local_owner_enabled: |node| {
-            super::operation_policy::terminate_enabled() && local_node().as_deref() == Some(node)
-        },
-        minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
-    };
-
     pub const MINUTES_SQL: &str =
         "CASE WHEN s.thread_channel_id IS NULL THEN $1::text::numeric ELSE 60 END";
 }
@@ -155,9 +147,10 @@ impl HostedIdleGuard {
         pool: &PgPool,
         session_key: &str,
         expected: &HostedExecution,
+        policy: HostedIdlePolicy,
     ) -> bool {
         self.record.as_ref() == expected
-            && matches!(confirm_idle_cleanup_key_pg(pool, session_key, Some(self.minutes), HostedIdlePolicy::CURRENT).await,
+            && matches!(confirm_idle_cleanup_key_pg(pool, session_key, Some(self.minutes), policy).await,
                 Ok(Some(guard)) if &guard == self)
     }
 }
