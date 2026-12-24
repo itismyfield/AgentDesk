@@ -1,6 +1,7 @@
 //! Reader work that can become due while source and spool stamps stay unchanged.
 
 use super::*;
+use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetiredWatch {
@@ -168,10 +169,15 @@ impl<B: BindingEvents> Sources<B> {
     ) -> bool {
         self.replaced_source(reader)
             && reader.idle.as_ref().is_some_and(|(fp, at)| {
-                // Herdr has no Codex end evidence. Its earlier silence threshold is authoritative.
                 let silence = match self.provider {
                     ShadowProvider::Codex
-                        if crate::config::session_hosts::has_herdr_endpoint(self.channel) =>
+                        if matches!(
+                            parent_policy(self.channel),
+                            PolicyHost::Hosted {
+                                via_parent: None,
+                                ..
+                            }
+                        ) =>
                     {
                         HERDR_UNPROVEN_SILENCE
                     }

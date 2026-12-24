@@ -98,7 +98,7 @@ pub(super) async fn observe<O: Send + 'static>(
                 return Err("another attempt holds the queue front".into());
             }
             if !matches!(key.attempt.provider.as_str(), "claude" | "codex")
-                || !matches!(key.attempt.target.host.as_str(), "tmux" | "herdr")
+                || key.attempt.target.execution().is_none()
             {
                 return Err("provider_unsupported".into());
             }

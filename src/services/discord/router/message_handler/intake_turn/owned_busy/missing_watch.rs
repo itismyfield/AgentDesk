@@ -7,7 +7,8 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
 };
-use crate::services::session_host::{PaneReading, herdr_endpoints};
+use crate::services::herdr_launch::retire::Proof;
+use crate::services::session_host::{PaneReading, registry};
 
 pub(in crate::services::discord) fn guard(
     pool: Option<&sqlx::PgPool>,
@@ -15,7 +16,7 @@ pub(in crate::services::discord) fn guard(
     mailbox: ChannelMailboxHandle,
     front: Option<&Front>,
 ) -> Option<effect::ProbeGuard> {
-    let TurnHost::Herdr(plan) = host else {
+    let TurnHost::Hosted(plan) = host else {
         return None;
     };
     let row = plan.row.as_ref()?.clone();
@@ -28,9 +29,8 @@ pub(in crate::services::discord) fn guard(
     {
         return None;
     }
-    let view = herdr_endpoints().view(record)?;
+    let end = registry::end_reader(record)?;
     record.owner.channel_id.parse::<u64>().ok()?;
-    let ended = record.clone();
     let expected = front?.clone();
     let pool = pool.cloned();
     Some(Box::new(move |mut read| {
@@ -46,12 +46,13 @@ pub(in crate::services::discord) fn guard(
                 Ok(false) => return Screen::Gone,
                 Err(_) => return Screen::Unknown,
             }
-            let reading = view.read_execution();
-            if matches!(reading, PaneReading::Unreadable(_)) {
-                return Screen::Unknown;
-            }
-            if !view.ended(&ended, &reading) {
-                return read();
+            match end() {
+                Proof { ended: true, .. } => {}
+                Proof {
+                    reading: PaneReading::Unreadable(_),
+                    ..
+                } => return Screen::Unknown,
+                _ => return read(),
             }
             match futures::executor::block_on(mailbox.has_active_turn()) {
                 Ok(true) => return Screen::Gone,

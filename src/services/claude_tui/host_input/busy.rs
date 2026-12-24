@@ -9,13 +9,14 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::{InputRefusal, InputTarget};
+#[cfg(any(test, feature = "test-support"))]
+use super::InputTarget;
+use super::{HostedPane, InputRefusal};
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::busy_inject::{Request, Screen, Veto};
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::provider::CancelToken;
-use crate::services::session_host::HerdrTarget;
 
 pub type BusyProbe = Box<dyn FnMut() -> Screen + Send>;
 
@@ -109,28 +110,41 @@ impl BusyOperation {
         writer: Option<String>,
     ) -> Result<Self, String> {
         let _ = (program, timing, declared, cancel);
-        Ok(Self::new(target, writer))
-    }
-
-    pub(crate) fn new(target: InputTarget, writer: Option<String>) -> Self {
-        let (submit, host_tag): (BusySubmit, Option<&'static str>) = match target {
+        Ok(match target {
             InputTarget::Herdr(target) => {
                 let adapter = herdr::Adapter {
-                    target,
+                    target: Arc::new(target),
                     writer,
                     observation: None,
                 };
-                (
-                    Box::new(move |request| adapter.submit(request)),
-                    Some("herdr"),
-                )
+                Self::on(adapter)
             }
-            InputTarget::Refused(refusal) => {
-                let adapter = Refused(refusal);
-                (Box::new(move |request| adapter.submit(request)), None)
-            }
+            InputTarget::Refused(refusal) => Self::refused(refusal),
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_pane_for_test(target: Arc<dyn HostedPane>, writer: String) -> Self {
+        let adapter = herdr::Adapter {
+            target,
+            writer: Some(writer),
+            observation: None,
         };
-        Self { submit, host_tag }
+        Self::on(adapter)
+    }
+
+    fn on(adapter: herdr::Adapter) -> Self {
+        Self {
+            host_tag: Some(adapter.target.host()),
+            submit: Box::new(move |request| adapter.submit(request)),
+        }
+    }
+
+    fn refused(refusal: InputRefusal) -> Self {
+        Self {
+            host_tag: None,
+            submit: Box::new(move |_| BusyReport::refused(BusyRefusal::Target(refusal))),
+        }
     }
 
     pub fn submit(&self, request: &Request<'_>) -> BusyReport {
@@ -239,7 +253,7 @@ impl BusyObservation {
         })
     }
 
-    pub fn herdr(&self) -> Option<(HerdrTarget, String)> {
+    pub fn pane(&self) -> Option<(Arc<dyn HostedPane>, String)> {
         self.context
             .as_ref()
             .map(|context| (context.target.clone(), context.writer.clone()))
@@ -272,17 +286,14 @@ impl BusyObservation {
 
     pub fn prepare_busy(&self) -> BusyOperation {
         let Some(context) = self.context.as_ref() else {
-            return BusyOperation::new(InputTarget::Refused(InputRefusal::Unknown), None);
+            return BusyOperation::refused(InputRefusal::Unknown);
         };
         let adapter = herdr::Adapter {
             target: context.target.clone(),
             writer: Some(context.writer.clone()),
             observation: Some(self.clone()),
         };
-        BusyOperation {
-            submit: Box::new(move |request| adapter.submit(request)),
-            host_tag: Some("herdr"),
-        }
+        BusyOperation::on(adapter)
     }
 
     fn admits(&self, request: &Request<'_>) -> bool {
@@ -305,14 +316,6 @@ impl BusyObservation {
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
-    }
-}
-
-struct Refused(InputRefusal);
-
-impl Refused {
-    fn submit(&self, _request: &Request<'_>) -> BusyReport {
-        BusyReport::refused(BusyRefusal::Target(self.0))
     }
 }
 

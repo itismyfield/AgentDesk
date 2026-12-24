@@ -1,21 +1,10 @@
-use super::{HostCapabilities, HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
+use super::{HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
     idle_cleanup_minutes_sql, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
-use crate::services::session_host::TmuxSourceAuthority;
 use sqlx::PgPool;
-
-pub type IdleCleanupPreserved = (&'static str, Option<serde_json::Value>);
-type ProveIdle<'a> =
-    Box<dyn FnOnce(&TmuxSourceAuthority<'_>) -> Result<(), IdleCleanupPreserved> + 'a>;
-
-pub struct IdleCleanupRequest<'a> {
-    pub session_name: &'a str,
-    pub reason: &'a str,
-    pub prove_idle: ProveIdle<'a>,
-}
 
 pub struct IdleWorkspaceSweep<'a> {
     pub logical_key: &'a str,
@@ -24,21 +13,6 @@ pub struct IdleWorkspaceSweep<'a> {
     pub dispatch_in_flight: bool,
     pub idle_for: std::time::Duration,
     pub witness: &'a super::ServerWitness,
-}
-
-pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<(), &'static str> {
-    match kind {
-        HostKind::Herdr if capabilities.idle_cleanup => Ok(()),
-        HostKind::Herdr => Err("herdr_idle_cleanup_requires_core"),
-        _ => Err("host_idle_cleanup_unsupported"),
-    }
-}
-
-pub(super) fn cleanup(
-    _kind: HostKind,
-    _request: IdleCleanupRequest<'_>,
-) -> Result<bool, IdleCleanupPreserved> {
-    Err(("host_idle_cleanup_unsupported", None))
 }
 
 #[derive(Clone, Copy)]

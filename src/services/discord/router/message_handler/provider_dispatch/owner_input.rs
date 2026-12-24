@@ -11,8 +11,9 @@ use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::queue_io::decision_drain;
-use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
+use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
 use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
@@ -27,7 +28,6 @@ use crate::services::discord::queue_io::input_owner::{
     delay_notice, held_watch, ingress, pump, restart_seed, start, target,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -53,8 +53,7 @@ pub(super) struct Registration {
     attempt: serde_json::Value,
     sources: Vec<String>,
     transcript: PathBuf,
-    /// A Herdr pane's gate and its physical writer `socket_path#pane_id`.
-    herdr: Option<(HerdrTarget, String)>,
+    pane: Option<(Arc<dyn CodexPane>, String)>,
     author: String,
     name: String,
     clock: Clock,
@@ -68,9 +67,6 @@ pub(super) struct Registration {
 pub(super) type UntilDone = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 impl Registration {
-    /// A front's registration read from what its turn observes: host verdict, tmux spawn marker or
-    /// Bound Herdr row, live transcript. Without a live execution under the channel's account it is
-    /// Absent, whatever `busy`.
     pub(super) fn observed(
         mailbox: ChannelMailboxHandle,
         kind: (&str, InputOrigin, bool),
@@ -89,19 +85,19 @@ impl Registration {
         original: &PendingQueueItem,
         (until_done, _read): (Option<UntilDone>, Option<bool>),
     ) -> Result<Self, Failure> {
-        let herdr = match host {
-            TurnHost::Herdr(plan) => bound_herdr(plan),
+        let pane = match host {
+            TurnHost::Hosted(plan) => bound_pane(plan),
             _ => None,
         };
         // A pane kept after its process exited is no live execution; an unknown answer refuses.
-        let alive = herdr.is_some();
+        let alive = pane.is_some();
         let phase = match (alive, busy) {
             (false, _) => target::Phase::Absent,
             (true, true) => target::Phase::Busy,
             (true, false) => target::Phase::Idle,
         };
         // An Absent attempt's target and source are the created execution's, set by its launch.
-        let target = match (&herdr, phase) {
+        let target = match (&pane, phase) {
             (_, target::Phase::Absent) => Value::Null,
             (Some((_, _, target)), _) => target.clone(),
             (None, _) => return Err(unobserved()),
@@ -130,7 +126,7 @@ impl Registration {
                 "target":target,"source":source}),
             sources,
             transcript: live.map_or_else(PathBuf::new, |(path, _)| path.into()),
-            herdr: herdr.map(|(pane, writer, _)| (pane, writer)),
+            pane: pane.map(|(pane, writer, _)| (pane, writer)),
             author: original.author_id.to_string(),
             name: format!("discord:{}", original.author_id),
             clock: std::sync::Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
@@ -487,7 +483,7 @@ async fn hand_running(
         crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel, key.as_deref())
             .await;
     let live = match &host {
-        TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
+        TurnHost::Hosted(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
         _ => return Err(unobserved()),
     };
     submit_busy_front(
@@ -1343,16 +1339,15 @@ fn take_owned(
     mut registration: Registration,
     reply: Reply,
 ) -> Option<Taken> {
-    let host = match turn.host {
+    match turn.host {
         TurnHost::NonTerminal => return None,
-        TurnHost::Herdr(_) => "herdr",
+        TurnHost::Hosted(_) => {}
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
-    };
+    }
     let route = target::route(
         registration.execution,
         registration.origin,
         turn.provider.as_str(),
-        host,
         registration.phase,
     )?;
     if let Some(wanted) = handed_over(route, turn.provider.as_str()) {
@@ -1456,11 +1451,10 @@ fn created(
             if !pending_attached::admits(&wanted, &lineage, &r.attempt, &target, owner.as_deref()) {
                 return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
-            let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
-                (Some("codex"), Some("herdr")) => {
-                    codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
-                }
-                _ => frame,
+            let frame = if r.attempt["provider"] == "codex" {
+                codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
+            } else {
+                frame
             };
             let mut attempt = r.attempt;
             attempt["target"] = target;
@@ -1545,7 +1539,7 @@ fn run(
                 nonce,
                 text: turn.prompt.into(),
             };
-            let Some((target, writer)) = r.herdr else {
+            let Some((target, writer)) = r.pane else {
                 return Err(Failure::before_key("owner Herdr input without a pane"));
             };
             let leaf = BusyCodexHerdr {

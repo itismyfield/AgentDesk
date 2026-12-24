@@ -9,16 +9,18 @@ pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
     match lookup {
         HostedLookup::Found(found) => match &found.record {
             HostedRecord::Legacy => HostWitness::LegacyRow,
-            // Only a Herdr launch writes a record; a retired one stays off tmux unless the resolver
-            // sees its session returned there.
             HostedRecord::Known(record) => {
-                let herdr = HostWitness::Known {
-                    kind: HostKind::Herdr,
-                    target: record.location.as_ref().map(|at| at.pane_id.clone()),
+                let at = record.location.as_ref();
+                let kind = match at.map(|at| HostKind::from_persisted(&at.host)) {
+                    Some(Some(kind)) => kind,
+                    Some(None) => return HostWitness::Unrecognized(format!("{at:?}")),
+                    None => HostKind::Herdr,
                 };
+                let target = at.map(|at| at.pane_id.clone());
+                let hosted = HostWitness::Known { kind, target };
                 match record.state {
-                    HostedState::Retired => HostWitness::Retired(Box::new(herdr)),
-                    _ => herdr,
+                    HostedState::Retired => HostWitness::Retired(Box::new(hosted)),
+                    _ => hosted,
                 }
             }
             HostedRecord::Unknown(raw) => HostWitness::Unrecognized(raw.to_string()),

@@ -1,24 +1,21 @@
-//! Live settings changes on the channel's recorded pane, confirmed by its own fresh statusline.
-
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use poise::serenity_prelude::ChannelId;
-use serde_json::Value;
 
-use super::super::config::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
+use super::super::config::provider_settings::ProviderSettingsExt;
 use super::SharedData;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
-};
-use crate::services::claude_tui::{
-    composer_lock, hook_bundle::statusline, host_input, input, readiness,
+    HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+    load_hosted_execution_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::{HerdrTarget, herdr_endpoints};
+use crate::services::session_host::{
+    LiveSetting, SettingApplied, SettingRequest, hosted_run, registry,
+};
 
 tokio::task_local! {
     pub(super) static COMMAND_WAIT: Duration;
@@ -30,7 +27,7 @@ pub(super) fn command_wait() -> Duration {
         .unwrap_or(Duration::from_secs(45))
 }
 
-type Target = (HerdrTarget, String, String);
+type Target = (HostedExecution, String, String);
 
 async fn recorded(
     shared: &SharedData,
@@ -54,9 +51,6 @@ pub(in crate::services::discord::commands) async fn dormant(
     channel: ChannelId,
 ) -> bool {
     let provider = ProviderKind::Claude;
-    if !herdr_claude_tui(&provider, channel, true) {
-        return false;
-    }
     match (
         recorded(shared, &provider, channel).await,
         shared.pg_pool.as_ref(),
@@ -69,6 +63,14 @@ pub(in crate::services::discord::commands) async fn dormant(
         }
         _ => false,
     }
+}
+
+pub(super) async fn started_ultra(shared: &SharedData, channel: ChannelId) -> bool {
+    let HostedLookup::Found(row) = recorded(shared, &ProviderKind::Claude, channel).await else {
+        return false;
+    };
+    matches!(row.record, HostedRecord::Known(record)
+        if record.launch.as_ref().is_some_and(|launch| launch.starts_ultra()))
 }
 
 async fn identity(
@@ -189,45 +191,52 @@ pub(super) async fn target_at(
     .await
     .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
     if metadata != (Some(cwd.clone()), agent, Some(native.clone()))
-        || herdr_endpoints().working_dir(record).as_deref() != Some(std::path::Path::new(&cwd))
+        || registry::working_dir(record).as_deref() != Some(std::path::Path::new(&cwd))
     {
         return Err("pane cwd·agent·session_id가 채널 현재 값과 다릅니다".into());
     }
-    let pane = herdr_endpoints()
-        .target(record)
-        .ok_or("pane endpoint 미확인")?;
-    Ok((pane, logical, native))
+    Ok(((**record).clone(), logical, native))
 }
 
-fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let reason = match observe() {
-            Ok(value) => return Ok(value),
-            Err(reason) => reason,
+async fn apply(
+    shared: &Arc<SharedData>,
+    (token, channel): (&str, ChannelId),
+    setting: LiveSetting,
+    save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
+) -> Result<SettingApplied, String> {
+    let asked_at = SystemTime::now();
+    let transition = shared.session_transition_locks.lock(channel);
+    let _transition = transition.lock().await;
+    let reader = shared.clone();
+    let timeout = command_wait();
+    let applied = tokio::task::spawn_blocking(move || {
+        let handle = tokio::runtime::Handle::current();
+        let original = handle.block_on(target(&reader, channel))?;
+        let (record, logical, native) = &original;
+        let run = hosted_run::of(record).ok_or("pane endpoint 미확인")?;
+        let request = SettingRequest {
+            setting,
+            logical_key: logical,
+            provider_session: native,
+            asked_at,
+            current: &|| match handle.block_on(target(&reader, channel))? {
+                now if now == original => Ok(()),
+                _ => Err("pane 소유 실행 변경".into()),
+            },
+            timeout,
         };
-        if Instant::now() >= deadline {
-            return Err(reason);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
-    readiness::control_ready(logical, Some(pane.execution_nonce()))
-        .then_some(())
-        .ok_or("pane ready 대기 시간 초과".into())
-}
-
-fn submit(
-    pane: &HerdrTarget,
-    timeout: Duration,
-    command: &str,
-    applied: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
-    host_input::run_herdr(pane, &input::TuiInputAction::command(command), None)
-        .into_legacy()
-        .and_then(|()| wait(timeout, applied))
+        hosted_run::apply_setting(&*run, &request)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut settings = shared.settings.write().await;
+    let mut candidate = settings.clone();
+    save(applied.setting, &mut candidate);
+    candidate
+        .try_save_bot_settings(token)
+        .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
+    *settings = candidate;
+    Ok(applied)
 }
 
 fn with_next_step(error: String) -> String {
@@ -236,137 +245,42 @@ fn with_next_step(error: String) -> String {
     )
 }
 
-fn record(session: &str, after: f64) -> Result<Value, &'static str> {
-    let path = statusline::record_path(&statusline::record_dir(), session);
-    let bytes = std::fs::read(path).map_err(|_| "기록 없음")?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "기록 형식 미확인")?;
-    if value["session_id"].as_str() != Some(session) {
-        return Err("다른 session_id 기록");
-    }
-    if !value["written_at"].as_f64().is_some_and(|at| at > after) {
-        return Err("오래된 written_at 기록");
-    }
-    Ok(value)
-}
-
-/// Applies on a ready pane, then saves the applied value into the channel's settings while the
-/// transition lock still orders commands, so a later command's value is never overwritten.
-async fn with_ready_pane<T: Send + 'static>(
-    shared: &Arc<SharedData>,
-    (token, channel): (&str, ChannelId),
-    apply: impl FnOnce(&HerdrTarget, &str, &str, f64, Duration) -> Result<T, String> + Send + 'static,
-    save: impl FnOnce(&T, &mut crate::services::discord::DiscordBotSettings),
-) -> Result<T, String> {
-    let after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs_f64();
-    let transition = shared.session_transition_locks.lock(channel);
-    let _transition = transition.lock().await;
-    let reader = shared.clone();
-    let timeout = command_wait();
-    let applied = tokio::task::spawn_blocking(move || -> Result<T, String> {
-        let shared = reader;
-        let handle = tokio::runtime::Handle::current();
-        let original = handle.block_on(target(&shared, channel))?;
-        let (pane, logical, native) = original.clone();
-        wait(timeout, || ready_pane(&pane, &logical))?;
-        composer_lock::with_composer_mutation_lock(&logical, || {
-            if handle.block_on(target(&shared, channel))? != original {
-                return Err("pane 소유 실행 변경".into());
-            }
-            ready_pane(&pane, &logical)?;
-            let result = apply(&pane, &logical, &native, after, timeout)?;
-            if handle.block_on(target(&shared, channel))? != original {
-                return Err("적용 미확인: pane 소유 실행 변경".into());
-            }
-            Ok(result)
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    // No relaunch is queued: the live pane already runs this value.
-    let mut settings = shared.settings.write().await;
-    let mut candidate = settings.clone();
-    save(&applied, &mut candidate);
-    candidate
-        .try_save_bot_settings(token)
-        .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
-    *settings = candidate;
-    Ok(applied)
-}
-
 pub(super) async fn effort(
     shared: &Arc<SharedData>,
     token: &str,
     channel: ChannelId,
     level: &'static str,
 ) -> Result<(), String> {
-    let apply = move |pane: &HerdrTarget, _: &str, native: &str, after, timeout| {
-        submit(pane, timeout, &format!("/effort {level}"), || {
-            let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
-            (seen.as_str() == Some(level))
-                .then_some(())
-                .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-        })
-    };
     let key = channel.get().to_string();
-    with_ready_pane(shared, (token, channel), apply, |(), settings| {
+    let setting = LiveSetting::Effort(level);
+    let applied = apply(shared, (token, channel), setting, |_, settings| {
         settings
             .channel_effort_levels
             .insert(key, level.to_string());
-    })
-    .await
-    .map_err(with_next_step)
+    });
+    applied.await.map(drop).map_err(with_next_step)
 }
 
-/// Applies on `channel`'s pane and saves under `store`, the channel its fast setting is kept in.
 pub(in crate::services::discord::commands) async fn fast(
     shared: &Arc<SharedData>,
     token: &str,
     (channel, store): (ChannelId, ChannelId),
     desired: Option<bool>,
 ) -> Result<(bool, bool), String> {
-    if !herdr_claude_tui(&ProviderKind::Claude, channel, true) {
-        return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
-    }
-    let apply = move |pane: &HerdrTarget, logical: &str, native: &str, after, timeout| {
-        let read = |after| {
-            record(native, after).map_err(str::to_string)?["fast_mode"]
-                .as_bool()
-                .ok_or("fast_mode 없는 기록".into())
-        };
-        let before = wait(timeout, || read(after))?;
-        let next = desired.unwrap_or(!before);
-        if next == before {
-            return Ok((next, false));
-        }
-        let sent_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs_f64();
-        let command = format!("/fast {}", if next { "on" } else { "off" });
-        ready_pane(pane, logical)?;
-        submit(pane, timeout, &command, || {
-            let seen = read(sent_at)?;
-            (seen == next)
-                .then_some(())
-                .ok_or_else(|| format!("fast_mode 불일치: `{seen}`"))
-        })
-        .map_err(|e| format!("적용 미확인: {e}"))?;
-        Ok((next, true))
-    };
     let mirror = &shared.overrides.fast_mode_channels;
-    with_ready_pane(shared, (token, channel), apply, |&(next, _), settings| {
+    let mut enabled = false;
+    let setting = LiveSetting::Fast(desired);
+    let applied = apply(shared, (token, channel), setting, |taken, settings| {
+        enabled = taken == LiveSetting::Fast(Some(true));
         settings
             .channel_fast_modes
-            .insert(store.get().to_string(), next);
-        if next {
+            .insert(store.get().to_string(), enabled);
+        if enabled {
             mirror.insert(store);
         } else {
             mirror.remove(&store);
         }
-    })
-    .await
-    .map_err(with_next_step)
+    });
+    let applied = applied.await.map_err(with_next_step)?;
+    Ok((enabled, applied.changed))
 }

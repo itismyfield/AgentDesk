@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
+use crate::domain::host_observation::EffortResume;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates;
 use crate::services::codex_tui::rollout_tail::{default_codex_home, find_rollout_by_session_id};
 use crate::services::provider::ProviderKind;
@@ -35,15 +37,7 @@ pub(super) async fn change(
         .await
         .map_err(text)?;
     if let Some(value) = next(saved)? {
-        sqlx::query(
-            "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-        )
-        .bind(key)
-        .bind(value)
-        .execute(&mut *tx)
-        .await
-        .map_err(text)?;
+        put(&mut *tx, key.to_owned(), &value).await.map_err(text)?;
     }
     tx.commit().await.map_err(text)
 }
@@ -104,6 +98,83 @@ impl Surface {
             true
         });
     }
+}
+
+const TERMINAL: &str = "channel_pref:terminal:";
+const MOVE: &str = "channel_pref:terminal_move:";
+
+async fn by_channel(pool: &PgPool, prefix: &str) -> Result<HashMap<u64, String>, String> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM kv_meta WHERE starts_with(key, $1)")
+            .bind(prefix)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+    let saved = rows.iter().filter_map(|(key, value)| {
+        let channel = key.strip_prefix(prefix)?.parse().ok()?;
+        Some((channel, value.clone()))
+    });
+    Ok(saved.collect())
+}
+
+async fn put(db: impl sqlx::PgExecutor<'_>, key: String, value: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn terminals(pool: &PgPool) -> Result<HashMap<u64, String>, String> {
+    by_channel(pool, TERMINAL).await
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalMove {
+    pub host: String,
+    pub resume: Option<EffortResume>,
+}
+
+pub async fn terminal_moves(pool: &PgPool) -> Result<Vec<(u64, TerminalMove)>, String> {
+    let saved = by_channel(pool, MOVE).await?.into_iter();
+    let read = |(channel, value): (u64, String)| {
+        let read = serde_json::from_str(&value).map_err(|error| error.to_string());
+        Ok((channel, read?))
+    };
+    saved.map(read).collect()
+}
+
+pub async fn begin_terminal_move(
+    pool: &PgPool,
+    channel: u64,
+    moved: &TerminalMove,
+) -> Result<(), String> {
+    let value = serde_json::to_string(moved).map_err(|error| error.to_string())?;
+    let put = put(pool, format!("{MOVE}{channel}"), &value).await;
+    put.map_err(|error| error.to_string())
+}
+
+pub async fn end_terminal_move(
+    pool: &PgPool,
+    channel: u64,
+    saved: Option<&str>,
+) -> Result<(), String> {
+    let ended = async {
+        let mut tx = pool.begin().await?;
+        if let Some(host) = saved {
+            put(&mut *tx, format!("{TERMINAL}{channel}"), host).await?;
+        }
+        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
+            .bind(format!("{MOVE}{channel}"))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await
+    };
+    ended.await.map_err(|error: sqlx::Error| error.to_string())
 }
 
 fn surface_key(channel: u64) -> String {

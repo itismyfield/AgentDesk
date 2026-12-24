@@ -21,7 +21,7 @@ thread_local! {
 }
 
 /// The typed refusal of `cause` with `detail`, leaving the read of that cause on this thread.
-pub(super) fn refused(
+pub(crate) fn refused(
     turn: &HerdrTurn<'_>,
     session_id: &str,
     cause: Cause,

@@ -395,10 +395,9 @@ pub(super) async fn restore_hosted_cwd(
     let observed_cwd = ids.cwd.as_deref();
     let expected = serde_json::to_value(record).map_err(|_| ())?;
     let record = record.clone();
-    let endpoints = crate::services::session_host::herdr_endpoints();
+    use crate::services::session_host::registry;
     let probe = tokio::task::spawn_blocking(move || {
-        endpoints
-            .working_dir(&record)?
+        registry::working_dir(&record)?
             .into_os_string()
             .into_string()
             .ok()
