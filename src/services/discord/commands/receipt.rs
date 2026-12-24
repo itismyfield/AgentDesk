@@ -46,9 +46,12 @@ pub(in crate::services::discord) async fn cmd_usage(
     };
 
     let label_owned = label.to_string();
-    let data = tokio::task::spawn_blocking(move || receipt::collect(start, now, &label_owned))
-        .await
-        .map_err(|e| format!("usage collection failed: {e}"))?;
+    let pool = ctx.data().shared.pg_pool.clone();
+    let data = tokio::task::spawn_blocking(move || {
+        receipt::collect(pool.as_ref(), start, now, &label_owned)
+    })
+    .await
+    .map_err(|e| format!("usage collection failed: {e}"))?;
 
     send_long_message_reply_ctx(ctx, &build_usage_report(&data)).await?;
     Ok(())
@@ -122,4 +125,50 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
 
     lines.push("`/usage` summarizes provider token/rate-limit usage.".to_string());
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn usage_report_lists_antigravity_turns_without_a_price_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO turns (turn_id, channel_id, provider, started_at, finished_at,
+                 input_tokens, output_tokens)
+             VALUES ('agy', '1', 'antigravity', NOW(), NOW(), 1200, 300)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let scan_pool = pool.clone();
+        let data = tokio::task::spawn_blocking(move || {
+            receipt::collect_from_home(
+                home.path(),
+                Some(&scan_pool),
+                now - chrono::Duration::days(1),
+                now + chrono::Duration::days(1),
+                "Last 30 Days",
+            )
+        })
+        .await
+        .unwrap();
+        pool.close().await;
+        db.drop().await;
+
+        let report = build_usage_report(&data);
+        assert!(report.contains("Tokens: 1.5K total"), "{report}");
+        assert!(
+            report.contains("- Antigravity: 1.5K tokens (100.0%)"),
+            "{report}"
+        );
+        assert!(
+            report.contains("- Antigravity (Antigravity): 1.5K tokens, no listed price"),
+            "{report}"
+        );
+    }
 }

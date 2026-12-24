@@ -162,7 +162,7 @@ pub(crate) async fn run(
         );
     }
     if modules.dashboard {
-        routes::receipt::spawn_token_analytics_cache_prewarm();
+        routes::receipt::spawn_token_analytics_cache_prewarm(pg_pool.clone());
     }
 
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
