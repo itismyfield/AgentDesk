@@ -179,7 +179,6 @@ agents:
   # `scripts/setup-multi-provider-e2e.sh` provisions the real category +
   # channels through the command bot and emits the ids to paste in.
   # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
-  # The orchestrator drives fan-out by `send-to-agent` to each worker.
   - id: adk-claude-tui-e2e
     peer_directory: false
     name: "ADK Claude tui E2E"
@@ -206,19 +205,6 @@ agents:
         name: "adk-codex-tui-e2e"
         workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
-        runtime: tui
-
-  - id: adk-e2e-orchestrator
-    peer_directory: false
-    name: "ADK E2E Orchestrator"
-    name_ko: "ADK E2E 오케스트레이터"
-    provider: claude
-    channels:
-      claude:
-        id: "PLACEHOLDER_ADK_E2E_ORCHESTRATOR"
-        name: "adk-e2e-orchestrator"
-        workspace: "~/.adk/release/workspaces/adk-e2e-orchestrator"
-        prompt_file: "~/.adk/release/config/agents/adk-e2e-orchestrator.prompt.md"
         runtime: tui
 
 # For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
