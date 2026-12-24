@@ -1,6 +1,8 @@
 //! Tui session launch.
 
 pub(super) mod prepared;
+#[cfg(unix)]
+mod project_trust;
 
 use super::*;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -70,7 +72,7 @@ pub fn prepare_herdr_for_login_test(
         system_prompt,
         (model_override, None, None),
         hook_endpoint,
-        auth_env_lines,
+        (auth_env_lines, None),
     )
 }
 
@@ -85,7 +87,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     system_prompt: Option<&str>,
     (model_override, effort, fast_mode): (Option<&str>, Option<&str>, Option<bool>),
     hook_endpoint: String,
-    auth_env_lines: &str,
+    (auth_env_lines, claude_home): (&str, Option<&std::path::Path>),
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
     use crate::services::claude_tui::session::{
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
@@ -134,6 +136,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     let files =
         session::prepare_claude_tui_launch_with_continuation_owner(&launch_config, launch, false)?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
+    project_trust::record_before_launch(claude_home, working_dir_path);
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
@@ -175,7 +178,7 @@ mod tests {
             None,
             (None, None, None),
             "http://localhost/unused".into(),
-            "",
+            ("", None),
         );
         result.map(|_| ())
     }
@@ -355,7 +358,7 @@ fi
             Some(system_prompt),
             (None, Some("ultra"), Some(true)),
             "http://127.0.0.1:1".into(),
-            &auth,
+            (&auth, None),
         )
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
@@ -630,7 +633,7 @@ invalid
                     Some(PROMPT),
                     (Some(MODEL), Some(EFFORT), None),
                     "http://127.0.0.1:1".into(),
-                    &auth,
+                    (&auth, None),
                 )
                 .unwrap();
                 let tag = format!("herdr-{case}");
