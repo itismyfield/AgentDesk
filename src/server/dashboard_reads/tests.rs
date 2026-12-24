@@ -271,22 +271,27 @@ async fn own_writes_are_read_back_before_any_notice_arrives_pg() {
         "messages": [], "data_model": {},
     });
     let calendar = "/calendar/entries?from=2026-12-24&to=2026-12-25";
-    let (users, paired) = (("/users", "/users/0/discord_user_id"), json!("42"));
     let pairings = (Method::POST, "/user-session/pairings", json!({}));
-    let inbox = ("/decision-inbox", "/open_count");
+    let paired: fn(&Value) -> &Value = |body| &body["users"][0]["discord_user_id"];
+    let open: fn(&Value) -> &Value = |body| &body["open_count"];
+    let noted: fn(&Value) -> &Value = |body| &body["entries"][0]["title"];
     let mut stale = vec![];
     for ((path, field), written, (method, target, body)) in [
-        (users, paired, pairings),
-        (inbox, json!(1), (Method::POST, "/decisions", ask)),
+        (("/users", paired), json!("42"), pairings),
         (
-            (calendar, "/entries/0/title"),
+            ("/decision-inbox", open),
+            json!(1),
+            (Method::POST, "/decisions", ask),
+        ),
+        (
+            (calendar, noted),
             json!("노트"),
             (Method::PUT, "/release-notes", note),
         ),
     ] {
         let before = read(&app, path).await;
         assert_eq!(before.status, StatusCode::OK, "{path}: {}", before.body);
-        assert_ne!(before.body.pointer(field), Some(&written));
+        assert_ne!(*field(&before.body), written);
         let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 9));
         let request = Request::builder()
             .method(method)
@@ -301,7 +306,7 @@ async fn own_writes_are_read_back_before_any_notice_arrives_pg() {
         let done = reply(&app, request).await;
         assert!(done.status.is_success(), "{target}: {}", done.body);
         let after = read(&app, path).await.body;
-        if after.pointer(field) != Some(&written) {
+        if *field(&after) != written {
             stale.push(format!("{target}: {after}"));
         }
     }
