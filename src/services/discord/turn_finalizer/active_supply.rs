@@ -265,13 +265,20 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
     for channel in owners.delivery_channels() {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
-            if let Err(detail) =
-                provider_exit::end_exited(shared, ChannelId::new(channel), &owner).await
+            let id = ChannelId::new(channel);
+            if let Some(pool) = shared.pg_pool.as_ref()
+                && let Err(detail) = provider_exit::end_exited(
+                    shared,
+                    pool,
+                    id,
+                    &owner,
+                    canonical_host(shared, pool, id),
+                )
+                .await
             {
                 tracing::warn!(channel_id = channel, %detail, "provider exit pending");
             }
-            if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
-            {
+            if let Err(detail) = recover_ended(shared, id, &owner, None).await {
                 tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
             }
         }

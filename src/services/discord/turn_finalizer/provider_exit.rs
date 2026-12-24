@@ -1,11 +1,14 @@
-use super::{Arc, ChannelId, ChannelOwner, SharedData, canonical_host};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{read_end, retire_confirmed};
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::retained_notice;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_o::writer::host::{drained, process_readiness};
+use poise::serenity_prelude::ChannelId;
+use std::future::Future;
 
 async fn holds_open_turn(owner: &ChannelOwner, provider: &str, nonce: &str) -> bool {
     let state = owner.lock().await;
@@ -20,9 +23,11 @@ async fn holds_open_turn(owner: &ChannelOwner, provider: &str, nonce: &str) -> b
 }
 
 pub(super) async fn end_exited(
-    shared: &Arc<SharedData>,
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
     channel: ChannelId,
     owner: &ChannelOwner,
+    host: impl Future<Output = HostedLookup>,
 ) -> Result<(), String> {
     let provider = shared.provider.as_str();
     if owner
@@ -34,14 +39,10 @@ pub(super) async fn end_exited(
     {
         return Ok(());
     }
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or("provider exit database unavailable")?;
-    let Ok(_transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel) else {
+    let Ok(_transition) = SessionTransitionLease::try_acquire(shared, channel) else {
         return Ok(());
     };
-    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
+    let HostedLookup::Found(row) = host.await else {
         return Ok(());
     };
     let HostedRecord::Known(record) = &row.record else {
