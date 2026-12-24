@@ -63,9 +63,10 @@ class Cell:
         index = next(i for i, row in enumerate(self.inputs) if row[0] == after)
         sent = self.inputs[index][1]
         rows = []
-        for delay, offset, content in self.replies(index, self.inputs[index][2]):
+        for delay, offset, content, *edited in self.replies(index, self.inputs[index][2]):
             if self.now >= sent + delay:
-                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content})
+                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content,
+                             "edited_timestamp": edited[0] if edited else None})
         return rows
 
     def local(self, url, deadline):
@@ -123,6 +124,15 @@ class E65Verdict(unittest.TestCase):
                 self.assertIn(reason, result["reasons"].get(part, []))
         # A turn that never terminates stops the sequence: no further input is sent.
         self.assertEqual(Cell(no_footer).run()["transmissions"], 1)
+
+    def test_fragments_first_seen_with_the_footer_are_ordered_by_their_discord_times(self):
+        for edited, status, reasons in ((None, "PASS", {}),
+                                        ("2026-12-24T06:42:01.100000+00:00", "FAIL", {"L": ["early_fragments_not_fixed"]})):
+            burst = lambda i, p: ([(1, n, part, edited if n == 2 else None) for n, part in enumerate(long_parts("r1"), 1)]
+                                  if i == 1 else good(i, p))
+            with self.subTest(edited=edited):
+                result = Cell(burst).run()
+                self.assertEqual((result["status"], result["reasons"]), (status, reasons))
 
     def test_only_the_fresh_session_banner_on_the_first_body_is_ignored(self):
         def first(lead, extra=()):
