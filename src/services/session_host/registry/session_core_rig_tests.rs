@@ -35,9 +35,11 @@ printf '%s\n' "$@" > "$box/args"
 cat > "$box/stdin"
 : > "$box/ready"
 n=0
+ended=
 while :; do
+  [ -e "$box/code" ] && ended=1
   if [ -e "$box/line.$n" ]; then cat "$box/line.$n"; n=$((n + 1))
-  elif [ -e "$box/code" ]; then break
+  elif [ "$ended" ]; then break
   else sleep 0.01; fi
 done
 cat "$box/err" >&2
