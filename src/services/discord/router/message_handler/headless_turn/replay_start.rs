@@ -177,10 +177,7 @@ impl Request<'_> {
         if !bypass_unsupported
             && let Some(logical) = local_channel
             && match &refusal {
-                None
-                | Some(HerdrRefusal::ProviderUnsupported { .. } | HerdrRefusal::HostUnconfigured) => {
-                    true
-                }
+                None | Some(HerdrRefusal::ProviderUnsupported { .. }) => true,
                 Some(HerdrRefusal::HostedRowUnreadable { .. }) => false,
                 _ => !self.reservation.http_input,
             }
@@ -193,11 +190,7 @@ impl Request<'_> {
             return Some(HerdrRefusal::OWriterNotReady);
         }
         refusal.filter(|reason| {
-            !bypass_unsupported
-                || !matches!(
-                    reason,
-                    HerdrRefusal::ProviderUnsupported { .. } | HerdrRefusal::HostUnconfigured
-                )
+            !bypass_unsupported || !matches!(reason, HerdrRefusal::ProviderUnsupported { .. })
         })
     }
 

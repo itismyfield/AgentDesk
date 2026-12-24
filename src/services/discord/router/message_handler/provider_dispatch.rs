@@ -191,7 +191,7 @@ pub(super) fn cold_dispatch_is_current(
 
 fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), String> {
     let plan = match turn.host {
-        TurnHost::NonTerminal | TurnHost::StreamJson => {
+        TurnHost::NonTerminal => {
             return Err(HerdrRefusal::HostUnconfigured.to_string());
         }
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),

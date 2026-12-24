@@ -153,15 +153,7 @@ async fn unconfigured_tui_refuses_without_refusing_nonterminal_channel_input_pg(
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
     let judge = async |provider: &ProviderKind, mode| {
-        for_key(
-            Some(&pool),
-            provider,
-            CHANNEL,
-            Some(SESSION_KEY),
-            true,
-            mode,
-        )
-        .await
+        for_key(Some(&pool), provider, CHANNEL, Some(SESSION_KEY), mode).await
     };
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         for state in [None, Some(HostedState::Retired)] {
@@ -247,7 +239,6 @@ async fn the_first_judgement_distinguishes_nonherdr_parent_from_unknown_relation
             &ProviderKind::Claude,
             channel,
             key,
-            true,
             ExecutionMode::Interactive,
         )
         .await;
@@ -572,23 +563,11 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         for_turn(Some(&pool), &agy, CHANNEL, Some(SESSION_KEY)).await,
         TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
     ));
-    for (channel, independent) in [(CHANNEL, true), (CHANNEL + 3, false)] {
-        let host = for_key(
-            Some(&pool),
-            &agy,
-            channel,
-            Some(SESSION_KEY),
-            !independent,
-            ExecutionMode::NonTerminal,
-        )
-        .await;
+    for channel in [CHANNEL, CHANNEL + 3] {
+        let mode = ExecutionMode::NonTerminal;
         assert!(matches!(
-            (independent, host),
-            (true, TurnHost::StreamJson)
-                | (
-                    false,
-                    TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
-                )
+            for_key(Some(&pool), &agy, channel, Some(SESSION_KEY), mode).await,
+            TurnHost::Refused(HerdrRefusal::ProviderUnsupported { .. })
         ));
     }
     for legacy in [false, true] {
@@ -675,7 +654,6 @@ async fn cold_dispatch_rechecks_the_selected_row_before_start_pg() {
         &provider,
         CHANNEL,
         key,
-        true,
         ExecutionMode::NonTerminal,
     )
     .await;
@@ -697,14 +675,7 @@ async fn unnamed_herdr_requests_respect_admission_before_and_after_binding_pg() 
     let provider = ProviderKind::Claude;
     let judge = || {
         let mode = ExecutionMode::for_request(&provider, CHANNEL, None);
-        for_key(
-            Some(&pool),
-            &provider,
-            CHANNEL,
-            Some(SESSION_KEY),
-            true,
-            mode,
-        )
+        for_key(Some(&pool), &provider, CHANNEL, Some(SESSION_KEY), mode)
     };
     let cold = judge().await;
     let socket = std::path::Path::new("/adk/herdr/agentdesk.sock");

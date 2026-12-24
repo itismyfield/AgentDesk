@@ -726,7 +726,7 @@ async fn start_reserved_headless_turn_admitted(
         tmux_session_name.as_deref(),
     );
     let existing =
-        || crate::services::turn_host::for_key(pool, &provider, channel_id.get(), key, true, mode);
+        || crate::services::turn_host::for_key(pool, &provider, channel_id.get(), key, mode);
     #[cfg(unix)]
     let recorded = match replay_request
         .recorded(

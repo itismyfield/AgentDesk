@@ -272,7 +272,6 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             &provider,
             CHANNEL,
             key,
-            true,
             ExecutionMode::NonTerminal
         )
         .await,
@@ -284,7 +283,6 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             &provider,
             CHANNEL,
             None,
-            true,
             ExecutionMode::NonTerminal
         )
         .await,
@@ -296,7 +294,6 @@ async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
             &provider,
             CHANNEL,
             key,
-            true,
             ExecutionMode::Interactive
         )
         .await,

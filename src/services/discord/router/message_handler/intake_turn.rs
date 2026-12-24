@@ -971,7 +971,7 @@ pub(super) async fn handle_text_message(
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
         let mode = crate::services::turn_host::ExecutionMode::for_request(&provider, channel_id.get(), tmux_session_name.as_deref());
         let existing_host = || crate::services::turn_host::for_key(
-            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), true, mode,
+            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), mode,
         );
         #[cfg(not(unix))]
         let turn_host = existing_host().await;

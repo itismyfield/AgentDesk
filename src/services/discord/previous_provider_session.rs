@@ -501,7 +501,7 @@ pub async fn expire_before_resume(
     {
         use crate::services::turn_host::TurnHost;
         let (vacated, row) = match &host {
-            TurnHost::NonTerminal | TurnHost::StreamJson => (turn.require_expired().await, None),
+            TurnHost::NonTerminal => (turn.require_expired().await, None),
             TurnHost::Herdr(plan) => (
                 turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
@@ -538,11 +538,8 @@ pub async fn expire_before_resume(
     }
     #[cfg(not(unix))]
     {
-        if !matches!(
-            host,
-            crate::services::turn_host::TurnHost::NonTerminal
-                | crate::services::turn_host::TurnHost::StreamJson
-        ) || !turn.still_expired().await
+        if !matches!(host, crate::services::turn_host::TurnHost::NonTerminal)
+            || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }
