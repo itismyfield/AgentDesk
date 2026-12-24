@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/stall_liveness/redrive_grace.rs -->
 <!-- doc-path-refs: removed src/services/discord/formatting/rollback_journal.rs src/services/discord/inflight/relay_circuit_evidence.rs -->
 <!-- doc-path-refs: removed src/services/discord/terminal_delivery_custody.rs src/services/discord/queued_placeholders_store.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/reachability/ledger.rs -->
 
 코드 기준 SHA: `762ee31d48d15cab091fa8fff5c7fa4e8c5c5409` (이동 전). 행 파일 교체 진단은 #7651에서 옛 중계 본체와 함께 삭제했고, 모델에서도 그 단계를 뺐다.
 

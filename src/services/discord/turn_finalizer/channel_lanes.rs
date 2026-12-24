@@ -34,27 +34,6 @@ impl ChannelLanes {
             }
         }
     }
-
-    #[cfg(unix)]
-    pub(super) async fn pending_channels(&self) -> Option<std::collections::HashSet<ChannelId>> {
-        self.runtime.as_ref()?;
-        let asked: Vec<_> = self
-            .lanes
-            .iter()
-            .map(|lane| {
-                let (ack, rx) = oneshot::channel();
-                let _ = lane.send(FinalizeMsg::QueryHealthPending(ack));
-                (*lane.key(), rx)
-            })
-            .collect();
-        let mut pending = std::collections::HashSet::new();
-        for (channel, answer) in asked {
-            if answer.await.ok()? {
-                pending.insert(channel);
-            }
-        }
-        Some(pending)
-    }
 }
 
 pub(super) struct LaneInbox {
