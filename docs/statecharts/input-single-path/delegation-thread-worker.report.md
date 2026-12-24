@@ -20,12 +20,12 @@ stateDiagram-v2
 
 | 모델 전이 | 코드 | 진입점 |
 |---|---|---|
-| Place | `src/services/discord/agent_handoff/thread_worker.rs:138` `place`, 기록 `src/services/agents/delegation.rs:571` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs:919` |
+| Place | `src/services/discord/agent_handoff/thread_worker.rs:132` `place`, 기록 `src/services/agents/delegation.rs:571` `record_target` | `POST /api/agents/{id}/handoff` → `src/server/routes/agents.rs:895` |
 | Retry | `src/services/agents/delegation/thread_worker.rs:19` `reuse_thread_worker` | 같은 `origin_id`의 같은 요청 |
-| Start | `src/services/discord/agent_handoff/thread_worker.rs:109` `HttpStart::start` | 기록 커밋 뒤에만 도달 |
+| Start | `src/services/discord/agent_handoff/thread_worker.rs:102` `HttpStart::start` | 기록 커밋 뒤에만 도달 |
 | Run · Finish | 기존 스레드 턴 경로 (변경 없음) | 자식 스레드의 actor |
 | Stop | `src/services/discord/delegation_card.rs:114` `Loopback::stop`, 권한 `src/services/agents/delegation.rs:700` `Actor::for_card_click` | 수락 카드 `[중단]` |
-| WorkerDelegates | `src/services/agents/delegation/thread_worker.rs:80` `refuse_worker_delegation` | 워커가 부른 handoff → `src/server/routes/agents.rs:840` |
+| WorkerDelegates | `src/services/agents/delegation/thread_worker.rs:80` `refuse_worker_delegation` | 워커가 부른 handoff → `src/server/routes/agents.rs:829` |
 | Card | `src/services/agents/delegation.rs:1097` `publish_result_cards` (변경 없음) | 결과 카드 루프 |
 
 | cfg | 바꾼 동작 | 기대 |
