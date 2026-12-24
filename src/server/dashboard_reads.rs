@@ -93,7 +93,11 @@ impl DashboardReads {
         })
     }
 
-    pub fn of(request: &Request) -> Option<Arc<Self>> {
+    pub fn for_read(request: &Request) -> Option<Arc<Self>> {
+        Self::of(request).filter(|_| is_read(request))
+    }
+
+    fn of(request: &Request) -> Option<Arc<Self>> {
         request.extensions().get().cloned()
     }
 
@@ -225,6 +229,10 @@ impl DashboardReads {
     }
 }
 
+fn is_read(request: &Request) -> bool {
+    matches!(*request.method(), Method::GET | Method::HEAD)
+}
+
 fn busy() -> Response {
     let error = AppError::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -240,15 +248,14 @@ pub(in crate::server) async fn shared(
     request: Request,
     next: Next,
 ) -> Response {
-    match DashboardReads::of(&request) {
+    match DashboardReads::for_read(&request) {
         Some(reads) => reads.read(topics, "", request, next).await,
         None => next.run(request).await,
     }
 }
 
 pub(in crate::server) async fn count_own_writes(request: Request, next: Next) -> Response {
-    let writes = !matches!(*request.method(), Method::GET | Method::HEAD);
-    let reads = DashboardReads::of(&request).filter(|_| writes);
+    let reads = DashboardReads::of(&request).filter(|_| !is_read(&request));
     let response = next.run(request).await;
     if let Some(reads) = reads {
         reads.all_changed();

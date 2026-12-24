@@ -187,8 +187,8 @@ pub(crate) fn personal(state: AppState) -> ApiRouter {
         .route(
             "/calendar/entries",
             get(calendar::list)
-                .layer(shared(CALENDAR))
-                .post(calendar::create),
+                .post(calendar::create)
+                .layer(shared(CALENDAR)),
         )
         .route(
             "/calendar/entries/{id}",
@@ -197,8 +197,8 @@ pub(crate) fn personal(state: AppState) -> ApiRouter {
         .route(
             "/my-tasks",
             get(my_tasks::list)
-                .layer(shared(MY_TASK))
-                .post(my_tasks::create),
+                .post(my_tasks::create)
+                .layer(shared(MY_TASK)),
         )
         .route(
             "/my-tasks/{task_id}",
@@ -249,8 +249,8 @@ fn user_routes() -> Router<DashboardState> {
         .route(
             "/users",
             get(users::list)
-                .layer(from_fn_with_state(USER, shared))
-                .post(users::create),
+                .post(users::create)
+                .layer(from_fn_with_state(USER, shared)),
         )
         .route("/users/{user_id}", patch(users::update))
         .route_layer(from_fn(count_own_writes))

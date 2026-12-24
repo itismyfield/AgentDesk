@@ -61,7 +61,7 @@ pub(super) async fn shared_per_owner(
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(reads) = DashboardReads::of(&request) else {
+    let Some(reads) = DashboardReads::for_read(&request) else {
         return next.run(request).await;
     };
     let viewer = match viewer(&reads, &dashboard, request.headers()).await {

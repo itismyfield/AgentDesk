@@ -60,20 +60,20 @@ fn project_router() -> Router<Site> {
         .route(
             "/projects",
             get(projects::list)
-                .layer(from_fn_with_state(PROJECT, shared))
-                .post(projects::create),
+                .post(projects::create)
+                .layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}",
             get(projects::get)
-                .layer(from_fn_with_state(PROJECT, shared))
-                .patch(projects::patch),
+                .patch(projects::patch)
+                .layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}/pipeline",
             get(projects::pipeline)
-                .layer(from_fn_with_state(PROJECT, shared))
-                .put(projects::save),
+                .put(projects::save)
+                .layer(from_fn_with_state(PROJECT, shared)),
         )
         .route(
             "/projects/{id}/pipeline/revisions",
@@ -86,14 +86,14 @@ fn project_router() -> Router<Site> {
         .route(
             "/projects/{id}/items",
             get(projects::items::list)
-                .layer(from_fn_with_state(PROJECT_ITEMS, shared))
-                .post(projects::items::create),
+                .post(projects::items::create)
+                .layer(from_fn_with_state(PROJECT_ITEMS, shared)),
         )
         .route(
             "/projects/{id}/items/{item}",
             get(projects::items::get)
-                .layer(from_fn_with_state(ONLY_WHILE_READING, shared))
-                .patch(projects::items::patch),
+                .patch(projects::items::patch)
+                .layer(from_fn_with_state(ONLY_WHILE_READING, shared)),
         )
         .route(
             "/projects/{id}/items/{item}/move",

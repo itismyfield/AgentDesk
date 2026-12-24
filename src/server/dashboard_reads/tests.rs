@@ -45,9 +45,9 @@ fn source(open: usize) -> Arc<Source> {
 }
 
 fn app(source: &Arc<Source>, reads: &Arc<DashboardReads>) -> Router {
-    let read = get(read_value).layer(from_fn_with_state(USERS, shared));
+    let value = get(read_value).post(write_value);
     Router::new()
-        .route("/value", read.post(write_value))
+        .route("/value", value.layer(from_fn_with_state(USERS, shared)))
         .route_layer(from_fn(count_own_writes))
         .layer(Extension(Arc::clone(reads)))
         .with_state(Arc::clone(source))
