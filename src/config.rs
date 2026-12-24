@@ -8,9 +8,7 @@ pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
-pub use runtime_settings::{
-    ProviderConfig, RelayVerdictSource, RuntimeSettingsConfig, default_provider_tui_hosting,
-};
+pub use runtime_settings::{ProviderConfig, RuntimeSettingsConfig, default_provider_tui_hosting};
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
@@ -362,51 +360,6 @@ mod runtime_hook_registry_config_tests {
         let empty: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(empty.tui_hook_buffer_ttl_secs, None);
         assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
-    }
-
-    #[test]
-    fn relay_verdict_source_defaults_structural_and_round_trips() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(default.relay_verdict_source, RelayVerdictSource::Structural);
-        assert!(
-            !serde_yaml::to_string(&default)
-                .expect("serialize default runtime")
-                .contains("relay_verdict_source")
-        );
-
-        let absent: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
-        assert_eq!(absent.relay_verdict_source, RelayVerdictSource::Structural);
-        assert!(!absent.relay_verdict_source.governs_health_polarity());
-        assert!(RelayVerdictSource::Composite.governs_health_polarity());
-        assert!(is_default(&absent));
-
-        for source in [
-            RelayVerdictSource::Structural,
-            RelayVerdictSource::Composite,
-        ] {
-            let yaml = format!(
-                "relay_verdict_source: {}\n",
-                serde_yaml::to_value(source)
-                    .expect("serialize source")
-                    .as_str()
-                    .expect("source serializes as a string")
-            );
-            let parsed: RuntimeSettingsConfig =
-                serde_yaml::from_str(&yaml).expect("parse relay verdict source");
-            assert_eq!(parsed.relay_verdict_source, source);
-            assert_eq!(
-                is_default(&parsed),
-                source == RelayVerdictSource::Structural,
-                "a non-Structural source must keep the runtime section serialized"
-            );
-            assert_eq!(
-                serde_yaml::from_str::<RuntimeSettingsConfig>(
-                    &serde_yaml::to_string(&parsed).expect("serialize runtime")
-                )
-                .expect("reparse runtime"),
-                parsed
-            );
-        }
     }
 
     // Deployed YAML may still carry retired keys at several levels.

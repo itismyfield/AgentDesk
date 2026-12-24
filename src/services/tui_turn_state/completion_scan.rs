@@ -10,51 +10,11 @@ const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
 /// terminator followed by trailing housekeeping reads as Busy forever
 /// (#2790, #3030); see [`scan_strict_terminator`] for the walk-back.
 pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> bool {
-    scan_strict_terminator_idle_with_strictness(
-        provider,
-        path,
-        TerminatorStrictness::DrainReadiness,
-    )
-}
-
-#[cfg(unix)]
-pub fn jsonl_relay_inactive(
-    provider: &ProviderKind,
-    path: &Path,
-    identity: (u64, u64),
-    minimum_age: std::time::Duration,
-    covered: impl FnOnce(u64) -> bool,
-) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    let observed = || {
-        let meta = std::fs::symlink_metadata(path).ok()?;
-        (meta.is_file() && (meta.dev(), meta.ino()) == identity)
-            .then_some((meta.modified().ok()?, meta.len()))
-    };
-    observed().is_some_and(|(modified, eof)| {
-        modified.elapsed().is_ok_and(|age| age >= minimum_age)
-            && covered(eof)
-            && (eof == 0
-                || scan_strict_terminator_idle_with_strictness(
-                    provider,
-                    path,
-                    TerminatorStrictness::RelayInactivity,
-                ))
-            && observed() == Some((modified, eof))
-    })
-}
-
-fn scan_strict_terminator_idle_with_strictness(
-    provider: &ProviderKind,
-    path: &Path,
-    strictness: TerminatorStrictness,
-) -> bool {
     let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
         // A read error cannot prove the turn has ended → conservative Busy.
         return false;
     };
-    match scan_strict_terminator(provider, &window, strictness) {
+    match scan_strict_terminator(provider, &window) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
         StrictTerminatorScan::Busy => return false,
         // Inconclusive over the whole file stays Busy; otherwise widen once (#3030).
@@ -68,21 +28,13 @@ fn scan_strict_terminator_idle_with_strictness(
     let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
         return false;
     };
-    match scan_strict_terminator(provider, &wide, strictness) {
+    match scan_strict_terminator(provider, &wide) {
         StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
         // Still no terminator at the 1MB ceiling: stay Busy, not idle-by-default.
         StrictTerminatorScan::Busy
         | StrictTerminatorScan::Inconclusive
         | StrictTerminatorScan::ClassifierNeedsPrompt => false,
     }
-}
-
-/// How permissive the reverse scan is about what counts as an Idle verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TerminatorStrictness {
-    RelayInactivity,
-    /// Whole "Idle-class" family proves at-rest. Used by [`jsonl_strict_terminator_idle`].
-    DrainReadiness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +54,6 @@ enum StrictTerminatorScan {
 fn scan_strict_terminator(
     provider: &ProviderKind,
     window: &JsonlTailWindow,
-    strictness: TerminatorStrictness,
 ) -> StrictTerminatorScan {
     let lines = &window.lines;
     let mut local_output = None;
@@ -137,7 +88,7 @@ fn scan_strict_terminator(
         let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
         if let Some(row) = claude {
             let earlier = &lines[..lines.len() - rev_index - 1];
-            if strictness == TerminatorStrictness::DrainReadiness && !row.sidechain {
+            if !row.sidechain {
                 if let Some(output) = local_output.take() {
                     let mut command = LocalCommand::default();
                     command.observe(&json, false);
@@ -163,35 +114,12 @@ fn scan_strict_terminator(
             _ => None,
         };
         match classified {
-            Some(TuiTurnState::Idle) => match strictness {
-                // Lenient: any Idle-class envelope proves at-rest.
-                TerminatorStrictness::DrainReadiness if skipped_local => {
-                    return StrictTerminatorScan::ClassifierStopped;
-                }
-                TerminatorStrictness::DrainReadiness => return StrictTerminatorScan::Idle,
-                TerminatorStrictness::RelayInactivity if *provider == ProviderKind::Codex => {
-                    return match json["type"].as_str() {
-                        Some("turn.completed" | "event_msg") => StrictTerminatorScan::Idle,
-                        _ => StrictTerminatorScan::Busy,
-                    };
-                }
-                TerminatorStrictness::RelayInactivity => {
-                    if claude.map_or_else(
-                        || envelope_is_turn_end_terminator(provider, &json),
-                        ClaudeRecord::turn_end,
-                    ) {
-                        return StrictTerminatorScan::Idle;
-                    }
-                    continue;
-                }
-            },
-            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => {
-                return StrictTerminatorScan::Busy;
+            // Lenient: any Idle-class envelope proves at-rest.
+            Some(TuiTurnState::Idle) if skipped_local => {
+                return StrictTerminatorScan::ClassifierStopped;
             }
-            None if strictness == TerminatorStrictness::RelayInactivity
-                && *provider == ProviderKind::Codex
-                && matches!(json["type"].as_str(), Some("turn.started" | "item.updated")) =>
-            {
+            Some(TuiTurnState::Idle) => return StrictTerminatorScan::Idle,
+            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => {
                 return StrictTerminatorScan::Busy;
             }
             Some(TuiTurnState::Unknown) | None => continue,
@@ -208,11 +136,7 @@ fn scan_strict_terminator(
 }
 
 pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
-    match scan_strict_terminator(
-        &ProviderKind::Claude,
-        window,
-        TerminatorStrictness::DrainReadiness,
-    ) {
+    match scan_strict_terminator(&ProviderKind::Claude, window) {
         StrictTerminatorScan::ClassifierStopped => Some(true),
         StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
         _ => Some(false),

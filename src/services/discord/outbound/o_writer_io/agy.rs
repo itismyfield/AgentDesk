@@ -398,7 +398,6 @@ pub mod projection {
                         channel_id: Some(&channel_text),
                         agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
                         provider: Some(ProviderKind::Antigravity.as_str()),
-                        dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
                         events: &events,
@@ -828,14 +827,6 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-            assert!(
-                !shared
-                    .turn_finalizer
-                    .pending_channels_for_health()
-                    .await
-                    .expect("finalizer running")
-                    .contains(&channel)
-            );
             assert!(
                 discord::mailbox_try_start_turn(&shared, channel, token_b.clone(), user, msg_b)
                     .await

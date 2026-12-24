@@ -11,7 +11,6 @@ describe("describeDegradedReason", () => {
     expect(describeDegradedReason("tui_o:boundary_pending:1512374896552000000", true)).toBe("TUI 출력 마무리 대기");
     expect(describeDegradedReason("tui_o:cleanup_retired:1476011523204000000", true)).toBe("끝난 TUI 출력 정리 대기");
     expect(describeDegradedReason("tui_o:spool_full", true)).toBe("TUI 출력 경보");
-    expect(describeDegradedReason("relay_verdict_unknown_claude_1491250000180000000", true)).toBe("claude 응답 전달 확인 안 됨");
     expect(
       describeDegradedReason("turn_presence_unknown:codex:adk-dashboard:session_identity_unresolved:exact_canonical_mismatch:1:11328", true),
     ).toBe("adk-dashboard 턴 상태 확인 불가 (codex)");

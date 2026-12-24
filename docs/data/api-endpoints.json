@@ -102,7 +102,7 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8791/api/health/detail",
-    "description": "Detailed health returns 200 or 503 according to server health, 401 for missing required credentials and 403 for disallowed peers. It includes provider diagnostics and the latest startup doctor detail. route_calls maps matched API path templates to cumulative request counts since process start across methods and statuses. Unmatched paths are not counted. The keys contain no query strings or concrete path parameter values. This field is not included in public health. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception). When an opened image matches its source record, running_binary includes the exact source_sha, binary_digest and reporting instance_id with its boot age and observation time.",
+    "description": "Detailed health returns 200 or 503 according to server health, 401 for missing required credentials and 403 for disallowed peers. It includes provider diagnostics and the latest startup doctor detail. route_calls maps matched API path templates to cumulative request counts since process start across methods and statuses. Unmatched paths are not counted. The keys contain no query strings or concrete path parameter values. This field is not included in public health. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. When an opened image matches its source record, running_binary includes the exact source_sha, binary_digest and reporting instance_id with its boot age and observation time.",
     "error_example": {
       "request": {},
       "response": {
@@ -178,33 +178,7 @@
         "mailboxes": [
           {
             "channel_id": 42,
-            "provider": "claude",
-            "reachability": {
-              "coverage": {
-                "age_basis": "first_observed",
-                "cursor_offset": 1456,
-                "observation_committed_at_epoch_ms": 10000000,
-                "observation_state": "current",
-                "observed_eof": 1456,
-                "oldest_pending_age_secs": 119,
-                "oldest_uncovered_age_secs": 119,
-                "oldest_unproven_age_secs": 80,
-                "pending_ranges": 3,
-                "provenance": {
-                  "exact_receipt_ranges": 2,
-                  "frontier_prefix_ranges": 0,
-                  "mixed_ranges": 0
-                },
-                "schema_version": 1,
-                "uncovered_ranges": 1,
-                "unproven_ranges": 2
-              },
-              "decided_by": "in_band",
-              "governs_health_polarity": false,
-              "health_polarity_abstained": false,
-              "manual_redelivery_banned": false,
-              "verdict": "reachable"
-            }
+            "provider": "claude"
           }
         ],
         "release_source": {
@@ -1753,7 +1727,6 @@
       "response": {
         "sessions": [
           {
-            "active_dispatch_id": "dispatch-1",
             "agent_id": "project-agentdesk",
             "channel_deeplink_url": "discord://discord.com/channels/example-id-19d-08/example-id-19d-06",
             "channel_id": "example-id-19d-06",
@@ -2698,7 +2671,7 @@
   },
   {
     "category": "dispatches",
-    "description": "List dispatched sessions with owner routing and recovery identifiers. Set view=live to include active, waiting, and idle sessions even without a dispatch. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
+    "description": "List sessions with owner routing and recovery identifiers. By default only working sessions are listed. Set view=live to include active, waiting, and idle sessions. This view excludes aborted and disconnected sessions and resolves activity using stored state and heartbeat. It takes precedence over includeMerged=1, which on its own includes terminal session history.",
     "example": {
       "request": {
         "query": {
@@ -2708,9 +2681,7 @@
       "response": {
         "sessions": [
           {
-            "active_dispatch_id": "dispatch-1",
             "recovery_identifiers": {
-              "active_dispatch_id": "dispatch-1",
               "session_key": "mac-mini:AgentDesk-example-channel-03",
               "thread_channel_id": "example-id-19d-13",
               "tmux_session": "AgentDesk-example-channel-03"
@@ -2736,7 +2707,6 @@
       "request": {
         "body": {
           "agent_id": "project-agentdesk",
-          "dispatch_id": "dispatch-1",
           "provider": "codex",
           "session_key": "mac-mini:AgentDesk-example-channel-03",
           "status": "working"

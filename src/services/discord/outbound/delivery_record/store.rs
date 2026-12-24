@@ -53,14 +53,6 @@ pub struct ConfirmedDeliveryReceipt {
     pub message_id: u64,
 }
 
-impl ConfirmedDeliveryReceipt {
-    pub(in crate::services::discord::outbound) fn is_authoritative(&self) -> bool {
-        self.source.is_authoritative()
-            && self.delivery_channel_id == self.source.delivery_channel_id
-            && self.message_id != 0
-    }
-}
-
 /// The offset-authority channel for a delivery channel and tmux generation.
 ///
 /// Stored under the DELIVERY channel in its own sidecar subtree, while the

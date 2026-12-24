@@ -63,9 +63,9 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
 
     sqlx::query(
         "INSERT INTO sessions
-             (session_key, status, active_dispatch_id, claude_session_id,
+             (session_key, status, claude_session_id,
               raw_provider_session_id, created_at)
-             VALUES ($1, 'idle', 'dispatch-1841', 'claude-selector-1841',
+             VALUES ($1, 'idle', 'claude-selector-1841',
                      'raw-selector-1841', NOW())",
     )
     .bind(session_key)
@@ -75,8 +75,8 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
 
     assert!(mark_session_disconnected_for_idle_cleanup(Some(&pool), session_key).await);
 
-    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
-        "SELECT status, active_dispatch_id, claude_session_id, raw_provider_session_id
+    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+        "SELECT status, claude_session_id, raw_provider_session_id
              FROM sessions
              WHERE session_key = $1",
     )
@@ -85,9 +85,8 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
     .await
     .unwrap();
     assert_eq!(row.0, "disconnected");
-    assert_eq!(row.1, None);
-    assert_eq!(row.2.as_deref(), Some("claude-selector-1841"));
-    assert_eq!(row.3.as_deref(), Some("raw-selector-1841"));
+    assert_eq!(row.1.as_deref(), Some("claude-selector-1841"));
+    assert_eq!(row.2.as_deref(), Some("raw-selector-1841"));
 
     sqlx::query(
         "UPDATE sessions SET status = 'idle', hosted_execution = jsonb_build_object('schema', 999) WHERE session_key = $1",

@@ -6,7 +6,6 @@ use serde_json::Value;
 use crate::config::{Config, RuntimeSettingsConfig};
 use crate::services::provider_usage::policy::{DEFAULT_DANGER_PCT, DEFAULT_STALE_SEC};
 
-/// The layer that supplied a resolved setting value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingSource {
@@ -15,14 +14,12 @@ pub enum SettingSource {
     Default,
 }
 
-/// A setting value and the layer it came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resolved<T> {
     pub value: T,
     pub source: SettingSource,
 }
 
-/// A runtime-config key: its field in the persisted blob, its YAML field and its default.
 pub struct RuntimeSetting<T: 'static> {
     kv_key: &'static str,
     default: T,
@@ -70,7 +67,6 @@ impl RowSetting {
 }
 
 impl<T: Copy + PartialEq> RuntimeSetting<T> {
-    /// The persisted override in a parsed `runtime-config` blob; a wrongly typed value is no override.
     pub fn kv_override(&self, runtime_config: Option<&Value>) -> Option<T> {
         let object = runtime_config?.as_object()?;
         let value = object.get(self.kv_key).and_then(self.parse_kv)?;
@@ -80,7 +76,6 @@ impl<T: Copy + PartialEq> RuntimeSetting<T> {
     }
 }
 
-/// Resolve `key` when the kv layer was already read with [`RuntimeSetting::kv_override`].
 pub fn resolve_with_kv<T: Copy>(
     key: &RuntimeSetting<T>,
     kv: Option<T>,
@@ -93,7 +88,6 @@ pub fn resolve_with_kv<T: Copy>(
     )
 }
 
-/// Resolve a row key from the `kv_meta` rows read for it; an unparsable row is no override.
 pub fn resolve_row(
     key: &RowSetting,
     rows: &HashMap<String, String>,
@@ -106,7 +100,6 @@ pub fn resolve_row(
     layered(kv, yaml_value, key.default)
 }
 
-/// The one precedence every key-table key follows.
 fn layered<T>(kv: Option<T>, yaml: Option<T>, default: T) -> Resolved<T> {
     if let Some(value) = kv {
         return Resolved {

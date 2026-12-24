@@ -42,7 +42,6 @@ impl LegacyFixture {
             model: None,
             tokens: Some(0),
             cwd: None,
-            active_dispatch_id: None,
             thread_channel_id: None,
             channel_id: Some(&channel),
             claude_session_id: None,

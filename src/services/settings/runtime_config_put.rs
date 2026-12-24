@@ -86,9 +86,6 @@ pub fn is_runtime_config_key(key: &str) -> bool {
     runtime_config_keys().any(|known| known == key)
 }
 
-/// Normalize a PUT while keeping explicit-override authority server-owned.
-/// Supplied metadata is exact (including empty); metadata-less updates retain omitted
-/// explicit overrides while promoting known submitted keys to explicit overrides.
 pub(super) fn with_explicit_runtime_config_keys(
     mut values: Map<String, Value>,
     saved_values: Option<&Map<String, Value>>,

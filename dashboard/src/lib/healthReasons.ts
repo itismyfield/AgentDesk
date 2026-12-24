@@ -66,10 +66,6 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
       : tr(`${name} 프로바이더 주의`, `${name} provider issue`);
   }
 
-
-  const relay = trimmed.match(/^relay_verdict_unknown[_:]([a-z0-9-]+)[_:]\d+$/i);
-  if (relay) return tr(`${relay[1]} 응답 전달 확인 안 됨`, `${relay[1]} relay delivery unconfirmed`);
-
   if (trimmed.startsWith("tui_o:reader_retention_stalled")) {
     return tr("TUI 리더 보존 지연", "TUI reader retention stalled");
   }

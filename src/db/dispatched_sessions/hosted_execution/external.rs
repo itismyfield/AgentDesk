@@ -331,7 +331,7 @@ pub async fn retire_external_on_tx(
              raw_provider_session_id = NULL, raw_provider_transcript_len_watermark = 0,
              raw_provider_transcript_watermark_session_id = NULL,
              raw_provider_transcript_growth_proven = FALSE,
-             active_dispatch_id = NULL, status = 'disconnected'
+             status = 'disconnected'
          WHERE id = $1 AND hosted_execution::TEXT IS NOT DISTINCT FROM $3::JSONB::TEXT",
     )
     .bind(observed.session_id)

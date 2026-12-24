@@ -46,7 +46,6 @@ pub(crate) struct SessionListResponse {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(crate) struct SessionListItem {
-    pub(super) active_dispatch_id: Option<String>,
     pub(super) agent_id: Option<String>,
     pub(super) channel_id: Option<String>,
     pub(super) cwd: Option<String>,
