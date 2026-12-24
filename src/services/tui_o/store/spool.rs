@@ -1432,6 +1432,14 @@ mod tests {
         rotation.links.insert(source_key(&fixture.source), link);
         channel.write_rotation(&rotation).unwrap();
         let before_delivery_start = settled(&fixture);
+        fixture
+            .store
+            .seed_boundary_resolved(7, &fixture.source, 0)
+            .unwrap();
+        assert!(
+            !settled(&fixture),
+            "conflicting delivery boundaries must not suppress the alarm"
+        );
 
         let (fixture, _channel) = spooled("{}", "{}");
         let intact = settled(&fixture);
