@@ -144,7 +144,9 @@ mod route_claim_tests {
         crate::services::discord::internal_api::init(api.port, None);
         let mut shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
-        Arc::get_mut(&mut shared).unwrap().api_port = api.port;
+        let fixture = Arc::get_mut(&mut shared).unwrap();
+        fixture.api_port = api.port;
+        fixture.provider = ProviderKind::Codex;
         shared.settings.write().await.provider = ProviderKind::Codex;
         crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "").await;
         {

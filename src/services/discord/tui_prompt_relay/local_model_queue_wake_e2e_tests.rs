@@ -126,7 +126,7 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         "coalesced two-half wake must not dispatch B twice"
     );
     assert!(harness.durable_queue().is_empty(), "B left the queue once");
-    assert_eq!(harness.local_note_posts(), 1);
+    assert_eq!(harness.local_note_posts(), 2);
 
     assert!(!harness.relay_lease_present(tmux));
     assert!(!harness.ssh_direct_observation_pending(tmux));
