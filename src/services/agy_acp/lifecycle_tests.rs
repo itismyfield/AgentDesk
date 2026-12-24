@@ -132,17 +132,15 @@ mod recorded_relay {
     fn acp_request(
         root: &Path,
         auth_overlay: crate::services::provider_auth_profile::ProviderAuthOverlay,
-    ) -> crate::services::stream_json_cli::request::ProviderTurnRequest {
-        crate::services::stream_json_cli::request::ProviderTurnRequest {
+    ) -> crate::services::agy_acp::ProviderTurnRequest {
+        crate::services::agy_acp::ProviderTurnRequest {
             provider: crate::services::provider::ProviderKind::Antigravity,
             prompt: "hello".into(),
             system_prompt: None,
             tool_policy: Default::default(),
             model: None,
             working_directory: root.join("tmp"),
-            session: None,
             timeout: std::time::Duration::from_secs(10),
-            cancel: None,
             auth_overlay,
         }
     }

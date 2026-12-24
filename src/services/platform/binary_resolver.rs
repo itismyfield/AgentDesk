@@ -237,6 +237,24 @@ fn redact_paths_from_attempt(attempt: &str) -> String {
         .join(":")
 }
 
+pub fn resolve_agy_binary() -> BinaryResolution {
+    let resolution = probe_provider_binary_version("agy").resolution;
+    if resolution.resolved_path.is_some() {
+        return resolution;
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if candidate.is_file() {
+            return resolution::finalize_fallback_resolution(
+                resolution,
+                candidate,
+                "localappdata_agy_bin",
+            );
+        }
+    }
+    resolution
+}
+
 pub fn probe_provider_binary_version(provider: &str) -> BinaryVersionProbe {
     let mut candidates = resolution::resolve_provider_binary_set(provider);
     if candidates.len() == 1 {
