@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::board::{Board, Case};
-use super::definition::{Price, Stage, option};
+use super::definition::{Price, Stage, option, stop};
 use super::run::{Ask, Run};
 
 const MARGIN: f64 = 1.25;
@@ -61,7 +61,8 @@ impl Case {
             Ok(needed) => needed,
             Err(place) => {
                 let fix = "금액을 계산할 수 없습니다. 목록을 고친 뒤 다시 계산하세요.";
-                let options = vec![option("retry", "다시 계산"), option("stop", "중단")];
+                let detail = "고친 목록으로 다시 계산하고, 그래도 안 되면 다시 묻습니다.";
+                let options = vec![option("retry", "다시 계산", detail), stop()];
                 return Some(Ask::new(format!("{place}의 {fix}"), options));
             }
         };
@@ -72,13 +73,20 @@ impl Case {
         }
         let item = (need * MARGIN).ceil().max(1.0);
         let mut caps = BTreeMap::from([("item".to_owned(), item)]);
-        let mut options = vec![option("item", format!("이번 일감만 {item}달러까지"))];
+        let detail = "이 일감만 이 금액까지 쓰고, 예상 금액이 넘으면 다시 묻습니다.";
+        let label = format!("이번 일감만 {item}달러까지");
+        let mut options = vec![option("item", label, detail)];
         if let Some(usd) = self.definition.budget_usd.filter(|usd| *usd >= need) {
             caps.insert("project".to_owned(), usd);
-            options.push(option("project", format!("앞으로 일감마다 {usd}달러까지")));
+            let detail = "이 프로젝트의 모든 일감이 각각 이 금액까지 묻지 않고 씁니다.";
+            let label = format!("앞으로 일감마다 {usd}달러까지");
+            options.push(option("project", label, detail));
         }
-        options.push(option("stop", "중단"));
-        let listed = needed.iter().map(|(by, usd)| format!("{by} {usd:.2}"));
+        options.push(stop());
+        let listed = needed.iter().map(|(by, usd)| {
+            let name = self.definition.stage(by).map_or(*by, |stage| &*stage.name);
+            format!("{name} {usd:.2}")
+        });
         let listed = listed.collect::<Vec<_>>().join(", ");
         Some(Ask {
             question: format!("예상 금액은 {need:.2}달러입니다: {listed}"),
