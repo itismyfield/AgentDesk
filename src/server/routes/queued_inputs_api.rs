@@ -1,13 +1,14 @@
 //! Waiting mailbox inputs of a channel: list them, and cancel one or all the way `/cancel-queued`
 //! does. The running turn and its session are never touched.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Path, Query, State, rejection::JsonRejection},
+    http::{HeaderMap, Method, StatusCode},
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::Deserialize;
@@ -15,8 +16,17 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::respond::{self, Reply, error as refusal, present};
+use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::automation::list::{
+    Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
+};
+use crate::services::automation::stop::{InputStop, Scope};
 use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
-use crate::services::turn_orchestrator::QueuedCancelTarget;
+use crate::services::session_forwarding::{
+    ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
+    trusted_request,
+};
+use crate::services::turn_orchestrator::{FENCED_EXECUTION, QueuedCancelTarget};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct WaitingInputsQuery {
@@ -185,5 +195,227 @@ pub async fn cancel_queued_inputs(
             (status, Json(body))
         }
         Err(error) => runtime_error(error),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AutomationsQuery {
+    requester: Option<String>,
+    caller_channel_id: Option<String>,
+    channel_id: Option<String>,
+    agent_id: Option<String>,
+    kind: Option<Kind>,
+    #[serde(default)]
+    include_ended: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Stop,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopeName {
+    Item,
+    Requester,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlBody {
+    #[serde(rename = "action")]
+    _action: Action,
+    scope: ScopeName,
+    id: Option<String>,
+    requester_user_id: Option<String>,
+    caller_channel_id: Option<String>,
+}
+
+fn failed(error: anyhow::Error) -> AppError {
+    AppError::database(error.to_string())
+}
+
+struct Caller {
+    viewer: Viewer,
+    user: Option<String>,
+    turn: Option<LiveInput>,
+}
+
+async fn caller(service: &Automations, channel: Option<&str>) -> AppResult<Caller> {
+    let Some(channel) = channel else {
+        return Ok(Caller {
+            viewer: Viewer::Operator,
+            user: None,
+            turn: None,
+        });
+    };
+    let channel = respond::channel_id(channel)
+        .map_err(|_| AppError::bad_request("invalid caller_channel_id"))?;
+    let turn = service.channel_turn(channel.get()).await.map_err(failed)?;
+    let user = service.turn_user(turn.as_ref()).await.map_err(failed)?;
+    let user = user.ok_or_else(|| forbidden("automation_requester_unverified"))?;
+    Ok(Caller {
+        viewer: service.viewer(user.clone()).await,
+        user: Some(user),
+        turn,
+    })
+}
+
+pub async fn list_automations(
+    State(state): State<AppState>,
+    Query(query): Query<AutomationsQuery>,
+) -> AppResult<Json<Value>> {
+    let service = Automations::new(&state)?;
+    let caller = caller(&service, query.caller_channel_id.as_deref()).await?;
+    let requester = match query.requester.as_deref() {
+        Some("me") => Some(
+            (caller.user.clone())
+                .ok_or_else(|| AppError::bad_request("requester=me needs caller_channel_id"))?,
+        ),
+        requester => requester.map(str::to_string),
+    };
+    let filter = Filter {
+        id: None,
+        requester,
+        channel_id: query.channel_id,
+        agent_id: query.agent_id,
+        kind: query.kind,
+        include_ended: query.include_ended,
+    };
+    let listing = service
+        .list(&caller.viewer, &filter)
+        .await
+        .map_err(failed)?;
+    Ok(Json(json!({
+        "complete": listing.complete(),
+        "sources": listing.sources,
+        "items": listing.items,
+    })))
+}
+
+pub async fn node_inputs(State(state): State<AppState>) -> AppResult<Json<Vec<LiveInput>>> {
+    let inputs = Automations::new(&state)?.local_inputs(None).await;
+    inputs.map(Json).map_err(|error| {
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        AppError::new(status, ErrorCode::Discord, error.to_string())
+    })
+}
+
+pub async fn control_automations(
+    State(state): State<AppState>,
+    body: Result<Json<ControlBody>, JsonRejection>,
+) -> AppResult<Reply> {
+    let invalid = |message: String| {
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        AppError::new(status, ErrorCode::Validation, message)
+    };
+    let Json(body) = body.map_err(|error| invalid(error.body_text()))?;
+    let service = Automations::new(&state)?;
+    let caller = caller(&service, body.caller_channel_id.as_deref()).await?;
+    let (name, scope) = match (body.scope, body.id, body.requester_user_id) {
+        (ScopeName::Item, Some(id), None) => ("item", Scope::Item(id)),
+        (ScopeName::Requester, None, asked) => {
+            let user = asked.or_else(|| caller.user.clone());
+            let user = user.ok_or_else(|| {
+                invalid("requester stop needs caller_channel_id or requester_user_id".into())
+            })?;
+            if matches!(&caller.viewer, Viewer::User(own) if *own != user) {
+                return Err(forbidden("automation_requester_mismatch"));
+            }
+            ("requester", Scope::Requester(user))
+        }
+        _ => {
+            return Err(invalid(
+                "scope item takes id; scope requester takes none".into(),
+            ));
+        }
+    };
+    let control = NodeInputs(&state);
+    let results = service.stop(scope, &caller.viewer, caller.turn.as_ref(), &control);
+    let results = Box::pin(results).await.map_err(failed)?;
+    let results = results.ok_or_else(|| AppError::not_found("automation not found"))?;
+    let mut summary = BTreeMap::<&str, usize>::new();
+    for outcome in &results {
+        *summary.entry(outcome.result).or_default() += 1;
+    }
+    let ok = !summary.contains_key("unconfirmed") && !summary.contains_key("failed");
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::MULTI_STATUS
+    };
+    let mut body = json!({
+        "ok": ok, "action": "stop", "scope": name, "summary": summary, "results": results,
+    });
+    if !ok {
+        body["retry"] = json!("same_request");
+    }
+    Ok((status, Json(body)))
+}
+
+struct NodeInputs<'a>(&'a AppState);
+
+impl NodeInputs<'_> {
+    async fn post(&self, node: &str, input: &LiveInput, body: Value) -> Reply {
+        let channel = input.channel_id.to_string();
+        let turn = input.kind == LiveInputKind::Turn;
+        let context = ForwardCallerContext::from(self.0);
+        let Some(pool) = self.0.pg_pool_ref() else {
+            return respond::pool_unavailable();
+        };
+        let target = match resolve_forward_target(&context, Some(node), pool).await {
+            ForwardResolution::Local => {
+                if !turn {
+                    let (state, bytes) = (self.0.clone(), Bytes::from(body.to_string()));
+                    return cancel_queued_inputs(State(state), Path(channel), bytes).await;
+                }
+                let (headers, service) = (HeaderMap::new(), self.0.queue_service());
+                let registry = self.0.health_registry.as_ref();
+                let cancel =
+                    service.cancel_turn(registry, &channel, false, &headers, &context, None);
+                let message = MessageId::new(input.message_id);
+                return match FENCED_EXECUTION.scope(message, cancel).await {
+                    Ok(answer) => respond::ok(answer),
+                    Err(error) => error.into_json_response(),
+                };
+            }
+            ForwardResolution::Forward(target) => target,
+            ForwardResolution::Unavailable { status, body } => return (status, Json(body)),
+        };
+        let path = if turn {
+            format!("/api/turns/{channel}/cancel")
+        } else {
+            format!("/api/channels/{channel}/queued-inputs/cancel")
+        };
+        match trusted_request(&context, &target, Method::POST, &path) {
+            Ok(request) => {
+                forward_json_response(request.json(&body), "automation stop", &target).await
+            }
+            Err(refused) => refused,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl InputStop for NodeInputs<'_> {
+    async fn stop(&self, node: &str, input: &LiveInput) -> Result<&'static str, String> {
+        let message = input.message_id.to_string();
+        let (body, done) = match input.kind {
+            LiveInputKind::Turn => (json!({"expected_message_id": message}), "stopped"),
+            LiveInputKind::QueuedInput => (
+                json!({"message_id": message, "provider": input.provider}),
+                "cancelled_before_start",
+            ),
+        };
+        let (status, Json(answer)) = Box::pin(self.post(node, input, body)).await;
+        let refused = answer["turn_status"] == "refused" || answer["outcome"] == "not_waiting";
+        if status.is_success() && !refused {
+            return Ok(done);
+        }
+        let reason = ["reason", "error", "intent", "outcome"];
+        let reason = reason.iter().find_map(|key| answer[*key].as_str());
+        Err(reason.unwrap_or("refused").to_string())
     }
 }
