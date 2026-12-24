@@ -32,7 +32,6 @@ pub const IDENTITY_VERSION: u32 = CODEX_ASYNC_MESSAGE_VERSION;
 pub enum ShadowProvider {
     Claude,
     Codex,
-    Antigravity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

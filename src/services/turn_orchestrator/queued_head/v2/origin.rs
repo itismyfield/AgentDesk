@@ -160,30 +160,11 @@ pub fn waiting_origin(
     channel: u64,
     origin: &str,
 ) -> Result<Option<Waiting>, String> {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root();
-    let Some(dir) = root.map(|root| root.join(provider)) else {
-        return Ok(None);
-    };
-    let tokens = match std::fs::read_dir(&dir) {
-        Ok(tokens) => tokens,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read {}: {error}", dir.display())),
-    };
-    // An empty token hash keeps its file directly under the provider directory.
-    let name = format!("{channel}.json");
-    let dirs = tokens
-        .map(|token| token.map(|token| token.path()))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|error| format!("read {}: {error}", dir.display()))?
-        .into_iter()
-        .filter(|path| path.is_dir());
-    for path in std::iter::once(dir.join(&name)).chain(dirs.map(|token| token.join(&name))) {
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("read {}: {error}", path.display())),
+    for path in kept_files(provider, channel)? {
+        let Some(kept) = read_kept(&path)? else {
+            continue;
         };
-        let snapshot = match inspect(&raw)? {
+        let snapshot = match kept {
             SnapshotRead::ReadOnlyV2(snapshot) => snapshot,
             SnapshotRead::Legacy(items, meta) => {
                 let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
@@ -226,4 +207,69 @@ pub fn waiting_origin(
         }
     }
     Ok(None)
+}
+
+fn kept_files(provider: &str, channel: u64) -> Result<Vec<std::path::PathBuf>, String> {
+    let root = crate::services::discord::runtime_store::discord_pending_queue_root();
+    let Some(dir) = root.map(|root| root.join(provider)) else {
+        return Ok(Vec::new());
+    };
+    let tokens = match std::fs::read_dir(&dir) {
+        Ok(tokens) => tokens,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("read {}: {error}", dir.display())),
+    };
+    let name = format!("{channel}.json");
+    let dirs = tokens
+        .map(|token| token.map(|token| token.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| format!("read {}: {error}", dir.display()))?
+        .into_iter()
+        .filter(|path| path.is_dir());
+    Ok(std::iter::once(dir.join(&name))
+        .chain(dirs.map(|token| token.join(&name)))
+        .collect())
+}
+
+fn read_kept(path: &std::path::Path) -> Result<Option<SnapshotRead>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => inspect(&raw).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
+    let mut found = Vec::new();
+    for path in kept_files(provider, channel)? {
+        match read_kept(&path)? {
+            Some(SnapshotRead::ReadOnlyV2(snapshot)) => {
+                for (at, item) in snapshot.items.iter().enumerate() {
+                    let origins = snapshot.queued_binds(at).flat_map(origins_of);
+                    found.extend(origins.map(|origin| (item.message_id, origin)));
+                }
+                for bind in &snapshot.admission_binds {
+                    let BindAt::Attempt { attempt, .. } = &bind.at else {
+                        continue;
+                    };
+                    let head = (snapshot.head_injection.iter())
+                        .find(|head| head.attempt.as_ref() == Some(attempt))
+                        .map(|head| head.original.message_id);
+                    if let Some(message) = head.or_else(|| snapshot.sent_message(attempt)) {
+                        found.extend(origins_of(bind).map(|origin| (message, origin)));
+                    }
+                }
+            }
+            Some(SnapshotRead::Legacy(items, meta)) => {
+                let head = meta.as_ref().and_then(|meta| meta.head_injection.as_ref());
+                for item in items.iter().chain(head.map(|head| &head.original)) {
+                    let sources = item.source_message_queued_generations.iter();
+                    let origins = sources.filter_map(|source| source.origin_id.clone());
+                    found.extend(origins.map(|origin| (item.message_id, origin)));
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(found)
 }

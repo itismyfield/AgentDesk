@@ -60,6 +60,19 @@ enum RunCommand {
 
 #[derive(Subcommand)]
 enum ItemCommand {
+    #[command(about = "Send one finished stage back to be made again")]
+    Redo {
+        project: String,
+        item: String,
+        #[arg(long, help = "Stage that made the result")]
+        stage: String,
+        #[arg(long, default_value = "", help = "Element key of a repeated stage")]
+        key: String,
+        #[arg(long, help = "What the next round has to fix")]
+        reason: String,
+        #[arg(long, help = "Your agent ID")]
+        agent: String,
+    },
     #[command(about = "Say why an item is blocked or failed, or clear it")]
     Wait {
         project: String,
@@ -123,6 +136,19 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             let opened =
                 File::open(&file).map_err(|error| format!("{}: {error}", file.display()))?;
             put_local_file(base, &path, (opened, &media), read, (AGENT, &agent))
+        }
+        ProjectCommand::Item(ItemCommand::Redo {
+            project,
+            item,
+            stage,
+            key,
+            reason,
+            agent,
+        }) => {
+            let [project, item] = [&project, &item].map(|id| encode_url_component(id));
+            let path = format!("/api/projects/{project}/items/{item}/actions");
+            let body = json!({"action": "redo", "stage": stage, "key": key, "reason": reason});
+            post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
         }
         ProjectCommand::Item(ItemCommand::Wait {
             project,
