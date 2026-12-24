@@ -48,6 +48,29 @@ fn native_retina_drag_and_resize() {
 }
 
 #[test]
+fn tap_skips_post_action_wait_without_accepting_a_target_override() {
+    let body = json!({"u": 0.5, "v": 1.0});
+    let input: Input = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(
+        input.command((800, 1344)).unwrap(),
+        (
+            "click",
+            json!({"x": 400, "y": 1343, "post_action_wait": "none"})
+        )
+    );
+    for (field, value) in [
+        ("pid", json!(42)),
+        ("window_id", json!(94)),
+        ("session", json!("other")),
+        ("delivery_mode", json!("foreground")),
+    ] {
+        let mut redirected = body.clone();
+        redirected[field] = value;
+        assert!(serde_json::from_value::<Input>(redirected).is_err());
+    }
+}
+
+#[test]
 fn slow_reader_keeps_only_latest_of_thirty_frames() {
     let capture = Capture::new();
     let mut slow = capture.frames.subscribe();

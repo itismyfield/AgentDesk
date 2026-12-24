@@ -398,7 +398,7 @@ impl Input {
         Ok(match self {
             Self::Click { u, v } => (
                 "click",
-                json!({"x": pixel(u, width)?, "y": pixel(v, height)?}),
+                json!({"x": pixel(u, width)?, "y": pixel(v, height)?, "post_action_wait": "none"}),
             ),
             Self::Drag {
                 start_x,
