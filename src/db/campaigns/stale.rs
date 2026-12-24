@@ -239,18 +239,18 @@ impl Campaign {
 
 pub async fn blocked_until(
     pool: &PgPool,
-    campaign_id: &str,
-    node_id: &str,
+    wait: &serde_json::Value,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT (node->>'due_at')::TIMESTAMPTZ
          FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.document->'nodes') AS node
-         WHERE c.id = $1 AND c.document->>'status' = 'active'
-           AND node->>'id' = $2 AND node->>'status' = 'blocked'
+         WHERE c.id = $1->>'campaign_id' AND c.document->>'status' = 'active'
+           AND node->>'status' = 'blocked' AND $1 - 'approve' = JSONB_BUILD_OBJECT(
+               'campaign_id', c.id, 'node_id', node->'id', 'phase', node->'phase',
+               'head_sha', LOWER(node->>'head_sha'), 'attempt', COALESCE((node->>'attempts')::BIGINT, 0))
            AND (node->>'due_at')::TIMESTAMPTZ > NOW()",
     )
-    .bind(campaign_id)
-    .bind(node_id)
+    .bind(wait)
     .fetch_optional(pool)
     .await
 }

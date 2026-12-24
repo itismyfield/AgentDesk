@@ -154,7 +154,7 @@ pub(crate) async fn store(
     }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let expires_at = match &campaign_wait {
-        Some(wait) => blocked_until(pool, &wait.campaign_id, &wait.node_id)
+        Some(wait) => blocked_until(pool, &serde_json::json!(wait))
             .await
             .map_err(AskError::Storage)?,
         None => None,
