@@ -30,8 +30,8 @@ stateDiagram-v2
     state "Interrupted original A" as A {
         state "Native attempt unresolved" as Unresolved
         state "Retained native custody, marker kept" as Held
-        state "Notice enqueued, marker kept" as Owed
-        state "Notice visible, marker kept" as Visible
+        state "Notice enqueued, marker removed" as Owed
+        state "Notice visible, marker removed" as Visible
         state "Exact native release" as Released
         [*] --> Unresolved
         Unresolved --> Held: boot retains original

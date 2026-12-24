@@ -34,7 +34,7 @@ impl ChannelMailboxHandle {
             if queue
                 .retained_inputs
                 .iter()
-                .any(|r| r.native_held() && r.holds_custody(message))
+                .any(|r| r.native_held() && !r.notice.enqueued && r.holds_custody(message))
                 || queue.head_injection.as_ref().is_some_and(|head| {
                     head.phase != HeadPhase::Reserved
                         && head.has_native_intent()

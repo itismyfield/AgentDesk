@@ -3,6 +3,8 @@ use super::terminal::{EffectOwner, effect_fixture, effect_fixture_with_context};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
+use crate::services::discord::turn_stop::codex_stop_delivery_test_support::Switch;
+use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
 };
@@ -670,6 +672,28 @@ async fn native_completion_commits_its_origin_before_releasing_the_turn_pg() {
         &token
     ));
     assert!(receipts(&pool, turn).await.is_empty());
+    let mut hosted =
+        crate::db::dispatched_sessions::hosted_execution::test_support::owner(&channel.to_string());
+    hosted.discord_token_hash = shared.token_hash.clone();
+    token.bind_claude_tmux_session(&hosted.logical_key);
+    let interrupt = token.prepare_herdr_interrupt(ProviderKind::Claude, &hosted);
+    let stopped = {
+        let _switch = Switch::on();
+        begin_user_stop(&shared, &ProviderKind::Claude, turn.channel_id, "!stop").await
+    };
+    assert!(
+        matches!(stopped, CommandStop::NoActiveTurn),
+        "first stop on a settled turn: {}",
+        match stopped {
+            CommandStop::Herdr(stop) => stop.reply(),
+            _ => "not a Herdr reply",
+        }
+    );
+    assert!(
+        !interrupt
+            .user_stop
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
 
     latch.rollback().await.unwrap();
     tokio::time::timeout(WAIT_CAP, publishing)

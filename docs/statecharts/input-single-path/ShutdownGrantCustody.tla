@@ -93,7 +93,7 @@ DeliverNotice ==
 
 Sweep ==
     /\ s.recovered /\ s.hourglass
-    /\ ((~s.unsettled /\ s.drain) \/ Mode = "BeforeSweep")
+    /\ ((~s.unsettled /\ s.drain) \/ s.notice # "none" \/ Mode = "BeforeSweep")
     /\ s' = [s EXCEPT !.hourglass = FALSE]
 
 Next == Request \/ DeferredBegin \/ Shutdown \/ Rollback \/ Grant \/ RefuseGrant \/ ReturnGrant \/ Send \/ RefuseSend
@@ -112,7 +112,8 @@ NoTerminalReopen == s.terminal => s.process # "running"
 WaitingRemainsItems ==
     s.process = "draining" /\ s.waitingOnSignal => s.queued = "items"
 OneQueuedSend == s.sends <= 1
-NativeMarkerPreserved == s.unsettled /\ s.caseType # "nonhuman" => s.hourglass
+NativeMarkerPreserved ==
+    s.unsettled /\ s.caseType # "nonhuman" /\ s.notice = "none" => s.hourglass
 OneNotice == s.posts <= 1
 NoticeRequiresEligible == s.notice # "none" => s.caseType = "prior"
 KeepsNativeCustody == s.recovered /\ s.unsettled => s.retained
@@ -126,4 +127,5 @@ KeyedExplained == (s.recovered /\ s.unsettled /\ s.caseType = "prior" /\ s.dbRea
 SettledMarkerClears == (s.recovered /\ ~s.unsettled) ~> ~s.hourglass
 NoticeEventuallyVisible == (s.notice = "enqueued" /\ s.transportReady) ~>
                            (s.notice = "posted")
+NoticeClearsMarker == (s.notice # "none") ~> ~s.hourglass
 =============================================================================
