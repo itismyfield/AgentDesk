@@ -1082,6 +1082,58 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_search_matches_literal_text_across_owned_channels_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (id, name) VALUES ('searcher', 'Searcher'), ('other', 'Other');
+         INSERT INTO sessions (session_key, agent_id) VALUES ('search-session', 'searcher');
+         INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, session_key, user_message, assistant_message)
+         VALUES (1, 'user-hit', '41', 'searcher', NULL, 'prefix Needle%_ suffix', ''),
+                (2, 'answer-hit', '42', NULL, 'search-session', '', 'prefix NEEDLE%_ suffix'),
+                (3, 'underscore', '42', 'searcher', NULL, 'needleX_', ''),
+                (4, 'percent', '42', 'searcher', NULL, '', 'needle%X'),
+                (5, 'foreign', '41', 'other', 'search-session', 'needle%_', '')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let uri = "/api/agents/searcher/transcripts";
+    let cases: &[(&str, &[&str])] = &[
+        ("q=%20eEdLe%25_%20", &["answer-hit", "user-hit"]),
+        ("q=%25", &["percent", "answer-hit", "user-hit"]),
+        ("q=_", &["underscore", "answer-hit", "user-hit"]),
+        ("q=%25_&channel_id=41", &["user-hit"]),
+        ("q=%25_&limit=1", &["answer-hit"]),
+        ("q=absent", &[]),
+    ];
+    for &(query, expected) in cases {
+        let (status, body) = local_get(&app, &format!("{uri}?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let ids: Vec<_> = body["transcripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["turn_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.as_slice(), expected, "{query}");
+    }
+    let default = local_get(&app, uri).await;
+    assert_eq!(default.0, StatusCode::OK);
+    assert_eq!(default.1["transcripts"].as_array().unwrap().len(), 4);
+    for query in ["q=", "q=%20%09"] {
+        assert_eq!(local_get(&app, &format!("{uri}?{query}")).await, default);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
