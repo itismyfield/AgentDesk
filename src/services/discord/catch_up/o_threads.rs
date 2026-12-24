@@ -1,6 +1,7 @@
 //! Recover O threads through the same Discord parent proof used by live intake.
 use std::collections::BTreeSet;
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
 use super::*;
@@ -9,7 +10,7 @@ use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
-async fn discovery_guilds(
+pub(super) async fn discovery_guilds(
     http: &Arc<serenity::Http>,
     cached_guilds: Vec<GuildId>,
 ) -> BTreeSet<GuildId> {
@@ -20,10 +21,7 @@ async fn discovery_guilds(
     let mut after = None;
     loop {
         let limit = after.map(|_| 200);
-        let page = match http
-            .get_guilds(after.map(GuildPagination::After), limit)
-            .await
-        {
+        let page = match admitted(http.get_guilds(after.map(GuildPagination::After), limit)).await {
             Ok(page) => page,
             Err(error) => {
                 tracing::debug!(%error, "catch-up could not list guilds for O threads");

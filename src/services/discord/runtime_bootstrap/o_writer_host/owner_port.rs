@@ -1,13 +1,14 @@
 //! REST and first-init facts derive from the pinned channel execution permit.
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
+use adk_runtime::services::discord_http::{admitted, within};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-/// Bot identity each local REST client proved, keyed by provider and token fingerprint.
-type Prepared = HashMap<(String, String), (u64, Instant)>;
-static PREPARED: LazyLock<Mutex<Prepared>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type Proof = Arc<tokio::sync::Mutex<Option<(Result<u64, String>, Instant)>>>;
+static PREPARED: LazyLock<Mutex<HashMap<(String, String), Proof>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const PREPARED_FOR: Duration = Duration::from_secs(60);
 
 fn key(provider: &str, http: &serenity::Http) -> (String, String) {
@@ -15,24 +16,28 @@ fn key(provider: &str, http: &serenity::Http) -> (String, String) {
     (provider.to_owned(), token)
 }
 
-/// A REST client is ready only once it names its bot; a failure clears the earlier proof.
 async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> {
-    let key = key(provider, http);
-    if let Some((bot, at)) = PREPARED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
-        && at.elapsed() < PREPARED_FOR
+    let proof = Arc::clone(
+        PREPARED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key(provider, http))
+            .or_default(),
+    );
+    let asked = Instant::now();
+    let mut proof = proof.lock().await;
+    if let Some((result, at)) = &*proof
+        && (*at >= asked || (result.is_ok() && at.elapsed() < PREPARED_FOR))
     {
-        return Ok(*bot);
+        return result.clone();
     }
-    let result = match tokio::time::timeout(Duration::from_secs(3), http.get_current_user()).await {
-        Ok(Ok(user)) => Ok(user.id.get()),
-        Ok(Err(error)) => Err(format!("owner REST identity: {error}")),
-        Err(_) => Err("owner REST identity timed out".to_string()),
+    let lookup = within(Duration::from_secs(3), admitted(http.get_current_user()));
+    let result = match lookup.await {
+        Some(Ok(user)) => Ok(user.id.get()),
+        Some(Err(error)) => Err(format!("owner REST identity: {error}")),
+        None => Err("owner REST identity timed out".to_string()),
     };
-    let mut prepared = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
-    match &result {
-        Ok(bot) => prepared.insert(key, (*bot, Instant::now())),
-        Err(_) => prepared.remove(&key),
-    };
+    *proof = Some((result.clone(), Instant::now()));
     result
 }
 
@@ -64,19 +69,19 @@ pub(super) async fn open(
         if runtime.shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        let http = runtime.http;
-        #[cfg(test)]
-        let http = host.rest.clone().unwrap_or(http);
-        let bot = identity(permit.identity.provider(), &http).await?;
-        let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
-            pool: permit.pool.clone(),
-            provider: permit.identity.provider().into(),
-        });
-        Ok(Arc::new(port))
+        Ok::<_, String>(runtime.http)
     };
-    tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
+    let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
-        .map_err(|_| "owner REST preparation timed out".to_string())?
+        .map_err(|_| "owner REST preparation timed out".to_string())??;
+    #[cfg(test)]
+    let http = host.rest.clone().unwrap_or(http);
+    let bot = identity(permit.identity.provider(), &http).await?;
+    let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
+        pool: permit.pool.clone(),
+        provider: permit.identity.provider().into(),
+    });
+    Ok(Arc::new(port))
 }
 
 pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {

@@ -1261,6 +1261,7 @@ adk-engine services::turn_orchestrator::injected_inputs::tests::a_sent_handback_
 adk-engine services::turn_orchestrator::queued_head::s2a_tests::s2a_not_sent_releases_only_the_reservation_and_never_requeues | removed | #9307 a1: 살아 있는 V1 head 예약과 NotSent 정산을 삭제했다. 디스크의 Reserved 해제는 s2a 재시작 시험이 확인한다.
 adk-engine services::turn_orchestrator::queued_head::tests::prefix::nothing_behind_an_untypable_or_unreadable_input_overtakes_it | removed | #9307 a1: 붙여넣을 앞쪽 입력을 고르던 prefix 판정을 삭제했다.
 adk-engine services::turn_orchestrator::queued_head::v2::start_failure::tests::first_failure_retries_second_retains_and_pin_cas_wakes_once | removed | #7651: first_failure_retries_and_second_retains(으)로 이름을 바꿔 남은 계약을 확인한다.
+adk-runtime config::reload_classes::tests::retired_cluster_leader_preference_keeps_existing_yaml_parseable | removed | #9307: Renamed to retired_cluster_keys_keep_existing_yaml_parseable, which also covers execution_slots and capacity_aware.
 adk-runtime config::runtime_hook_registry_config_tests::execution_identity_mode_defaults_legacy_and_round_trips | removed | #8705 T3: The runtime.execution_identity_mode setting only selected the deleted tmux watcher registry fences.
 adk-runtime config::runtime_hook_registry_config_tests::publication_permit_modes_are_additive_and_default_legacy | removed | #7651: 옛 중계 발행 허가 설정(publication_permit_mode)을 삭제했다.
 adk-runtime config::runtime_hook_registry_config_tests::relay_verdict_source_defaults_structural_and_round_trips | removed | #9307: the relay_verdict_source setting is deleted.
@@ -1278,6 +1279,7 @@ adk-runtime db::dispatched_sessions::selector_cleanup_tests::session_authority_p
 adk-runtime db::dispatched_sessions::selector_cleanup_tests::session_authority_pg_tests::tmux_only_kill_preserves_resume_selectors | removed | The removed kill-tmux fallback cannot rewrite sessions anymore. The retained Herdr idle retirement fixture reloads both Claude and raw provider selector columns through load_provider_session_ids_pg after an exact hosted retirement.
 adk-runtime db::imsg_reply::tests::pg_s1b_handback_requires_the_bound_episode_and_nonce | removed | #7651: hand_back_busy served only the deleted bridge handback
 adk-runtime db::intake_outbox::consent_handoff::* | removed | #10202 N-SH1: 삭제 승인된 consent outbox marker release/rearm 및 전용 owner-write 경로가 사라졌다. 일반 worker owner-fence 및 원본 request 검증 시험은 유지한다.
+adk-runtime db::intake_outbox::owner_fence_pg_tests::owner_fence_capacity_and_replay_projection_pg | removed | #9307: Renamed to owner_fence_replay_projection_pg. 삭제한 실행 상한의 점유 수 단언만 빼고 소유권 거절과 재생 기록 보존 단언은 유지한다.
 adk-runtime db::intake_outbox_delivery_proof::tests::mark_done_from_delivery_proof_is_idempotent_and_preserves_dispatch_audit_fields_pg | removed | #9307 장부 기반 done 삭제. unknown CAS 및 감사 필드 시험 유지.
 adk-runtime db::replay_disposition::hold_notice::tests::commit_failure_leaves_the_started_request_and_no_event_pg | removed | #7651: 옛 중계의 정확한 재시도 판정과 보류 안내를 삭제했다. 주인 없는 시작은 시작 전에 거절된다.
 adk-runtime db::replay_disposition::hold_notice::tests::concurrent_hold_writers_share_one_event_pg | removed | #7651: 옛 중계의 정확한 재시도 판정과 보류 안내를 삭제했다. 주인 없는 시작은 시작 전에 거절된다.
@@ -1453,6 +1455,7 @@ adk-runtime services::claude_tui::readiness::tests::late_startup_picker_enters_o
 adk-runtime services::claude_tui::readiness::tests::workspace_trust_picker_selects_yes_before_enter | removed | The retired tmux readiness driver could navigate to Yes and confirm a workspace. The current Herdr session_paused_screen_holds_the_first_key exercises an active workspace trust prompt and requires an explicit modal refusal with no sends, while dismissed scrollback does not block input.
 adk-runtime services::claude_tui::startup_dialog::tests::* | removed | #8081: 시작 폴더 신뢰 창과 사용량 한도 창을 화면에서 읽고 누르던 코드를 삭제했다. 시작 신호가 없으면 키를 보내지 않는 계약은 unbound_launch_without_session_start_retains_with_one_resend_notice_pg가 확인한다.
 adk-runtime services::claude_tui::transcript_tail::tests::latest_claude_transcript_for_cwd_picks_newest_uuid_jsonl | removed | #9307: 제품에서 부르지 않는 기록 폴더 검색을 삭제했다. SDK 기록과 확인 범위를 넘은 기록을 거절하는 규칙은 a_hook_naming_a_headless_sdk_transcript_never_becomes_the_pane_source가 확인한다.
+adk-runtime services::cluster::execution_capacity::tests::* | removed | #9307: 운영에서 켜지 않은 실행 상한과 lease 기능을 삭제했다.
 adk-runtime services::cluster::intake_worker::o_input::scoped_reclaim_preserves_once_marker_across_process_tokens_pg | removed | #10202 N-SH1: 삭제된 consent before-effects rollback marker의 프로세스 간 재무장 시험. 기존 worker exact request와 owner fence는 유지.
 adk-runtime services::cluster::registry_adapter_sink::tests::* | removed | #7651: 옛 중계의 watcher 감독과 출력 스트림을 삭제했다. 제품에서 켜는 곳이 없었다.
 adk-runtime services::cluster::relay_producer_registry::tests::get_live_producer_filters_shutdown_entries | removed | #7651: 옛 중계의 watcher 감독과 출력 스트림을 삭제했다. 제품에서 켜는 곳이 없었다.
@@ -1702,6 +1705,11 @@ adk-runtime services::session_host::herdr_gate::hold_bound_capture::tests::rollo
 adk-runtime services::session_host::resolve::tests::a_retired_herdr_record_is_a_legacy_row_only_once_its_marker_names_tmux | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::resolve::tests::durable_tmux_with_registry_hit_is_a_conflict | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::submit::tests::bounded_timeout_keeps_uncertainty_and_original_cleanup_evidence | removed | #8705 T3: Retired agent-session tmux transport; preserve active Herdr writer and native-proof tests.
+adk-runtime services::stream_json_cli::child_ownership::tests::* | removed | Refs #8339 --print 자식 그룹 소유권과 재시작 회수 경로 폐기
+adk-runtime services::stream_json_cli::codec::tests::* | removed | Refs #8339 --print 전용 JSON 스트림 파서 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::default_argv_uses_conversation_not_continue | removed | Refs #8339 --print 인자 구성 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::envelope_preserves_lengths | removed | Refs #8339 6범주 밖 문자열 단언. ACP fresh_agy_session_envelope_contains_memento_anchors_and_scope_hints에서 길이 검증
+adk-runtime services::stream_json_cli::policy::tests::* | removed | Refs #8339 6범주 밖 도구 설정 helper 폐기. 읽기 전용 차단은 ACP restricted_policy_fails_before_prepare에서 확인
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_nonzero_child_exit_cannot_commit_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_spawn_failure_settles_the_reservation | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::an_unsynced_segment_does_not_advance_the_frontier | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
@@ -1710,6 +1718,9 @@ adk-runtime services::stream_json_cli::runner::agy_recording_tests::legacy_headl
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::records_a_terminal_after_the_legacy_receiver_disconnects | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::same_imessage_origin_cannot_reserve_two_execution_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::stores_authoritative_body_and_preserves_the_legacy_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::child_exit_tests::* | removed | Refs #8339 --print 프로세스 종료·취소 경로 폐기
+adk-runtime services::stream_json_cli::runner::tests::* | removed | Refs #8339 --print stdout 감시·stderr 수집·시작 제한 설정 폐기
+adk-runtime services::stream_json_cli::session::tests::* | removed | Refs #8339 --print conversation UUID 파싱 폐기
 adk-runtime services::terminal_status_formatting::tests::legacy_sonnet_bucket_is_not_relabeled_as_fable_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::quota_only_formatter_omits_context_window_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::renders_context_window_when_quota_is_unavailable_4822 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
@@ -2496,6 +2507,9 @@ agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::an_orphaned_reservation_without_a_marker_settles_with_the_card_cleaned | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::held_rows_survive_another_save_and_a_restart_judges_them_again | removed | #9307: Renamed to a_torn_queue_is_held_with_its_input_and_a_restart_restores_it. 카드 대신 대기 입력의 보존과 실행 상태를 확인한다.
 agentdesk services::discord::runtime_bootstrap::queued_recovery::held::tests::uninstalled_restored_cards_reach_cleanup_and_a_live_owner_keeps_its_card | removed | #9307: 은퇴한 대기 카드의 저장·복원·정리 코드를 삭제했다.
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_receipt_failure_reopens_agy_admission | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_settles_active_agy_before_publishing_receipt | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::real_sigterm_persists_state_and_settles_active_agy_before_exit | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
 agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::shared_data_placeholder_uses_the_installed_display_mode | removed | #7651: the placeholder display setting and the live-event store that read it are deleted
 agentdesk services::discord::runtime_bootstrap::spawns::reachability_tests::warnings_follow_failures_and_recovery_per_watcher | removed | #8705 T3: Removed startup workers that install and retry managed tmux watchers. Former case: warnings follow failures and recovery per watcher.
 agentdesk services::discord::runtime_bootstrap::spawns::tests::t4_retry_interval_parse_contract | removed | #9307: 대기 카드 삭제 재시도 주기 설정을 없앴다.

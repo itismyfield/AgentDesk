@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AgentChannel, AgentDef, Config};
+use crate::config::{AgentChannelConfig, AgentDef, Config};
 use crate::runtime_layout;
 
 mod db_agents;
@@ -247,8 +247,14 @@ fn compare_comparable_agents(left: &ComparableAgent, right: &ComparableAgent) ->
 
 impl ComparableAgent {
     fn from_yaml(agent: &AgentDef) -> Self {
-        let discord_channel_cc = agent.channels.get("claude").and_then(AgentChannel::target);
-        let discord_channel_cdx = agent.channels.get("codex").and_then(AgentChannel::target);
+        let discord_channel_cc = agent
+            .channels
+            .get("claude")
+            .and_then(AgentChannelConfig::target);
+        let discord_channel_cdx = agent
+            .channels
+            .get("codex")
+            .and_then(AgentChannelConfig::target);
         let provider_primary =
             match crate::services::provider::ProviderKind::from_str(&agent.provider) {
                 Some(crate::services::provider::ProviderKind::Claude)
@@ -257,7 +263,7 @@ impl ComparableAgent {
                 Some(_) => agent
                     .channels
                     .get(&agent.provider)
-                    .and_then(AgentChannel::target),
+                    .and_then(AgentChannelConfig::target),
             };
 
         Self {
@@ -325,10 +331,10 @@ mod db_agent_drift_tests {
             provider: provider.to_string(),
             channels: {
                 let mut channels = AgentChannels::new()
-                    .with("claude", AgentChannel::from("claude-channel"))
-                    .with("codex", AgentChannel::from("codex-channel"));
+                    .with("claude", AgentChannelConfig::from("claude-channel"))
+                    .with("codex", AgentChannelConfig::from("codex-channel"));
                 if !matches!(provider, "claude" | "codex") {
-                    channels.insert(provider, AgentChannel::from(provider_channel));
+                    channels.insert(provider, AgentChannelConfig::from(provider_channel));
                 }
                 channels
             },

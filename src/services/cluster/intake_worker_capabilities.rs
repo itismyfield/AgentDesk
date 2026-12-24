@@ -220,7 +220,6 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     capabilities.insert("discord_gateway_candidates".to_owned(), json!(token_hashes));
     drop(candidates);
     super::machine_resources::publish(&mut capabilities);
-    super::execution_capacity::publish(&mut capabilities);
     let providers = active_intake_worker_providers();
     capabilities.insert(
         "intake_worker".to_string(),

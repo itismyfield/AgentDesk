@@ -222,8 +222,7 @@ async fn fetch_discord_channel_info(
     channel_id: ChannelId,
 ) -> Option<Value> {
     let url = format!("{api_base}/channels/{}", channel_id.get());
-    discord_get(client, &url, token)
-        .send()
+    adk_runtime::services::discord_http::admitted(discord_get(client, &url, token).send())
         .await
         .ok()
         .filter(|resp| resp.status().is_success())?
@@ -369,9 +368,8 @@ async fn fetch_channel_messages(
     query_params: &[(&str, String)],
 ) -> AppResult<Value> {
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
-    let response = discord_get(&client, url, token)
-        .query(query_params)
-        .send()
+    let read = discord_get(&client, url, token).query(query_params);
+    let response = adk_runtime::services::discord_http::admitted(read.send())
         .await
         .map_err(|error| {
             tracing::warn!(
@@ -543,8 +541,7 @@ pub async fn channel_info(
     let token = live_command_token().ok_or_else(token_missing)?;
     let url = format!("{base}/channels/{}", channel_id.get());
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
-    discord_get(&client, &url, &token)
-        .send()
+    adk_runtime::services::discord_http::admitted(discord_get(&client, &url, &token).send())
         .await
         .map_err(|_| request_failed())?
         .json::<DiscordChannelInfo>()

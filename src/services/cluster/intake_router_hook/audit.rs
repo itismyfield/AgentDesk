@@ -10,7 +10,6 @@ pub(super) struct Selection {
     requirements_checked: bool,
     eligible_candidates: Option<usize>,
     preferred_labels: Vec<String>,
-    pub(super) capacity_ranked: bool,
 }
 
 impl Selection {
@@ -25,7 +24,6 @@ impl Selection {
             requirements_checked,
             eligible_candidates: None,
             preferred_labels: vec![],
-            capacity_ranked: false,
         }
     }
 
@@ -34,7 +32,6 @@ impl Selection {
         selection: PlacementEvidence,
         preferred_labels: &[String],
         requirements_checked: bool,
-        capacity_aware: bool,
     ) -> Self {
         Self {
             agent_id: Some(agent_id.to_owned()),
@@ -52,7 +49,6 @@ impl Selection {
             } else {
                 preferred_labels.to_vec()
             },
-            capacity_ranked: capacity_aware,
         }
     }
 
@@ -102,9 +98,6 @@ impl Selection {
         let mut rules: Vec<String> = self.rule.into_iter().map(str::to_owned).collect();
         if self.requirements_checked {
             rules.push("execution_requirements_satisfied".into());
-        }
-        if self.capacity_ranked {
-            rules.push("capacity_ranked".into());
         }
         if !rules.is_empty() && !instance_id.trim().is_empty() {
             let evidence = Evidence {
