@@ -81,7 +81,7 @@ fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
             failure_kind: None,
             exec_path: None,
         },
-        policy: "verified",
+        policy: "legacy",
     };
     let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
         ProviderKind::Codex,
@@ -145,7 +145,7 @@ fn native_herdr_launch_does_not_promote_the_retired_tmux_canary_or_reparse_its_s
     );
     let options = CodexLaunchOptions::new("").with_cwd(root.path().to_str());
     for (mode, expected) in [
-        (CodexSourceMode::Verified, "legacy"),
+        (CodexSourceMode::Legacy, "legacy"),
         (CodexSourceMode::Shadow, "shadow"),
     ] {
         for (logical, channel) in [

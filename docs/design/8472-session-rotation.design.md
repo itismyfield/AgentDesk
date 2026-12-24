@@ -487,7 +487,6 @@ prepared == 0
 unsealed == 0
 uncaptured == 0
 binding_pending == 0
-verified_work == 0
 posting == 0
 
 exact Old source의 captured 항목 존재
