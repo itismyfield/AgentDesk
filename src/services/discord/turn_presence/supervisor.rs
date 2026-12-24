@@ -919,8 +919,8 @@ impl Effects for LiveEffects {
     async fn typing(&self, channel: u64) -> Result<(), String> {
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or_else(|| "no http".to_string())?;
-        let broadcast = ChannelId::new(channel).broadcast_typing(&http);
-        adk_runtime::services::discord_http::admitted(broadcast)
+        let channel = ChannelId::new(channel);
+        adk_runtime::services::discord_http::admitted(channel.broadcast_typing(&http))
             .await
             .map_err(|error| error.to_string())
     }

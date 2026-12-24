@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-type Proof = Arc<tokio::sync::Mutex<Option<(u64, Instant)>>>;
+type Proof = Arc<tokio::sync::Mutex<Option<(Result<u64, String>, Instant)>>>;
 static PREPARED: LazyLock<Mutex<HashMap<(String, String), Proof>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 const PREPARED_FOR: Duration = Duration::from_secs(60);
@@ -16,7 +16,6 @@ fn key(provider: &str, http: &serenity::Http) -> (String, String) {
     (provider.to_owned(), token)
 }
 
-/// A REST client is ready only once it names its bot; a failure clears the earlier proof.
 async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> {
     let proof = Arc::clone(
         PREPARED
@@ -25,11 +24,12 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
             .entry(key(provider, http))
             .or_default(),
     );
+    let asked = Instant::now();
     let mut proof = proof.lock().await;
-    if let Some((bot, at)) = *proof
-        && at.elapsed() < PREPARED_FOR
+    if let Some((result, at)) = &*proof
+        && (*at >= asked || (result.is_ok() && at.elapsed() < PREPARED_FOR))
     {
-        return Ok(bot);
+        return result.clone();
     }
     let lookup = within(Duration::from_secs(3), admitted(http.get_current_user()));
     let result = match lookup.await {
@@ -37,7 +37,7 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
         Some(Err(error)) => Err(format!("owner REST identity: {error}")),
         None => Err("owner REST identity timed out".to_string()),
     };
-    *proof = result.as_ref().ok().map(|bot| (*bot, Instant::now()));
+    *proof = Some((result.clone(), Instant::now()));
     result
 }
 

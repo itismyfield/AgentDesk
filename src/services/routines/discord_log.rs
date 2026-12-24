@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::admitted;
 use anyhow::{Result, anyhow};
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
@@ -480,8 +481,7 @@ async fn create_routine_thread(
     let new = poise::serenity_prelude::builder::CreateThread::new(title)
         .kind(poise::serenity_prelude::ChannelType::PublicThread)
         .auto_archive_duration(poise::serenity_prelude::AutoArchiveDuration::OneDay);
-    let created = parent_channel_id.create_thread(&*resolved.http, new);
-    let thread = adk_runtime::services::discord_http::admitted(created)
+    let thread = admitted(parent_channel_id.create_thread(&*resolved.http, new))
         .await
         .map_err(|error| {
             anyhow!(

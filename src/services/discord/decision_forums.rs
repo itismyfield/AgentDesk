@@ -94,8 +94,7 @@ async fn resolve_locked(
     }
 
     let name = pending_name.as_deref().unwrap_or(name);
-    let found: Vec<_> = http
-        .get_channels(guild)
+    let found: Vec<_> = admitted(http.get_channels(guild))
         .await?
         .into_iter()
         .filter(|channel| {

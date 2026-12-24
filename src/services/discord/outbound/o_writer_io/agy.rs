@@ -154,11 +154,12 @@ impl Transport for GatewayPort {
                 .guild()
                 .ok_or("agy thread parent is not a guild channel")?;
         }
-        let (guild, member) = tokio::try_join!(
-            admitted(http.get_guild(channel.guild_id)),
-            admitted(http.get_member(channel.guild_id, UserId::new(self.bot_id))),
-        )
-        .map_err(|error| error.to_string())?;
+        let guild = admitted(http.get_guild(channel.guild_id))
+            .await
+            .map_err(|error| error.to_string())?;
+        let member = admitted(http.get_member(channel.guild_id, UserId::new(self.bot_id)))
+            .await
+            .map_err(|error| error.to_string())?;
         if !guild
             .user_permissions_in(&channel, &member)
             .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)

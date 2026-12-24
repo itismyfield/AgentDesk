@@ -269,8 +269,7 @@ impl DiscordPort for GatewayPort {
                     .enforce_nonce(true),
                 _ => message,
             };
-            let sent = ChannelId::new(channel).send_message(&*http, message);
-            match admitted(sent).await {
+            match admitted(ChannelId::new(channel).send_message(&*http, message)).await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)

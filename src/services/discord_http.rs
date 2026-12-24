@@ -4,6 +4,7 @@ use poise::serenity_prelude::MessageFlags;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
@@ -16,6 +17,8 @@ pub use rest_admission::{admitted, within};
 pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
+
+const REQUEST_LIMIT: Duration = Duration::from_secs(60);
 
 const OVERRIDE: &str = "AGENTDESK_DISCORD_API_BASE_URL";
 
@@ -73,7 +76,7 @@ pub fn discord_api_base_url() -> String {
 }
 
 pub fn build_discord_reqwest_client() -> reqwest::Client {
-    let builder = reqwest::Client::builder();
+    let builder = reqwest::Client::builder().timeout(REQUEST_LIMIT);
     let builder = if discord_proxy_origin()
         .expect("invalid Discord API override")
         .is_some()
@@ -88,14 +91,11 @@ pub fn build_discord_reqwest_client() -> reqwest::Client {
 }
 
 pub fn build_serenity_http(token: &str) -> serenity::http::Http {
-    let Some(origin) = discord_proxy_origin().expect("invalid Discord API override") else {
-        return serenity::http::Http::new(token);
-    };
-    serenity::http::HttpBuilder::new(token)
-        .client(build_discord_reqwest_client())
-        .proxy(origin)
-        .ratelimiter_disabled(true)
-        .build()
+    let builder = serenity::http::HttpBuilder::new(token).client(build_discord_reqwest_client());
+    match discord_proxy_origin().expect("invalid Discord API override") {
+        Some(origin) => builder.proxy(origin).ratelimiter_disabled(true).build(),
+        None => builder.build(),
+    }
 }
 
 pub fn is_loopback_override(http: &serenity::http::Http) -> bool {
