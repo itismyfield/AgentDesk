@@ -447,7 +447,14 @@ pub mod projection {
             )
             .await
             .map_err(|error| error.to_string())?;
-            owner.receipt_committed(&self.0, delivery).await
+            owner.receipt_committed(&self.0, delivery).await?;
+            if outcome == crate::db::turns::TerminalOutcome::Cancelled {
+                self.0
+                    .turn_view_reconciler
+                    .confirm_stopped(&self.0, channel, id)
+                    .await;
+            }
+            Ok(())
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

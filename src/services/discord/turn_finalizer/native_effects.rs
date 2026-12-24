@@ -420,6 +420,7 @@ impl<'a> NativeEffectPorts<'a> {
             } else {
                 self.run(&claim, Some(channel), &original, ended).await?
             };
+            let stopped = interrupted_originals(&claim, &original);
             if matches!(
                 claim.step(),
                 EffectStep::ObserveAck | EffectStep::ReleaseLease
@@ -455,6 +456,17 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 !ended && can_receive && state.has_pending_reactions()
             };
+            if !stopped.is_empty() {
+                let shared = Arc::clone(self.shared);
+                tokio::spawn(async move {
+                    for message in stopped {
+                        shared
+                            .turn_view_reconciler
+                            .confirm_stopped(&shared, channel_id, message)
+                            .await;
+                    }
+                });
+            }
             if drain
                 && let Some(owner) = self
                     .shared
@@ -665,6 +677,22 @@ impl<'a> NativeEffectPorts<'a> {
             .await?;
         Ok(notice_key)
     }
+}
+
+fn interrupted_originals(claim: &EffectClaim, (_, members): &OriginalGroup) -> Vec<u64> {
+    let capture = claim.capture();
+    if claim.step() != EffectStep::TerminalReceipt
+        || claim.outcome().disposition != Disposition::Cancelled
+        || capture.reason != EffectReason::Outcome
+        || capture.proof.is_none()
+    {
+        return Vec::new();
+    }
+    members
+        .iter()
+        .flat_map(|member| &member.sources)
+        .map(|source| source.message_id)
+        .collect()
 }
 
 fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
