@@ -39,7 +39,7 @@ Placement, launch, the first input and Herdr fresh threads are S2 and are not mo
 | Transition | Code |
 |---|---|
 | `CmdRestart` | `discord/commands/restart.rs` `restart_channel` (A1, matches all three decisions) |
-| `CmdTmuxOp` (key holders) | `host_decision.rs:91` reads the thread rows. A missing row follows parent policy. `host_decision.rs:225` reads a known key. Neither grants thread tmux creation. |
+| `CmdTmuxOp` (key holders) | `host_decision.rs:91` reads the thread rows. A missing row follows parent policy. `host_decision.rs` reads a known key. Neither grants thread tmux creation. |
 | `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 [pre-T3 host gate](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs), A9 `auto_queue/runtime.rs`: `HostDecision::tmux_refusal` |
 | `CmdRelaunch` | `commands/config/provider_settings.rs` `claude_local_tui_relaunch_applies` via R1-R4 |
 | `Input` | `router/herdr_consent/admission.rs` `check` (W2) |
@@ -252,7 +252,7 @@ in `made` across a lost reply and restart. `tabs` counts child panes in either p
 |---|---|
 | NewThread, FreshAfterKill, ResumeTmux, LiveTmuxNoSel, RetiredNative | `src/services/session_host/thread_launch.rs:92` selects ChildFresh after verifying the row. Old tmux presence and selectors grant no launch. |
 | TmuxParentThread | `src/services/session_host/thread_host.rs:26` holds the input without a parent endpoint. ThreadHostOnly excludes both creation and submission here. |
-| SelUnknown | `src/services/session_host/host_decision.rs:225` propagates read errors. ReadRecovers permits another judgement after a successful read. |
+| SelUnknown | `src/services/session_host/host_decision.rs` propagates read errors. ReadRecovers permits another judgement after a successful read. |
 | Q14Record | `src/services/tui_o/cutover.rs:246` records the checked relationship independently of writer selection. |
 | Create, parent Bound | `src/services/herdr_launch.rs:1191` verifies the endpoint and parent workspace for ParentTab. |
 | Create, UnboundParent | `src/services/herdr_launch.rs:1140` and `src/services/herdr_launch.rs:1229` select Workspace without creating a parent session. |

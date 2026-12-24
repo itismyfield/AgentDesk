@@ -100,8 +100,6 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
             prompt: body.into(),
             source_event_id: Some(event.into()),
             observed_at: chrono::Utc::now(),
-            external_input_lease_generation:
-                crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
             ssh_direct_observation_generation:
                 crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
             hook_prompt_id: None,
@@ -128,8 +126,6 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     assert!(harness.durable_queue().is_empty(), "B left the queue once");
     assert_eq!(harness.local_note_posts(), 2);
 
-    assert!(!harness.relay_lease_present(tmux));
-    assert!(!harness.ssh_direct_observation_pending(tmux));
     while let Ok(event) = completions.try_recv() {
         assert_eq!(
             event.turn_id,

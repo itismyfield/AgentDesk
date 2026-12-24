@@ -5,9 +5,7 @@ use super::{
     NextRecord, RecordAcceptance, RelaySuppressionSender, RolloutParseState, herdr_terminal_kind,
     promote_own_task_complete_fallback_text,
 };
-use crate::services::agent_protocol::{
-    CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id,
-};
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
 use crate::services::provider::CancelToken;
 
 /// A turn's first provider terminal as the live tail accepts it.
@@ -20,72 +18,6 @@ pub struct ReplayedTerminal {
 }
 
 impl super::RolloutRecordDecoder {
-    /// Replays the pinned input and confirms its named completion is still the latest turn.
-    /// Returns the terminal offset and whether the turn produced any deliverable output.
-    pub fn closed_own_herdr_turn(
-        file: &mut std::fs::File,
-        start: u64,
-        len: u64,
-    ) -> Option<(u64, bool)> {
-        let want = len.checked_sub(start)?;
-        if start > 0 {
-            file.seek(SeekFrom::Start(start - 1)).ok()?;
-            let mut previous = [0];
-            file.read_exact(&mut previous).ok()?;
-            if previous != [b'\n'] {
-                return None;
-            }
-        } else {
-            file.seek(SeekFrom::Start(0)).ok()?;
-        }
-        let mut reader = BufReader::new(file.take(want));
-        let mut state = RolloutParseState::default();
-        let (mut line, mut through, mut end, mut output) = (Vec::new(), 0, None, false);
-        while through < want {
-            line.clear();
-            through += reader.read_until(b'\n', &mut line).ok()? as u64;
-            if line.last() != Some(&b'\n') {
-                return None;
-            }
-            let record: serde_json::Value = serde_json::from_slice(&line).ok()?;
-            if end.is_some() {
-                let payload = &record["payload"];
-                if record["type"] != "event_msg"
-                    || payload["type"] != "token_count"
-                    || codex_payload_turn_id(payload)
-                        .is_some_and(|turn| state.latest_turn.as_deref() != Some(turn))
-                {
-                    return None;
-                }
-                continue;
-            }
-            output |= super::rollout_messages(&record, &mut state)
-                .iter()
-                .any(|message| {
-                    matches!(
-                        message,
-                        StreamMessage::Text { .. } | StreamMessage::ToolUse { .. }
-                    )
-                });
-            match herdr_terminal_kind(&state) {
-                Some(NativeTerminalKind::Completed) => end = Some(start + through),
-                Some(NativeTerminalKind::Aborted) => return None,
-                None => {}
-            }
-        }
-        promote_own_task_complete_fallback_text(&mut state);
-        if state.terminal_error.is_some() {
-            return None;
-        }
-        Some((
-            end?,
-            output
-                || !state.final_text.trim().is_empty()
-                || state.agent_message_item_completed_seen
-                || state.dropped_assistant_content,
-        ))
-    }
-
     /// Replays `file` from the turn's own `start` up to `len` under the tail's acceptance policy;
     /// `None` when no record before `len` ends the turn.
     pub fn replay_herdr_turn(

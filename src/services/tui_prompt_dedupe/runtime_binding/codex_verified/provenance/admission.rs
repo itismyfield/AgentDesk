@@ -140,31 +140,8 @@ pub fn set_ready_for_tests(channel: u64, ready: bool) {
     });
 }
 
-/// Test seam for P4-2's issuance: one Arc per exact episode, a conflict never replaces it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn issue_for_tests(
-    execution: ExecutionProofRef,
-    episode: TurnEpisodeRef,
-    token: &Arc<CancelToken>,
-) -> Result<Arc<EpisodePermissionRecord>, &'static str> {
-    issue(execution, episode, token)
-}
-
-/// Only the actor's durable close witness reaches production issuance.
-pub(crate) fn issue_closed(
-    closed: &crate::services::tui_o::writer::actor::codex_submission::Closed,
-    token: &Arc<CancelToken>,
-) -> Result<Arc<EpisodePermissionRecord>, &'static str> {
-    let span = closed.span();
-    if token.turn_nonce() != Some(span.episode.turn_nonce.as_str())
-        || token.cancelled.load(Ordering::Acquire)
-    {
-        return Err("episode_cancelled");
-    }
-    issue(span.execution.clone(), span.episode.clone(), token)
-}
-
-fn issue(
     execution: ExecutionProofRef,
     episode: TurnEpisodeRef,
     token: &Arc<CancelToken>,

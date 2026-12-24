@@ -1,4 +1,3 @@
-use super::observation::PromptObservationEffect;
 use super::*;
 pub use crate::services::agent_protocol::claude_record::is_claude_compact_summary;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
@@ -36,14 +35,6 @@ pub fn extract_codex_rollout_user_prompt_with_entry_id(
     let prompt = reject_synthetic_tui_user_prompt(extract_message_content_text(payload)?)?;
     let entry_id = extract_codex_rollout_entry_id(json, payload);
     Some((prompt, entry_id))
-}
-
-/// The user record's prompt, entry id and the turn and creation time it names itself.
-pub fn extract_codex_rollout_user_prompt_with_evidence(
-    json: &Value,
-) -> Option<(String, Option<String>, RecordEvidence)> {
-    let (prompt, entry_id) = extract_codex_rollout_user_prompt_with_entry_id(json)?;
-    Some((prompt, entry_id, RecordEvidence::from_record(json)))
 }
 
 /// Codex records a `!cmd` run as a user message whose every item is the shell's; typed text
@@ -363,7 +354,6 @@ pub enum PromptObservation {
     /// A structured `<task-notification>` was published for status/card
     /// rendering without creating external-input ownership or a response tail.
     PublishedTaskNotification,
-    SuppressedDiscordDuplicate,
     SuppressedRecentDuplicate,
     /// A Codex input named the native turn an earlier input already opened: it steers that turn.
     JoinedNativeTurn,
@@ -374,8 +364,6 @@ pub enum PromptObservation {
     InjectedSteer,
     /// An injected input seen without its native turn; an observer naming the turn settles it.
     InjectedDeferred,
-    /// Seen before the reserved Discord handoff named its turn; held until it does or ends.
-    ParkedForHandoff,
     Ignored,
 }
 
@@ -400,33 +388,8 @@ pub(super) fn native_turn_is_open(
     state.native_turn_open(provider, tmux_session_name, native_turn)
 }
 
-/// Records `native_turn` as opened by observation `observed_by` and answered by `owner`.
-pub(super) fn open_native_turn(
-    provider: &str,
-    tmux_session_name: &str,
-    native_turn: &str,
-    opened: (u64, NativeTurnOwner),
-) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.open_native_turn_slot(provider, tmux_session_name, native_turn, opened);
-}
-
-/// A row now answers the native turn `prompt` opened.
-pub fn adopt_native_turn(prompt: &ObservedTuiPrompt) {
-    settle_native_turn(prompt, Some(NativeTurnOwner::Answer));
-}
-
-/// The deferred start worker of `anchor` takes over the native turn `prompt` opened.
-pub fn hand_native_turn_to_worker(prompt: &ObservedTuiPrompt, anchor: u64) {
-    settle_native_turn(prompt, Some(NativeTurnOwner::Worker(anchor)));
-}
-
 /// The relay of `prompt` ended with no owner: its own unowned slot goes, a newer one stays.
 pub fn withdraw_unowned_native_turn(prompt: &ObservedTuiPrompt) {
-    settle_native_turn(prompt, None);
-}
-
-fn settle_native_turn(prompt: &ObservedTuiPrompt, owner: Option<NativeTurnOwner>) {
     let observed_by = prompt.ssh_direct_observation_generation;
     let Some(turn) = prompt.native_turn_id.as_deref() else {
         return;
@@ -436,52 +399,13 @@ fn settle_native_turn(prompt: &ObservedTuiPrompt, owner: Option<NativeTurnOwner>
     }
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     let key = PromptKey::new(&prompt.provider, prompt.tmux_session_name.trim());
-    let Some(slot) = state.native_turn_by_tmux.get_mut(&key) else {
-        return;
-    };
-    if slot.value.turn != turn
-        || slot.value.observed_by != observed_by
-        || slot.value.owner != NativeTurnOwner::Relay
+    if state
+        .native_turn_by_tmux
+        .get(&key)
+        .is_some_and(|slot| slot.value.turn == turn && slot.value.observed_by == observed_by)
     {
-        return;
-    }
-    match owner {
-        Some(owner) => slot.value.owner = owner,
-        None => drop(state.native_turn_by_tmux.remove(&key)),
-    }
-}
-
-/// The deferred start worker of `anchor` ended: a claimed row keeps its turn, any other exit drops
-/// it so a later steer of that turn is relayed as its own input.
-pub fn settle_worker_native_turn(
-    provider: &str,
-    tmux_session_name: &str,
-    anchor: u64,
-    claimed: bool,
-) {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let key = PromptKey::new(provider, tmux_session_name.trim());
-    let Some(slot) = state.native_turn_by_tmux.get_mut(&key) else {
-        return;
-    };
-    if slot.value.owner != NativeTurnOwner::Worker(anchor) {
-        return;
-    }
-    if claimed {
-        slot.value.owner = NativeTurnOwner::Answer;
-    } else {
         state.native_turn_by_tmux.remove(&key);
     }
-}
-
-pub(super) fn take_matching_pending_prompt(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-) -> bool {
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    state.take_matching_pending(provider, tmux_session_name, prompt)
 }
 
 pub(super) fn take_or_record_recent_observed_prompt(
@@ -531,12 +455,11 @@ impl TuiPromptDedupeState {
         provider: &str,
         tmux: &str,
         native_turn: &str,
-        (observed_by, owner): (u64, NativeTurnOwner),
+        observed_by: u64,
     ) {
         let slot = NativeTurnSlot {
             turn: native_turn.to_string(),
             observed_by,
-            owner,
         };
         let recorded_at = Instant::now();
         let key = PromptKey::new(provider, tmux);
@@ -545,31 +468,6 @@ impl TuiPromptDedupeState {
             recorded_at,
         };
         self.native_turn_by_tmux.insert(key, value);
-    }
-
-    pub(super) fn take_matching_pending(
-        &mut self,
-        provider: &str,
-        tmux: &str,
-        prompt: &str,
-    ) -> bool {
-        let key = PromptKey::new(provider, tmux);
-        let Some(queue) = self.pending_by_tmux.get_mut(&key) else {
-            return false;
-        };
-        let matched = queue
-            .iter()
-            .position(|pending| prompts_match(&pending.value, prompt));
-        if let Some(index) = matched {
-            queue.remove(index);
-        }
-        if queue.is_empty() {
-            self.pending_by_tmux.remove(&key);
-        }
-        if matched.is_some() {
-            self.record_recent_observed_prompt(provider, tmux, prompt);
-        }
-        matched.is_some()
     }
 
     pub(super) fn take_or_record_recent(
@@ -618,27 +516,18 @@ pub(super) struct Observation<'a> {
     /// A verified append row's first handoff has its own identity, even when its body repeats.
     pub(super) first_handed_row: bool,
     pub(super) local_only: bool,
-    /// Not read in file order: an unbound handoff holds it.
-    pub(super) may_park: bool,
-    pub(super) effect: PromptObservationEffect,
-    pub(super) observed_at: DateTime<Utc>,
-    pub(super) hosted_source: Option<&'a hosted_source::HostedSourcePin>,
 }
 
 pub(super) enum Decision {
     Joined { echo: bool, turn: String },
-    Parked,
-    SuppressedDiscord,
     SuppressedRecent,
-    LeaseOnly,
-    Own { lease: u64, observation: u64 },
+    Own { observation: u64 },
 }
 
 /// The join, hold, duplicate and owning decisions and every ledger claim they make
 /// happen under one STATE lock, so the Relay slot is visible only for an input that publishes.
 pub(super) fn decide_observation(
     state: &mut TuiPromptDedupeState,
-    key: &PromptKey,
     observation: &Observation<'_>,
 ) -> Decision {
     let Observation {
@@ -649,52 +538,19 @@ pub(super) fn decide_observation(
         native_turn,
         first_handed_row,
         local_only,
-        ..
     } = *observation;
     if !local_only {
         // A steering input joins before any lease is recorded, so the running turn's ownership
         // stays; only its text is shown, by the same duplicate rules as an input that opens a turn.
         if let Some(turn) = native_turn.filter(|turn| state.native_turn_open(provider, tmux, turn))
         {
-            let discord = state.take_matching_pending(provider, tmux, &candidates[0]);
             let repeated = state.take_or_record_recent(provider, tmux, &candidates[0]);
             if let Some(entry_id) = entry_id {
                 state.record_relayed_entry(provider, tmux, entry_id);
             }
-            let echo = !discord && !repeated;
+            let echo = !repeated;
             let turn = turn.to_string();
             return Decision::Joined { echo, turn };
-        }
-        #[cfg(test)]
-        if observation.may_park {
-            super::handoff::test_support::before_parking_commit(&candidates[0]);
-        }
-        if observation.may_park
-            && state.park_handoff_observation(
-                key,
-                &candidates[0],
-                entry_id,
-                native_turn,
-                observation.observed_at,
-                observation.hosted_source,
-            )
-        {
-            return Decision::Parked;
-        }
-        if !first_handed_row {
-            for prompt in candidates {
-                if state.take_matching_pending(provider, tmux, prompt) {
-                    // The Discord turn owns this native turn's answer.
-                    if let Some(turn) = native_turn {
-                        let owner = (
-                            SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
-                            NativeTurnOwner::Answer,
-                        );
-                        state.open_native_turn_slot(provider, tmux, turn, owner);
-                    }
-                    return Decision::SuppressedDiscord;
-                }
-            }
         }
         for prompt in candidates {
             if state.take_or_record_recent(provider, tmux, prompt) && !first_handed_row {
@@ -707,70 +563,16 @@ pub(super) fn decide_observation(
             state.record_relayed_entry(provider, tmux, entry_id);
         }
     }
-    if observation.effect == PromptObservationEffect::RelayLeaseOnly {
-        if !local_only {
-            let lease = ExternalInputRelayLease::unassigned(None);
-            state.insert_external_input_lease(provider, tmux, lease);
-        }
-        return Decision::LeaseOnly;
-    }
-    #[cfg(test)]
-    super::handoff::test_support::before_owning_commit(&candidates[0]);
     if local_only {
         return Decision::Own {
-            lease: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
             observation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         };
     }
-    let lease = ExternalInputRelayLease::unassigned(None);
-    let lease = state
-        .insert_external_input_lease(provider, tmux, lease)
-        .generation;
-    let observation = state.mark_ssh_direct_observation(provider, tmux);
-    // Reserved until the relay adopts it for a row, hands it to a deferred worker, or withdraws it.
+    let observation = next_ssh_direct_observation_generation();
     if let Some(turn) = native_turn {
-        state.open_native_turn_slot(provider, tmux, turn, (observation, NativeTurnOwner::Relay));
+        state.open_native_turn_slot(provider, tmux, turn, observation);
     }
-    Decision::Own { lease, observation }
-}
-
-impl TuiPromptDedupeState {
-    /// Stamps a fresh generation and stores the lease, under the caller's lock.
-    pub(super) fn insert_external_input_lease(
-        &mut self,
-        provider: &str,
-        tmux: &str,
-        mut lease: ExternalInputRelayLease,
-    ) -> ExternalInputRelayLease {
-        lease.generation = next_external_input_relay_lease_generation();
-        self.store_external_input_lease(provider, tmux, lease)
-    }
-
-    pub(super) fn store_external_input_lease(
-        &mut self,
-        provider: &str,
-        tmux: &str,
-        lease: ExternalInputRelayLease,
-    ) -> ExternalInputRelayLease {
-        let value = TimedValue {
-            value: lease.clone(),
-            recorded_at: Instant::now(),
-        };
-        self.external_input_relay_lease_by_tmux
-            .insert(PromptKey::new(provider, tmux), value);
-        lease
-    }
-
-    pub(super) fn mark_ssh_direct_observation(&mut self, provider: &str, tmux: &str) -> u64 {
-        let generation = next_ssh_direct_observation_generation();
-        let value = TimedValue {
-            value: generation,
-            recorded_at: Instant::now(),
-        };
-        self.ssh_direct_observation_by_tmux
-            .insert(PromptKey::new(provider, tmux), value);
-        generation
-    }
+    Decision::Own { observation }
 }
 
 fn record_local_only_entry_id(prompt: &ObservedTuiPrompt) {

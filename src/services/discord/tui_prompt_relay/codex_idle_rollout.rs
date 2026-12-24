@@ -34,9 +34,6 @@ pub(super) fn spawn_codex_idle_rollout_relay(shared: Arc<SharedData>) {
                     tokio::time::sleep(CODEX_IDLE_ROLLOUT_POLL_INTERVAL).await;
                     continue;
                 };
-                // A reservation that never settled still relays what it held.
-                crate::services::tui_prompt_dedupe::drain_expired_handoffs();
-
                 super::source_tick::codex_source_phase(&shared, &mut next_rehydrate).await;
 
                 drop(shared);

@@ -251,19 +251,6 @@ fn codex_clear_fixture_binds_the_verified_rollout_and_preserves_repeat_cursor() 
     assert_eq!(marker.rollout_path, source(event).path);
     assert_eq!(marker.session_id, h.binding().session_id);
     assert_eq!(h.binding().last_offset, 0);
-    // The binding holds the canonical path; a symlinked temp root (macOS /var) would skip the advance.
-    let path = h.path.canonicalize().unwrap().display().to_string();
-    assert!(crate::services::session_host::with_tmux_source_authority(
-        &h.context.tmux_session,
-        |authority| {
-            crate::services::tui_prompt_dedupe::advance_tmux_runtime_binding_offset_under_source_authority(
-                authority,
-                &path,
-                meta.len(),
-            )
-        },
-    ));
-    assert_eq!(h.binding().last_offset, meta.len());
     let stable = h.snapshot();
     assert_eq!(h.hook().0, 202);
     assert_eq!(
