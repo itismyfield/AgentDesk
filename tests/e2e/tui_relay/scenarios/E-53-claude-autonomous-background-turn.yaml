@@ -17,9 +17,7 @@ notes: |
   Native autonomous_background_turn evidence must prove one background Bash,
   terminal ARMED, its identified completion notice, and terminal AUTO in a
   separate parent-linked turn. Missing native evidence fails closed.
-  Health allows only the exact 2026-10-07 bulk inventory baseline reasons;
-  new degraded reasons and loss of target ownership still fail. HTTP health
-  responses must remain 2xx because assert_health rejects HTTP 503.
+  Health requires HTTP 200 and idle proof for the resolved target mailbox.
 report_marker_counts:
   - "[E2E:S4:{run_id}:ARMED]"
   - "[E2E:S4:{run_id}:AUTO]"
@@ -39,12 +37,8 @@ steps:
     timeout_s: 240
   - wait_idle_s: 5
   - assert_health:
-      require_status: [healthy, degraded]
-      allowed_degraded_reasons: operator_baseline
       timeout_s: 45
       poll_interval_s: 2
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - autonomous_background_turn:
       armed_marker: "[E2E:S4:{run_id}:ARMED]"

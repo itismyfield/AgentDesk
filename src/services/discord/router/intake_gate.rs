@@ -256,40 +256,15 @@ pub(in crate::services::discord) async fn handle_event(
 
             let ids = Span::start(message, "sender_identity");
             let current_bot_id = ctx.cache.current_user().id;
-            let (command_resolution, notify_resolution) = if let Some(registry) =
-                crate::services::discord::health::registry_for(&data.shared)
-            {
-                (
-                    registry
-                        .utility_bot_user_id_resolution(
-                            crate::domain::bot_role::UtilityBotRole::Command,
-                        )
-                        .await,
-                    registry
-                        .utility_bot_user_id_resolution(
-                            crate::domain::bot_role::UtilityBotRole::Notify,
-                        )
-                        .await,
-                )
-            } else {
-                (
-                    health::UtilityBotUserIdResolution::Unconfigured,
-                    health::UtilityBotUserIdResolution::Unconfigured,
-                )
-            };
+            let roles = gate::LiveBotRoles::resolve(&data.shared).await;
             ids.finish("checked");
-            let command_bot_id = command_resolution.user_id();
             let policy = Span::start(message, "message_policy");
             let settings_snapshot = {
                 intake_stage::lock_wait("gate_settings_lock", data.shared.settings.read())
                     .await
                     .clone()
             };
-            let bot_ids = TurnBotIds {
-                allowed: &settings_snapshot.allowed_bot_ids,
-                command: command_bot_id,
-                notify: notify_resolution.user_id(),
-            };
+            let bot_ids = roles.with_allowed(&settings_snapshot.allowed_bot_ids);
             let user_id = new_message.author.id;
             let is_allowed_bot_sender = bot_ids.is_known_sender(user_id.get());
             if let Some(reason) = turn_message_rejection(
@@ -415,15 +390,7 @@ pub(in crate::services::discord) async fn handle_event(
                 );
             let text = sanitized_text.trim();
 
-            if is_allowed_bot_sender
-                && !should_admit_turn_message(
-                    &settings_snapshot.allowed_bot_ids,
-                    command_bot_id,
-                    user_id.get(),
-                    new_message.author.bot,
-                    raw_text,
-                )
-            {
+            if is_allowed_bot_sender && !should_admit_turn_message(bot_ids, new_message) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
                     "  [{ts}] ⏭ BOT-INTAKE: skipping non-turn bot message {} in channel {}",

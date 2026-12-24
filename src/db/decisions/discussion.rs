@@ -11,12 +11,12 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
          WHERE (p.request_id IS NULL AND r.closed_at IS NULL)
             OR (p.provider_bot_id = $1 AND p.provider_application_id = $2 AND (
                 p.state = 'posting'
-                OR (p.state = 'disabled' AND p.moderated_at IS NULL)
+                OR (p.state = 'disabled' AND p.moderated_at IS NULL AND r.forum_deleted_at IS NULL)
                 OR EXISTS (SELECT 1 FROM decision_input_events e
                            JOIN decision_delivery_attempts a USING (event_id)
                            WHERE e.request_id = r.request_id
                              AND (a.state NOT IN ('delivered', 'failed', 'unknown_closed')
-                                  OR (e.kind = 'opinion'
+                                  OR (r.forum_deleted_at IS NULL AND e.kind = 'opinion'
                                       AND a.detail IS DISTINCT FROM 'request_closed'
                                       AND NOT EXISTS (SELECT 1 FROM decision_followups f
                                                       WHERE f.request_id = r.request_id
@@ -26,7 +26,7 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
                 OR EXISTS (SELECT 1 FROM decision_followups f
                            JOIN message_outbox o ON o.id = f.outbox_id
                            WHERE f.request_id = r.request_id
-                             AND o.transport_state IN ('posting', 'unknown')
+                             AND r.forum_deleted_at IS NULL AND o.transport_state IN ('posting', 'unknown')
                              AND f.created_at > NOW() - INTERVAL '1 day')))
          ORDER BY r.created_at",
     )
@@ -95,6 +95,31 @@ pub async fn reopen_moderation(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Erro
     .execute(pool)
     .await
     .map(drop)
+}
+
+async fn lock_request(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT 1 FROM decision_requests WHERE request_id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map(drop)
+}
+
+pub async fn close_deleted_post(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    lock_request(&mut tx, id).await?;
+    sqlx::query(
+        "WITH choice AS (SELECT EXISTS (SELECT 1 FROM decision_input_events
+             WHERE request_id = $1 AND kind = 'selection') AS selected)
+         UPDATE decision_requests SET forum_deleted_at = NOW(),
+             closed_at = COALESCE(closed_at, CASE WHEN NOT selected THEN NOW() END),
+             conclusion = COALESCE(conclusion, CASE WHEN NOT selected THEN 'Discord 결정 글 삭제' END)
+         FROM choice WHERE request_id = $1 AND forum_deleted_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 pub async fn scanned(pool: &PgPool, id: Uuid, cursor: Option<u64>) -> Result<(), sqlx::Error> {
@@ -170,10 +195,7 @@ pub async fn admit(
         ),
     };
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT 1 FROM decision_requests WHERE request_id = $1 FOR UPDATE")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    lock_request(&mut tx, id).await?;
     let (selected, closed, published): (Option<Vec<i16>>, bool, bool) = sqlx::query_as(
         "SELECT (SELECT s.option_ordinals FROM decision_input_events s
                         WHERE s.request_id = r.request_id AND s.kind = 'selection'),

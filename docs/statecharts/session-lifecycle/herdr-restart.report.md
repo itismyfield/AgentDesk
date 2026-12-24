@@ -200,3 +200,30 @@ python3 scripts/ci/statecharts_tlc.py --root /tmp/i8128-restart-model-a --jobs 2
 ```
 
 [After Mermaid](herdr-restart-After.chart.mmd), [N=2](herdr-restart-Concurrent.chart.mmd), [offset0 mutant](herdr-restart-OldInput.chart.mmd), [boot 재캡처 mutant](herdr-restart-ReplayUnknown.chart.mmd), [ordinary fresh](herdr-restart-NoActive.chart.mmd). 각 chart는 같은 최종 모델·view의 wrapper 생성물이다. 같은 label 안의 내부 step·terminal stutter만 접었고, 개별 report가 숨긴 수를 기록한다. 두 영역을 이어 주는 production 호출자는 이 그림이 증명하지 않는다.
+
+## Refs #9299 재개 대상과 재부팅 첫 입력
+
+`HerdrRestartAfter.cfg`의 `AfterSpec`은 기존 restart 및 offset 전이와 독립적으로 한 번의 선택을 검사한다. 경로는 직접 ID, 자동 이전 세션, 재부팅 후 입력이다. 자동 이전 세션에는 8일 후보 뒤에 6일 후보가 있다. 재부팅 사례에는 교체 서버와 종료 증거가 있으며 입력 한 건을 보유한다. 종료 뒤 증거가 바뀌면 재개를 중단한다. 서버 증거 수집과 전송 성공은 모델의 가정이며 실제 환경에서는 별도 확인이 필요하다.
+
+아래 경로는 `src/services/` 기준이다. H는 `discord/commands/restart/herdr.rs`이다.
+
+| 진입점 | 호출 위치와 경계 |
+|---|---|
+| Discord 목록 | `discord/commands/session/autocomplete.rs:41` → `session_resume/catalog.rs:186,277` |
+| Discord 직접 ID와 자동 선택 | `discord/commands/session.rs:78` → `session_resume.rs:172,283` |
+| HTTP 직접 ID와 자동 선택 | `src/server/routes/dispatched_sessions.rs:225` → `session_resume.rs:172,283` |
+| 호스팅 세션 및 스레드 | `session_resume.rs:406` → `discord/health/consumer_ports.rs:287` → H:461,486,707,790. 스레드 부모와 역할을 확인한 뒤 같은 선택을 사용한다. |
+| 채널 입력 및 headless 입력 | `discord/router/message_handler/intake_turn.rs:530`, `discord/router/message_handler/headless_turn.rs:462` → `discord/previous_provider_session.rs:411,823` |
+| 교체 서버 | `discord/recovery_engine/herdr_server_replaced.rs:252,280` → `discord/herdr_terminate/root_replaced.rs:272,352` |
+
+| SelectionStep 전이 | 코드와 관찰 결과 |
+|---|---|
+| SelectTarget | H:873,943 요청 ID 또는 현재 세션을 제외한 역순 바인딩 |
+| VerifyTarget | H:1016,1051,997 및 `tui_input/human_frame/history/v2/transcript_evidence.rs:11,15`. Claude `claude/herdr_turn/handoff.rs:205`와 Codex `herdr_launch/codex_resume.rs:83`가 검증한 파일의 dev·ino를 수정 시각과 함께 확인한다. 자동 복구의 증거 수집은 `session_selector_validity/transcript.rs:262,270`이다. |
+| SkipExpired | H:943,984 이전 후보를 계속 찾는다. 직접 요청에는 만료 사유를 반환한다. |
+| EndSelected | H:556,573,402 대상 확인 후 종료한다. 재부팅 시 `discord/herdr_terminate/root_replaced.rs:436,483`에서 종료 증명과 퇴역을 처리한다. |
+| RecheckSelected | H:583,589,593 원본과 clear 세대를 다시 확인한다. `discord/previous_provider_session.rs:832`에서 만료 증거를 다시 확인한다. |
+| StartSelected | `claude/herdr_turn/handoff.rs:399,409`, `codex/herdr_turn/restart_intent.rs:105`, `herdr_launch.rs:692,766`에서 실행 계획과 새 실행을 처리한다. |
+| FirstInput | `claude/herdr_turn/dispatch.rs:65,83`에서 새 실행에 입력한다. `discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:94,267,501`에서 전송 내용과 티켓 정산을 관찰한다. |
+
+수정 전 `hosted_resume_rejects_eight_day_id_and_skips_to_six_day_source` 한 건은 6일 선택 뒤 8일 ID가 Ok로 반환되어 실패했다. TLC에서 After 설정의 Mutant를 IgnoreAge로 바꾸면 초기 상태 → 직접 8일 선택 → resume 허용 → 기존 실행 종료에서 ExpiredDirectSafe 위반이 재현된다. 수정 후 TLC 2 workers 결과는 생성 5,065개, 고유 1,600개, 깊이 21, 오류 0건이다. 이 검사는 Rust GREEN과 노드별 보관 정책 실측을 대신하지 않는다.
