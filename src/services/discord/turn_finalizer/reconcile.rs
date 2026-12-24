@@ -98,124 +98,112 @@ async fn run_backstop_finalize(
 /// authority (same terminal episode, or a separately cancelled token), no
 /// inflight owner, and structurally idle TUI. The mailbox actor then repeats an
 /// id + nonce + start-cutoff CAS at the mutation point.
-async fn reconcile_guarded_finish_residues(
+async fn reconcile_guarded_finish_residue(
+    channel_id: ChannelId,
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     shared: &Arc<SharedData>,
 ) {
-    let residues: Vec<_> = shared
+    let residue = shared
         .turn_finalizer
         .guarded_finish_residues()
-        .iter()
-        .map(|entry| (*entry.key(), entry.value().clone()))
-        .collect();
-
-    for (channel_id, residue) in residues {
-        let exact_key = residue.turn_key.exact_key();
-        let same_observation = |_: &ChannelId, current: &GuardedFinishResidue| {
-            current.turn_key.exact_key() == exact_key
-                && current.observed_before == residue.observed_before
-        };
-        let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
-        // The owner we recorded is gone — idle mailbox, different id, or a
-        // successor that reused the id under a new nonce. Nothing of ours is
-        // left to recover, so consume the record without mutating anything.
-        if !residue.matches_observed_owner(&snapshot) {
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove_if(&channel_id, same_observation);
-            continue;
+        .get(&channel_id)
+        .map(|entry| entry.value().clone());
+    let Some(residue) = residue else {
+        return;
+    };
+    let exact_key = residue.turn_key.exact_key();
+    let same_observation = |_: &ChannelId, current: &GuardedFinishResidue| {
+        current.turn_key.exact_key() == exact_key
+            && current.observed_before == residue.observed_before
+    };
+    let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
+    if !residue.matches_observed_owner(&snapshot) {
+        shared
+            .turn_finalizer
+            .guarded_finish_residues()
+            .remove_if(&channel_id, same_observation);
+        return;
+    }
+    let same_terminal_episode = residue.same_terminal_episode(&snapshot);
+    let proven_different_episode = match (
+        residue.terminal_turn_nonce.as_deref(),
+        snapshot.active_turn_nonce.as_deref(),
+    ) {
+        (Some(terminal_nonce), Some(active_nonce)) => {
+            !terminal_nonce.is_empty() && !active_nonce.is_empty() && terminal_nonce != active_nonce
         }
-        let same_terminal_episode = residue.same_terminal_episode(&snapshot);
-        let proven_different_episode = match (
-            residue.terminal_turn_nonce.as_deref(),
-            snapshot.active_turn_nonce.as_deref(),
-        ) {
-            (Some(terminal_nonce), Some(active_nonce)) => {
-                !terminal_nonce.is_empty()
-                    && !active_nonce.is_empty()
-                    && terminal_nonce != active_nonce
-            }
-            _ => false,
-        };
-        if proven_different_episode {
-            // This is the protected counter-direction: a stale terminal saw a
-            // genuinely newer episode. The record has been consumed; no
-            // recovery work belongs to that live owner.
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove_if(&channel_id, same_observation);
-            tracing::debug!(
-                provider = residue.provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = residue.turn_key.user_msg_id,
-                active_user_msg_id = residue.active_user_msg_id,
-                reason = residue.reason(),
-                "TurnFinalizer guarded miss resolved as a different live episode"
-            );
-            continue;
-        }
-        let token = snapshot
-            .cancel_token
-            .as_ref()
-            .expect("active residual snapshot must carry its token");
-        let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
-        // Single definition, shared with the health reporter (#5068 r2).
-        let release_authorized = residue.release_authorized(&snapshot);
-        let bridge_live = token.native_stop.has_live_bridge();
-        let tui_structurally_idle = crate::services::discord::host_liveness::tui_structurally_idle(
-            &residue.provider,
-            token,
+        _ => false,
+    };
+    if proven_different_episode {
+        shared
+            .turn_finalizer
+            .guarded_finish_residues()
+            .remove_if(&channel_id, same_observation);
+        tracing::debug!(
+            provider = residue.provider.as_str(),
+            channel_id = channel_id.get(),
+            expected_user_msg_id = residue.turn_key.user_msg_id,
+            active_user_msg_id = residue.active_user_msg_id,
+            reason = residue.reason(),
+            "TurnFinalizer guarded miss resolved as a different live episode"
         );
-        let release =
-            crate::services::discord::host_liveness::terminal_evidence_allows_mailbox_release(
-                true,
-                release_authorized,
-                bridge_live,
-                tui_structurally_idle,
-            );
-        if !release {
-            tracing::debug!(
-                provider = residue.provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = residue.turn_key.user_msg_id,
-                active_user_msg_id = residue.active_user_msg_id,
-                generation = residue.turn_key.generation,
-                reason = residue.reason(),
-                same_terminal_episode,
-                separately_cancelled,
-                bridge_live,
-                ?tui_structurally_idle,
-                "TurnFinalizer residual mailbox ownership held pending terminal evidence"
-            );
-            continue;
-        }
+        return;
+    }
+    let token = snapshot
+        .cancel_token
+        .as_ref()
+        .expect("active residual snapshot must carry its token");
+    let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
+    let release_authorized = residue.release_authorized(&snapshot);
+    let bridge_live = token.native_stop.has_live_bridge();
+    let tui_structurally_idle =
+        crate::services::discord::host_liveness::tui_structurally_idle(&residue.provider, token);
+    let release = crate::services::discord::host_liveness::terminal_evidence_allows_mailbox_release(
+        true,
+        release_authorized,
+        bridge_live,
+        tui_structurally_idle,
+    );
+    if !release {
+        tracing::debug!(
+            provider = residue.provider.as_str(),
+            channel_id = channel_id.get(),
+            expected_user_msg_id = residue.turn_key.user_msg_id,
+            active_user_msg_id = residue.active_user_msg_id,
+            generation = residue.turn_key.generation,
+            reason = residue.reason(),
+            same_terminal_episode,
+            separately_cancelled,
+            bridge_live,
+            ?tui_structurally_idle,
+            "TurnFinalizer residual mailbox ownership held pending terminal evidence"
+        );
+        return;
+    }
 
-        let admission = ledger.get_mut(&exact_key).filter(|_| same_terminal_episode);
-        if super::guarded_finish_residue::release(shared, channel_id, &residue).await {
-            super::completion_admission::publish_residual_release(
-                shared,
-                channel_id,
-                residue.active_user_msg_id,
-                admission,
-            );
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove_if(&channel_id, same_observation);
-            tracing::warn!(
-                provider = residue.provider.as_str(),
-                channel_id = channel_id.get(),
-                expected_user_msg_id = residue.turn_key.user_msg_id,
-                released_user_msg_id = residue.active_user_msg_id,
-                generation = residue.turn_key.generation,
-                reason = residue.reason(),
-                same_terminal_episode,
-                separately_cancelled,
-                "TurnFinalizer reconciler released terminal residual mailbox ownership"
-            );
-        }
+    let admission = ledger.get_mut(&exact_key).filter(|_| same_terminal_episode);
+    if super::guarded_finish_residue::release(shared, channel_id, &residue).await {
+        super::completion_admission::publish_residual_release(
+            shared,
+            channel_id,
+            residue.active_user_msg_id,
+            admission,
+        );
+        shared
+            .turn_finalizer
+            .guarded_finish_residues()
+            .remove_if(&channel_id, same_observation);
+        tracing::warn!(
+            provider = residue.provider.as_str(),
+            channel_id = channel_id.get(),
+            expected_user_msg_id = residue.turn_key.user_msg_id,
+            released_user_msg_id = residue.active_user_msg_id,
+            generation = residue.turn_key.generation,
+            reason = residue.reason(),
+            same_terminal_episode,
+            separately_cancelled,
+            "TurnFinalizer reconciler released terminal residual mailbox ownership"
+        );
     }
 }
 
@@ -226,6 +214,7 @@ async fn reconcile_guarded_finish_residues(
 /// garbage-collects `Finalized` entries past their TTL so the ledger stays
 /// bounded.
 pub async fn reconcile(
+    channel_id: ChannelId,
     ledger: &mut HashMap<LedgerKey, LedgerEntry>,
     pending_admission: &mut HashMap<LedgerKey, PendingCompletionAdmission>,
     shared: &Arc<SharedData>,
@@ -234,7 +223,7 @@ pub async fn reconcile(
     // #5068: the finalizer actor owns guarded-miss recovery. Run before other
     // deadline work so releasing a terminal residue promptly publishes the
     // mailbox completion edge and re-arms queued delivery.
-    reconcile_guarded_finish_residues(ledger, shared).await;
+    reconcile_guarded_finish_residue(channel_id, ledger, shared).await;
 
     // Collect deadline-elapsed gate-timeout entries to finalize. We must not
     // hold a `&mut` borrow across the `do_finalize` await, so snapshot first.

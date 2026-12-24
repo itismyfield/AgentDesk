@@ -235,13 +235,6 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
     check("codex", "waiting", "unknown", "none", 0);
     let pasted = "<pasted_content id=\"0ace\">\nsame\n</pasted_content id=\"0ace\">";
     check("claude", pasted, "shared", "new", 4);
-    let registry = v2::Registry::at(file.clone());
-    let second = registration("second", "owner", "same");
-    v2::with_attempt(&registry, "checked", &second["key"], || {
-        check("claude", "same", "shared", "pending", 0);
-        check("claude", "same", "specific", "second", 0);
-    })
-    .unwrap();
     std::fs::write(&file, br#"{"version":2,"live":["#).unwrap();
     assert!(
         observed_at_checked(

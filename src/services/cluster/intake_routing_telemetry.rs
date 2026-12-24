@@ -16,195 +16,149 @@ pub(crate) struct IntakeRoutingTelemetry<'a> {
     pub(crate) preferred_label_match: &'static str,
 }
 
-impl<'a> From<&'a IntakeBlockedReason> for IntakeRoutingTelemetry<'a> {
-    fn from(reason: &'a IntakeBlockedReason) -> Self {
-        use IntakeBlockedReason::*;
+const NOT_EVALUATED: &str = "not_evaluated";
 
-        let (reason_code, owner_resolution, target) = match reason {
-            OwnerLookupFailed { .. } => ("owner_lookup_failed", "failed", None),
-            StaleSessionOwners { .. } => ("stale_session_owners", "stale", None),
-            ConflictingLiveSessionOwners { .. } => {
-                ("conflicting_live_session_owners", "conflicting", None)
-            }
-            OwnerProtocolIncompatible { .. } => {
-                ("owner_protocol_incompatible", "incompatible", None)
-            }
-            OverrideUnavailable { target_instance_id } => (
-                "override_unavailable",
-                "not_evaluated",
-                Some(target_instance_id),
-            ),
-            NonPortableAttachmentForeignOwner { owner_instance_id } => (
-                "nonportable_attachment_foreign_owner",
-                "live_foreign",
-                Some(owner_instance_id),
-            ),
-            NonPortableAttachmentRoutedTarget { target_instance_id } => (
-                "nonportable_attachment_routed_target",
-                "not_evaluated",
-                Some(target_instance_id),
-            ),
-            ExternalSessionUnbound => ("external_session_unbound", "not_evaluated", None),
-            AttachmentUnavailable { .. } => ("attachment_unavailable", "not_evaluated", None),
-            RoutingDependencyFailed { .. } | Transient(_) => {
-                ("routing_dependency_failed", "not_evaluated", None)
-            }
-            RemoteOWriter { owner_instance_id } => {
-                ("remote_o_writer", "live_foreign", Some(owner_instance_id))
-            }
-        };
+impl<'a> IntakeRoutingTelemetry<'a> {
+    fn new(
+        reason_code: &'static str,
+        owner_resolution: &'static str,
+        preferred_label_match: &'static str,
+    ) -> Self {
         Self {
             reason_code,
+            would_assign_target: None,
             owner_resolution,
-            would_assign_target: target.map(String::as_str),
-            preferred_label_match: "not_evaluated",
+            preferred_label_match,
+        }
+    }
+
+    fn to(self, target: &'a str) -> Self {
+        Self {
+            would_assign_target: Some(target),
+            ..self
         }
     }
 }
 
-fn owner_resolution_code(owner: ResolvedSessionOwner) -> &'static str {
-    match owner {
+fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
+    use IntakeBlockedReason::*;
+
+    let codes = |code, owner| IntakeRoutingTelemetry::new(code, owner, NOT_EVALUATED);
+    match reason {
+        OwnerLookupFailed { .. } => codes("owner_lookup_failed", "failed"),
+        StaleSessionOwners { .. } => codes("stale_session_owners", "stale"),
+        ConflictingLiveSessionOwners { .. } => {
+            codes("conflicting_live_session_owners", "conflicting")
+        }
+        OwnerProtocolIncompatible { .. } => codes("owner_protocol_incompatible", "incompatible"),
+        OverrideUnavailable { target_instance_id } => {
+            codes("override_unavailable", NOT_EVALUATED).to(target_instance_id)
+        }
+        NonPortableAttachmentForeignOwner { owner_instance_id } => {
+            codes("nonportable_attachment_foreign_owner", "live_foreign").to(owner_instance_id)
+        }
+        NonPortableAttachmentRoutedTarget { target_instance_id } => {
+            codes("nonportable_attachment_routed_target", NOT_EVALUATED).to(target_instance_id)
+        }
+        ExternalSessionUnbound => codes("external_session_unbound", NOT_EVALUATED),
+        AttachmentUnavailable { .. } => codes("attachment_unavailable", NOT_EVALUATED),
+        RoutingDependencyFailed { .. } | Transient(_) => {
+            codes("routing_dependency_failed", NOT_EVALUATED)
+        }
+        RemoteOWriter { owner_instance_id } => {
+            codes("remote_o_writer", "live_foreign").to(owner_instance_id)
+        }
+    }
+}
+
+fn ran_local(reason: &RanLocalReason) -> IntakeRoutingTelemetry<'static> {
+    use RanLocalReason::*;
+
+    let (code, owner, label) = match reason {
+        HookDisabled => ("hook_disabled", NOT_EVALUATED, "no_preference"),
+        DisabledButPreferenceSet => ("disabled_but_preference_set", NOT_EVALUATED, NOT_EVALUATED),
+        NoAgentForChannel => ("no_agent_for_channel", "no_owner", "no_preference"),
+        AgentHasNoPreference => ("agent_has_no_preference", "no_owner", "no_preference"),
+        NoEligibleWorker => ("no_eligible_worker", "no_owner", "no_eligible_worker"),
+        LeaderIsOnlyEligible => ("leader_is_only_eligible", "no_owner", "leader_only"),
+        AgentDefaultIsLeader => ("agent_default_is_leader", "no_owner", NOT_EVALUATED),
+        DbErrorFellBackToLocal { .. } => ("dependency_fallback", "no_owner", "lookup_failed"),
+        NodeOverrideIsLeader => ("node_override_is_leader", "no_owner", NOT_EVALUATED),
+        NodeOverrideRoutingDisabled => (
+            "node_override_routing_disabled",
+            NOT_EVALUATED,
+            NOT_EVALUATED,
+        ),
+        LiveSessionOwnerIsLocal => ("live_owner_local", "live_local", NOT_EVALUATED),
+    };
+    IntakeRoutingTelemetry::new(code, owner, label)
+}
+
+fn existing_route(
+    code: &'static str,
+    owner: ResolvedSessionOwner,
+) -> IntakeRoutingTelemetry<'static> {
+    let owner = match owner {
         ResolvedSessionOwner::NoOwner => "no_owner",
         ResolvedSessionOwner::LiveLocal => "live_local",
         ResolvedSessionOwner::LiveForeign => "live_foreign",
-    }
+    };
+    IntakeRoutingTelemetry::new(code, owner, NOT_EVALUATED)
 }
 
-fn ran_local_telemetry(reason: &RanLocalReason) -> IntakeRoutingTelemetry<'static> {
-    let (reason_code, owner_resolution, preferred_label_match) = match reason {
-        RanLocalReason::HookDisabled => ("hook_disabled", "not_evaluated", "no_preference"),
-        RanLocalReason::DisabledButPreferenceSet => (
-            "disabled_but_preference_set",
-            "not_evaluated",
-            "not_evaluated",
-        ),
-        RanLocalReason::NoAgentForChannel => ("no_agent_for_channel", "no_owner", "no_preference"),
-        RanLocalReason::AgentHasNoPreference => {
-            ("agent_has_no_preference", "no_owner", "no_preference")
+fn forwarded(target: &str, basis: IntakeRoutingBasis) -> IntakeRoutingTelemetry<'_> {
+    let (code, owner, label) = match basis {
+        IntakeRoutingBasis::LiveForeignOwner => {
+            ("live_owner_foreign", "live_foreign", NOT_EVALUATED)
         }
-        RanLocalReason::NoEligibleWorker => {
-            ("no_eligible_worker", "no_owner", "no_eligible_worker")
+        IntakeRoutingBasis::NodeOverride | IntakeRoutingBasis::AgentDefault => {
+            ("no_owner_target_selected", "no_owner", NOT_EVALUATED)
         }
-        RanLocalReason::LeaderIsOnlyEligible => {
-            ("leader_is_only_eligible", "no_owner", "leader_only")
-        }
-        RanLocalReason::AgentDefaultIsLeader => {
-            ("agent_default_is_leader", "no_owner", "not_evaluated")
-        }
-        RanLocalReason::DbErrorFellBackToLocal { .. } => {
-            ("dependency_fallback", "no_owner", "lookup_failed")
-        }
-        RanLocalReason::NodeOverrideIsLeader => {
-            ("node_override_is_leader", "no_owner", "not_evaluated")
-        }
-        RanLocalReason::NodeOverrideRoutingDisabled => (
-            "node_override_routing_disabled",
-            "not_evaluated",
-            "not_evaluated",
-        ),
-        RanLocalReason::LiveSessionOwnerIsLocal => {
-            ("live_owner_local", "live_local", "not_evaluated")
+        IntakeRoutingBasis::PreferredLabels => {
+            ("no_owner_target_selected", "no_owner", "matched_worker")
         }
     };
-    IntakeRoutingTelemetry {
-        reason_code,
-        would_assign_target: None,
-        owner_resolution,
-        preferred_label_match,
-    }
+    IntakeRoutingTelemetry::new(code, owner, label).to(target)
 }
 
 pub(crate) fn telemetry_for_decision(
     decision: &IntakeRouterDecision,
 ) -> IntakeRoutingTelemetry<'_> {
+    use IntakeRouterDecision::*;
+    use ObservedIntakeOutcome::*;
+
     match decision {
-        IntakeRouterDecision::RanLocal { reason } => ran_local_telemetry(reason),
-        IntakeRouterDecision::Observed { outcome } => match outcome {
-            ObservedIntakeOutcome::WouldKeepLocalExistingOwner => IntakeRoutingTelemetry {
-                reason_code: "live_owner_local",
-                would_assign_target: None,
-                owner_resolution: "live_local",
-                preferred_label_match: "not_evaluated",
-            },
-            ObservedIntakeOutcome::WouldForwardLiveForeignOwner { target_instance_id } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "live_owner_foreign",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "live_foreign",
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            ObservedIntakeOutcome::WouldAssignNoOwnerToTarget { target_instance_id } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "no_owner_target_selected",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "no_owner",
-                    preferred_label_match: "matched_worker",
-                }
-            }
-            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason } => ran_local_telemetry(reason),
-            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner } => {
-                IntakeRoutingTelemetry {
-                    reason_code: "duplicate_message",
-                    would_assign_target: None,
-                    owner_resolution: owner_resolution_code(*resolved_owner),
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            ObservedIntakeOutcome::WouldDeferOpenRoute {
-                target_instance_id,
-                resolved_owner,
-            } => IntakeRoutingTelemetry {
-                reason_code: "open_route_deferred",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: owner_resolution_code(*resolved_owner),
-                preferred_label_match: "not_evaluated",
-            },
-            ObservedIntakeOutcome::WouldBlock { reason } => reason.into(),
-        },
-        IntakeRouterDecision::Forwarded {
-            target_instance_id,
-            basis,
-            ..
-        } => match basis {
-            IntakeRoutingBasis::LiveForeignOwner => IntakeRoutingTelemetry {
-                reason_code: "live_owner_foreign",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: "live_foreign",
-                preferred_label_match: "not_evaluated",
-            },
-            IntakeRoutingBasis::NodeOverride | IntakeRoutingBasis::AgentDefault => {
-                IntakeRoutingTelemetry {
-                    reason_code: "no_owner_target_selected",
-                    would_assign_target: Some(target_instance_id),
-                    owner_resolution: "no_owner",
-                    preferred_label_match: "not_evaluated",
-                }
-            }
-            IntakeRoutingBasis::PreferredLabels => IntakeRoutingTelemetry {
-                reason_code: "no_owner_target_selected",
-                would_assign_target: Some(target_instance_id),
-                owner_resolution: "no_owner",
-                preferred_label_match: "matched_worker",
-            },
-        },
-        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => IntakeRoutingTelemetry {
-            reason_code: "duplicate_message",
-            would_assign_target: None,
-            owner_resolution: owner_resolution_code(*resolved_owner),
-            preferred_label_match: "not_evaluated",
-        },
-        IntakeRouterDecision::DeferredOpenRoute {
+        RanLocal { reason } => ran_local(reason),
+        Blocked { reason } => blocked(reason),
+        SkippedDuplicate { resolved_owner } => existing_route("duplicate_message", *resolved_owner),
+        DeferredOpenRoute {
             target_instance_id,
             resolved_owner,
             ..
-        } => IntakeRoutingTelemetry {
-            reason_code: "open_route_deferred",
-            would_assign_target: Some(target_instance_id),
-            owner_resolution: owner_resolution_code(*resolved_owner),
-            preferred_label_match: "not_evaluated",
+        } => existing_route("open_route_deferred", *resolved_owner).to(target_instance_id),
+        Forwarded {
+            target_instance_id,
+            basis,
+            ..
+        } => forwarded(target_instance_id, *basis),
+        Observed { outcome } => match outcome {
+            WouldKeepLocalExistingOwner => ran_local(&RanLocalReason::LiveSessionOwnerIsLocal),
+            WouldKeepNoOwnerLocal { reason } => ran_local(reason),
+            WouldBlock { reason } => blocked(reason),
+            WouldSkipDuplicate { resolved_owner } => {
+                existing_route("duplicate_message", *resolved_owner)
+            }
+            WouldDeferOpenRoute {
+                target_instance_id,
+                resolved_owner,
+            } => existing_route("open_route_deferred", *resolved_owner).to(target_instance_id),
+            WouldForwardLiveForeignOwner { target_instance_id } => {
+                forwarded(target_instance_id, IntakeRoutingBasis::LiveForeignOwner)
+            }
+            WouldAssignNoOwnerToTarget { target_instance_id } => {
+                forwarded(target_instance_id, IntakeRoutingBasis::PreferredLabels)
+            }
         },
-        IntakeRouterDecision::Blocked { reason } => reason.into(),
     }
 }
 
@@ -332,7 +286,6 @@ mod tests {
                     "{reason:?}"
                 );
             };
-            check(IntakeRoutingTelemetry::from(&reason));
             check(telemetry_for_decision(&IntakeRouterDecision::Observed {
                 outcome: ObservedIntakeOutcome::WouldBlock {
                     reason: reason.clone(),
