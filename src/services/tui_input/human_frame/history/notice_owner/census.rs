@@ -1,6 +1,7 @@
 //! Reuses a source census only while its cursor and full file fingerprint still match; an
 //! appended source resumes from its last prefix-proven cursor instead of rescanning from byte 0.
 use super::*;
+use crate::services::tui_o::shadow::capture::stat;
 use crate::services::tui_o::shadow::{SourceId, capture::Fingerprint};
 #[cfg(unix)]
 use std::collections::VecDeque;
@@ -80,7 +81,7 @@ struct Scanned {
 }
 
 pub(super) fn fingerprint(source: &SourceId) -> Option<Fingerprint> {
-    let fp = Fingerprint::of(&std::fs::metadata(&source.path).ok()?).ok()?;
+    let fp = Fingerprint::of(&stat::path(&source.path).ok()?).ok()?;
     (fp.dev == source.dev && fp.ino == source.ino).then_some(fp)
 }
 
@@ -204,7 +205,7 @@ fn scan(
     let file = File::open(&source.path).map_err(|_| Transient(None))?;
     #[cfg(any(test, feature = "test-support"))]
     tests::point(tests::Stage::Metadata, &source.path).map_err(|_| Transient(None))?;
-    let opened = Fingerprint::of(&file.metadata().map_err(|_| Transient(None))?)
+    let opened = Fingerprint::of(&stat::file(&file).map_err(|_| Transient(None))?)
         .map_err(|_| Transient(None))?;
     if opened != *before || opened.len < through {
         return Err(Transient(None));
@@ -236,7 +237,7 @@ fn scan(
     };
     #[cfg(any(test, feature = "test-support"))]
     tests::point(tests::Stage::AfterScan, &source.path).map_err(|_| Transient(None))?;
-    let after = Fingerprint::of(&file.metadata().map_err(|_| Transient(None))?)
+    let after = Fingerprint::of(&stat::file(&file).map_err(|_| Transient(None))?)
         .map_err(|_| Transient(None))?;
     if after != *before || fingerprint(source).as_ref() != Some(before) {
         return Err(Transient(scanned.resume));

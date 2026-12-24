@@ -1641,6 +1641,7 @@ adk-runtime services::session_backend::stream_tail_guard_tests::tool_use_only_tu
 adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_backstop_rejects_millions_usage | removed | #7651: an_impossible_result_usage_is_never_adopted(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_suppresses_codex_wrapper_result_usage | removed | #7651: a_codex_wrapper_result_usage_is_never_adopted(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime services::session_host::consumer_guard::tests::transcript_completion_is_never_blocked_by_host_evidence | removed | #8705 T3: The first-change guard protected only the deleted legacy tmux row repair.
+adk-runtime services::session_host::create::tests::herdr_create_sends_the_admitted_request_once_and_keeps_every_reply_distinct | removed | [platform=windows] #6082: The create permit fixture reads a Unix dev/inode file witness, which Windows reports as unsupported; the test stays on Unix.
 adk-runtime services::session_host::herdr::policy::apply::* | removed | #10202 N-SH1: 동의 카드에 의한 사용자 config 자동 편집·게시 경로를 삭제한다. checker 및 신규 grant 판정은 유지한다.
 adk-runtime services::session_host::herdr::policy::consent::* | removed | #10202 N-SH1: 동의 카드 preview·응답·재생·동의 전용 custody settlement 및 반환 기능 자체를 삭제한다. 실행 grant·custody는 보존한다.
 adk-runtime services::session_host::herdr::policy::editor::* | removed | #10202 N-SH1: 동의 기반 사용자 config 자동 편집기를 삭제한다. 별도 읽기전용 policy 관측은 유지한다.

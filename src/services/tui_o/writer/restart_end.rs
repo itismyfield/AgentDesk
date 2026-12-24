@@ -12,7 +12,9 @@ use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapture, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, Fingerprint, SourceCapture, file_match, stat,
+};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
@@ -192,7 +194,7 @@ impl VerifiedEnd {
                         reader.fingerprint()
                     }
                     None => std::fs::File::open(&self.source.path)
-                        .and_then(|file| Fingerprint::of(&file.metadata()?)),
+                        .and_then(|file| Fingerprint::of(&stat::file(&file)?)),
                 };
                 current.as_ref().ok() == Some(snapshot) && self.native_current(&self.source)
             })
