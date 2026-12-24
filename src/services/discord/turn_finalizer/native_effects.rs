@@ -13,7 +13,7 @@ use tracing::Instrument;
 use super::cleanup::schedule_input_reaction;
 use super::native_control::capture_effect_row;
 use super::terminal_handler::native_supply::native_completion::{
-    CompletionPayload, classifier_refusal, post_terminal_idle,
+    CompletionPayload, TranscriptSubject, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
@@ -174,7 +174,8 @@ pub fn capture_evidence(
         }
     };
     let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some())
+        && (attribution.owning_episode.is_some()
+            || (evidence.transcript_end.is_some() && transcript_version.is_some())))
     .then(|| CompletionPayload::capture_digest(evidence))
     .flatten();
     let proof = CapturedProof {
@@ -572,7 +573,35 @@ impl<'a> NativeEffectPorts<'a> {
         use EffectConfirmation as Confirm;
         use EffectStep as Step;
         match claim.step() {
-            Step::QueueEligible | Step::ObserveAck => return Ok(Confirm::Done),
+            Step::QueueEligible => return Ok(Confirm::Done),
+            Step::ObserveAck => {
+                if !ended
+                    && claim.outcome().disposition == Disposition::Executed
+                    && claim
+                        .capture()
+                        .proof
+                        .as_ref()
+                        .is_some_and(|p| p.get("transcript_version").is_some())
+                {
+                    let proof = claim_proof(claim)?;
+                    if proof.evidence.transcript_end.is_some()
+                        && let Some(expected) = proof.transcript_version
+                    {
+                        let ticket = proof.evidence.ticket.clone();
+                        let payload =
+                            CompletionPayload::replay(proof.evidence, proof.transcript_digest)
+                                .await;
+                        payload
+                            .persist_exact(
+                                self.shared,
+                                TranscriptSubject::Input(&ticket),
+                                Some(&expected),
+                            )
+                            .await?;
+                    }
+                }
+                return Ok(Confirm::Done);
+            }
             Step::WithdrawalNotice => {
                 self.withdrawal(claim).await?;
                 return Ok(Confirm::Done);
@@ -641,10 +670,12 @@ impl<'a> NativeEffectPorts<'a> {
                     transcript
                         .persist_exact(
                             self.shared,
-                            &row,
-                            owner.map(|value| (value, claim.attempt())),
+                            TranscriptSubject::Episode(
+                                &row,
+                                owner.map(|value| (value, claim.attempt())),
+                                &session,
+                            ),
                             transcript_version.as_ref(),
-                            &session,
                         )
                         .await?;
                     transcript.usage

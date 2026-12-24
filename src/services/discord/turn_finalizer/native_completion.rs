@@ -1,5 +1,6 @@
 use crate::db::session_transcripts::{
-    PersistSessionTranscript, SessionTranscriptEvent, persist_ticketless_run_pg,
+    NativeTranscriptRevision, NativeTranscriptWrite, PersistSessionTranscript,
+    SessionTranscriptEvent, persist_native_completion_cas_db, persist_ticketless_run_pg,
 };
 use crate::db::turns::TurnTokenUsage;
 use crate::domain::provider::ProviderKind;
@@ -18,9 +19,9 @@ use crate::services::discord::turn_finalizer::transcript_lines::{
 use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
-use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
+use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
@@ -117,7 +118,11 @@ pub async fn record(
         return;
     };
     let _ = payload
-        .persist_exact(shared, &row, None, Some(&revision), &source.session_id)
+        .persist_exact(
+            shared,
+            TranscriptSubject::Episode(&row, None, &source.session_id),
+            Some(&revision),
+        )
         .await;
 }
 
@@ -277,6 +282,7 @@ fn read_run(
     tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body,
+        input: None,
         closed_at,
         record_ids,
         events: tools.transcript_events,
@@ -331,7 +337,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         let file = File::open(&source.transcript).map_err(|error| error.to_string())?;
         let opener = read_opener(&mut BufReader::new(&file), range.0, range.1)
             .ok_or("ticketless run opener unavailable")?;
-        let payload = CompletionPayload::capture_range(&source, Some(range.0), range)?;
+        let payload = CompletionPayload::capture_range(&source, Some(range.0), range, None)?;
         Ok::<_, String>((opener, payload))
     });
     let (opener, payload) = read.await.map_err(|e| e.to_string())??;
@@ -420,36 +426,21 @@ async fn record_selector(
     true
 }
 
-fn transcript_entry<'a>(
-    row: &'a InflightTurnState,
-    body: &'a str,
-    events: &'a [SessionTranscriptEvent],
-    turn_id: &'a str,
-    channel_text: &'a str,
-    agent_id: Option<&'a str>,
-) -> PersistSessionTranscript<'a> {
-    PersistSessionTranscript {
-        turn_id,
-        session_key: row.session_key.as_deref(),
-        channel_id: Some(channel_text),
-        agent_id,
-        provider: Some(&row.provider),
-        dispatch_id: row.dispatch_id.as_deref(),
-        user_message: &row.user_text,
-        assistant_message: body,
-        events,
-        duration_ms: crate::services::discord::metrics::recovered_turn_duration_ms(Some(
-            row.started_at.as_str(),
-        )),
-        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
-            Some(MessageId::new(row.user_msg_id)),
-        ),
-    }
+#[derive(Clone, Copy)]
+pub(in crate::services::discord::turn_finalizer) enum TranscriptSubject<'a> {
+    Episode(
+        &'a InflightTurnState,
+        Option<(&'a ChannelOwner, &'a AttemptId)>,
+        &'a str,
+    ),
+    Input(&'a Ticket),
 }
 
 #[derive(Default, serde::Serialize)]
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<String>,
     events: Vec<SessionTranscriptEvent>,
     #[serde(skip)]
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -471,12 +462,20 @@ impl CompletionPayload {
             .as_ref()
             .ok_or("missing native completion source")?;
         let run = evidence.run.as_ref().map(|run| run.start);
-        let (start, end) = evidence.range;
-        let earliest = run.map_or(start, |run| run.min(start));
+        let (start, closer) = evidence.range;
+        let end = evidence.transcript_end.unwrap_or(closer);
+        let input = evidence.transcript_end.and(evidence.membership_range);
+        let earliest = run
+            .into_iter()
+            .chain(input.map(|range| range.0))
+            .fold(start, u64::min);
+        if end > closer || end < start {
+            return Err("native transcript segment exceeds its evidence".into());
+        }
         if end.saturating_sub(earliest) > MAX_PARTIAL_BYTES as u64 {
             return Err("native completion exceeds capture budget".into());
         }
-        let mut payload = Self::capture_range(source, run, evidence.range)?;
+        let mut payload = Self::capture_range(source, run, (start, end), input)?;
         payload.record_ids.extend(evidence.membership_row.clone());
         Ok(payload)
     }
@@ -485,13 +484,19 @@ impl CompletionPayload {
         source: &Source,
         run: Option<u64>,
         (start, end): (u64, u64),
+        member: Option<(u64, u64)>,
     ) -> Result<Self, String> {
         let file = std::fs::File::open(&source.transcript).map_err(|error| error.to_string())?;
         let stamp = capture_stamp(source, &file)?;
         if stamp.len < end {
             return Err("native completion range is not in the source".into());
         }
-        let payload = read_run(source, run, (start, end), &file)?;
+        let mut payload = read_run(source, run, (start, end), &file)?;
+        if let Some((from, to)) = member {
+            payload.input = read_opener(&mut BufReader::new(&file), from, to)
+                .as_ref()
+                .and_then(crate::services::tui_o::writer::input_facts::native::receipt_input);
+        }
         if !still_holds(source, &file, &stamp)? {
             return Err("native completion source changed during capture".into());
         }
@@ -542,45 +547,92 @@ impl CompletionPayload {
     pub(in crate::services::discord::turn_finalizer) async fn persist_exact(
         &self,
         shared: &Arc<SharedData>,
-        row: &InflightTurnState,
-        owner: Option<(&ChannelOwner, &AttemptId)>,
-        expected: Option<&crate::db::session_transcripts::NativeTranscriptRevision>,
-        session_id: &str,
+        subject: TranscriptSubject<'_>,
+        expected: Option<&NativeTranscriptRevision>,
     ) -> Result<(), String> {
-        use crate::db::session_transcripts::{
-            NativeTranscriptWrite, persist_native_completion_cas_db,
+        let (channel_id, message, row) = match subject {
+            TranscriptSubject::Episode(row, _, _) => (row.channel_id, row.user_msg_id, Some(row)),
+            TranscriptSubject::Input(ticket) => (
+                ticket.channel_id,
+                ticket.key.primary().ok_or("native input message missing")?,
+                None,
+            ),
         };
-        let channel = ChannelId::new(row.channel_id);
-        let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
-        let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
-            shared, channel, &turn_id, row,
-        )
-        .instrument(crate::logging::pg_census::path("native_completion.scope"))
-        .await;
-        let channel_text = row.channel_id.to_string();
-        let binding = resolve_role_binding(channel, row.channel_name.as_deref());
+        let channel = ChannelId::new(channel_id);
+        let channel_text = channel_id.to_string();
+        let turn_id = crate::db::turns::discord_turn_id(channel_id, message);
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
         } else {
             &friction.cleaned_response
         };
-        if !body.trim().is_empty() && (routine || !isolated) {
-            let expected = expected.ok_or("native transcript revision not captured")?;
-            let entry = transcript_entry(
-                row,
-                body,
-                &self.events,
-                &turn_id,
-                &channel_text,
-                binding.as_ref().map(|b| b.role_id.as_str()),
-            );
+        let key;
+        let (session_key, keep, channel_context, isolated) = match subject {
+            TranscriptSubject::Episode(row, _, _) => {
+                let (isolated, routine) =
+                    crate::services::discord::turn_bridge::native_completion_scope(
+                        shared, channel, &turn_id, row,
+                    )
+                    .instrument(crate::logging::pg_census::path("native_completion.scope"))
+                    .await;
+                (
+                    row.session_key.as_deref(),
+                    routine || !isolated,
+                    !row.routine_presentation.isolated_run(),
+                    isolated,
+                )
+            }
+            TranscriptSubject::Input(ticket) => {
+                if !self.verified || body.trim().is_empty() {
+                    return Ok(());
+                }
+                let provider = &shared.provider;
+                let logical = ticket.key.owner().ok_or("native input session missing")?;
+                key = channel_key(
+                    shared,
+                    provider,
+                    channel_id,
+                    build_namespaced_session_key(&shared.token_hash, provider, logical),
+                )
+                .await
+                .ok_or("native input session unavailable")?;
+                (Some(key.as_str()), true, false, true)
+            }
+        };
+        if keep && !body.trim().is_empty() {
+            let binding =
+                resolve_role_binding(channel, row.and_then(|r| r.channel_name.as_deref()));
+            let entry = PersistSessionTranscript {
+                turn_id: &turn_id,
+                session_key,
+                channel_id: Some(&channel_text),
+                agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
+                provider: Some(
+                    row.map_or_else(|| shared.provider.as_str(), |r| r.provider.as_str()),
+                ),
+                dispatch_id: row.and_then(|r| r.dispatch_id.as_deref()),
+                user_message: row.map_or(self.input.as_deref().unwrap_or_default(), |r| {
+                    r.user_text.as_str()
+                }),
+                assistant_message: body,
+                events: &self.events,
+                duration_ms: row.and_then(|r| {
+                    crate::services::discord::metrics::recovered_turn_duration_ms(Some(
+                        &r.started_at,
+                    ))
+                }),
+                turn_started_at_millis:
+                    crate::db::session_transcripts::discord_message_started_at_millis(Some(
+                        MessageId::new(message),
+                    )),
+            };
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
                 entry,
                 &self.record_ids,
-                !row.routine_presentation.isolated_run(),
-                expected,
+                channel_context,
+                expected.ok_or("native transcript revision not captured")?,
             )
             .instrument(crate::logging::pg_census::path(
                 "native_completion.transcript",
@@ -592,6 +644,9 @@ impl CompletionPayload {
                 return Err("native completion transcript revision changed".into());
             }
         }
+        let TranscriptSubject::Episode(row, owner, session_id) = subject else {
+            return Ok(());
+        };
         if owner.is_none() {
             let projection =
                 crate::services::discord::inflight::load_inflight_state_read_only_result(

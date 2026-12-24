@@ -104,6 +104,15 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn receipt_input(value: &Value) -> Option<String> {
+    if value["type"] == "response_item" && value["payload"]["role"] == "user" {
+        codex::message_text(&value["payload"]["content"])
+    } else {
+        receipt_body(value).map(|(_, _, text)| dequeue_key(&text).to_owned())
+    }
+}
+
 pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)> {
     let record = crate::services::agent_protocol::claude_record::ClaudeRecord::new(value);
     if record.meta || record.sidechain || record.native_notification() {
@@ -303,6 +312,7 @@ impl Member {
             membership_row: self.row.clone(),
             closer_range: Some(range),
             disposition,
+            transcript_end: None,
             supersedes: None,
             raw: None,
         }
@@ -457,6 +467,7 @@ mod projection {
                 Some(row) => confirmed(&e.namespace, &e.ticket, row),
                 None => e.disposition != Disposition::Executed,
             });
+            self.assign_transcript_ranges(registrations, raw, &mut analysis.evidence)?;
             analysis
                 .barriers
                 .retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
