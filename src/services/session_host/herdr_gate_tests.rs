@@ -1579,6 +1579,124 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
 }
 
 #[test]
+fn idle_cleanup_distinguishes_a_claude_touch_from_a_rewrite() {
+    use crate::services::claude_tui::activity::{self, Background};
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let proof = || {
+        target
+            .idle_cleanup_proven(&claude.row, 360)
+            .map_err(|why| why.as_str())
+    };
+    assert_eq!(activity::observe(IDLE_CLAUDE).background, Background::Clear);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&claude.path)
+        .unwrap();
+    let later = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(3600);
+    file.set_modified(later).unwrap();
+    assert_eq!(proof(), Ok(()));
+
+    let original = std::fs::read_to_string(&claude.path).unwrap();
+    std::fs::write(&claude.path, original.replace("hello", "world")).unwrap();
+    file.set_modified(later + Duration::from_secs(1)).unwrap();
+    assert_eq!(proof(), Err("claude_background_unknown"));
+}
+
+#[test]
+fn idle_cleanup_resumes_a_claude_transcript_beyond_one_read_budget() {
+    use std::io::Write;
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let initial = std::fs::read(&claude.path).unwrap();
+    let mut file = std::fs::File::create(&claude.path).unwrap();
+    let padding = format!(
+        "{}\n",
+        json!({"type":"attachment","content":"x".repeat(256 * 1024)})
+    );
+    for _ in 0..1024 {
+        file.write_all(padding.as_bytes()).unwrap();
+    }
+    file.write_all(&initial).unwrap();
+    let proof = || {
+        target
+            .idle_cleanup_proven(&claude.row, 360)
+            .map_err(|why| why.as_str())
+    };
+    assert_eq!(proof(), Err("claude_background_unknown"));
+    crate::services::claude_tui::activity::poll_for_tests();
+    assert_eq!(proof(), Ok(()));
+}
+
+#[test]
+fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
+    use crate::services::claude_tui::activity::{self, Background};
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let channel = claude.row.owner.channel_id.parse().unwrap();
+    let initial = std::fs::read_to_string(&claude.path).unwrap();
+    let line = |row: Value| format!("{row}\n");
+    let padding = line(
+        json!({"type":"attachment","attachment":{"type":"file","content":"x".repeat(256 * 1024)}}),
+    )
+    .repeat(18);
+    let launch = |name: &str, ack: Value| {
+        line(
+            json!({"type":"assistant","timestamp":claude.at,"message":{"content":[
+            {"type":"tool_use","id":"tool","name":name,"input":{"run_in_background":true}}]}}),
+        ) + &line(
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool"}]},"toolUseResult":ack}),
+        )
+    };
+    let notice = |id: &str| {
+        line(
+            json!({"type":"user","isMeta":true,"message":{"content":format!(
+                "<task-notification><tool-use-id>tool</tool-use-id><task-id>{id}</task-id><status>completed</status></task-notification>"
+            )}}),
+        )
+    };
+    let bash = launch("Bash", json!({"backgroundTaskId":"task"}));
+    let agent = launch(
+        "Agent",
+        json!({"status":"async_launched","agentId":"worker"}),
+    );
+    let done_bash = notice("task");
+    let done_agent = notice("worker");
+    let result = line(json!({"type":"result","timestamp":claude.at,"sessionId":IDLE_CLAUDE_SID}));
+    let pending = Err("claude_child_pending");
+    let unknown = Err("claude_background_unknown");
+    for (name, prefix, suffix, expected) in [
+        ("clean", "", "", Ok(())),
+        ("late Bash", "", bash.as_str(), pending),
+        ("unfinished Bash", &bash, "", pending),
+        ("finished Bash", &bash, done_bash.as_str(), Ok(())),
+        ("finished Agent", &agent, done_agent.as_str(), Ok(())),
+        ("unreadable Agent transcript", &agent, "", unknown),
+        ("invalid record", "", "invalid\n", unknown),
+        (
+            "foreign session",
+            "",
+            "{\"sessionId\":\"other\"}\n",
+            unknown,
+        ),
+    ] {
+        activity::forget_for_tests(IDLE_CLAUDE);
+        let transcript = format!("{initial}{prefix}{padding}{suffix}{result}");
+        std::fs::write(&claude.path, transcript).unwrap();
+        let proof = target.idle_cleanup_proven(&claude.row, 360);
+        assert_eq!(proof.map_err(|why| why.as_str()), expected, "{name}");
+        if expected != unknown {
+            let cached = activity::cached_for_channel(channel).unwrap();
+            let background = expected.map_or(Background::ChildPending, |_| Background::Clear);
+            assert_eq!(cached.background, background, "{name}");
+        }
+    }
+}
+
+#[test]
 fn idle_cleanup_rejects_a_runtime_id_missing_from_the_pinned_path() {
     use crate::services::tui_prompt_dedupe::{
         register_tmux_runtime_binding, runtime_binding_for_tmux_session,
