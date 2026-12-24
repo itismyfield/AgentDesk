@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::SharedData;
 use crate::services::discord::relay_health::CoordFrontierObservation;
+use crate::services::discord::turn_presence::activity::{admitted_session, admitted_sessions};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HostLiveness, operation_policy::historical_execution_liveness,
@@ -53,16 +56,38 @@ impl SessionEnrichment {
         provider: Option<&ProviderKind>,
         channel: ChannelId,
     ) -> Self {
-        use std::sync::atomic::Ordering::Acquire;
         let tmux_session = match provider {
-            Some(provider) => {
-                crate::services::discord::turn_presence::activity::admitted_session(
-                    shared, provider, channel,
-                )
-                .await
-            }
+            Some(provider) => admitted_session(shared, provider, channel).await,
             None => None,
         };
+        Self::observe(shared, provider, channel, tmux_session).await
+    }
+
+    /// [`Self::load`] of every one of `channels`, in order, from one database read.
+    pub async fn load_all(
+        shared: &SharedData,
+        provider: Option<&ProviderKind>,
+        channels: &[ChannelId],
+    ) -> Vec<Self> {
+        let sessions = match provider {
+            Some(provider) => admitted_sessions(shared, provider, channels).await,
+            None => HashMap::new(),
+        };
+        let mut loaded = Vec::with_capacity(channels.len());
+        for channel in channels {
+            let tmux_session = sessions.get(channel).cloned();
+            loaded.push(Self::observe(shared, provider, *channel, tmux_session).await);
+        }
+        loaded
+    }
+
+    async fn observe(
+        shared: &SharedData,
+        provider: Option<&ProviderKind>,
+        channel: ChannelId,
+        tmux_session: Option<String>,
+    ) -> Self {
+        use std::sync::atomic::Ordering::Acquire;
         let watcher_output_path = tmux_session.as_deref().and_then(|name| {
             (crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(name)
                 == Some(channel.get()))
