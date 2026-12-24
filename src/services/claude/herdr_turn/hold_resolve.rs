@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const RECEIPT: Duration = Duration::from_secs(15);
+pub(crate) const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 

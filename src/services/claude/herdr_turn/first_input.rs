@@ -183,7 +183,7 @@ pub(super) fn submit_owned(
     };
     let (cancel, sender) = (turn.cancel.clone(), sender.clone());
     let nonce = attached.nonce.clone();
-    let notice = post.map(|post| Arc::new(move |hold: &str| post(&nonce, hold)) as Arc<Notice>);
+    let notice = post.map(|post| notice_of(post, &nonce));
     crate::services::claude_tui::owner_input::run_herdr_hook(
         hook,
         lineage,
@@ -466,6 +466,11 @@ fn held_record(
         Some((&attached.transcript, before)),
         started_at,
     )
+}
+
+pub(crate) fn notice_of(post: Arc<HoldNotice>, nonce: &str) -> Arc<Notice> {
+    let nonce = nonce.to_owned();
+    Arc::new(move |hold: &str| post(&nonce, hold))
 }
 
 pub(crate) fn input_record(
