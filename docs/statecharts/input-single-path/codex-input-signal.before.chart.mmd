@@ -1,0 +1,17 @@
+---
+title: "Codex input on Herdr: start signal, approval hold and the rollout as the receipt"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Path to the ComposerGetsInput bug
+    lg1: Repeats forever, so ComposerGetsInput breaks
+  }
+  class lg0 bugPath
+  class lg1 repeats
+  s0: Codex takes keys, but the screen parser cannot read its new status line
+  s1: Both inputs refused, nothing typed
+  [*] --> s0
+  s0 --> s0: a command asks for approval or the wait times out: refused with a reason or a person answers or the hook grows 2 s old
+  s0 --> s1: the wait times out: refused with a reason
+  class s0 bugPath
+  class s1 repeats

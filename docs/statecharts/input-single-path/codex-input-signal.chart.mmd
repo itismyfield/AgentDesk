@@ -1,0 +1,26 @@
+---
+title: "Codex input on Herdr: start signal, approval hold and the rollout as the receipt"
+---
+stateDiagram-v2
+  s0: Codex starting: no window title yet, input waits
+  s1: Codex takes keys: type the first input at once
+  s2: Input typed: held until the rollout shows it
+  s3: Restarted: the hold file still names the typed input
+  s4: Typed input is in the rollout
+  s5: Codex takes keys: type the next input at once
+  s6: Approval window: the hook or the title says so, input waits
+  s7: Both inputs typed and answered
+  [*] --> s0
+  s0 --> s1: Codex writes its first window title
+  s1 --> s2: paste and Enter
+  s2 --> s3: dcserver restarts
+  s2 --> s4: the rollout records the text
+  s4 --> s3: dcserver restarts
+  s4 --> s5: the reader finds the text, or its read ends
+  s3 --> s5: the next input finds the text
+  s5 --> s2: paste and Enter
+  s5 --> s6: a command asks for approval
+  s4 --> s6: the reader finds the text, or its read ends
+  s3 --> s6: the next input finds the text
+  s4 --> s7: the reader finds the text, or its read ends
+  s6 --> s5: dcserver restarts or the hook grows 2 s old or a person answers
