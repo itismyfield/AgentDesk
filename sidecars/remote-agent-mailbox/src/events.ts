@@ -101,6 +101,8 @@ export class DotEvents {
   }
   async subscribe(p: z.infer<typeof enlist>, grantUntil: number) {
     return this.locks.run('subscription', async () => {
+      const given = URL.parse(p.delivery.url)?.origin
+      if (given && given !== this.s.cfg.origin) process.stderr.write('mailbox callback origin refused\n')
       const url = callbackUrl(p.delivery.url, this.s.cfg.origin).href,
         secret = p.delivery.secret
       const key = Buffer.from(secret.slice(6), 'base64')
