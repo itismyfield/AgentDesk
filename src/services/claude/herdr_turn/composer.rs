@@ -83,7 +83,7 @@ pub(super) fn retry_screen(
         None if bound => readiness::followup_target(session, Some(path)),
         None => readiness::observe_restored(session, Some(path)).is_some(),
     };
-    if ready {
+    if ready && !readiness::dialog_open(session) {
         Screen::Ready
     } else {
         Screen::Unknown
