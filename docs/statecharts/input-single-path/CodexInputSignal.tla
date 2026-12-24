@@ -18,7 +18,8 @@ VARIABLE r
 \* "title-only"  an approval is read from the window title alone
 \* "shell-title" the launch script leaves the title that the shell wrote
 \* "local-write" the hold ends when the keys are written
-Modes == {"after", "before", "unchecked", "title-only", "shell-title", "local-write"}
+\* "no-settle"   after a restart nothing ends the hold of an input that Codex dropped
+Modes == {"after", "before", "unchecked", "title-only", "shell-title", "local-write", "no-settle"}
 Ids == 1..2
 
 Init == r = [mode |-> Mode, readable |-> Readable,  \* constants, kept for the chart labels
@@ -40,7 +41,7 @@ EmptyComposer == Readable /\ r.pane = "composer" /\ r.ask = "none"
 Approval == r.ask = "titled" \/ (Mode # "title-only" /\ r.hook)
 MayType(i) ==
     CASE Mode = "before" -> EmptyComposer
-      [] Mode # "before" /\ Cold(i) -> r.title # "none"
+      [] Mode # "before" /\ Cold(i) -> r.title # "none" /\ r.ask # "titled"
       [] Mode = "unchecked" /\ ~Cold(i) -> TRUE
       [] OTHER -> ~Approval
 
@@ -80,7 +81,8 @@ Type ==
                           !.badStart = @ \/ r.pane # "composer",
                           !.badAsk = @ \/ r.ask # "none",
                           !.badNext = @ \/ \E j \in 1..(i - 1) :
-                              r.q[j] = "typed" /\ ~r.rec[j] /\ r.reader[j] # "ended"]
+                              r.q[j] = "typed" /\ ~r.rec[j]
+                              /\ r.reader[j] \notin {"ended", "settled"}]
 \* The running reader meets the text in the rollout.
 ReaderSees ==
     /\ r.hold # 0 /\ r.reader[r.hold] = "reads" /\ r.rec[r.hold]
@@ -102,6 +104,13 @@ Restart ==
 NextFinds ==
     /\ r.hold # 0 /\ r.reader[r.hold] = "none" /\ r.rec[r.hold] /\ \E i \in Ids : First(i)
     /\ r' = [r EXCEPT !.hold = 0]
+\* The next input waits until the held text is 15 s old and still not in the rollout, posts one
+\* notice that the held input was not delivered, and ends the hold. Time is not modelled: this
+\* happens only where the record can never come.
+NextSettles ==
+    /\ Mode # "no-settle" /\ ~Records
+    /\ r.hold # 0 /\ r.reader[r.hold] = "none" /\ \E i \in Ids : First(i)
+    /\ r' = [r EXCEPT !.hold = 0, !.reader[r.hold] = "settled"]
 \* An input is refused with a reason. Time is not modelled: a wait ends this way only where what it
 \* waits for can never come.
 Refuse ==
@@ -109,15 +118,17 @@ Refuse ==
         /\ First(i) /\ TurnFree(i)
         /\ \/ Cold(i) /\ ~Starts /\ ~MayType(i)
            \/ Mode = "before" /\ ~Readable
-           \/ r.hold # 0 /\ r.reader[r.hold] = "none" /\ ~Records
+           \/ Mode = "no-settle" /\ r.hold # 0 /\ r.reader[r.hold] = "none" /\ ~Records
         /\ r' = [r EXCEPT !.q[i] = "refused"]
 Wait == UNCHANGED r
 
 Next == Boot \/ AskOpens \/ AskTitled \/ AskAnswered \/ Record \/ HookExpires \/ Type
-        \/ ReaderSees \/ ReadEnds \/ Restart \/ NextFinds \/ Refuse \/ Wait
+        \/ ReaderSees \/ ReadEnds \/ Restart \/ NextFinds \/ NextSettles
+        \/ Refuse \/ Wait
 Spec == Init /\ [][Next]_r
         /\ WF_r(Boot) /\ WF_r(AskTitled) /\ WF_r(AskAnswered) /\ WF_r(Record) /\ WF_r(HookExpires)
-        /\ WF_r(Type) /\ WF_r(ReaderSees) /\ WF_r(ReadEnds) /\ WF_r(NextFinds) /\ WF_r(Refuse)
+        /\ WF_r(Type) /\ WF_r(ReaderSees) /\ WF_r(ReadEnds) /\ WF_r(NextFinds)
+        /\ WF_r(NextSettles) /\ WF_r(Refuse)
 
 \* ---- rules ----
 InputTypeOK ==
@@ -125,12 +136,13 @@ InputTypeOK ==
     /\ r.pane \in {"launching", "composer"} /\ r.title \in {"none", "shell", "codex"}
     /\ r.ask \in {"none", "open", "titled"} /\ r.hook \in BOOLEAN /\ r.hold \in 0..2
     /\ \A i \in Ids : r.q[i] \in {"queued", "typed", "refused"}
-                      /\ r.reader[i] \in {"none", "reads", "ended"}
+                      /\ r.reader[i] \in {"none", "reads", "ended", "settled"}
 \* No key reaches the shell or a window that stands before the composer.
 NoKeyBeforeStart == ~r.badStart
 \* No key reaches an open approval window: there an Enter runs the pending command.
 NoKeyIntoApproval == ~r.badAsk
-\* No input is typed while an earlier one is neither in the rollout nor given up by its reader.
+\* No input is typed while an earlier one is neither in the rollout nor given up: by its reader's
+\* end, or after a restart with a notice.
 NextWaitsForRecord == ~r.badNext
 \* Every input is typed or refused with a reason.
 EveryInputAnswered == \A i \in Ids : <>(r.q[i] # "queued")
