@@ -302,7 +302,7 @@ pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportRes
              ORDER BY m.id, j.settled_at DESC
          )
          SELECT j.stage_id AS stage,
-             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by IS NOT NULL) AS accepted,
+             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by <> j.made) AS accepted,
              (SELECT COUNT(DISTINCT r.item_uid) FROM redone r WHERE r.stage_id = j.stage_id) AS redone,
              COUNT(DISTINCT j.made) FILTER (WHERE j.outcome = 'passed' AND EXISTS (
                  SELECT 1 FROM jsonb_array_elements(j.failures) f

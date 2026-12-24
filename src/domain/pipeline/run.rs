@@ -269,6 +269,16 @@ impl Run {
         self.accepted_by.is_some() && self.revoked_at.is_none()
     }
 
+    pub(super) fn accept(&mut self, by: Uuid, draft: String) {
+        self.accepted_by = Some(by);
+        self.revoked_at = None;
+        self.picked = Some(draft);
+    }
+
+    pub fn taken_as_best(&self) -> bool {
+        self.accepted() && self.accepted_by == Some(self.id)
+    }
+
     pub fn ended(&self, outcome: Outcome) -> bool {
         self.outcome == Some(outcome)
     }

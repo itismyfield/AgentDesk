@@ -204,6 +204,55 @@ fn the_same_result_after_an_appeal_is_rejected_without_rejudging() {
 }
 
 #[test]
+fn a_clip_a_person_sent_back_is_never_taken_as_best_again() {
+    let mut flow = until(Flow::new("youtube_video", 0), "clip[s02]");
+    flow.case.cap_usd = Some(1000.0);
+    let made = flow.only("clip[s02]");
+    let report = flow.good(made);
+    flow.settle(made, report.clone()).unwrap();
+    let mut flow = until(flow, "approve");
+    flow.choose("approve", "rework");
+    flow.case.redo("clip", "s02", "손을 고친다").unwrap();
+    for _ in 0..2 {
+        flow.plan();
+        let again = flow.only("clip[s02]");
+        flow.settle(again, report.clone()).unwrap();
+    }
+    flow.plan();
+    let trace = flow.trace();
+    let mut clips = flow.at("clip", "s02").into_iter();
+    assert!(!clips.any(Run::accepted), "{trace:#?}");
+    assert_eq!(flow.asks("clip"), 1, "{trace:#?}");
+}
+
+#[test]
+fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
+    let mut flow = until(Flow::new("youtube_video", 0), "clip[s01]");
+    flow.case.cap_usd = Some(1000.0);
+    let first = flow.only("clip[s01]");
+    let report = flow.good(first);
+    flow.settle(first, report.clone()).unwrap();
+    flow.plan();
+    flow.miss("clip_check[s01]", "default", &[]);
+    let second = flow.only("clip[s01]");
+    flow.settle(second, report.clone()).unwrap();
+    let mut flow = until(flow, "compose_check");
+    let taken = flow.at("clip", "s01").into_iter().any(Run::accepted);
+    assert!(taken, "{:#?}", flow.trace());
+    flow.miss("compose_check", "clip", &["s01"]);
+    flow.choose("compose", "remake");
+    for _ in 0..2 {
+        let again = flow.only("clip[s01]");
+        flow.settle(again, report.clone()).unwrap();
+        flow.plan();
+    }
+    let trace = flow.trace();
+    let mut clips = flow.at("clip", "s01").into_iter();
+    assert!(!clips.any(Run::accepted), "{trace:#?}");
+    assert_eq!(flow.asks("clip"), 1, "{trace:#?}");
+}
+
+#[test]
 fn a_late_result_never_touches_the_new_round() {
     let mut flow = until(Flow::new("code", 0), "ci");
     let ci = flow.only("ci");
@@ -898,11 +947,6 @@ fn accepted_clip() -> Flow {
         flow.pass("clip[s01]");
         flow.miss("clip_check[s01]", "default", &[]);
     }
-    let limit = flow.only("clip[s01]");
-    let options = flow.run(limit).input.ask.clone().unwrap().options;
-    let mut keys = options.into_iter().filter_map(|option| option.key);
-    let accept = keys.rfind(|key| key.starts_with("accept-")).unwrap();
-    flow.choose("clip[s01]", &accept);
     flow
 }
 
