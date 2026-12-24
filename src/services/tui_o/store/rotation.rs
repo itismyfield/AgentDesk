@@ -195,6 +195,21 @@ pub(crate) struct SettledParkedPrefix {
 }
 
 impl Rotation {
+    pub(super) fn delivery_scope(
+        &self,
+        key: &str,
+        source: &SourceId,
+        ledger: &ledger::LedgerState,
+    ) -> Option<(u64, u64)> {
+        let scope = match self.links.get(key) {
+            Some(link) if &link.source == source => link.spool_gc_start()?,
+            Some(_) => return None,
+            None => (0, 0),
+        };
+        let resolved = ledger.boundary_resolved(source);
+        resolved.is_none_or(|from| from == scope.1).then_some(scope)
+    }
+
     pub(crate) fn devices(&self, source: &SourceId) -> &[u64] {
         self.devices
             .get(&source_key(source))

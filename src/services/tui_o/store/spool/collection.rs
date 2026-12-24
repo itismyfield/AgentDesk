@@ -139,18 +139,12 @@ impl super::super::OStore {
                     return Ok(false);
                 }
             }
-            let link = rotation.links.get(key);
-            let scope = link.map_or(Some((0, 0)), |link| {
-                (&link.source == source)
-                    .then(|| link.spool_gc_start())
-                    .flatten()
-            });
+            let Some(scope) = rotation.delivery_scope(key, source, &ledger) else {
+                return Ok(false);
+            };
             let mut end = ledger.gc_through(source).unwrap_or(origin);
-            if scope.is_none()
-                || ledger
-                    .gc_segments(source)
-                    .first()
-                    .is_some_and(|&(start, _)| start != origin)
+            if let Some(&(start, _)) = ledger.gc_segments(source).first()
+                && start != origin
             {
                 return Ok(false);
             }
@@ -161,7 +155,7 @@ impl super::super::OStore {
                     ledger.settled_replay(source),
                 );
                 if proof.is_some_and(|proof| {
-                    !proof.open_holes.is_empty() || Some((proof.bind_seq, proof.owed_from)) != scope
+                    !proof.open_holes.is_empty() || (proof.bind_seq, proof.owed_from) != scope
                 }) {
                     return Ok(false);
                 }
@@ -193,24 +187,16 @@ impl super::super::OStore {
                         };
                         let (header, _) =
                             read_header(&path, &mut BufReader::new(File::open(&path)?))?;
+                        let version = header.identity_version;
+                        let owed_from = proven.max(scope.1);
                         scan_segment(&path, |frame| {
-                            let owed = frame.start() >= proven
-                                && link.is_none_or(|link| link.boundary.owes(frame.start()));
-                            settled &= !frame.misplaced_skip(origin)
-                                && match &frame {
-                                    SpoolFrame::Record(record) if owed => {
-                                        provider.is_some_and(|provider| {
-                                            tail_settled(
-                                                &ledger,
-                                                (channel, provider),
-                                                source,
-                                                record,
-                                                header.identity_version,
-                                            )
-                                        })
-                                    }
-                                    _ => true,
-                                };
+                            settled &= match &frame {
+                                SpoolFrame::Record(r) if r.start >= owed_from => provider
+                                    .is_some_and(|p| {
+                                        tail_settled(&ledger, (channel, p), source, r, version)
+                                    }),
+                                _ => !frame.misplaced_skip(origin),
+                            };
                         })?
                     };
                     if !settled
