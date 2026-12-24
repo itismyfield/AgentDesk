@@ -144,33 +144,7 @@ pub(in crate::services::discord) async fn drain_queue_exit_markers(
     }
 }
 
-pub async fn drain_dispatched_queue_markers(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    head_message_id: MessageId,
-    sources: &[SourceMessageQueuedGeneration],
-) {
-    if let Some(head_generation) = sources
-        .iter()
-        .find(|source| source.message_id == head_message_id)
-        .map(|source| source.queued_generation)
-    {
-        turn_view_reconciler::note_intake_turn_started(
-            shared,
-            http,
-            channel_id,
-            head_message_id,
-            effective_queued_generation(shared, head_generation),
-            "dispatch_queued_turn_started",
-        )
-        .await;
-    }
-    let source = "dispatch_queued_turn_marker_clear";
-    drain_pending_markers(shared, http, channel_id, head_message_id, sources, source).await;
-}
-
-pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
+pub async fn start_and_drain_kickoff_markers(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
@@ -185,18 +159,6 @@ pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
         "idle_kickoff_queued_turn_started",
     )
     .await;
-    let source = "idle_kickoff_queue_marker_clear";
-    drain_pending_markers(shared, http, channel_id, head_message_id, sources, source).await;
-}
-
-async fn drain_pending_markers(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    head_message_id: MessageId,
-    sources: &[SourceMessageQueuedGeneration],
-    source: &'static str,
-) {
     for source_generation in sources {
         for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
             if emoji == queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
@@ -211,7 +173,7 @@ async fn drain_pending_markers(
                 source_generation.message_id,
                 emoji,
                 source_generation.queued_generation,
-                source,
+                "idle_kickoff_queue_marker_clear",
             )
             .await;
         }
@@ -469,7 +431,7 @@ mod tests {
         let ops_after_queue = shared.turn_view_reconciler.ops().len();
         let persisted_before = std::fs::read(persisted_path(channel_id, source)).unwrap();
 
-        drain_dispatched_queue_markers(
+        start_and_drain_kickoff_markers(
             &shared,
             &http,
             channel_id,
@@ -481,6 +443,7 @@ mod tests {
         assert!(
             shared.turn_view_reconciler.ops()[ops_after_queue..]
                 .iter()
+                .filter(|op| op.target.message_id == source)
                 .all(|op| !op.add && op.emoji == '📥'),
             "stale dispatch drain may remove legacy marks but must preserve the newer queue marker"
         );
@@ -504,69 +467,66 @@ mod tests {
             SourceMessageQueuedGeneration::new(requeued, 61),
         ];
 
-        for (kickoff, expected_generation) in [(false, 63), (true, 64)] {
-            let _root = scoped_runtime_root();
-            let mut shared = crate::services::discord::make_shared_data_for_tests();
-            Arc::get_mut(&mut shared)
-                .unwrap()
-                .restart
-                .current_generation = 64;
-            for (message_id, generation) in [(head, 63), (merged, 62), (requeued, 64)] {
-                assert!(
-                    note_added_queued_generation(
-                        &shared,
-                        &http,
-                        channel_id,
-                        message_id,
-                        queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
-                        generation,
-                        "test_seed_queued_input",
-                    )
-                    .await
-                );
-            }
-            assert!(persisted_path(channel_id, merged).exists());
-            let newer_path = persisted_path(channel_id, requeued);
-            let newer = std::fs::read(&newer_path).unwrap();
-            let before = shared.turn_view_reconciler.ops().len();
-
-            if kickoff {
-                start_and_drain_kickoff_markers(&shared, &http, channel_id, head, &sources).await;
-            } else {
-                drain_dispatched_queue_markers(&shared, &http, channel_id, head, &sources).await;
-            }
-
-            let ops = shared.turn_view_reconciler.ops();
-            assert_eq!(
-                ops[before..]
-                    .iter()
-                    .map(|op| (op.target.message_id, op.add, op.emoji))
-                    .collect::<Vec<_>>(),
-                [
-                    (head, false, '📬'),
-                    (head, true, '⏳'),
-                    (merged, false, '📬'),
-                    (merged, false, '🔄'),
-                    (merged, false, '📥'),
-                    (head, false, '📥'),
-                    (requeued, false, '📥'),
-                ],
-                "kickoff={kickoff}"
+        let _root = scoped_runtime_root();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 64;
+        for (message_id, generation) in [(head, 63), (merged, 62), (requeued, 64)] {
+            assert!(
+                note_added_queued_generation(
+                    &shared,
+                    &http,
+                    channel_id,
+                    message_id,
+                    queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
+                    generation,
+                    "test_seed_queued_input",
+                )
+                .await
             );
-            let pending: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(persisted_path(channel_id, head)).unwrap())
-                    .unwrap();
-            assert_eq!(pending["applied"], "pending");
-            assert_eq!(pending["owner_generation"], expected_generation);
-            assert!(!persisted_path(channel_id, merged).exists());
-            assert_eq!(std::fs::read(newer_path).unwrap(), newer);
         }
+        assert!(persisted_path(channel_id, merged).exists());
+        let newer_path = persisted_path(channel_id, requeued);
+        let newer = std::fs::read(&newer_path).unwrap();
+        let before = shared.turn_view_reconciler.ops().len();
+
+        start_and_drain_kickoff_markers(&shared, &http, channel_id, head, &sources).await;
+
+        let ops = shared.turn_view_reconciler.ops();
+        assert_eq!(
+            ops[before..]
+                .iter()
+                .map(|op| (op.target.message_id, op.add, op.emoji))
+                .collect::<Vec<_>>(),
+            [
+                (head, false, '📬'),
+                (head, true, '⏳'),
+                (merged, false, '📬'),
+                (merged, false, '🔄'),
+                (merged, false, '📥'),
+                (head, false, '📥'),
+                (requeued, false, '📥'),
+            ]
+        );
+        let pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(persisted_path(channel_id, head)).unwrap())
+                .unwrap();
+        assert_eq!(pending["applied"], "pending");
+        assert_eq!(pending["owner_generation"], 64);
+        assert!(!persisted_path(channel_id, merged).exists());
+        assert_eq!(std::fs::read(newer_path).unwrap(), newer);
     }
 
     #[tokio::test]
     async fn regression_4049_dispatch_drain_promotes_anchor_before_merged_marker_cleanup() {
         let _root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 61;
         let http = Arc::new(serenity::Http::new("Bot test-token"));
         let channel_id = ChannelId::new(100_000_000_000_191);
         let head = MessageId::new(100_000_000_000_192);
@@ -587,7 +547,7 @@ mod tests {
         assert!(ops_after_queue[0].add && ops_after_queue[0].emoji == '📬');
         assert!(persisted_path(channel_id, head).exists());
 
-        drain_dispatched_queue_markers(
+        start_and_drain_kickoff_markers(
             &shared,
             &http,
             channel_id,
@@ -624,9 +584,9 @@ mod tests {
 
         use turn_view_reconciler::{TurnViewDelivery, TurnViewReconciler};
         let mut retry_shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut retry_shared)
-            .expect("unshared test fixture")
-            .turn_view_reconciler = TurnViewReconciler::with_test_deliveries(vec![
+        let fixture = Arc::get_mut(&mut retry_shared).expect("unshared test fixture");
+        fixture.restart.current_generation = 61;
+        fixture.turn_view_reconciler = TurnViewReconciler::with_test_deliveries(vec![
             TurnViewDelivery::Delivered,
             TurnViewDelivery::Delivered,
             TurnViewDelivery::Failed,
@@ -645,7 +605,7 @@ mod tests {
         .await;
         let path = persisted_path(channel_id, retry_head);
         let queued_before = std::fs::read(&path).expect("queued state before failed start");
-        drain_dispatched_queue_markers(
+        start_and_drain_kickoff_markers(
             &retry_shared,
             &http,
             channel_id,
@@ -664,59 +624,6 @@ mod tests {
             ops[4..].iter().all(|op| op.add || op.emoji != '📬'),
             "drain must preserve the queue marker restored after start delivery failed"
         );
-    }
-
-    #[tokio::test]
-    async fn persisted_v1_dispatch_promotion_clears_orphan_queue_marker() {
-        let _root = scoped_runtime_root();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = Arc::new(serenity::Http::new("Bot test-token"));
-        let channel_id = ChannelId::new(100_000_000_000_195);
-        let head = MessageId::new(100_000_000_000_196);
-        const GENERATION: u64 = 63;
-        write_persisted_v1_queue(&shared, channel_id, head, GENERATION);
-
-        drain_dispatched_queue_markers(
-            &shared,
-            &http,
-            channel_id,
-            head,
-            &[SourceMessageQueuedGeneration::new(head, GENERATION)],
-        )
-        .await;
-
-        let ops = shared.turn_view_reconciler.ops();
-        assert!(
-            ops.iter()
-                .any(|op| op.target.message_id == head && !op.add && op.emoji == '📬'),
-            "v1 dispatch promotion must remove the legacy queue marker"
-        );
-        assert!(
-            ops.iter()
-                .all(|op| op.target.message_id != head || op.emoji != '⏳' || op.add),
-            "legacy drain must preserve the promoted pending marker"
-        );
-        assert_eq!(
-            ops.iter()
-                .filter(|op| op.target.message_id == head && op.add && op.emoji == '⏳')
-                .count(),
-            1,
-            "v1 dispatch promotion must install pending state after cleanup"
-        );
-        assert!(
-            ops.iter()
-                .position(|op| op.target.message_id == head && !op.add && op.emoji == '📬')
-                < ops
-                    .iter()
-                    .position(|op| op.target.message_id == head && op.add && op.emoji == '⏳'),
-            "legacy cleanup must precede pending promotion"
-        );
-        let persisted: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(persisted_path(channel_id, head)).expect("pending state"),
-        )
-        .expect("parse pending state");
-        assert_eq!(persisted["applied"], "pending");
-        assert_eq!(persisted["version"], 1);
     }
 
     #[tokio::test]
@@ -762,6 +669,20 @@ mod tests {
             1,
             "v1 idle kickoff must install pending state after cleanup"
         );
+        let position = |add, emoji| {
+            ops.iter()
+                .position(|op| op.target.message_id == head && op.add == add && op.emoji == emoji)
+        };
+        assert!(
+            position(false, '📬') < position(true, '⏳'),
+            "legacy cleanup must precede pending promotion"
+        );
+        let persisted: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(persisted_path(channel_id, head)).expect("pending state"),
+        )
+        .expect("parse pending state");
+        assert_eq!(persisted["applied"], "pending");
+        assert_eq!(persisted["version"], 1);
     }
 
     #[tokio::test]
@@ -787,7 +708,7 @@ mod tests {
         .await;
         assert!(persisted_path(channel_id, source_a).exists());
 
-        drain_dispatched_queue_markers(
+        start_and_drain_kickoff_markers(
             &shared,
             &http,
             channel_id,

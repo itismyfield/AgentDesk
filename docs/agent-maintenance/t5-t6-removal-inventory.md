@@ -1,6 +1,18 @@
 # T5 → T6 철거 인벤토리 — #5464 (#5071 T5)
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/idle_captured_response.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/destructive_warrant.rs src/services/discord/relay_recovery/idle_tmux.rs -->
+<!-- doc-path-refs: removed src/services/cluster/stream_relay/shutdown.rs src/services/cluster/watcher_supervisor.rs src/services/discord/inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/identity.rs src/services/discord/inflight/model.rs src/services/discord/inflight/model/identity.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate.rs src/services/discord/inflight/save_store/identity_gate/bridge_entry.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs src/services/discord/session_relay_sink/journal.rs src/services/discord/tui_prompt_relay/synthetic_start.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/completion_postlude.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_postlude/channel_episode_scope.rs src/services/discord/turn_bridge/current_message_anchor.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/finalize_epilogue.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/post_loop_finalize.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/tool_arms/authority.rs src/services/discord/turn_bridge/stream_tick.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/guarded_persist.rs src/services/discord/turn_bridge/stream_tick/guarded_persist_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_delivery.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt.rs src/services/discord/turn_context.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission_actor.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/cohort.rs src/services/discord/relay_recovery/authority_observation.rs src/services/discord/relay_recovery/authority_observation/delivery_boundary.rs src/services/discord/relay_recovery/authority_retention.rs scripts/relay_authority_rollout_report.py tests/test_relay_authority_rollout_report.py src/integration_tests.rs scripts/lib_test_inventory_manifest.txt -->
 <!-- doc-path-refs: removed src/server/routes/voice_config.rs -->

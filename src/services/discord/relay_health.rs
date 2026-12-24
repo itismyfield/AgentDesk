@@ -5,8 +5,6 @@
 //! paths can share.
 
 use serde::Serialize;
-mod frontier;
-pub use frontier::{RelayFrontierMutationGuard, RelayFrontierToken};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,13 +175,6 @@ impl RelayHealthSnapshot {
             || self.delivery_active
     }
 
-    /// The three watcher terms that each say this binding is NOT a live relay
-    /// owner: no handle attached, an attached handle whose heartbeat is stale
-    /// (`watcher_attached_stale`), or an in-flight row that does not record the
-    /// watcher as owning the live relay. `watcher_owns_live_relay` is read off
-    /// the row (`SessionEnrichment::watcher_owns_live_relay`) and not off the
-    /// handle, so the first and third terms are independent observations rather
-    /// than one restated twice.
     pub fn watcher_binding_is_not_a_live_relay_owner(&self) -> bool {
         !self.watcher_attached || self.watcher_attached_stale || !self.watcher_owns_live_relay
     }
@@ -191,31 +182,6 @@ impl RelayHealthSnapshot {
     /// True for the restart/desync signature where a watcher handle still looks
     /// live and may even own the tmux session, but the relay frontier never
     /// advanced while the transcript/capture accumulated bytes.
-    ///
-    /// #5071 relay-tail S3: the tail term is a disjunction because on its own it
-    /// now UNDER-fires. `unread_bytes` became three-valued when S1 withdrew the
-    /// durable-frontier synthesis, and its `None` — the enumeration is on
-    /// [`Self::idle_witness_tail_is_not_waiting`] — makes `is_some_and(> 0)`
-    /// false without anything having been measured, silencing dead frontiers
-    /// that are otherwise fully witnessed. Of that three-arm enumeration, the
-    /// only arm this disjunct can actually reach in production is the third
-    /// (row/binding tmux mismatch → frontier unattributable): the other two
-    /// arms leave `last_capture_offset` at `None` as well, so they already fall
-    /// out of the `capture > relay` conjunct above and stay permanently silent
-    /// after S3. In that reachable arm `desynced` is implied (the mismatch is
-    /// one of its disjuncts in `session_enrichment`), so the effective gate is
-    /// mismatch + live pane + capture ahead of a never-moved frontier + an
-    /// independent witness. The second disjunct fires those from
-    /// evidence that never passes through the tail:
-    /// [`Self::watcher_binding_is_not_a_live_relay_owner`]. It is gated on the
-    /// tail being unmeasured, so a measured `Some(0)` keeps its S2 meaning — a
-    /// real drained-tail measurement, which this predicate does not overrule —
-    /// and an unmeasured tail still never fires this predicate by itself.
-    ///
-    /// `last_capture_offset > 0` is deliberately NOT restated in that disjunct:
-    /// the `capture > self.last_relay_offset` conjunct above already entails it
-    /// for every `u64` value of `last_relay_offset`, and the `last_relay_offset
-    /// == 0` conjunct entails it a second time.
     ///
     /// A dead tmux session is not available as one of those witnesses:
     /// `tmux_alive == Some(true)` is a conjunct here, so every shape this
@@ -233,24 +199,6 @@ impl RelayHealthSnapshot {
                     && self.watcher_binding_is_not_a_live_relay_owner()))
     }
 
-    /// #5071 relay-tail S2: the reading of `unread_bytes` that 4987 §-1.4's
-    /// second alive witness needs — see the `pane_idle_confirmed` call site in
-    /// `health::snapshot`.
-    /// The first arm is the channel with NO row, where none of those three can
-    /// even be asked: no row, no `output_path`, no capture coordinate, so the
-    /// field is `None` structurally and never carried a measurement. Requiring
-    /// `Some(0)` there would deny the witness to every rowless channel rather
-    /// than reject evidence, so the arm keeps them.
-    ///
-    /// The second arm is NOT "an active turn" and does not claim a row implies a
-    /// readable path. A row present with `active_turn == None` is a live shape —
-    /// `health::snapshot::relay_active_turn_from_inflight` reports `None` for a
-    /// #3631 rebind-origin row and for an ownerless TUI-direct `ExternalInput`
-    /// row — and such a row may itself have no `output_path` at all. All this
-    /// arm requires is that the measurement was attempted and read empty: with a
-    /// row present the `None` is unknown, and an unknown tail cannot witness
-    /// liveness whether the stat failed, the path was absent or the frontier was
-    /// unattributable. That is the fail-closed reading.
     pub fn idle_witness_tail_is_not_waiting(&self) -> bool {
         if !self.delivery_active {
             return true;

@@ -108,17 +108,6 @@ pub(crate) fn verify_source_for(
     }
 }
 
-/// None means incomplete source evidence; it must never become an accepted fresh launch.
-pub(crate) fn fresh_source_matches(
-    context: &BindingContext,
-    source: &VerifiedCodexHookSource,
-) -> Option<bool> {
-    match fresh_source_evidence(context, source, Some("shadow")) {
-        Ok(evidence) => evidence.map(|()| true),
-        Err(_) => Some(false),
-    }
-}
-
 fn fresh_source_evidence(
     context: &BindingContext,
     source: &VerifiedCodexHookSource,

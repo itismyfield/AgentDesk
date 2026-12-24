@@ -1,131 +1,55 @@
-//! The replay check of an intake turn, right before its inflight projection is saved.
-
 use super::*;
-use crate::db::replay_disposition::write::CanonicalInput;
-use crate::services::discord::replay_policy;
-use crate::services::discord::replay_policy::permit::EffectTarget;
+use crate::services::discord::queue_dispatch::busy_followup_retry::defer_unstarted_turn;
 use crate::services::discord::router::intake_dispatch::replay_admission::{
-    self as admission, PreparedEffectProjection, ReplayStart, StartStop,
+    self as admission, StartStop,
 };
 #[cfg(unix)]
 use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
-pub(in crate::services::discord::router::message_handler) mod common;
+type Checked = Result<(), Result<IntakeExecution, Error>>;
 
-/// What the turn's start registers besides the inflight request itself.
-pub(super) struct StartRequest<'a> {
-    pub(super) provider: &'a ProviderKind,
-    pub(super) channel_id: ChannelId,
-    pub(super) agent_id: Option<&'a str>,
-    pub(super) reply_context: Option<&'a str>,
-    pub(super) uploads: &'a crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    pub(super) session_key: Option<&'a str>,
-    pub(super) prompt: &'a str,
-}
-
-/// A start and whether it is fresh, or the turn's result once a refused start is settled.
-type Checked = Result<(ReplayStart, bool), Result<IntakeExecution, Error>>;
-
-/// Runs `admit`, settling a refused start with `stop`; boxed inside this plain function so the
-/// check's store futures never sit in the intake turn's poll frame.
 pub(super) fn check<'a>(
     shared: &'a Arc<SharedData>,
-    request: StartRequest<'a>,
-    inflight: &'a mut InflightTurnState,
+    provider: &'a ProviderKind,
+    turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
-        let provider = request.provider;
-        match admit(shared, request, inflight).await {
-            Ok(started) => Ok(started),
-            Err(refused) => Err(stop(shared, provider, inflight, cancel_token, refused).await),
+        let Some(pool) = shared
+            .pg_pool
+            .as_ref()
+            .filter(|_| *provider == ProviderKind::Antigravity)
+        else {
+            return Ok(());
+        };
+        let input = admission::discord_input(
+            provider.as_str(),
+            turn.channel_id,
+            turn.user_msg_id,
+            turn.source_message_ids.iter().copied(),
+            &turn.user_text,
+        );
+        match admission::legacy_start(pool, &input).await {
+            Ok(()) => Ok(()),
+            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused).await),
         }
     })
 }
 
-async fn admit(
-    shared: &Arc<SharedData>,
-    request: StartRequest<'_>,
-    inflight: &mut InflightTurnState,
-) -> Result<(ReplayStart, bool), StartStop> {
-    let channel = request.channel_id.get().to_string();
-    let continuation = replay_policy::take_continuation();
-    let uploads: Vec<String> = request
-        .uploads
-        .iter()
-        .map(|upload| upload.history_record())
-        .collect();
-    let sources = inflight.source_message_ids.iter().copied();
-    let input = CanonicalInput {
-        owner_id: inflight.request_owner_user_id.to_string(),
-        agent_id: request.agent_id.unwrap_or_default().to_string(),
-        attachments: serde_json::json!(uploads),
-        reply_context: request.reply_context.map(str::to_string),
-        provenance: if continuation.is_some() {
-            "reentry"
-        } else {
-            "new_input"
-        },
-        ..admission::discord_input(
-            request.provider.as_str(),
-            request.channel_id.get(),
-            inflight.user_msg_id,
-            sources,
-            &inflight.user_text,
-        )
-    };
-    let projection = PreparedEffectProjection {
-        target: EffectTarget::ProviderStart {
-            provider: request.provider.as_str().to_string(),
-            channel,
-        },
-        input_hash: admission::input_hash(request.prompt),
-        binding: serde_json::json!({
-            "turn_nonce": inflight.turn_nonce,
-            "user_msg_id": inflight.user_msg_id,
-        }),
-        session_key: request.session_key.map(str::to_string),
-    };
-    let scope = super::super::provider_dispatch::replay_scope::selected(
-        request.provider,
-        request.channel_id.get(),
-        inflight.tmux_session_name.as_deref(),
-    );
-    common::begin(
-        shared,
-        request.provider,
-        inflight,
-        input,
-        projection,
-        continuation.map(|permit| {
-            (permit, async move {
-                crate::services::discord::inflight::load_inflight_state(
-                    request.provider,
-                    request.channel_id.get(),
-                )
-                .is_none()
-            })
-        }),
-        scope,
-    )
-    .await
-}
-
 /// Settles a start that did not happen: a consumed request releases its claim, a deferred one
 /// goes back to the front of its queue; `Err` when that custody was refused.
-pub(super) async fn stop(
+async fn stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    inflight: &InflightTurnState,
+    turn: &ExecutionContext,
     cancel_token: &Arc<CancelToken>,
     stop: StartStop,
 ) -> Result<IntakeExecution, Error> {
-    let defer = crate::services::discord::live_bridge::defer_unstarted_turn;
     let (requeue, reason) = match &stop {
         StartStop::Consumed => (false, "replay_start_consumed"),
         StartStop::Deferred(why) => {
             tracing::warn!(
-                channel_id = inflight.channel_id,
+                channel_id = turn.channel_id,
                 why,
                 "intake start deferred by its replay check"
             );
@@ -137,16 +61,15 @@ pub(super) async fn stop(
     } else {
         IntakeExecution::ConsumedProtected
     };
-    if inflight.intake_outbox_id().is_some() {
-        defer(shared, provider, inflight, cancel_token, false, reason).await;
-        return Ok(outcome);
-    }
-    if defer(shared, provider, inflight, cancel_token, requeue, reason).await || !requeue {
+    let requeue_here = requeue && turn.intake_outbox_id.is_none();
+    if defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await
+        || !requeue_here
+    {
         return Ok(outcome);
     }
     Err(format!(
         "replay start deferred; channel {} refused the requeue",
-        inflight.channel_id
+        turn.channel_id
     )
     .into())
 }
@@ -183,6 +106,7 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "agy recorded turn awaits custody recovery" => "세션 준비 시간 초과",
         "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
         "agy recorded channel transition busy" => "채널 세션 전환 진행 중",
+        "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
         _ => "실행 준비 중 내부 오류",
     }
 }
@@ -191,22 +115,21 @@ fn setup_failure_reason(error: &str) -> &'static str {
 pub(in crate::services::discord::router::message_handler) async fn defer_unsettled_setup(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
-    state: &InflightTurnState,
+    state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
     elapsed: std::time::Duration,
     error: SetupError,
 ) -> Result<IntakeExecution, Error> {
     use crate::services::discord::gateway::{DiscordGateway, TurnGateway};
     use crate::services::discord::placeholder_controller::edit_message_with_retry;
-    let provider = ProviderKind::Antigravity;
-    let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider, None);
+    let gateway = DiscordGateway::new(http.clone(), shared.clone());
     let notify = |destination, existing, text: String| async move {
         if let Some(message) = existing {
             edit_message_with_retry(&gateway, destination, message, &text)
                 .await
                 .map(|()| message)
         } else {
-            let id = state.effective_busy_followup_retry_user_msg_id();
+            let id = state.busy_followup_retry_user_msg_id;
             gateway
                 .send_notice_with_nonce(destination, &text, &format!("agy-{id}"))
                 .await
@@ -230,7 +153,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     F: std::future::Future<Output = Result<MessageId, String>>,
 >(
     shared: &Arc<SharedData>,
-    state: &InflightTurnState,
+    state: &ExecutionContext,
     cancel: &Arc<CancelToken>,
     elapsed: std::time::Duration,
     error: SetupError,
@@ -239,8 +162,8 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     use crate::services::discord::busy_followup_retry_store as retry;
     let provider = ProviderKind::Antigravity;
     let channel = state.channel_id;
-    let id = state.effective_busy_followup_retry_user_msg_id();
-    let consumed = match state.intake_outbox_id() {
+    let id = state.busy_followup_retry_user_msg_id;
+    let consumed = match state.intake_outbox_id {
         Some(_) => IntakeExecution::Executed,
         None => IntakeExecution::ConsumedProtected,
     };
@@ -272,8 +195,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         ),
     };
     tracing::warn!(channel, %error, reason, charged = decision.is_some(), "agy setup unsettled; input returns to mailbox retry");
-    let defer = crate::services::discord::live_bridge::defer_unstarted_turn;
-    if !defer(
+    if !defer_unstarted_turn(
         shared,
         &provider,
         state,
@@ -285,7 +207,7 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
     {
         return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
     }
-    let outcome = match state.intake_outbox_id() {
+    let outcome = match state.intake_outbox_id {
         Some(_) => IntakeExecution::Executed,
         None => IntakeExecution::Deferred,
     };

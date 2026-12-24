@@ -40,10 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = REPO_ROOT / "scripts" / "hotfile_ratchet.toml"
 PIN_POLICY_METADATA = frozenset(("scripts/hotfile_ratchet.toml", HISTORY_REL_PATH))
 BLOB_HEADER = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)\n")
-REQUIRED_HOTFILES = (
-    "src/services/discord/tui_prompt_relay.rs",
-    "src/services/discord/turn_bridge/mod.rs",
-)
+REQUIRED_HOTFILES = ("src/services/discord/tui_prompt_relay.rs",)
 
 
 def line_count(path: Path) -> int:

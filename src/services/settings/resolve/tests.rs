@@ -182,37 +182,25 @@ type RowCase<'a> = (
 #[test]
 fn row_settings_resolve_row_then_yaml_then_default() {
     let mut yaml = Config::default();
-    yaml.runtime.context_compact_percent = Some(70);
-    let mut claude_yaml = Config::default();
-    claude_yaml.runtime.context_compact_percent_claude = Some(50);
-    let (generic, claude) = (&CONTEXT_COMPACT_PERCENT, &CONTEXT_COMPACT_PERCENT_CLAUDE);
-    let cases: [RowCase; 8] = [
+    yaml.runtime.context_compact_percent_codex = Some(70);
+    let codex = &CONTEXT_COMPACT_PERCENT_CODEX;
+    let cases: [RowCase; 4] = [
         (
-            generic,
-            &[("context_compact_percent", "0")],
+            codex,
+            &[("context_compact_percent_codex", "0")],
             Some(&yaml),
             0,
             K,
         ),
-        (claude, &[("context_compact_percent", "80")], None, 80, K),
-        (claude, &[], Some(&yaml), 70, Y),
-        (claude, &[], None, 60, D),
         (
-            claude,
-            &[("context_compact_percent", "80")],
-            Some(&claude_yaml),
-            50,
+            codex,
+            &[("context_compact_percent_codex", "high")],
+            Some(&yaml),
+            70,
             Y,
         ),
-        (
-            claude,
-            &[("context_compact_percent_claude", "55")],
-            Some(&yaml),
-            55,
-            K,
-        ),
-        (&CONTEXT_COMPACT_PERCENT_CODEX, &[], Some(&yaml), 100, D),
-        (&CONTEXT_COMPACT_LOWER_BOUND_TOKENS, &[], None, 300_000, D),
+        (codex, &[], Some(&yaml), 70, Y),
+        (codex, &[], None, 100, D),
     ];
     for (key, rows, config, value, source) in cases {
         let rows = rows
@@ -270,16 +258,13 @@ fn row_key(key: &RowSetting, yaml_field: &'static str, yaml_sample: &str) -> Key
         kv_key: key.kv_key,
         row_key: true,
         yaml_field,
-        default: match key.inherits {
-            Some(parent) => format!("the `{}` value", parent.kv_key),
-            None => format!("`{}`", key.default),
-        },
+        default: format!("`{}`", key.default),
         rule: "it parses as a non-negative integer",
         yaml_is_read: resolve_row(key, &HashMap::new(), Some(&config)).source == Y,
     }
 }
 
-fn key_rows() -> [KeyRow; 7] {
+fn key_rows() -> [KeyRow; 4] {
     [
         row(
             &DISPATCH_GATE_ENABLED,
@@ -293,24 +278,9 @@ fn key_rows() -> [KeyRow; 7] {
         ),
         row(&RATE_LIMIT_STALE_SEC, "runtime.rate_limit_stale_sec", "900"),
         row_key(
-            &CONTEXT_COMPACT_PERCENT,
-            "runtime.context_compact_percent",
-            "70",
-        ),
-        row_key(
             &CONTEXT_COMPACT_PERCENT_CODEX,
             "runtime.context_compact_percent_codex",
             "90",
-        ),
-        row_key(
-            &CONTEXT_COMPACT_PERCENT_CLAUDE,
-            "runtime.context_compact_percent_claude",
-            "50",
-        ),
-        row_key(
-            &CONTEXT_COMPACT_LOWER_BOUND_TOKENS,
-            "runtime.context_compact_lower_bound_tokens",
-            "200000",
         ),
     ]
 }

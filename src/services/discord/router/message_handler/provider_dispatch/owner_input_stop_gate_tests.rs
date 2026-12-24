@@ -54,7 +54,6 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
                     name: NAME.into(),
                     clock: Arc::new(|| 10_000),
                     until_done: None,
-                    native_pin_submitted: None,
                     observation: None,
                     recovery: Default::default(),
                 };

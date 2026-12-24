@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+use std::process::Command;
 
 pub fn instance_child(test_name: &str) -> bool {
     crate::config::test_instance::tests::instance_child(test_name, "I2B_PROVIDER_CHILD")
@@ -17,159 +19,6 @@ pub fn with_instance(test_name: &str, check: impl FnOnce()) {
 fn overlay(provider: ProviderKind) -> ProviderAuthOverlay {
     let id = format!("test-{}", provider.as_str());
     resolve(provider, Some(&id), None, &queries::provider_auth_catalog()).unwrap()
-}
-
-pub fn synthetic_login_shell(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let shell = root.join("fake-login-shell");
-    std::fs::write(&shell, format!(
-        "#!/bin/sh\nprintf called > '{}'\nprintf '__AGENTDESK_SHELL_ENV__PATH=/synthetic/login-path\\n__AGENTDESK_SHELL_ENV__'\n",
-        root.join("login-shell.called").display(),
-    )).unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
-    shell
-}
-
-#[cfg(test)]
-fn direct_launch(provider: ProviderKind) {
-    use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::agent_protocol::StreamMessage;
-    use crate::services::provider_cli::ProviderExecutionContext;
-    use std::os::unix::fs::PermissionsExt;
-
-    let instance = crate::config::test_instance::current().unwrap().unwrap();
-    let root = &instance.root;
-    let expected_path = std::env::var("PATH").unwrap();
-    let binaries = root.join("direct-binaries");
-    std::fs::create_dir(&binaries).unwrap();
-    let binary = binaries.join(provider.as_str());
-    let capture = root.join("direct.env");
-    let arguments = root.join("direct.argv");
-    let path_capture = root.join("direct.path");
-    let shell = synthetic_login_shell(root);
-    let _shell = Guard::set_path_after_shared_test_env_lock("SHELL", &shell);
-    let (version, response) = match provider {
-        ProviderKind::Claude => (
-            "2.1.0 (Claude Code)",
-            r#"{"type":"result","subtype":"success","result":"ok","session_id":"fixture-session"}"#,
-        ),
-        ProviderKind::Codex => (
-            "codex-cli 0.160.0",
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"#,
-        ),
-        _ => unreachable!(),
-    };
-    std::fs::write(&binary, format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s\\n' '{version}'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"$PATH\" > '{}'\nset -- direct-capture\n{CAPTURE} > '{}'\ncat >/dev/null\nprintf '%s\\n' '{response}'\n",
-        arguments.display(), path_capture.display(), capture.display(),
-    )).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let key = if provider == ProviderKind::Claude {
-        "AGENTDESK_CLAUDE_PATH"
-    } else {
-        "AGENTDESK_CODEX_PATH"
-    };
-    let _binary = Guard::set_path_after_shared_test_env_lock(key, &binary);
-    let context = ProviderExecutionContext {
-        provider: provider.as_str().into(),
-        agent_id: Some(provider.as_str().into()),
-        execution_mode: Some("discord_turn".into()),
-        ..Default::default()
-    };
-    let (tx, rx) = std::sync::mpsc::channel::<StreamMessage>();
-    let result =
-        crate::services::platform::with_provider_execution_context(context, || match provider {
-            ProviderKind::Claude => crate::services::claude::execute_command_streaming(
-                "instance direct prompt",
-                None,
-                root.to_str().unwrap(),
-                tx,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                0,
-            ),
-            ProviderKind::Codex => crate::services::codex::execute_command_streaming(
-                "instance direct prompt",
-                None,
-                root.to_str().unwrap(),
-                tx,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ),
-            _ => unreachable!(),
-        });
-    assert!(result.is_ok(), "{provider:?}: {result:?}");
-    assert!(
-        rx.try_iter()
-            .any(|message| matches!(message, StreamMessage::Done { .. }))
-    );
-    assert_environment_capture(&std::fs::read(&capture).unwrap(), root, "direct-capture");
-    assert_eq!(
-        std::fs::read_to_string(path_capture).unwrap(),
-        expected_path
-    );
-    assert!(!root.join("login-shell.called").exists());
-    let argv = std::fs::read_to_string(arguments).unwrap();
-    if provider == ProviderKind::Claude {
-        assert!(argv.lines().any(|argument| argument == "--output-format"));
-        assert!(argv.lines().any(|argument| argument == "stream-json"));
-    } else {
-        let arguments: Vec<_> = argv.lines().collect();
-        let exec = arguments
-            .iter()
-            .position(|argument| *argument == "exec")
-            .unwrap();
-        assert_eq!(
-            &arguments[exec..exec + 3],
-            &["exec", "--skip-git-repo-check", "--json"]
-        );
-        assert!(
-            arguments
-                .windows(2)
-                .any(|pair| pair == ["-C", root.to_str().unwrap()])
-        );
-        assert_eq!(
-            &arguments[arguments.len() - 2..],
-            &["--", "instance direct prompt"]
-        );
-    }
-}
-
-#[test]
-fn test_instance_claude_direct_launch_preserves_startup_path() {
-    with_instance(
-        concat!(
-            module_path!(),
-            "::test_instance_claude_direct_launch_preserves_startup_path"
-        ),
-        || direct_launch(ProviderKind::Claude),
-    );
-}
-
-#[test]
-fn test_instance_codex_direct_launch_preserves_startup_path() {
-    with_instance(
-        concat!(
-            module_path!(),
-            "::test_instance_codex_direct_launch_preserves_startup_path"
-        ),
-        || direct_launch(ProviderKind::Codex),
-    );
 }
 
 pub const CAPTURE: &str = r#"printf '%s\n' "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$AGENTDESK_API_URL" "$ADK_API_URL" "$AGENTDESK_DCSERVER_LABEL" "$AGENTDESK_RELEASE_TMUX_SESSION" "$AGENTDESK_TEST_MANIFEST" "$AGENTDESK_ROOT_DIR" "$AGENTDESK_CONFIG" "${MEMENTO_ACCESS_KEY+present}" "${ANTHROPIC_API_KEY+present}" "${OPENAI_API_KEY+present}" "${OP_SERVICE_ACCOUNT_TOKEN+present}" "$1""#;
@@ -227,14 +76,6 @@ fn test_instance_provider_resolver_command_and_shell_share_scope() {
                 for key in ["HOME", "AGENTDESK_API_URL", "AGENTDESK_TEST_MANIFEST"] {
                     overlay.unset.insert(key.into());
                 }
-                let mut direct = Command::new("/bin/sh");
-                direct.args(["-c", CAPTURE, "fake-provider", "provider-argument"]);
-                apply_overlay_to_command(&mut direct, &overlay).unwrap();
-                assert_child_environment(
-                    direct.output().unwrap(),
-                    &instance.root,
-                    "provider-argument",
-                );
                 let script = format!(
                     "{}\n[ -z \"${{MEMENTO_MCP_TOKEN+x}}\" ] && [ -z \"${{AGENT_OP_TEST_SECRET+x}}\" ] && [ -z \"${{XDG_DATA_HOME+x}}\" ] && [ -z \"${{CLAUDE_CODE_OAUTH_TOKEN+x}}\" ] || exit 71\n{}",
                     overlay_shell_env_lines(&overlay).unwrap(),
@@ -302,16 +143,10 @@ fn test_instance_provider_rejects_default_unknown_foreign_and_linked_homes() {
             std::fs::rename(&saved, &org).unwrap();
             assert_eq!(queries::provider_auth_catalog().len(), 2);
 
-            let mut credential = Command::new("/bin/false");
-            credential.env("MEMENTO_ACCESS_KEY", "synthetic-child");
-            assert!(
-                apply_overlay_to_command(&mut credential, &overlay(ProviderKind::Codex)).is_err()
-            );
             let mut foreign = overlay(ProviderKind::Codex);
             foreign
                 .env
                 .insert("HOME".into(), "/synthetic/foreign/home".into());
-            assert!(apply_overlay_to_command(&mut Command::new("/bin/false"), &foreign).is_err());
             assert!(overlay_shell_env_lines(&foreign).is_err());
         },
     );
@@ -353,7 +188,6 @@ fn test_instance_provider_snapshot_survives_marker_removal_and_refuses_home_drif
                 Some(std::ffi::OsStr::new(""))
             );
             assert!(resolve(ProviderKind::Claude, None, None, &HashMap::new()).is_err());
-            assert!(apply_overlay_to_command(&mut Command::new("/bin/false"), &overlay).is_err());
             assert!(overlay_shell_env_lines(&overlay).is_err());
             assert!(crate::services::claude_tui::transcript_tail::default_claude_home().is_none());
             assert!(crate::services::codex_tui::rollout_tail::default_codex_home().is_none());

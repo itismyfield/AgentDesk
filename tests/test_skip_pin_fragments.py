@@ -247,10 +247,8 @@ class WriterGateVerdictTests(TempRoot):
             self.fragment(name.replace("_", "-") + ".txt", *rows)
         self.loads += 1
         pin = _load(f"skip_pin_layout_{self.loads}", self.root / LEGACY).PINNED_TEST_ONLY_MODULE_FILES
-        zero = {"EXPECTED_CALL_SITES": {s: {} for s in durable.EXPECTED_CALL_SITES},
-                "EXPECTED_RAW_ATOMIC_MUTATIONS": {}, "EXPECTED_BARE_REFERENCES": {},
-                "EXPECTED_PINNED_USE_ALIASES": {}, "EXPECTED_DEFINITION_FILE_COUNTS": {}}
-        with patch.multiple(durable, **zero):
+        zero = {s: {} for s in durable.EXPECTED_CALL_SITES}
+        with patch.object(durable, "EXPECTED_CALL_SITES", zero):
             return (durable.check(self.root, pinned_test_only_files=pin),
                     intake.check(self.root, {}, pinned_test_only_files=pin))
 

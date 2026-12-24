@@ -6,13 +6,9 @@ mod memory_claim;
 use memory_claim::claim_card_memory;
 mod inline_claim;
 pub(super) mod monitor;
-pub(super) use inline_claim::{claim_event, restore_completion_event};
+pub(super) use inline_claim::claim_event;
 mod retired_metadata;
 pub(super) use retired_metadata::claim_retired_metadata;
-mod missing_card_replacement;
-mod response_chunks;
-mod response_fence;
-mod response_identity;
 mod retention;
 mod terminal_footer;
 
@@ -35,25 +31,7 @@ use retention::cleanup_old_rows_pg;
 #[cfg(test)]
 pub(super) use retention::cleanup_old_rows_pg_checked;
 
-pub(super) use missing_card_replacement::{
-    MissingCardReplacementClaim, claim_missing_card_replacement_without_metadata,
-};
 use terminal_footer::record_footer_only_pg;
-
-#[cfg(test)]
-pub(super) use response_chunks::backdate_response_chunk_post_for_test;
-pub(super) use response_chunks::{
-    PreparedResponseChunk, ResponseChunkJournal, ResponseChunkPrepareError, confirm_response_chunk,
-    mark_response_chunk_ambiguous, mark_response_chunk_posting, prepare_response_chunk,
-};
-pub use response_fence::{
-    ExistingResponseDelivery, ResponseDeliveryClaim, ResponseDeliveryClaimOutcome,
-    ResponseDeliveryOwner,
-};
-pub(super) use response_fence::{
-    claim_existing_response_delivery, claim_response_delivery, mark_response_delivered,
-    mark_response_sent, rebind_response_card, renew_response_delivery,
-};
 
 const LEASE_SECONDS: i64 = 30;
 const RETENTION_DAYS: i64 = 7;
@@ -102,12 +80,6 @@ fn required_store<'a>(sources: impl Into<Sources<'a>>) -> Result<Store<'a>, Stri
 
 fn memory_fallback_unavailable() -> String {
     "task card PostgreSQL authority is unavailable without a database pool".to_string()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StoreIntent {
-    Observation,
-    Promotion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,24 +135,13 @@ pub(super) async fn claim_card(
     preferred_bot_key: &str,
     seed_content: &str,
     seed_hash: &str,
-    intent: StoreIntent,
 ) -> Result<CardClaim, String> {
     match required_store(pool)? {
         Store::Postgres(pool) => {
-            claim_card_pg(
-                pool,
-                scope,
-                preferred_bot_key,
-                seed_content,
-                seed_hash,
-                intent,
-            )
-            .await
+            claim_card_pg(pool, scope, preferred_bot_key, seed_content, seed_hash).await
         }
         #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => {
-            claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash, intent)
-        }
+        Store::Memory => claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash),
     }
 }
 

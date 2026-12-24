@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::test_instance::environment as instance_env;
 use crate::services::provider::ProviderKind;
@@ -404,20 +403,6 @@ fn resolve_at(
     };
     validate_instance_overlay(&overlay).map_err(AuthProfileError::Io)?;
     Ok(overlay)
-}
-
-pub fn apply_overlay_to_command(
-    command: &mut Command,
-    overlay: &ProviderAuthOverlay,
-) -> Result<(), String> {
-    validate_instance_overlay(overlay)?;
-    for key in &overlay.unset {
-        command.env_remove(key);
-    }
-    for (key, value) in &overlay.env {
-        command.env(key, value);
-    }
-    crate::config::test_instance::environment::configure_child_command(command)
 }
 
 fn validate_instance_overlay(overlay: &ProviderAuthOverlay) -> Result<(), String> {
@@ -1159,19 +1144,6 @@ mod tests {
             Some(&"from-secret".to_string())
         );
         assert!(overlay.home.is_none());
-    }
-
-    #[test]
-    fn apply_overlay_sets_and_unsets() {
-        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
-        overlay.env.insert("CODEX_HOME".into(), "/tmp/x".into());
-        overlay.unset.insert("OPENAI_API_KEY".into());
-        let mut command = Command::new("true");
-        apply_overlay_to_command(&mut command, &overlay).unwrap();
-        let debug = format!("{overlay:?}");
-        assert!(debug.contains("CODEX_HOME"));
-        assert!(!debug.contains("/tmp/x"));
-        let _ = fs::metadata("/tmp");
     }
 
     #[test]

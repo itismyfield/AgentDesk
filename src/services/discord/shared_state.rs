@@ -23,10 +23,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use crate::services::provider::ProviderKind;
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
-use super::{
-    ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events,
-};
+use super::{ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_controller};
 
 type CatchUpRetrySweep = for<'a> fn(
     &'a Arc<serenity::Http>,
@@ -36,8 +33,7 @@ type CatchUpRetrySweep = for<'a> fn(
 ) -> PortFuture<'a, ()>;
 
 #[cfg(unix)]
-pub type ChannelOwners =
-    super::native_owners::ChannelOwners<SharedData, super::inflight::InflightTurnState>;
+pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
@@ -48,25 +44,11 @@ pub struct RuntimePorts {
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
-/// #3038 cluster F — live-placeholder/status-panel state: cleanup
-/// tombstones, serialized placeholder edits, the recent live-event/
-/// status-panel feed, and the feature gates deciding whether those events
-/// render into placeholder cards or separate status panels.
 pub struct PlaceholderState {
-    /// Last known placeholder cleanup outcome keyed by provider/channel/message.
-    /// This local tombstone lets watcher finalization reason about cleanup
-    /// even after the inflight file has already been cleared.
-    pub placeholder_cleanup: Arc<placeholder_cleanup::PlaceholderCleanupRegistry>,
     /// Lifecycle FSM + edit coalescer for live-turn placeholder cards (#1255).
     /// Serializes concurrent edits to the same placeholder message_id across
     /// both the async-dispatch and live-turn call paths.
     pub placeholder_controller: Arc<placeholder_controller::PlaceholderController>,
-    /// Per-channel recent tool/system events rendered in Active placeholder cards.
-    pub placeholder_live_events: Arc<placeholder_live_events::PlaceholderLiveEvents>,
-    /// Two-message panel rollout gate (default OFF, #3805). When ON, the
-    /// status panel renders as a separate message below the answer instead
-    /// of the single-message layout.
-    pub two_message_panel_enabled: bool,
 }
 
 /// #3038 cluster G — runtime Discord HTTP cache: gateway serenity context and
@@ -543,9 +525,6 @@ pub struct RestartLifecycle {
     /// Provider-local intake tick activity; the deferred-restart poller uses
     /// it to fence admissions before consuming this provider's shutdown slot.
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
-    /// Number of turns currently in finalization phase (response sending + cleanup).
-    /// Deferred restart must wait until this reaches 0 to avoid killing mid-send turns.
-    pub finalizing_turns: Arc<std::sync::atomic::AtomicUsize>,
     /// Immutable process epoch allocated once when this dcserver boots.
     /// Used to distinguish old (pre-restart) sessions from fresh ones.
     pub current_generation: u64,

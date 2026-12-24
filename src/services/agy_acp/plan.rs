@@ -44,11 +44,11 @@ pub struct ExecutionPlan {
     pub recorded: Option<RecordedStdio>,
 }
 
-pub fn allows_input(enabled: bool, provider: &ProviderKind, dispatch: bool) -> bool {
-    enabled && *provider == ProviderKind::Antigravity && !dispatch
+pub fn allows_input(enabled: bool, provider: &ProviderKind) -> bool {
+    enabled && *provider == ProviderKind::Antigravity
 }
 
-pub fn separate_call(provider: &ProviderKind, text: &str) -> bool {
+pub fn independent_task(provider: &ProviderKind, text: &str) -> bool {
     *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
 }
 
@@ -71,17 +71,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_input_uses_acp_regardless_of_author_but_dispatch_does_not() {
+    fn agy_channel_input_uses_acp_only_while_it_is_enabled() {
         use Driver::{Acp, Print};
         use ProviderKind::{Antigravity, Claude};
-        for (enabled, provider, text, expected) in [
-            (true, Antigravity, "channel", Acp),
-            (true, Antigravity, "DISPATCH: task", Print),
-            (false, Antigravity, "channel", Print),
-            (true, Claude, "channel", Print),
+        for (enabled, provider, expected) in [
+            (true, Antigravity, Acp),
+            (false, Antigravity, Print),
+            (true, Claude, Print),
         ] {
-            let dispatch = separate_call(&provider, text);
-            let eligible = allows_input(enabled, &provider, dispatch);
+            let eligible = allows_input(enabled, &provider);
             assert_eq!(eligible, expected == Driver::Acp);
             assert_eq!(
                 ExecutionPlan::select(enabled, eligible, None).driver,

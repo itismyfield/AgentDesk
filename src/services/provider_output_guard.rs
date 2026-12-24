@@ -8,11 +8,6 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::services::provider::ProviderKind;
 
-pub const BLOCKED_PROVIDER_OUTPUT_BODY: &str =
-    "⚠️ 내부 제어 데이터가 섞인 응답을 차단했습니다. 원문은 전송하지 않았습니다.";
-pub const HELD_PROVIDER_OUTPUT_BODY: &str =
-    "⚠️ 응답에 내부 제어 데이터 가능성이 있어 확인될 때까지 전송을 보류했습니다.";
-
 const SYSTEM_BANNER: &str = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 const PRIVATE_TASK_ANCHORS: &[&str] = &[
     "<task-notification>",
@@ -54,53 +49,6 @@ pub fn inspect_provider_output(provider: &ProviderKind, text: &str) -> ProviderO
         return ProviderOutputVerdict::Clean;
     }
     inspect_claude_prose(&markdown_prose(text))
-}
-
-/// Streaming is stricter than terminal formatting: a complete standalone
-/// control token is not enough to block a legitimate explanation, but it is
-/// held while the response is still growing because a later chunk could turn
-/// it into one of the forbidden compounds.
-pub fn inspect_provider_streaming_output(
-    provider: &ProviderKind,
-    text: &str,
-) -> ProviderOutputVerdict {
-    if !matches!(provider, ProviderKind::Claude) {
-        return ProviderOutputVerdict::Clean;
-    }
-    let prose = markdown_prose(text);
-    match inspect_claude_prose(&prose) {
-        ProviderOutputVerdict::Clean if contains_control_anchor(&prose) => {
-            ProviderOutputVerdict::Hold {
-                kind: ProviderOutputKind::PartialControlMarker,
-            }
-        }
-        verdict => verdict,
-    }
-}
-
-pub fn inspect_provider_streaming_rollover(
-    provider: &ProviderKind,
-    unsent_response: &str,
-    frozen_chunk: &str,
-) -> ProviderOutputVerdict {
-    let whole = inspect_provider_streaming_output(provider, unsent_response);
-    let frozen = inspect_provider_streaming_output(provider, frozen_chunk);
-    match (whole, frozen) {
-        (ProviderOutputVerdict::Blocked { kind }, _)
-        | (_, ProviderOutputVerdict::Blocked { kind }) => ProviderOutputVerdict::Blocked { kind },
-        (ProviderOutputVerdict::Hold { kind }, _) | (_, ProviderOutputVerdict::Hold { kind }) => {
-            ProviderOutputVerdict::Hold { kind }
-        }
-        _ => ProviderOutputVerdict::Clean,
-    }
-}
-
-pub fn safe_blocked_body(_kind: ProviderOutputKind) -> &'static str {
-    BLOCKED_PROVIDER_OUTPUT_BODY
-}
-
-pub fn safe_held_body(_kind: ProviderOutputKind) -> &'static str {
-    HELD_PROVIDER_OUTPUT_BODY
 }
 
 fn inspect_claude_prose(prose: &str) -> ProviderOutputVerdict {
@@ -151,10 +99,6 @@ fn tokens_separated_only_by_whitespace(text: &str, first: &str, second: &str) ->
         remaining = after;
     }
     false
-}
-
-fn contains_control_anchor(prose: &str) -> bool {
-    CONTROL_ANCHORS.iter().any(|anchor| prose.contains(anchor))
 }
 
 fn trailing_control_prefix(prose: &str) -> bool {

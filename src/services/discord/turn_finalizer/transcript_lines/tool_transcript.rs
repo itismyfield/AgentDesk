@@ -600,16 +600,6 @@ impl WatcherToolState {
         }
     }
 
-    pub fn restore_native_codex(
-        &mut self,
-        decoder: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
-        response: &mut String,
-    ) {
-        *response = decoder.response().to_string();
-        self.native_run = decoder.has_started_turn().then_some(NativeRun::codex(None));
-        self.codex_rollout = decoder;
-    }
-
     pub(super) fn observe_native_codex_run(&mut self, record: &Value) {
         if self.native_run.is_none()
             && record["payload"]["type"] == "task_started"

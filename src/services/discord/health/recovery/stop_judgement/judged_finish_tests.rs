@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +16,7 @@ use crate::services::discord::health::recovery::{
     HardStopRuntimeResult, RuntimeTurnStopResult, TOKEN_SUPERSEDED_PATH, stop_channel_runtime,
     stop_result::FINISH_UNOBSERVED_PATH, stop_runtime_turn_preserving_watcher,
 };
-use crate::services::discord::{self as discord, SharedData, inflight};
+use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
@@ -47,8 +46,6 @@ pub(super) async fn after_judge(channel: ChannelId) {
     }
 }
 
-/// A Claude runtime whose channel runs the process turn `judged`, with the provider session,
-/// start time, inflight row and soft queue item the stop must leave to a successor.
 pub(crate) struct Channel {
     pub(crate) shared: Arc<SharedData>,
     pub(crate) registry: Arc<HealthRegistry>,
@@ -81,38 +78,12 @@ impl Channel {
             .mailbox(channel)
             .replace_queue(vec![queued], persistence)
             .await;
-        Self::row(channel, 1);
         Self {
             shared,
             registry,
             channel,
             judged,
         }
-    }
-
-    /// The channel's inflight row for the turn admitted `n`th, with no session name.
-    pub(crate) fn row(channel: ChannelId, n: u64) -> PathBuf {
-        let root = inflight::inflight_runtime_root().expect("inflight root");
-        let path = inflight::inflight_state_path(&root, &claude(), channel.get());
-        let _ = std::fs::remove_file(&path);
-        let user_msg = channel.get() + n;
-        let text = format!("judged finish turn {n}");
-        let row = inflight::InflightTurnState::new(
-            claude(),
-            channel.get(),
-            None,
-            1,
-            user_msg,
-            user_msg + 100,
-            text,
-            None,
-            None,
-            None,
-            Some("fifo".to_string()),
-            0,
-        );
-        inflight::save_inflight_state_create_new(&row).expect("persist the inflight row");
-        path
     }
 
     /// Waits until the stop raised the judged turn's cancel flag, then admits a successor.
@@ -127,7 +98,6 @@ impl Channel {
         }
     }
 
-    /// The successor `next` holds the channel with its row, session and start time, untouched.
     pub(crate) async fn assert_successor_kept(&self, next: &Successor, case: &str) {
         let snapshot = discord::mailbox_snapshot(&self.shared, self.channel).await;
         let held = snapshot.cancel_token.as_ref();
@@ -151,8 +121,6 @@ impl Channel {
         let queued: Vec<_> = queued.map(MessageId::get).collect();
         assert_eq!(queued, [self.channel.get() + QUEUED], "{case}: Y's queue");
         self.assert_runtime_kept(case).await;
-        let path = Self::row_path(self.channel);
-        assert_eq!(file_state(&path), next.row, "{case}: Y's row as it was");
     }
 
     /// The provider session and turn start time a cleanup would clear are still there.
@@ -173,11 +141,6 @@ impl Channel {
         );
         let started = self.shared.turn_start_times.contains_key(&self.channel);
         assert!(started, "{case}: the start time stays");
-    }
-
-    pub(crate) fn row_path(channel: ChannelId) -> PathBuf {
-        let root = inflight::inflight_runtime_root().expect("inflight root");
-        inflight::inflight_state_path(&root, &claude(), channel.get())
     }
 
     fn target(&self) -> TurnLifecycleTarget {
@@ -210,8 +173,6 @@ pub(crate) async fn force_kill(
     stop_channel_runtime(shared, &claude(), channel, "rs13", policy, nameless).await
 }
 
-/// Ends the channel's turn, if any, and admits `Y` in one step, as a turn ending while a queued
-/// message starts; `Y` writes its own row.
 pub(crate) async fn admit_successor(shared: &SharedData, channel: ChannelId) -> Successor {
     let handle = shared.mailbox(channel);
     let next = Arc::new(CancelToken::new());
@@ -221,28 +182,19 @@ pub(crate) async fn admit_successor(shared: &SharedData, channel: ChannelId) -> 
     let start = handle.try_start_turn(next.clone(), UserId::new(8), user_msg);
     let (_, started) = tokio::join!(finish, start);
     assert!(started, "Y holds the channel");
-    let row = Channel::row(channel, 2);
     Successor {
         token: next,
         user_msg,
-        row: file_state(&row),
     }
 }
 
 pub(crate) struct Successor {
     pub(crate) token: Arc<CancelToken>,
     user_msg: MessageId,
-    row: Option<(Vec<u8>, std::time::SystemTime)>,
 }
 
 pub(crate) fn claude() -> ProviderKind {
     ProviderKind::Claude
-}
-
-/// The row's bytes and modification time, which any save changes.
-pub(crate) fn file_state(path: &PathBuf) -> Option<(Vec<u8>, std::time::SystemTime)> {
-    let bytes = std::fs::read(path).ok()?;
-    Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
 
 /// A current-thread runtime on paused time, so a stop's three-second wait passes at once.
@@ -252,8 +204,6 @@ pub(crate) fn run<F: Future>(future: F) -> F::Output {
     runtime.block_on(future)
 }
 
-// A stop whose judged turn ends and whose channel admits a successor during its wait leaves the
-// successor, its queue, row, session and start time, and sets no latch or completion for it.
 #[test]
 fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -289,7 +239,6 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
 
         // A finish the channel's actor does not answer clears nothing and keeps the turn.
         let fx = Channel::new(5_340_131_100).await;
-        let row = file_state(&Channel::row_path(fx.channel));
         let target = fx.target();
         let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue;
         let stop = stop(Some(fx.registry.as_ref()), &target, "rs13");
@@ -299,11 +248,6 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
         };
         let (result, ()) = tokio::join!(stop, unanswered);
         fx.assert_runtime_kept("unanswered").await;
-        assert_eq!(
-            file_state(&Channel::row_path(fx.channel)),
-            row,
-            "unanswered: row"
-        );
         assert!(result.host_guard_kept(), "unanswered: kept");
         fx.shared.mailboxes.remove_fixture_for_test(fx.channel);
     });

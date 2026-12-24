@@ -513,30 +513,6 @@ fn codex_requires_the_selected_profile_and_a_fresh_cache() {
         ),
         None
     );
-    assert!(cached_codex(&cache, 42, Selected::Within(now()), now()).is_some());
-    assert!(
-        cached_codex(
-            &cache,
-            42,
-            Selected::Within(now() - chrono::Duration::milliseconds(1)),
-            now()
-        )
-        .is_some()
-    );
-    let key = ("codex".to_string(), 42);
-    cache.write().unwrap().profiles.get_mut(&key).unwrap().at =
-        now() - chrono::Duration::milliseconds(1);
-    assert_eq!(
-        cached_codex(&cache, 42, Selected::Within(now()), now()),
-        None
-    );
-    cache.write().unwrap().profiles.get_mut(&key).unwrap().at =
-        now() + chrono::Duration::milliseconds(1);
-    assert_eq!(
-        cached_codex(&cache, 42, Selected::Within(now()), now()),
-        None
-    );
-    cache.write().unwrap().profiles.get_mut(&key).unwrap().at = now();
     cache
         .write()
         .unwrap()
@@ -633,7 +609,6 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
     let channel = 7_271_001;
     let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
     overlay.profile_id = "summary-boundary-isolated".into();
-    let intake = Utc::now();
     assert_eq!(
         record_launch(Some(channel), overlay.clone()),
         Ok(overlay.clone())
@@ -688,7 +663,7 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
         snapshot(
             "codex",
             channel,
-            Some(Selected::Within(intake)),
+            Some(Selected::Before(started)),
             None,
             None,
             true,

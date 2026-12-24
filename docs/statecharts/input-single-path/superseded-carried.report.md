@@ -1,5 +1,6 @@
 # Superseded carried row and owner observer rebind (#7896 B)
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/managed_submission.rs src/services/discord/inflight/native_stop_pin.rs -->
 
 Code SHA: `b5e0f2115f` plus this repair. Models: `InputOwnershipConsumedWaiting.tla` (extended) and `ManagedObserverRebind.tla` (new).
 
@@ -17,12 +18,12 @@ Code SHA: `b5e0f2115f` plus this repair. Models: `InputOwnershipConsumedWaiting.
 | `pinVerified` | busy observer pin only | `warm_followup.rs` `busy_owner_observer`, `inflight/native_stop_pin.rs:463` |
 | `aSession` | row `session_id` vs `ClosedBoundary.session` (binding source session) | `carried_turn_close.rs` `session_superseded` |
 | `seed`, `consumed` | busy paste or idle managed start (consumption unknown) | `provider_isolation.rs:153-166`, `inflight/managed_submission.rs:59-84` |
-| `failures`, `marked`, `aGone` | receipt commit failure mark, generic settlement removal, archive | `carried_turn_close.rs` `commit_receipt`, `receipt_settle.rs:147-176` (`settle_marked`, `settle_marked_row`, `settle_boot`) |
+| `failures`, `marked`, `aGone` | receipt commit failure mark, generic settlement removal, archive | `carried_turn_close.rs` `commit_receipt`, `receipt_settle.rs` (`settle_marked`, `settle_marked_row`, `settle_boot`) |
 | `close`, `told` | carried close, outbox dedupe | `carried_turn_close.rs` `try_close`, `retained_notice.rs` `carried_unverified_closed` |
 | `adopt` | hook adoption after the transcript exists | `hook_server/adoption_retry.rs`, `tui_prompt_dedupe::record_hook_adopted_claude_session_id` |
 | `observer` (`pollingA`/`fixedA`/`fixedB`) | `owner_observer` build, `rebound_source` poll/grace | `warm_followup.rs` |
 | `aMeta` | `/clear` cost-state appended to the old transcript | `tests/fixtures/hook_payload/claude-2.1.316.transcript-prefix.jsonl` case `suffix_after_cli_clear` |
-| `receiptA` | the writer's receipt pin for this submit | `provider/native_stop.rs:116-140`, [writer receipt scope (5bcbb82297 기준) L333–L345](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect.rs#L333-L345) |
+| `receiptA` | the writer's receipt pin for this submit | `provider/native_stop.rs`, [writer receipt scope (5bcbb82297 기준) L333–L345](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/discord/queue_io/input_owner/effect.rs#L333-L345) |
 
 ## Results (plain TLC 1.7.4, `scripts/ci/statecharts_tlc.py --base origin/main`)
 

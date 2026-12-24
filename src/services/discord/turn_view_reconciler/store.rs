@@ -354,12 +354,10 @@ impl ResolvedIdentity {
         source: &'static str,
         current: impl FnOnce() -> Option<Arc<serenity::Http>>,
     ) -> Option<Self> {
-        let (kind, http) = match identity {
-            TurnViewIdentity::IntakeHttp(http) => {
-                (TurnViewTargetKind::IntakeUserMessage, Some(http))
-            }
-            TurnViewIdentity::IntakeShared => (TurnViewTargetKind::IntakeUserMessage, current()),
-            TurnViewIdentity::ProviderBot => (TurnViewTargetKind::TuiDirectBotAnchor, current()),
+        let kind = TurnViewTargetKind::IntakeUserMessage;
+        let http = match identity {
+            TurnViewIdentity::IntakeHttp(http) => Some(http),
+            TurnViewIdentity::IntakeShared => current(),
             #[cfg(any(test, feature = "test-support"))]
             TurnViewIdentity::Test(label) => {
                 return Some(Self {

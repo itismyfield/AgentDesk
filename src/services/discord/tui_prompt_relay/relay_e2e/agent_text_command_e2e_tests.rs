@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use poise::serenity_prelude as serenity;
 
 use super::RelayE2eHarness;
-use super::stop_command_catch_up_e2e::{assert_no_unhandled, hold_a_turn, recent_snowflake_base};
+use super::stop_command_catch_up_e2e::{assert_no_unhandled, recent_snowflake_base};
 use crate::domain::bot_role::UtilityBotRole;
 
 /// The announce bot, which agent-to-agent sends post as.
@@ -54,7 +54,7 @@ fn replies_to(harness: &RelayE2eHarness, message: u64) -> Vec<String> {
 async fn announce_bot_stop_interrupts_the_active_turn() {
     let harness = harness_with_announce().await;
     let base = recent_snowflake_base();
-    let (_held, token) = hold_a_turn(&harness, base | 1).await;
+    let token = harness.hold_turn(base | 1).await;
 
     from_announce(&harness, base | 2, "!stop").await;
 
@@ -70,7 +70,6 @@ async fn announce_bot_stop_interrupts_the_active_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clear_stays_a_command_and_never_reaches_chat() {
     let harness = harness_with_announce().await;
-    harness.answer_placeholders_immediately();
     let clear = recent_snowflake_base() | 1;
     let text = format!("<@{}> !clear", super::discord_mock::BOT_ID);
 
@@ -83,12 +82,6 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
     let mailbox = harness.mailbox().await;
     assert!(mailbox.cancel_token.is_none(), "no turn started");
     assert!(mailbox.intervention_queue.is_empty(), "nothing queued");
-    assert_eq!(
-        harness.placeholder_posts(),
-        0,
-        "no chat turn was dispatched"
-    );
-    assert_eq!(harness.provider_starts(), 0);
     assert_eq!(replies_to(&harness, clear).len(), 1);
     assert_no_unhandled(&harness);
 }
@@ -96,7 +89,6 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn() {
     let harness = harness_with_announce().await;
-    harness.answer_placeholders_immediately();
     let restart = recent_snowflake_base() | 1;
 
     from_announce(&harness, restart, "!restart").await;
@@ -108,7 +100,8 @@ async fn announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn()
     );
     let result = replies.last().expect("a restart result");
     assert!(result.contains("재시작하지 않았어요"), "{replies:?}");
-    assert!(harness.provider_inputs().is_empty());
-    assert_eq!(harness.provider_starts(), 0);
+    let mailbox = harness.mailbox().await;
+    assert!(mailbox.cancel_token.is_none(), "no turn started");
+    assert!(mailbox.intervention_queue.is_empty(), "nothing queued");
     assert_no_unhandled(&harness);
 }

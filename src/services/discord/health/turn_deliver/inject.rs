@@ -25,14 +25,12 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject;
 use crate::services::codex_tui::busy_inject as codex_inject;
 use crate::services::discord::SharedData;
-use crate::services::discord::inflight::{InflightTurnState, TurnSource};
 use crate::services::discord::inject_disposition::{self, InjectionOutcome};
 pub(crate) use crate::services::discord::queue_io::human_input::InjectAttempt;
 use crate::services::discord::queue_io::queued_head_inject::{
     BindingKey, binding_key, persistence_failed,
 };
 use crate::services::discord::router::queued_head_inject_covers;
-use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrTarget;
 use crate::services::turn_orchestrator::{
@@ -79,9 +77,7 @@ impl InjectMode {
 /// becomes, and the claim the owner holds on it until the injection ends.
 pub(crate) enum Origin {
     External,
-    /// An admitted iMessage: its paste carries the reply contract, and its GUID is bound to the
-    /// holder's episode before any pane effect.
-    Obligated(ReplyObligation),
+    Obligated,
     QueuedHead {
         expected: QueueIdentity,
         parent: Option<ChannelId>,
@@ -123,52 +119,15 @@ fn codex_enabled(channel_id: u64) -> bool {
     queued_head_inject_covers(ChannelId::new(channel_id), None)
 }
 
-/// Who holds the channel at one read: the mailbox claim and the durable row.
-pub(super) struct Holder {
-    claim: ExpectedClaim,
-    row: Option<RowKey>,
-    pub(super) turn_id: Option<String>,
-}
-
-type RowKey = (TurnSource, u64, String, Option<u64>);
-
-fn row_key(row: &InflightTurnState) -> RowKey {
-    let started = row.started_at.clone();
-    (
-        row.turn_source,
-        row.user_msg_id,
-        started,
-        row.turn_start_offset,
-    )
-}
-
-/// Any holder takes input, except a claimed input whose own row is not on disk: that input has not
-/// reached the pane, so later input waits behind it. `turn_id` names a row's Discord message.
-pub(super) fn holder(
-    snapshot: &ChannelMailboxSnapshot,
-    row: Option<&InflightTurnState>,
-    channel_id: u64,
-) -> Result<Holder, &'static str> {
-    let message = snapshot.active_user_message_id;
-    let claim = snapshot
-        .cancel_token
-        .clone()
-        .map(|token| (token, snapshot.active_turn_kind, message));
-    let own_row = row
-        .zip(message)
-        .is_some_and(|(row, message)| row.user_msg_id == message.get());
-    if claim.is_some() && snapshot.active_turn_kind == ActiveTurnKind::UserOrAgent && !own_row {
+pub(super) fn holder(snapshot: &ChannelMailboxSnapshot) -> Result<ExpectedClaim, &'static str> {
+    let claim = snapshot.cancel_token.clone().map(|token| {
+        let message = snapshot.active_user_message_id;
+        (token, snapshot.active_turn_kind, message)
+    });
+    if claim.is_some() && snapshot.active_turn_kind == ActiveTurnKind::UserOrAgent {
         return Err(INPUT_IN_FLIGHT);
     }
-    let turn_id = row
-        .filter(|row| row.turn_source != TurnSource::ExternalInput && row.user_msg_id != 0)
-        .map(|row| format!("discord:{channel_id}:{}", row.user_msg_id));
-    let row = row.map(row_key);
-    Ok(Holder {
-        claim,
-        row,
-        turn_id,
-    })
+    Ok(claim)
 }
 
 /// Queued input that is not parked, or a head dequeued but not yet claimed, must run before
@@ -195,27 +154,13 @@ struct Target {
     transcript: PathBuf,
     /// The Codex model turn the rollout read as open; None for Claude.
     native_turn: Option<String>,
-    turn_id: Option<String>,
     /// The mailbox claim the holder check judged; the reservation requires it unchanged.
     claim: ExpectedClaim,
     /// Held from the first mailbox read until the owner settles.
     transition: OwnedMutexGuard<()>,
-    row: Option<RowKey>,
     binding: Option<BindingKey>,
     /// The gated pane of a Herdr-hosted session; the effect then never calls tmux.
     herdr: HerdrTarget,
-}
-
-async fn observe(
-    shared: &SharedData,
-    request: &HumanInputRequest,
-) -> (ChannelMailboxSnapshot, Option<InflightTurnState>) {
-    let snapshot = crate::services::discord::mailbox_snapshot(shared, request.channel_id).await;
-    let row = crate::services::discord::inflight::legacy_channel_state(
-        &request.provider,
-        request.channel_id.get(),
-    );
-    (snapshot, row)
 }
 
 async fn live_tui_session(
@@ -223,17 +168,10 @@ async fn live_tui_session(
     channel: ChannelId,
     provider: &ProviderKind,
     runtime: RuntimeHandoffKind,
-    row: Option<&InflightTurnState>,
 ) -> Option<(String, PathBuf, HerdrTarget)> {
     use crate::services::tui_prompt_dedupe::binding_context::{
         SpawnNonceMarker, observe_spawn_nonce_marker,
     };
-    if row
-        .and_then(|row| row.runtime_kind)
-        .is_some_and(|kind| kind != runtime)
-    {
-        return None;
-    }
     let hashes = [shared.token_hash.clone()];
     let session = crate::services::discord::host_key_derivation::derive_channel_session_name(
         shared.pg_pool.as_ref()?,
@@ -243,12 +181,6 @@ async fn live_tui_session(
     )
     .await
     .ok()?;
-    if row
-        .and_then(|row| row.tmux_session_name.as_deref())
-        .is_some_and(|name| name != session)
-    {
-        return None;
-    }
     let target = herdr::bound_pane(shared, provider, channel.get(), &session).await?;
     let path = crate::services::session_host::with_tmux_source_authority(&session, |authority| {
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
@@ -307,18 +239,9 @@ async fn resolve(
         };
         // A session that resolves to no TUI pane of that runtime stops here, before acquiring the
         // session-transition guard or issuing pane I/O.
-        let read = crate::services::discord::inflight::legacy_channel_state;
-        let row = read(&request.provider, channel);
-
-        let pane = live_tui_session(
-            shared,
-            request.channel_id,
-            &request.provider,
-            runtime,
-            row.as_ref(),
-        )
-        .await
-        .ok_or(SESSION_UNRESOLVED)?;
+        let pane = live_tui_session(shared, request.channel_id, &request.provider, runtime)
+            .await
+            .ok_or(SESSION_UNRESOLVED)?;
         let binding = binding_key(&pane.0);
         let native_turn = busy_turn(runtime, &pane.1)?;
         // Held until the pane effect ends. Bounded waiters (claim handback, headless start, /clear,
@@ -328,40 +251,28 @@ async fn resolve(
             .lock(request.channel_id)
             .try_lock_owned()
             .map_err(|_| TRANSITION_BUSY)?;
-        let (snapshot, row) = observe(shared, request).await;
-        let first = holder(&snapshot, row.as_ref(), channel)?;
+        let snapshot = crate::services::discord::mailbox_snapshot(shared, request.channel_id).await;
+        let claim = holder(&snapshot)?;
         if !queued {
             backlog(&snapshot, &request.provider, request.channel_id)?;
         }
         #[cfg(test)]
         test_hook::final_name_lookup(channel);
-        let row = read(&request.provider, channel);
-        if live_tui_session(
-            shared,
-            request.channel_id,
-            &request.provider,
-            runtime,
-            row.as_ref(),
-        )
-        .await
-        .as_ref()
+        if live_tui_session(shared, request.channel_id, &request.provider, runtime)
+            .await
+            .as_ref()
             != Some(&pane)
             || binding_key(&pane.0) != binding
         {
             return Err(SESSION_UNRESOLVED);
-        }
-        if row.as_ref().map(row_key) != first.row {
-            return Err(HOLDER_CHANGED);
         }
         let (session, transcript, herdr) = pane;
         Ok(Target {
             session,
             transcript,
             native_turn,
-            turn_id: first.turn_id,
-            claim: first.claim,
+            claim,
             transition,
-            row: first.row,
             binding,
             herdr,
         })
@@ -404,18 +315,10 @@ pub(crate) async fn attempt(
         Ok(target) => target,
         Err(veto) => return InjectAttempt::NotSent(veto),
     };
+    if matches!(origin, Origin::Obligated) {
+        return InjectAttempt::NotSent(EPISODE_UNIDENTIFIED);
+    }
     let channel = request.channel_id.get();
-    let reply = match &origin {
-        Origin::Obligated(reply) => match busy_episode(request, &target) {
-            Some(episode) => Some((reply.clone(), episode)),
-            None => return InjectAttempt::NotSent(EPISODE_UNIDENTIFIED),
-        },
-        _ => None,
-    };
-    let text = match &reply {
-        Some((reply, _)) => reply.frame(&request.text),
-        None => request.text.clone(),
-    };
     let name = format!("{}:{}", request.source, request.author_id);
     let input = Arc::new(Input {
         channel,
@@ -423,44 +326,25 @@ pub(crate) async fn attempt(
         source: request.source.clone(),
         author: request.author_id.to_string(),
         name,
-        text,
+        text: request.text.clone(),
         nonce: busy_inject::fresh_nonce(),
     });
-    let (session, turn_id) = (target.session.clone(), target.turn_id.clone());
-    let handback = match origin {
-        Origin::External => queue_entry(request, None),
-        Origin::Obligated(reply) => queue_entry(request, Some(&reply)),
-        Origin::QueuedHead { .. } => unreachable!("queued origin has its own owner"),
-    };
+    let session = target.session.clone();
     let owner = Owner {
         shared: shared.clone(),
         provider: request.provider.clone(),
         channel_id: request.channel_id,
-        handback,
-        reply,
+        handback: queue_entry(request, None),
     };
     // The owner outlives a cancelled request: it settles the reservation and any handback itself.
     match tokio::spawn(owner.run(target, input.clone())).await {
         Ok(attempt) => attempt,
         // The owner panicked; its reservation is an orphan and its paste is unknown.
         Err(_) => {
-            let _ = unconfirmed(&input, &session, turn_id.clone(), "executor_failed");
-            InjectAttempt::OwnerFailed { turn_id }
+            let _ = unconfirmed(&input, &session, None, "executor_failed");
+            InjectAttempt::OwnerFailed { turn_id: None }
         }
     }
-}
-
-/// The episode of the row the target verified; a holder that names no single turn has none.
-fn busy_episode(request: &HumanInputRequest, target: &Target) -> Option<String> {
-    let (_, user_msg_id, started_at, start_offset) = target.row.as_ref()?;
-    let holder = episode::Holder {
-        session: &target.session,
-        user_msg_id: *user_msg_id,
-        started_at,
-        start_offset: *start_offset,
-        native_turn: target.native_turn.as_deref(),
-    };
-    episode::busy(&request.provider, request.channel_id.get(), &holder)
 }
 
 struct Owner {
@@ -469,8 +353,6 @@ struct Owner {
     channel_id: ChannelId,
     /// The queue entry a vetoed paste becomes, and the turn id that names it.
     handback: (Intervention, String),
-    /// An admitted iMessage's obligation and the holder episode its paste joins.
-    reply: Option<(ReplyObligation, String)>,
 }
 
 impl Owner {
@@ -497,13 +379,11 @@ impl Owner {
             provider,
             channel_id,
             handback: (handback, queued_turn),
-            reply,
         } = self;
         let Target {
             session,
             transcript,
             native_turn,
-            turn_id,
             claim,
             transition,
             herdr,
@@ -526,48 +406,22 @@ impl Owner {
         };
         #[cfg(test)]
         test_hook::owner_crash(input.channel);
-        // The GUID names the holder's episode, with this paste's nonce, before the pane can take it.
-        let bound = match &reply {
-            Some((reply, episode)) => reply.bind_episode(episode, Some(&input.nonce)).await,
-            None => true,
-        };
         let effect = tokio::task::spawn_blocking({
-            let (input, session, turn_id) = (input.clone(), session.clone(), turn_id.clone());
+            let (input, session) = (input.clone(), session.clone());
             move || {
-                if !bound {
-                    InjectAttempt::NotSent(imsg_reply::UNBOUND)
-                } else if let Some(native) = native_turn {
-                    run_codex(
-                        &herdr,
-                        (&session, &transcript, &native),
-                        turn_id,
-                        None,
-                        &input,
-                    )
+                if let Some(native) = native_turn {
+                    run_codex(&herdr, (&session, &transcript, &native), None, None, &input)
                 } else {
-                    herdr::run(&herdr, &session, &transcript, turn_id, &input)
+                    herdr::run(&herdr, &session, &transcript, None, &input)
                 }
             }
         });
         let attempt = match effect.await {
             Ok(attempt) => attempt,
             // The effect panicked outside its catch_unwind or never started, so it recorded nothing.
-            Err(_) => unconfirmed(&input, &session, turn_id, "executor_failed"),
-        };
-        // A refused paste leaves its episode before its queue entry exists; unbound, nothing queues.
-        let rebound = match (&attempt, &reply) {
-            (InjectAttempt::NotSent(_), Some((reply, episode))) => {
-                let queued = handback.message_id.get();
-                bound && reply.hand_back(episode, &input.nonce, queued).await
-            }
-            _ => true,
+            Err(_) => unconfirmed(&input, &session, None, "executor_failed"),
         };
         let attempt = match attempt {
-            // The dropped ticket's reservation counts as gone; nothing reached the pane or queue.
-            InjectAttempt::NotSent(_) if !rebound => {
-                drop(ticket);
-                InjectAttempt::HandbackFailed(imsg_reply::UNBOUND)
-            }
             InjectAttempt::NotSent(veto) => {
                 let source = [handback.message_id.get()];
                 let handed = mailbox.hand_back_injected_input(ticket, handback, persistence);

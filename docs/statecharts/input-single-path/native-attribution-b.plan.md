@@ -1,4 +1,6 @@
 # B 활성화 범위 재산정
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick.rs src/services/discord/turn_finalizer/completion_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/finalize_context.rs -->
 
 기준 A `6acfb9f6d88ff1a4304a0d8bcbb5ff1d3ab5d619`, P2 첫 커밋 `9e0459bbdfdc12f6e1fe5320ec08698785cabe20`.
 P2 두 건만 구현·검증했고 운영 ticket/result producer와 native 완료 actor는 아직 활성화하지 않았다.

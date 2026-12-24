@@ -350,9 +350,7 @@ impl QueueService {
                         termination_reason_code: Some("queue_api_cancel_turn"),
                     }
                 } else {
-                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-                        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-                    }
+                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionForQueue
                 }),
                 &lifecycle,
             ),
@@ -380,12 +378,6 @@ impl QueueService {
 
             let exact_channel_match = match_rank.is_none_or(|rank| rank <= 2);
 
-            // #1672: prefer the *observed* tmux session name over the
-            // session-key-derived one. The latter is empty whenever the
-            // session row is missing (cancel-via-watcher fallback) but the
-            // runtime still knows the tmux name from the watcher binding /
-            // inflight state — those are exactly the incidents where the
-            // operator most needs to see the real session name.
             let reported_tmux_session = lifecycle
                 .tmux_session_observed
                 .clone()

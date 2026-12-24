@@ -73,10 +73,15 @@ impl EffectCapture {
             (Some(episode), None)
                 if episode.user_message_id == attribution.key.identity.primary
                     && attribution.key.attempt.target.execution().is_some()
-                    && episode.extra.get("execution").is_some_and(|ctx| {
-                        ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
-                            && ctx["input_origin_ids"].is_array()
-                    }) => {}
+                    && match episode.extra.get("execution") {
+                        Some(ctx) => {
+                            ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
+                                && ctx["input_origin_ids"].is_array()
+                        }
+                        None => {
+                            outcome.disposition == Disposition::Cancelled && self.origins.is_empty()
+                        }
+                    } => {}
             (None, None) if self.origins.is_empty() => {}
             _ => return Err(Refusal::EffectMismatch),
         }

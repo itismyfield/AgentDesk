@@ -14,7 +14,6 @@ pub(super) async fn handle(
             &data.shared,
             &data.provider,
             channel_id,
-            true,
             "!stop",
         )
         .await;

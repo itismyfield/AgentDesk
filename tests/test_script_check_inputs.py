@@ -493,9 +493,6 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_retired_panel_boot_wiring'), 1)
         self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_admission.py'), 1)
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_admission'), 1)
-        self.assertEqual(aggregate.count("Legacy restart replay activation validator (#5925)"), 0)
-        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_p5925_activation'), 1)
-        self.assertEqual(aggregate.count("p5925_activation"), 1)
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
@@ -576,8 +573,6 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "tests/test_cfg_not_test_ratchet.py": "Production-only Rust cfg ratchet (#9106)",
             "tests/test_ci_script_checks_registry.py": "Production-only Rust cfg ratchet (#9106)",
             "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
-            "scripts/check_p5925_activation.py": "TUI O activation and retired panel boot wiring",
-            "tests/test_check_p5925_activation.py": "TUI O activation and retired panel boot wiring",
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",
             "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,

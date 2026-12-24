@@ -61,14 +61,12 @@ impl Owner {
         }
         front.entry.start_failures == 0 || member.entry.start_failures > 0
     }
-    // The snapshot publish and runtime rights change in one actor turn, before bridge teardown.
     #[cfg(unix)]
     pub fn start_failed(
         &mut self,
         front: &Front,
         number: u64,
         members: &[PendingQueueItem],
-        pin: Option<serde_json::Value>,
         kind: StartFailureKind,
         detail: &str,
     ) -> Result<Option<bool>, String> {
@@ -125,18 +123,9 @@ impl Owner {
             super::effort_continue::close_dropped(&mut next, dropped);
         }
         self.commit(next)?;
-        self.start_closing = pin;
         self.revoke_front();
         self.held = None;
         Ok(Some(retain))
-    }
-    #[cfg(unix)]
-    pub fn start_cleanup_completed(&mut self, pin: &serde_json::Value) -> bool {
-        if self.start_closing.as_ref() != Some(pin) {
-            return false;
-        }
-        self.start_closing = None;
-        true
     }
     pub fn attemptless_notice_enqueued(&mut self, identity: QueueIdentity) -> Result<(), String> {
         let mut next = self.snapshot.clone();

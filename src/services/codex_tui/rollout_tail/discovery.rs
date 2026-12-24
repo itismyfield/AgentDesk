@@ -25,11 +25,6 @@ pub fn observe_rollout_turn_state(
     crate::services::tui_turn_state::observe_codex_jsonl_turn_state(rollout_path)
 }
 
-/// Find a codex rollout transcript by its session UUID alone, scanning the
-/// configured codex sessions directory. Used by recovery / restore paths after
-/// a dcserver restart: the inflight row carries `session_id` but its stored
-/// `output_path` may point at the AgentDesk-side relay JSONL that does not
-/// exist for codex_tui (codex writes directly to `~/.codex/sessions/...`).
 /// Returns the first matching `rollout-*-<session_id>.jsonl` whose filename
 /// ends with the session UUID — codex assigns one rollout per session id.
 pub fn find_rollout_by_session_id(session_id: &str) -> Option<PathBuf> {

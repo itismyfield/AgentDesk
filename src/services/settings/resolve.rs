@@ -54,49 +54,18 @@ pub const RATE_LIMIT_STALE_SEC: RuntimeSetting<i64> = RuntimeSetting {
 pub struct RowSetting {
     kv_key: &'static str,
     default: u64,
-    /// The key whose resolved value stands in when this key has no kv or YAML value.
-    inherits: Option<&'static RowSetting>,
     yaml: fn(&RuntimeSettingsConfig) -> Option<u64>,
 }
-
-pub const CONTEXT_COMPACT_PERCENT: RowSetting = RowSetting {
-    kv_key: "context_compact_percent",
-    default: 60,
-    inherits: None,
-    yaml: |runtime| runtime.context_compact_percent,
-};
 
 pub const CONTEXT_COMPACT_PERCENT_CODEX: RowSetting = RowSetting {
     kv_key: "context_compact_percent_codex",
     default: 100,
-    inherits: None,
     yaml: |runtime| runtime.context_compact_percent_codex,
-};
-
-pub const CONTEXT_COMPACT_PERCENT_CLAUDE: RowSetting = RowSetting {
-    kv_key: "context_compact_percent_claude",
-    default: 60,
-    inherits: Some(&CONTEXT_COMPACT_PERCENT),
-    yaml: |runtime| runtime.context_compact_percent_claude,
-};
-
-pub const CONTEXT_COMPACT_LOWER_BOUND_TOKENS: RowSetting = RowSetting {
-    kv_key: "context_compact_lower_bound_tokens",
-    default: crate::services::claude_compact_context::DEFAULT_CONTEXT_COMPACT_LOWER_BOUND_TOKENS,
-    inherits: None,
-    yaml: |runtime| runtime.context_compact_lower_bound_tokens,
 };
 
 impl RowSetting {
     pub fn kv_key(&self) -> &'static str {
         self.kv_key
-    }
-
-    /// The `kv_meta` rows [`resolve_row`] reads for this key.
-    pub fn row_keys(&self) -> Vec<&'static str> {
-        std::iter::successors(Some(self), |key| key.inherits)
-            .map(|key| key.kv_key)
-            .collect()
     }
 }
 
@@ -134,10 +103,7 @@ pub fn resolve_row(
         .get(key.kv_key)
         .and_then(|value| value.trim().parse::<u64>().ok());
     let yaml_value = yaml.and_then(|config| (key.yaml)(&config.runtime));
-    match key.inherits {
-        Some(parent) if kv.is_none() && yaml_value.is_none() => resolve_row(parent, rows, yaml),
-        _ => layered(kv, yaml_value, key.default),
-    }
+    layered(kv, yaml_value, key.default)
 }
 
 /// The one precedence every key-table key follows.

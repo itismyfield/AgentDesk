@@ -280,7 +280,3 @@ pub use codex::{BusyCodexHerdr, CodexInput};
 #[cfg(test)]
 #[path = "effect_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "native_receipt_tests.rs"]
-mod native_receipt_tests;

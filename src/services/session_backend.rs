@@ -1,7 +1,4 @@
-use crate::db::turns::TurnTokenUsage;
-use crate::services::agent_protocol::{
-    StreamMessage, TaskNotificationKind, status_events_from_workflow_json,
-};
+use crate::services::agent_protocol::{StreamMessage, TaskNotificationKind};
 use crate::services::process::ProcessIdentity;
 use crate::services::provider::{CancelToken, ReadOutputResult, SessionProbe};
 use serde_json::Value;
@@ -120,26 +117,13 @@ pub fn mark_process_sessions_stopped_by_pid(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
-/// #3405: stream-line state machine cluster — `StreamLineState`/`TaskStartInfo`,
-/// `process_stream_line`, and the synchronous envelope parsers — split verbatim
-/// into the `stream_line` child. Re-exported below so every existing
-/// `crate::services::session_backend::X` path keeps resolving unchanged.
 #[path = "session_backend/stream_line.rs"]
 mod stream_line;
-pub use stream_line::{StreamLineState, parse_assistant_extra_tool_uses, process_stream_line};
-pub use stream_line::{
-    classify_task_notification_kind, emit_status_events_from_stream_json, observe_stream_context,
-    parse_stream_message_with_state, process_claude_transcript_line,
-};
+pub use stream_line::{StreamLineState, process_claude_transcript_line};
 
-/// #3405: terminal-usage adoption (#3344 provenance/magnitude gate) plus the
-/// analytics re-parser entry points, split verbatim into the `terminal_usage`
-/// child. Re-exported below to preserve the public surface; the two children
-/// reach each other (`process_stream_line` ↔ `adopt_terminal_result_usage`)
-/// through these root re-exports via their `use super::*`.
 #[path = "session_backend/terminal_usage.rs"]
 mod terminal_usage;
-pub use terminal_usage::{adopt_terminal_result_usage, extract_turn_analytics_from_output_range};
+pub use terminal_usage::adopt_terminal_result_usage;
 
 /// #3281 observability-only summary of what one transcript read forwarded to
 /// the bridge (status telemetry and `Done` terminators are NOT counted):
@@ -155,53 +139,6 @@ pub struct ReadHarvestStats {
     pub source_file: Option<crate::services::cluster::stream_relay::SourceFileIdentity>,
 }
 
-pub fn read_output_file_until_result(
-    output_path: &str,
-    start_offset: u64,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    probe: SessionProbe,
-) -> Result<ReadOutputResult, String> {
-    read_output_file_until_result_tracked(output_path, start_offset, sender, cancel_token, probe)
-        .map_err(|failure| failure.error)
-}
-
-pub fn read_output_file_until_result_tracked(
-    output_path: &str,
-    start_offset: u64,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    probe: SessionProbe,
-) -> Result<ReadOutputResult, ReadOutputFailure> {
-    read_output_file_until_result_with_harvest(
-        output_path,
-        start_offset,
-        sender,
-        cancel_token,
-        probe,
-    )
-    .map(|(result, _stats)| result)
-}
-
-/// #3281: full reader that also returns the harvest counters (truthful TUI
-/// producer-exit `lines=` logging).
-pub fn read_output_file_until_result_with_harvest(
-    output_path: &str,
-    start_offset: u64,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    probe: SessionProbe,
-) -> Result<(ReadOutputResult, ReadHarvestStats), ReadOutputFailure> {
-    read_output_file_until_result_using(
-        output_path,
-        start_offset,
-        sender,
-        cancel_token,
-        probe,
-        process_stream_line,
-    )
-}
-
 /// Reads native Claude TUI bodies through the same file, terminal and offset machinery.
 #[cfg(unix)]
 pub fn read_claude_tui_output_file_until_result_with_harvest(
@@ -210,31 +147,6 @@ pub fn read_claude_tui_output_file_until_result_with_harvest(
     sender: Sender<StreamMessage>,
     cancel_token: Option<Arc<CancelToken>>,
     probe: SessionProbe,
-) -> Result<(ReadOutputResult, ReadHarvestStats), ReadOutputFailure> {
-    let native = cancel_token.clone();
-    read_output_file_until_result_using(
-        output_path,
-        start_offset,
-        sender,
-        cancel_token,
-        probe,
-        // `o_delivery_manifest::BodyComposer` replays bridge bodies with this same parser.
-        move |line, state_sender, state| {
-            if let Some(token) = &native {
-                let _ = token.native_stop.observe_native_input();
-            }
-            process_claude_transcript_line(line, state_sender, state)
-        },
-    )
-}
-
-fn read_output_file_until_result_using(
-    output_path: &str,
-    start_offset: u64,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    probe: SessionProbe,
-    mut process_line: impl FnMut(&str, &Sender<StreamMessage>, &mut StreamLineState) -> bool,
 ) -> Result<(ReadOutputResult, ReadHarvestStats), ReadOutputFailure> {
     let mut state = StreamLineState::new();
     let SessionProbe {
@@ -257,7 +169,7 @@ fn read_output_file_until_result_using(
         move |offset| {
             let _ = offset_sender.send(StreamMessage::OutputOffset { offset });
         },
-        move |line, state| process_line(line, &line_sender, state),
+        move |line, state| process_claude_transcript_line(line, &line_sender, state),
         |state| state.final_result.is_some(),
         move |state| {
             synthetic_sender
@@ -268,10 +180,9 @@ fn read_output_file_until_result_using(
                 .is_ok()
         },
         move |state| {
-            if let Some((message, recorded_limit)) = &state.stdout_error {
+            if let Some(message) = &state.stdout_error {
                 let _ = error_sender.send(StreamMessage::Error {
                     message: message.clone(),
-                    recorded_limit: *recorded_limit,
                     stderr: String::new(),
                     exit_code: None,
                 });
@@ -293,7 +204,7 @@ fn read_output_file_until_result_using(
     result.map(|result| (result, stats))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod stream_tail_guard_tests {
     use super::*;
     use crate::services::agent_protocol::StreamMessage;
@@ -304,7 +215,6 @@ mod stream_tail_guard_tests {
     use std::thread;
     use std::time::Duration;
 
-    #[cfg(unix)]
     #[test]
     fn larger_path_rotation_returns_recoverable_failure_without_foreign_terminal() {
         for alive in [true, false] {
@@ -321,7 +231,7 @@ mod stream_tail_guard_tests {
             let (finished_sender, finished) = mpsc::channel();
             let reader_path = output_path.to_string_lossy().into_owned();
             let reader = thread::spawn(move || {
-                let result = read_output_file_until_result_tracked(
+                let result = read_claude_tui_output_file_until_result_with_harvest(
                     &reader_path,
                     0,
                     sender,
@@ -412,7 +322,7 @@ mod stream_tail_guard_tests {
         let (sender, receiver) = mpsc::channel();
         let reader_path = output_path.to_string_lossy().into_owned();
         let reader = thread::spawn(move || {
-            read_output_file_until_result(
+            read_claude_tui_output_file_until_result_with_harvest(
                 &reader_path,
                 0,
                 sender,
@@ -430,7 +340,7 @@ mod stream_tail_guard_tests {
             .write_all(second_chunk.as_bytes())
             .unwrap();
 
-        let result = reader.join().unwrap().unwrap();
+        let (result, _) = reader.join().unwrap().unwrap();
         assert_eq!(
             result,
             ReadOutputResult::Completed {
@@ -486,7 +396,7 @@ mod stream_tail_guard_tests {
         .unwrap();
 
         let (sender, receiver) = mpsc::channel();
-        let (result, stats) = read_output_file_until_result_with_harvest(
+        let (result, stats) = read_claude_tui_output_file_until_result_with_harvest(
             output_path.to_string_lossy().as_ref(),
             0,
             sender,
@@ -544,7 +454,7 @@ mod stream_tail_guard_tests {
         .unwrap();
 
         let (sender, _receiver) = mpsc::channel();
-        let (result, stats) = read_output_file_until_result_with_harvest(
+        let (result, stats) = read_claude_tui_output_file_until_result_with_harvest(
             output_path.to_string_lossy().as_ref(),
             0,
             sender,
@@ -581,7 +491,7 @@ mod stream_tail_guard_tests {
         .unwrap();
 
         let (sender, receiver) = mpsc::channel();
-        let (result, stats) = read_output_file_until_result_with_harvest(
+        let (result, stats) = read_claude_tui_output_file_until_result_with_harvest(
             output_path.to_string_lossy().as_ref(),
             0,
             sender,
