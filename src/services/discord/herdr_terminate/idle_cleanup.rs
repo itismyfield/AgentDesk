@@ -5,6 +5,11 @@ use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePolic
 use crate::services::session_host::operation_policy::terminate_enabled;
 use sqlx::PgPool;
 
+const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
+    local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
+    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
+};
+
 pub(super) async fn current<F: Future<Output = bool>>(
     pool: &PgPool,
     record: &HostedExecution,
@@ -12,11 +17,7 @@ pub(super) async fn current<F: Future<Output = bool>>(
     stage: &'static str,
     unoccupied: impl FnOnce() -> F,
 ) -> Result<(), String> {
-    let policy = HostedIdlePolicy {
-        local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
-        minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
-    };
-    if !guard.current(pool, key, record, policy).await {
+    if !guard.current(pool, key, record, HOSTED_IDLE_POLICY).await {
         return Err(format!("guard_not_current_{stage}"));
     }
     if !unoccupied().await {
