@@ -197,8 +197,8 @@ pub(super) async fn settle_once(
     }
     let persistence =
         crate::services::discord::queue_persistence_context(shared, provider, channel);
-    let probe = shared.mailbox(channel).held_settle_probe(persistence);
-    if !matches!(probe.await, Ok(Ok(()))) {
+    let probe = shared.mailbox(channel).held_settle_probe(persistence).await;
+    if !matches!(probe, Ok(Ok(()))) {
         return report;
     }
     let reason = "boot_restore_settled";
