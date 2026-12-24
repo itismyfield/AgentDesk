@@ -372,6 +372,12 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
     let _background = claim_kinded(&host.shared, requester.get(), ActiveTurnKind::Background).await;
     assert_eq!(resolve(None).await, None);
     end_turn(&host.shared, requester.get()).await;
+    complete(&requester_id, AGENT, &parent.to_string(), &[]).await;
+    seed_transcript(&requester_id, AGENT, &requester.to_string()).await;
+    for id in [requester_id.clone(), format!(" {requester_id} ")] {
+        let linked = resolve(Some(&id)).await;
+        assert_eq!(linked.as_deref(), Some(requester_id.as_str()), "{id:?}");
+    }
     let unlinked = handoff_origin(
         &host.pool,
         AGENT,
