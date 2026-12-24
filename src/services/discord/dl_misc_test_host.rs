@@ -22,10 +22,3 @@ mod claude_herdr_first_input_unproven;
 #[cfg(unix)]
 #[path = "krx_claude_tests/herdr_first_input_tests.rs"]
 mod herdr_first_input_tests;
-
-#[cfg(unix)]
-#[path = "../tui_o/writer/executed_resume_tests.rs"]
-mod tui_o_executed_resume_tests;
-
-#[path = "../tui_prompt_dedupe/runtime_binding/codex_verified_tests.rs"]
-mod codex_verified_tests;

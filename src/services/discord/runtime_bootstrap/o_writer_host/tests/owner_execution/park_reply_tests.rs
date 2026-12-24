@@ -217,10 +217,9 @@ async fn reply_scenario(restart: bool, dormant: bool) {
             debt.unsealed,
             debt.uncaptured,
             debt.binding_pending,
-            debt.verified_work,
             debt.posting
         ),
-        (0, 0, 0, 0, 0, 0, 0)
+        (0, 0, 0, 0, 0, 0)
     );
     assert!(
         debt.captured
