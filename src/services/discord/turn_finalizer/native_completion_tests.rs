@@ -2652,6 +2652,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         } else {
             assert_eq!(stored, None, "{case}");
         }
+        super::native_redesign_red::stop_shared(shared).await;
     }
     measured.close().await;
     fixture.close().await;
@@ -2749,6 +2750,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                 assert_eq!(stored, (expected.clone(), expected.clone()), "{case}");
                 let cached = shared.core.lock().await.sessions.get(&channel).and_then(|live| live.session_id.clone());
                 assert_eq!(cached, expected.filter(|_| case != "boot"), "{case}");
+                super::native_redesign_red::stop_shared(shared).await;
             }
             fixture.close().await;
         });

@@ -1,4 +1,4 @@
-use super::native_redesign_red::{r3_boot, r3_keyed};
+use super::native_redesign_red::{r3_boot, r3_keyed, stop_shared};
 use super::terminal::{EffectOwner, effect_fixture, effect_fixture_with_context};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
@@ -268,7 +268,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     retired(&owner, &id, ResultKind::Executed).await;
     assert_eq!(owned_receipts(&owner, &id).await, ["own-command"]);
     drop(owner);
-    drop(shared);
+    stop_shared(shared).await;
 
     let reboot = r3_boot(&root, &authority, &pool, 3);
     let owner = active_owner(&reboot, f.ticket.channel_id).await;
@@ -762,7 +762,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     native_poll(&mut capture, &live).await;
     assert_receipt_debt(&owner, &id, turn, origin).await;
     drop(owner);
-    drop(live);
+    stop_shared(live).await;
     for (generation, down) in [(2, true), (3, false)] {
         if !down {
             receipt_outage(&pool, false).await;
@@ -780,6 +780,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
             retired(&owner, &id, ResultKind::Executed).await;
             assert!(!owner.lock().await.has_pending_recovery());
         }
+        stop_shared(shared).await;
     }
     assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     pool.close().await;
@@ -808,7 +809,7 @@ async fn a_restart_after_the_answer_clears_the_hourglass_without_another_input_p
     assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     assert_eq!(owner.lock().await.pending_reactions().len(), 1);
     drop(owner);
-    drop(live);
+    stop_shared(live).await;
 
     let shared = r3_boot(&root, &authority, &pool, 2);
     resume_at_boot(shared.clone(), channel);
@@ -877,7 +878,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
             assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
         }
         drop(owner);
-        drop(live);
+        stop_shared(live).await;
 
         let shared = r3_boot(&root, &authority, &pool, 2);
         let owner = active_owner(&shared, channel).await;
@@ -1841,7 +1842,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         if restarted {
             drop(capture);
             drop(token);
-            drop(shared);
+            stop_shared(shared).await;
             shared = r3_boot(&root, &authority, &pool, 2);
             shared
                 .turn_view_reconciler

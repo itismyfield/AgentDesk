@@ -147,7 +147,7 @@ async fn foreign_prompt_cancels_unanswered_input(
     foreign_content: serde_json::Value,
     before_reply: Option<serde_json::Value>,
 ) {
-    use super::native_redesign_red::r3_boot;
+    use super::native_redesign_red::{r3_boot, stop_shared};
     use serde_json::json;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -190,7 +190,7 @@ async fn foreign_prompt_cancels_unanswered_input(
                     .is_some()
             );
             drop(owner);
-            drop(shared);
+            stop_shared(shared).await;
             shared = r3_boot(&root, &authority, &pool, 2);
             owner = effect_owner(&shared, channel).await;
         }
@@ -210,6 +210,8 @@ async fn foreign_prompt_cancels_unanswered_input(
             assert_eq!(proof["supersedes"]["interrupt_row"], "foreign");
         }
         assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+        drop(port);
+        stop_shared(shared).await;
     }
     pool.close().await;
     db.drop().await;
@@ -1289,7 +1291,7 @@ fn effect_target(root: &Path) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_effects_db_wait_and_late_ack_isolated_pg() {
-    use super::native_redesign_red::r3_boot;
+    use super::native_redesign_red::{r3_boot, stop_shared};
     use crate::db::dispatched_sessions::{
         hosted_execution::{HostedExecution, HostedOwner, SourceRef},
         rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
@@ -1510,7 +1512,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     wakes.sort_unstable();
     assert_eq!(wakes, [initial_channel + 1, initial_channel + 2]);
     isolated.unwrap();
-    drop(shared);
+    stop_shared(shared).await;
     let reboot = r3_boot(&root, &authority, &pool, 2);
     for channel in initial_channel..initial_channel + 3 {
         let owner = effect_owner(&reboot, channel).await;
