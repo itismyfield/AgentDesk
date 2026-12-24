@@ -69,11 +69,12 @@ def current_row(status, *, channel, provider, cold=False, wait_pending=False):
     target = health_readiness.channel_id(channel)
     if target is None or not isinstance(rows, list):
         raise assertions.AssertionError("Herdr target or status executions missing")
-    matches = []
+    matches, unscoped = [], False
     for row in rows:
         owner = health_readiness.channel_id(row.get("channel")) if isinstance(row, dict) else None
         if owner is None:
-            raise assertions.AssertionError("Herdr status row channel unreadable or incomplete")
+            unscoped = True
+            continue
         if owner != target:
             continue
         if not row.get("provider") or not row.get("state") or "input_hold" not in row or row.get("record") == "unreadable":
@@ -83,6 +84,8 @@ def current_row(status, *, channel, provider, cold=False, wait_pending=False):
         if row["state"] != "retired":
             matches.append(row)
     if not matches and cold:
+        if unscoped:
+            raise assertions.AssertionError("Herdr target absence cannot be proved from unreadable rows")
         return None
     if len(matches) != 1:
         raise assertions.AssertionError("Herdr target row missing or ambiguous")

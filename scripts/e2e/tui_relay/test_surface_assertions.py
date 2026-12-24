@@ -150,8 +150,9 @@ class SessionHost(unittest.TestCase):
         herdr_row = [{"channel": THREAD, "provider": "claude", "state": "bound", "pane": "provider_running",
                       "launch_evidence": "recorded"}]
         self.assertEqual(self.check(spec, detail(PARENT), host_run(False, herdr_row))["status"], "pass")
+        anonymous = {"record": "unreadable", "session_row": 1}
         unreadable = {"record": "unreadable", "channel": PARENT}
-        self.assertEqual(self.check(spec, detail(PARENT), host_run(False, [unreadable, *herdr_row]))["status"], "pass")
+        self.assertEqual(self.check(spec, detail(PARENT), host_run(False, [anonymous, unreadable, *herdr_row]))["status"], "pass")
         with self.assertRaises(driver.HarnessEvidenceError):
             self.check(spec, detail(PARENT), host_run(False, [dict(unreadable, channel=THREAD), *herdr_row]))
         self.assertEqual(self.check(spec, detail(), host_run(True, None))["status"], "pass")

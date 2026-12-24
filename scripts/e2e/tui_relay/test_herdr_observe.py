@@ -176,7 +176,7 @@ class HerdrObserve(HerdrCase):
             with self.subTest(cached=cached):
                 payload["herdr"]["input_holds"] = cached
                 self.http.return_value = Response(payload)
-                self.cli.return_value.stdout = json.dumps(status([foreign, row()]))
+                self.cli.return_value.stdout = json.dumps(status([{"record": "unreadable"}, foreign, row()]))
                 evidence = herdr.observe(driver, self.args)
                 self.assertEqual((evidence["row"]["nonce"], evidence["current_input_holds"]), ("same", 0))
 
