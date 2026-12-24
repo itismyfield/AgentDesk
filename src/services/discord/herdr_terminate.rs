@@ -1437,6 +1437,7 @@ pub async fn terminate_registered_herdr(
         key: request.request.session_key.clone(),
         nonce: request.request.execution_nonce.clone(),
         reason,
+        idle: false,
         verify_by_pane: request.proof == ExplicitProof::ByPane,
         started: std::time::Instant::now(),
     };
@@ -1500,6 +1501,7 @@ where
         key: request.session_key.clone(),
         nonce: request.execution_nonce.clone(),
         reason: "idle session expiry".into(),
+        idle: true,
         verify_by_pane: false,
         started: std::time::Instant::now(),
     };
@@ -1641,6 +1643,7 @@ struct Logged {
     key: String,
     nonce: String,
     reason: String,
+    idle: bool,
     /// The operator asked for the pane proof to stand in for an absent marker.
     verify_by_pane: bool,
     started: std::time::Instant,
@@ -1654,7 +1657,11 @@ impl Logged {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (session_key, execution_nonce, reason) = (&self.key, &self.nonce, &self.reason);
         let verify_by_pane = self.verify_by_pane;
-        if *result == TerminationResult::Retired {
+        if self.idle && *result == TerminationResult::Retired {
+            tracing::info!(target: "agentdesk::herdr_terminate", %session_key, %execution_nonce,
+                %reason, verify_by_pane, result = %"terminated", %detail, elapsed_ms,
+                "herdr terminate finished");
+        } else if *result == TerminationResult::Retired {
             tracing::info!(target: "agentdesk::herdr_terminate", %session_key, %execution_nonce,
                 %reason, verify_by_pane, result = name, %detail, elapsed_ms,
                 "herdr terminate finished");

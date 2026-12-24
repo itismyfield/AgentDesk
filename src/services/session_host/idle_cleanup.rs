@@ -1,7 +1,7 @@
 use super::{HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
-    idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
+    idle_cleanup_minutes_sql, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use sqlx::PgPool;
@@ -19,11 +19,6 @@ pub struct IdleWorkspaceSweep<'a> {
 pub struct HostedIdlePolicy {
     pub local_owner_enabled: fn(&str) -> bool,
     pub minimum_idle_minutes: fn() -> u64,
-}
-
-impl HostedIdlePolicy {
-    pub const MINUTES_SQL: &str =
-        "CASE WHEN s.thread_channel_id IS NULL THEN $1::text::numeric ELSE 60 END";
 }
 
 pub fn idle_cleanup_support(
@@ -96,11 +91,12 @@ pub trait HostedIdlePort: Send + Sync {
     ) -> futures::future::BoxFuture<'_, Result<(), &'static str>>;
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HostedIdleGuard {
     row: i64,
+    seen: chrono::DateTime<chrono::Utc>,
     minutes: u64,
-    record: Box<HostedExecution>,
+    pub(super) record: Box<HostedExecution>,
 }
 
 impl HostedIdleGuard {
@@ -134,27 +130,23 @@ pub async fn eligible_hosted_pg(
     ids: &[i64],
     policy: HostedIdlePolicy,
     requested: u64,
-) -> Vec<(i64, i64)> {
+) -> Vec<(i64, i64, chrono::DateTime<chrono::Utc>)> {
     if ids.is_empty() {
         return Vec::new();
     }
     let query = format!(
-        "SELECT s.id, idle.minutes::bigint FROM sessions s
+        "SELECT s.id, idle.minutes::bigint, COALESCE(s.last_heartbeat, s.created_at) FROM sessions s
          CROSS JOIN LATERAL (SELECT GREATEST({}, $2::text::numeric) AS minutes) idle
          WHERE s.id = ANY($3) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
            AND s.hosted_execution->'ownership' IS NULL
-           AND {}
-           AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
-           AND NOT EXISTS (SELECT 1 FROM sessions child
-                           WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)
+           AND s.active_dispatch_id IS NULL
            AND EXTRACT(EPOCH FROM COALESCE(s.last_heartbeat, s.created_at))
                <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
                 OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
                 OR (BTRIM(s.instance_id) = 'single-node' AND $4))",
-        HostedIdlePolicy::MINUTES_SQL,
-        idle_cleanup_channel_scope(),
+        idle_cleanup_minutes_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((policy.minimum_idle_minutes)().to_string())
@@ -195,7 +187,7 @@ pub async fn confirm_idle_cleanup_key_pg(
         return Err(CleanupHostRefusal::NotHosted);
     };
     let requested = minimum_idle_minutes.ok_or(CleanupHostRefusal::NotHosted)?;
-    let (_, minutes) = eligible_hosted_pg(pool, &[row.id], policy, requested)
+    let (_, minutes, seen) = eligible_hosted_pg(pool, &[row.id], policy, requested)
         .await
         .pop()
         .filter(|_| row.session_key.as_deref() == Some(session_key))
@@ -204,6 +196,7 @@ pub async fn confirm_idle_cleanup_key_pg(
         ))?;
     Ok(Some(HostedIdleGuard {
         row: row.id,
+        seen,
         minutes: minutes as u64,
         record,
     }))

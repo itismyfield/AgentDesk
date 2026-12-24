@@ -212,7 +212,7 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
     tracing::error!("  [{}] PANIC: {}", scope, message);
     StreamMessage::Error {
         message: format!("Internal error (panic): {}", message),
-        stdout: String::new(),
+        recorded_limit: None,
         stderr: String::new(),
         exit_code: None,
     }
@@ -221,7 +221,7 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
 pub(super) fn producer_error(error: String) -> StreamMessage {
     StreamMessage::Error {
         message: error,
-        stdout: String::new(),
+        recorded_limit: None,
         stderr: String::new(),
         exit_code: None,
     }
@@ -409,7 +409,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         None => {
             let _ = sender.send(StreamMessage::Error {
                 message: format!("Provider '{}' is not installed", turn.provider.as_str()),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: String::new(),
                 exit_code: None,
             });

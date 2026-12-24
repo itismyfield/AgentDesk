@@ -997,7 +997,7 @@ fn handle_codex_json_line(
                 .unwrap_or("Unknown Codex error");
             let _ = sender.send(StreamMessage::Error {
                 message: message.to_string(),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: String::new(),
                 exit_code: None,
             });

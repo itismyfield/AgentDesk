@@ -27,9 +27,11 @@ use super::{ApiRouter, AppState, protected_api_domain};
 use crate::domain::human_input::HumanInputDelivery;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::discord::health::HumanInputRequest;
+use crate::services::routines::store::ScreenWaitRef;
 use error::HandoffError;
-use store::{Session, Sessions};
+use store::{ResumeTarget, Session, Sessions};
 use tokio::sync::{OwnedMutexGuard, oneshot};
+use tokio::time::Instant;
 
 const KEYS: [&str; 8] = [
     "Return", "Delete", "Tab", "Escape", "Up", "Down", "Left", "Right",
@@ -134,11 +136,20 @@ struct Create {
     provider: Option<String>,
     pid: i32,
     window_id: u64,
-    resume_prompt: String,
+    #[serde(default, deserialize_with = "present")]
+    resume_prompt: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    routine_wait: Option<ScreenWaitRef>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 async fn create(
-    _: HumanInputCaller,
+    caller: HumanInputCaller,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -148,41 +159,68 @@ async fn create(
     check_peer(&headers, peer, true)?;
     let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
-    let prompt = body.resume_prompt.trim();
-    if prompt.is_empty() || prompt.len() > 8192 {
-        return Err(HandoffError::BadRequest);
-    }
-    let author = state.config.discord.owner_id.filter(|id| *id != 0);
-    let (Some(author), Some(pool), Some(_)) =
-        (author, state.pg_pool_ref(), state.health_registry.as_ref())
-    else {
-        return Err(HandoffError::Unavailable);
-    };
-    let target = match resolve_agent_turn_target(
-        pool,
-        state.health_registry.as_deref(),
-        &body.agent_id,
-        body.provider.as_deref(),
-        body.channel_id.as_deref(),
-    )
-    .await
-    {
-        Ok(target) if target.channel_id != 0 => target,
-        Ok(_) => return Err(HandoffError::Unavailable),
-        Err(error) => return Ok(error.into_response()),
-    };
-    let request = HumanInputRequest {
-        channel_id: poise::serenity_prelude::ChannelId::new(target.channel_id),
-        provider: target.provider,
-        text: format!("[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\n{prompt}"),
-        author_id: author,
-        source: "handoff".into(),
-        metadata: Some(json!({"human_input": {
-            "source": "handoff", "author_discord_user_id": author.to_string(),
-        }})),
-        channel_name_hint: (target.thread.is_none()
-            && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
-        .then_some(target.primary_channel),
+    let resume = match (&body.resume_prompt, &body.routine_wait) {
+        (Some(prompt), None) => {
+            let prompt = prompt.trim();
+            if prompt.is_empty() || prompt.len() > 8192 {
+                return Err(HandoffError::BadRequest);
+            }
+            let author = state.config.discord.owner_id.filter(|id| *id != 0);
+            let (Some(author), Some(pool), Some(_)) =
+                (author, state.pg_pool_ref(), state.health_registry.as_ref())
+            else {
+                return Err(HandoffError::Unavailable);
+            };
+            let target = match resolve_agent_turn_target(
+                pool,
+                state.health_registry.as_deref(),
+                &body.agent_id,
+                body.provider.as_deref(),
+                body.channel_id.as_deref(),
+            )
+            .await
+            {
+                Ok(target) if target.channel_id != 0 => target,
+                Ok(_) => return Err(HandoffError::Unavailable),
+                Err(error) => return Ok(error.into_response()),
+            };
+            let request = HumanInputRequest {
+                channel_id: poise::serenity_prelude::ChannelId::new(target.channel_id),
+                provider: target.provider,
+                text: format!(
+                    "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\n{prompt}"
+                ),
+                author_id: author,
+                source: "handoff".into(),
+                metadata: Some(json!({"human_input": {
+                    "source": "handoff", "author_discord_user_id": author.to_string(),
+                }})),
+                channel_name_hint: (target.thread.is_none()
+                    && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
+                .then_some(target.primary_channel),
+            };
+            ResumeTarget::Human(request, target.thread)
+        }
+        (None, Some(wait)) => {
+            if caller != HumanInputCaller::ServerToken {
+                return Err(HandoffError::Forbidden);
+            }
+            if body.channel_id.is_some() || body.provider.is_some() {
+                return Err(HandoffError::BadRequest);
+            }
+            if !wait
+                .link_available(
+                    state.pg_pool_ref().ok_or(HandoffError::Unavailable)?,
+                    &body.agent_id,
+                )
+                .await
+                .map_err(|_| HandoffError::Unavailable)?
+            {
+                return Err(HandoffError::Closed);
+            }
+            ResumeTarget::Routine(wait.clone(), body.agent_id)
+        }
+        _ => return Err(HandoffError::BadRequest),
     };
     let (id, hash) = new_secret();
     let capture = sessions
@@ -196,9 +234,9 @@ async fn create(
         viewer: None,
         capture,
         active_stream: None,
-        resume: Some((request, target.thread)),
+        resume: Some(resume),
     };
-    tokio::spawn(async move {
+    let expires_at = tokio::spawn(async move {
         let args = json!({
             "session": session.driver, "pid": session.pid, "window_id": session.window_id,
             "include_accessibility_tree": false, "max_image_dimension": 0,
@@ -207,13 +245,41 @@ async fn create(
             driver::close(&sessions.driver_bin, &session.driver).await;
             return Err(err);
         }
-        sessions.insert(hash, session);
-        Ok(())
+        let started = Instant::now();
+        let lifetime = async {
+            match session.resume.as_ref().ok_or(HandoffError::Closed)? {
+                ResumeTarget::Routine(wait, agent) => {
+                    let (expires, deadline) = wait
+                        .bind(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
+                        .await
+                        .map_err(|_| HandoffError::Unavailable)?
+                        .ok_or(HandoffError::Closed)?;
+                    let deadline = Instant::from_std(deadline);
+                    if deadline <= Instant::now() {
+                        return Err(HandoffError::Closed);
+                    }
+                    Ok((expires, deadline))
+                }
+                ResumeTarget::Human(..) => Ok((
+                    chrono::Utc::now() + chrono::TimeDelta::minutes(10),
+                    started + std::time::Duration::from_secs(600),
+                )),
+            }
+        }
+        .await;
+        let (expires, deadline) = match lifetime {
+            Ok(times) => times,
+            Err(error) => {
+                driver::close(&sessions.driver_bin, &session.driver).await;
+                return Err(error);
+            }
+        };
+        sessions.insert(hash, session, deadline);
+        Ok(expires)
     })
     .await
     .map_err(|_| HandoffError::Unavailable)??;
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
-    let expires_at = chrono::Utc::now() + chrono::TimeDelta::minutes(10);
     let created = json!({"url": url, "expires_at": expires_at});
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
@@ -395,16 +461,35 @@ async fn done(
 ) -> Result<Response, HandoffError> {
     tokio::spawn(async move {
         let (hash, mut session) = open(&sessions, &id, &headers, peer, false).await?;
-        let registry = state.health_registry.ok_or(HandoffError::Unavailable)?;
-        let (request, thread) = session.resume.take().ok_or(HandoffError::Closed)?;
+        let target = session.resume.as_ref().ok_or(HandoffError::Closed)?;
+        let completed = match target {
+            ResumeTarget::Routine(wait, agent) => wait
+                .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
+                .await
+                .map_err(|_| HandoffError::Unavailable)?,
+            ResumeTarget::Human(..) if state.health_registry.is_none() => {
+                return Err(HandoffError::Unavailable);
+            }
+            ResumeTarget::Human(..) => true,
+        };
+        let target = session.resume.take().ok_or(HandoffError::Closed)?;
         session.capture.stop(HandoffError::Closed);
         driver::close(&sessions.driver_bin, &session.driver).await;
-        let error = match deliver_without_origin(&registry, thread.as_ref(), request).await {
-            Ok(HumanInputDelivery::Unconfirmed { .. }) => Some("inject_unconfirmed"),
-            Ok(_) => None,
-            Err(error) => Some(error.kind()),
-        };
         sessions.remove(&hash);
+        if !completed {
+            return Err(HandoffError::Closed);
+        }
+        let error = match target {
+            ResumeTarget::Routine(..) => None,
+            ResumeTarget::Human(request, thread) => {
+                let registry = state.health_registry.ok_or(HandoffError::Unavailable)?;
+                match deliver_without_origin(&registry, thread.as_ref(), request).await {
+                    Ok(HumanInputDelivery::Unconfirmed { .. }) => Some("inject_unconfirmed"),
+                    Ok(_) => None,
+                    Err(error) => Some(error.kind()),
+                }
+            }
+        };
         let status = error.map_or("delivered", |_| "failed");
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())

@@ -543,6 +543,33 @@ fn clear_retires_a_live_turn_without_inflight_pg() {
 }
 
 #[test]
+fn idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg() {
+    let (results, _logs) = capture();
+    crate::server::routes::dispatched_sessions::scan_repeated_idle_refusal(concat!(
+        module_path!(),
+        "::idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg"
+    ));
+    if herdr::is_child() {
+        let records = results.take();
+        let refusals: Vec<_> = records
+            .iter()
+            .map(|event| {
+                assert_eq!(event["result"], "refused");
+                (event["execution_nonce"].as_str(), event["detail"].as_str())
+            })
+            .collect();
+        assert_eq!(
+            refusals,
+            [
+                ("81280600000000000000000000000001", "idle_threshold_not_met"),
+                ("81280600000000000000000000000002", "idle_threshold_not_met"),
+                ("81280600000000000000000000000002", "binding_unavailable"),
+            ]
+        );
+    }
+}
+
+#[test]
 fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
     use crate::services::discord::herdr_terminate::test_turn;
     use crate::services::provider::ProviderKind;
