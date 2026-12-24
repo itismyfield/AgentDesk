@@ -227,6 +227,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
       {step === 4 && (
         <Step4ChannelSetup
           actionRow={actionRow}
+          agents={agents}
           borderInput={borderInput}
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
