@@ -464,7 +464,8 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
     bindings.commit(binding);
 
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    drain_backlog_actor().await;
+    polls(6).await;
+    assert_eq!(harness.alarms.taken(), []);
     let posts = harness.port.posts();
     for text in [
         "first final answer",
@@ -477,7 +478,6 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
         assert_eq!(shown, 1, "{text}: {posts:?}");
     }
     assert_eq!(posts.len(), 5, "{posts:?}");
-    assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }
 
