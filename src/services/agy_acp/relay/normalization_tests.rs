@@ -127,18 +127,22 @@ fn done(id: u64) -> Value {
     rpc::response(&json!(id), json!({"stopReason":"end_turn"}))
 }
 
+fn read(id: &str, path: &std::path::Path) -> [Value; 2] {
+    [
+        update(json!({"sessionUpdate":"tool_call","toolCallId":id,
+            "kind":"read","status":"in_progress"})),
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+            "kind":"read","status":"completed","locations":[{"path":path}]})),
+    ]
+}
+
 pub(crate) fn repeated_image_reads(png: &[u8]) -> TurnOutput {
     let mut log = Recording::new();
     let path = log._tmp.path().join("read.png");
     std::fs::write(&path, png).unwrap();
     log.append(&[prompt(1)]);
     for id in ["first", "second"] {
-        log.append(&[
-            update(json!({"sessionUpdate":"tool_call","toolCallId":id,
-                "kind":"read","status":"in_progress"})),
-            update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
-                "kind":"read","status":"completed","locations":[{"path":path}]})),
-        ]);
+        log.append(&read(id, &path));
     }
     log.append(&[done(1)]);
     log.output.turn
@@ -172,12 +176,7 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
         ("large", &large),
         ("missing", &missing),
     ] {
-        log.append(&[
-            update(json!({"sessionUpdate":"tool_call","toolCallId":id,
-                "kind":"read","status":"in_progress"})),
-            update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
-                "kind":"read","status":"completed","locations":[{"path":path}]})),
-        ]);
+        log.append(&read(id, path));
     }
     std::fs::remove_file(image).unwrap();
     let turn = log.append(&[chunk("agent_message_chunk", "continued"), done(1)]);
@@ -200,6 +199,32 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
         matches!(&images[0].body, ImageBody::Inline { media_type, bytes, .. }
         if media_type == "image/png" && bytes.as_slice() == png)
     );
+}
+
+#[test]
+fn agy_reading_a_user_upload_keeps_no_image_to_repost() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = guard.path().join("runtime");
+    let uploads = runtime.join("discord_uploads/41");
+    let bundle = runtime.join("portable_attachments/bundle-fixture");
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::create_dir_all(&bundle).unwrap();
+    let linked = guard.path().join("linked");
+    std::os::unix::fs::symlink(&uploads, &linked).unwrap();
+    let mut log = Recording::new();
+    log.append(&[prompt(1)]);
+    for (id, path) in [
+        ("retained", uploads.join("shot.png")),
+        ("linked", linked.join("shot.png")),
+        ("portable", bundle.join("41-0-fixture.png")),
+        ("made", uploads.join("../../made.png")),
+    ] {
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\nphoto").unwrap();
+        log.append(&read(id, &path));
+    }
+    let tools = log.output.turn.tools.iter();
+    let kept: Vec<_> = tools.filter(|(_, tool)| !tool.images.is_empty()).collect();
+    assert_eq!(kept.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["made"]);
 }
 
 #[test]
