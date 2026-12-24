@@ -303,11 +303,11 @@ impl State {
 }
 
 pub(in crate::services::agy_acp) fn sealed_quiet(prefix: Prefix, end: u64) -> io::Result<bool> {
-    inactive(prefix, end, false, true, |_| false)
+    inactive(prefix, end, false, true, |_| {})
 }
 
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
-    inactive(prefix, end, true, true, |_| false)
+    inactive(prefix, end, true, true, |_| {})
 }
 
 pub(super) fn inspect_activity(
@@ -327,7 +327,7 @@ pub(super) fn inspect_activity(
 }
 
 pub(super) fn unadmitted(prefix: Prefix, end: u64) -> io::Result<bool> {
-    inactive(prefix, end, true, false, |_| false)
+    inactive(prefix, end, true, false, |_| {})
 }
 
 pub(super) fn inactive(
@@ -335,16 +335,14 @@ pub(super) fn inactive(
     end: u64,
     require_no_prompt: bool,
     require_seal: bool,
-    protected: impl Fn(&Record) -> bool,
+    mut observe: impl FnMut(&Record),
 ) -> io::Result<bool> {
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;
     let mut activity = Activity::new(Instant::now());
     while let Some(entry) = prefix.next_until(end)? {
-        if protected(&entry.record) {
-            return Ok(false);
-        }
+        observe(&entry.record);
         match &entry.record {
             Record::Seal => {
                 return Ok((!require_seal

@@ -6,7 +6,7 @@ use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
-use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
+use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::utils::format::is_no_reply_only;
@@ -55,6 +55,10 @@ impl State {
         .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
         Ok(plan)
+    }
+
+    pub(crate) fn delivered(&self) -> bool {
+        self.is_terminal() && (self.ended != Some(Stage::Complete) || self.restore_plan().is_ok())
     }
 }
 

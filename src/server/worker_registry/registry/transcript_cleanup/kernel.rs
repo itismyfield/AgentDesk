@@ -1,4 +1,4 @@
-use adk_runtime::services::agy_acp::{relay, retention::Channels};
+use adk_runtime::services::agy_acp::relay;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -29,7 +29,7 @@ pub(super) struct TranscriptCleanupReport {
 pub(super) struct TranscriptProtection {
     pub(super) paths: HashSet<PathBuf>,
     pub(super) ids: HashSet<Uuid>,
-    pub(super) channels: Channels,
+    pub(super) busy: HashSet<u64>,
 }
 
 fn invalid() -> io::Error {
@@ -190,11 +190,14 @@ fn snapshot(
 }
 
 fn protected(candidate: &Candidate, protection: &TranscriptProtection) -> bool {
-    protection.ids.contains(&candidate.id)
-        || protection
-            .paths
-            .iter()
-            .any(|path| path.starts_with(&candidate.path) || candidate.path.starts_with(path))
+    protection.ids.contains(&candidate.id) || pinned(&candidate.path, protection)
+}
+
+fn pinned(target: &Path, protection: &TranscriptProtection) -> bool {
+    protection
+        .paths
+        .iter()
+        .any(|path| path.starts_with(target) || target.starts_with(path))
 }
 
 fn candidates(
@@ -518,7 +521,7 @@ fn runtime_candidates(
         })
     };
     let mut found = Vec::new();
-    let mut channels = held.channels.clone();
+    let mut busy = held.busy.clone();
     let ar = root.join("ar");
     let mut unknown = false;
     if read_optional(&ar)?.is_some() {
@@ -532,46 +535,45 @@ fn runtime_candidates(
             let Some(id) = entry
                 .file_name()
                 .to_str()
-                .and_then(|s| Uuid::parse_str(s).ok())
+                .and_then(|name| Uuid::parse_str(name).ok())
             else {
-                unknown = true;
                 continue;
             };
-            let candidate = capture(path.clone(), id, true);
-            let Ok((channel, finished)) =
-                relay::launch::retention_status(&path, candidate.is_some(), &held.ids)
-            else {
-                unknown = true;
-                continue;
-            };
-            if finished
-                && let Some(candidate) = candidate
-                && !protected(&candidate, held)
-            {
-                channels.exited.insert(channel);
-                if !held.channels.busy.contains(&channel) {
-                    found.push(candidate);
+            let (channel, status) = match relay::launch::retention_status(&path, &held.ids) {
+                Ok(found) => found,
+                Err(error) => {
+                    unknown |= error.kind() != io::ErrorKind::NotFound;
+                    continue;
                 }
-            } else {
-                channels.busy.insert(channel);
+            };
+            if !status.sealed || pinned(&path, held) {
+                busy.insert(channel);
+            } else if status.released && !held.busy.contains(&channel) {
+                found.extend(capture(path, id, true));
             }
         }
     }
-    if unknown {
+    let actors = root.join("agy_acp");
+    if unknown || read_optional(&actors)?.is_none() {
         return Ok(found);
     }
-    for channel in channels.exited.difference(&channels.busy) {
-        let tmp = root.join("agy_acp").join(channel.to_string()).join("tmp");
-        if ancestor_ids(&tmp.join("entry"), root).is_err() {
+    for actor in fs::read_dir(actors)? {
+        let actor = actor?;
+        if !actor
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u64>().ok())
+            .is_some_and(|channel| !busy.contains(&channel))
+        {
             continue;
         }
-        for (i, entry) in fs::read_dir(tmp)?.enumerate() {
-            if i >= MAX_ENTRIES {
-                return Err(invalid());
-            }
-            if let Some(candidate) = capture(entry?.path(), Uuid::nil(), false) {
-                found.push(candidate);
-            }
+        let tmp = actor.path().join("tmp");
+        let Ok(entries) = ancestor_ids(&tmp.join("entry"), root).and_then(|_| fs::read_dir(tmp))
+        else {
+            continue;
+        };
+        for entry in entries.take(MAX_ENTRIES).flatten() {
+            found.extend(capture(entry.path(), Uuid::nil(), false));
         }
     }
     Ok(found)

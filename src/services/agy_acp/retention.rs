@@ -4,20 +4,14 @@ use std::path::Path;
 use std::{fs, io};
 
 use crate::services::tui_o::shadow::capture::file_identity;
-use crate::services::tui_o::store::agy_delivery::{Stage, State, Terminal};
+use crate::services::tui_o::store::agy_delivery::{Stage, State, Terminal, survey};
 use crate::services::tui_o::store::agy_spool::replay::{
     AgyOutcome, AgyReplay, checked_dir, for_each_channel, open_regular, protect_conversations,
 };
 use uuid::Uuid;
 
-#[derive(Clone, Default)]
-pub struct Channels {
-    pub busy: HashSet<u64>,
-    pub exited: HashSet<u64>,
-}
-
 pub fn protected_conversation_ids(
-    channels: &mut Channels,
+    busy: &mut HashSet<u64>,
     root: &Path,
     group_gone: impl Fn(u32, u32, Option<u128>, Option<u128>) -> bool,
 ) -> io::Result<HashSet<Uuid>> {
@@ -29,14 +23,8 @@ pub fn protected_conversation_ids(
             record.macos_lstart_hash,
         )
     };
-    let mut ids = super::child_record::live_conversation_ids(root, gone, |channel, live| {
-        if live {
-            channels.busy.insert(channel);
-        } else {
-            channels.exited.insert(channel);
-        }
-    })?;
-    ids.extend(unsettled(root, &mut channels.busy)?);
+    let mut ids = super::child_record::live_conversation_ids(root, gone, busy)?;
+    ids.extend(unsettled(root, busy)?);
     Ok(ids)
 }
 
@@ -47,10 +35,12 @@ fn unsettled(root: &Path, busy: &mut HashSet<u64>) -> io::Result<HashSet<Uuid>> 
         protect_conversations(root, channel, &mut pending, |version, replay| {
             delivery_complete(version, channel, replay)
         })?;
-        if !pending.is_empty() {
+        let delivered =
+            survey(root, channel).is_ok_and(|states| states.iter().all(State::delivered));
+        if !delivered || !pending.is_empty() {
             busy.insert(channel);
-            ids.extend(pending);
         }
+        ids.extend(pending);
         Ok(())
     })?;
     Ok(ids)

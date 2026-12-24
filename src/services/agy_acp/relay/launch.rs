@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::journal::{check_socket, invalid, open_private};
-use super::{Controller, Header, Relay};
+use super::{Controller, Header, Relay, Retention};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint, unset_herdr_env};
@@ -70,9 +70,8 @@ pub struct CreateView<'a> {
 
 pub fn retention_status(
     base: &Path,
-    expired: bool,
     protected: &std::collections::HashSet<uuid::Uuid>,
-) -> io::Result<(u64, bool)> {
+) -> io::Result<(u64, Retention)> {
     super::journal::check_directory(base)?;
     let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
     let header = &spec.header;
@@ -85,10 +84,8 @@ pub fn retention_status(
     {
         return Err(invalid("invalid relay retention identity"));
     }
-    Ok((
-        header.destination,
-        expired && Relay::retention_ready(&spec.dir, header, protected).unwrap_or(false),
-    ))
+    let status = Relay::retention(&spec.dir, header, protected).unwrap_or_default();
+    Ok((header.destination, status))
 }
 
 impl RelayLaunch {

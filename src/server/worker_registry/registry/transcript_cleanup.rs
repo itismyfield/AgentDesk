@@ -111,9 +111,9 @@ async fn protection(
     };
     let agy = || {
         let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
-        evidence.ids.extend(
-            local_agy_conversation_ids(runtime_root, group_gone, &mut evidence.channels).ok()?,
-        );
+        evidence
+            .ids
+            .extend(local_agy_conversation_ids(runtime_root, group_gone, &mut evidence.busy).ok()?);
         Some(evidence)
     };
     let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
@@ -123,11 +123,9 @@ async fn protection(
 fn local_agy_conversation_ids(
     root: &std::path::Path,
     group_gone: GroupGone,
-    channels: &mut adk_runtime::services::agy_acp::retention::Channels,
+    busy: &mut std::collections::HashSet<u64>,
 ) -> std::io::Result<std::collections::HashSet<Uuid>> {
-    adk_runtime::services::agy_acp::retention::protected_conversation_ids(
-        channels, root, group_gone,
-    )
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(busy, root, group_gone)
 }
 
 fn local_path_protection(
@@ -299,7 +297,7 @@ mod tests {
                     local_agy_conversation_ids(
                         &root,
                         crate::services::process::recorded_group_gone,
-                        &mut held.channels,
+                        &mut held.busy,
                     )
                     .unwrap(),
                 );
