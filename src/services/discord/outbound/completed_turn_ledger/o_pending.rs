@@ -215,7 +215,7 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
     let file = row.tui_terminal_source_file_identity.or_else(|| {
         let file = std::fs::File::open(row.output_path.as_ref()?).ok()?;
         Some(crate::services::tui_o::shadow::capture::file_identity(
-            &file.metadata().ok()?,
+            &crate::services::tui_o::shadow::capture::stat::file(&file).ok()?,
         ))
     });
     let mut captured = Pending {

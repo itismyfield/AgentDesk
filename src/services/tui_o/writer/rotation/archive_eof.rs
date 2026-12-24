@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::shadow::capture::{Fingerprint, stat};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId};
 use crate::services::tui_o::store::spool::Cursor;
 
@@ -46,7 +46,7 @@ fn require_missing(source: &SourceId) -> io::Result<()> {
 }
 
 fn regular_fingerprint(path: &Path) -> io::Result<Fingerprint> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = stat::link(path)?;
     if !metadata.is_file() {
         return Err(invalid("archive path is not a regular file"));
     }
@@ -62,7 +62,7 @@ impl VerifiedArchiveEof {
         if self.fingerprint.modified > wall_now {
             return Err(invalid("archive mtime is in the future"));
         }
-        if Fingerprint::of(&self.file.metadata()?)? != self.fingerprint
+        if Fingerprint::of(&stat::file(&self.file)?)? != self.fingerprint
             || regular_fingerprint(&self.archive)? != self.fingerprint
         {
             return Err(invalid("archive changed during validation"));
@@ -91,7 +91,7 @@ pub(super) fn verify(
         return Err(invalid("archive mtime is in the future"));
     }
     let file = File::open(&archive)?;
-    if Fingerprint::of(&file.metadata()?)? != fingerprint {
+    if Fingerprint::of(&stat::file(&file)?)? != fingerprint {
         return Err(invalid("archive changed while opening"));
     }
     #[cfg(test)]

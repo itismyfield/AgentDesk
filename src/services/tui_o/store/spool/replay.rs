@@ -1,3 +1,4 @@
+use crate::services::tui_o::shadow::capture::stat;
 use std::io::{Seek, SeekFrom};
 use std::ops::Range;
 
@@ -35,8 +36,8 @@ pub(in crate::services::tui_o::store) fn rekey_segment_header(
             "source refresh segment belongs to a different source",
         ));
     }
-    let before = file_identity(&input.metadata()?).1;
-    let after = file_identity(&output.metadata()?).1;
+    let before = file_identity(&stat::file(input)?).1;
+    let after = file_identity(&stat::file(output)?).1;
     value["source_id"] = serde_json::to_value(new)?;
     value["body_copy"] = serde_json::to_value(BodyCopy {
         from_inode: header.body_inode(before),
@@ -158,7 +159,7 @@ impl SegmentManifest {
     ) -> Result<Option<SegmentScan>, StoreError> {
         let mut file = BufReader::new(File::open(path)?);
         let (header, body_offset) = read_header(path, &mut file)?;
-        let metadata = file.get_ref().metadata()?;
+        let metadata = stat::file(file.get_ref())?;
         let file_inode = file_identity(&metadata).1;
         Ok((header.source_id == *source
             && header.start_offset == self.start
@@ -179,7 +180,7 @@ impl SegmentManifest {
 
 impl Segment {
     pub(super) fn manifest(&self) -> Result<SegmentManifest, StoreError> {
-        let metadata = fs::metadata(&self.path)?;
+        let metadata = stat::path(&self.path)?;
         let body_len = self.bytes - self.body_offset;
         if self.bytes != metadata.len() || file_identity(&metadata).1 != self.file_inode {
             return Err(damage("spool segment changed before settlement"));

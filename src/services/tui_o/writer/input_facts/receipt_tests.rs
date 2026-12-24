@@ -6,12 +6,12 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 
 fn reader(root: &tempfile::TempDir) -> (std::path::PathBuf, InputFacts) {
     let path = root.path().join("parent.jsonl");
     std::fs::write(&path, "").unwrap();
-    let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
+    let (dev, ino) = file_identity(&stat::path(&path).unwrap());
     let binding = SourceBinding {
         channel_id: 7_533_001,
         provider: ShadowProvider::Claude,
