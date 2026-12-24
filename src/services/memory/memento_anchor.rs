@@ -27,7 +27,6 @@ pub struct SessionAnchorPrompt {
 }
 
 fn anchor_fetch_timeout(recall_timeout_ms: u64) -> Duration {
-    // A fresh MCP session needs initialization as well as its first context request.
     Duration::from_millis(recall_timeout_ms.max(4_000))
 }
 
@@ -110,7 +109,6 @@ fn anchor_injection_end(injection: &str, contents: &[&str]) -> Result<usize, Anc
     let mut cursor = HEADER.len();
     for (index, content) in contents.iter().enumerate() {
         let mismatch = |offset| AnchorFailure::injection_mismatch(Some(index + 1), offset, true);
-        // Prefer literal content so legacy records starting with a principal-like label survive.
         for (token_index, token) in ["- ", *content].into_iter().enumerate() {
             let mut remaining = &injection[cursor..];
             if token_index == 1
@@ -185,7 +183,6 @@ fn cached_snapshot(
         cache.remove(key);
         return None;
     }
-    // A provider assigns its session ID after the first successful launch.
     entry.session_id = session_id.map(str::to_owned);
     Some(entry.snapshot.clone())
 }
