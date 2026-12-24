@@ -74,7 +74,7 @@ class Comparison:
         }
 
 
-def run_case(case: Case, prompt: str, side: str, generator: Generator, judge: Judge) -> bool | None:
+def judge_new_answer(case: Case, prompt: str, side: str, generator: Generator, judge: Judge) -> bool | None:
     where = f"{side} at dataset row {case.row}"
     try:
         answer = generator(prompt=prompt, input_text=case.input_text)
@@ -97,6 +97,16 @@ def run_case(case: Case, prompt: str, side: str, generator: Generator, judge: Ju
     supports_uncertainty = getattr(judge, "allows_uncertain", hasattr(judge, "calls"))
     if type(passed) is not bool and not (passed is None and supports_uncertainty):
         raise EvalError(f"judge did not return PASS/FAIL as a boolean for {where}")
+    return passed
+
+
+def run_case(case: Case, prompt: str, side: str, generator: Generator, judge: Judge) -> bool | None:
+    passed = judge_new_answer(case, prompt, side, generator, judge)
+    if passed is None:
+        for adapter in (generator, judge):
+            if hasattr(adapter, "retries"):
+                adapter.retries += 1
+        passed = judge_new_answer(case, prompt, side, generator, judge)
     return passed
 
 

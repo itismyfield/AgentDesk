@@ -344,6 +344,16 @@ class PromptEvalTests(unittest.TestCase):
             with self.assertRaises(EvalError):
                 adapters.DecisionApiJudge(api)
 
+    def test_low_confidence_verdict_is_settled_by_a_new_answer(self):
+        write_cases(self.dataset, EXAMPLES[:1])
+        for answers, expected in [(("unclear", "clear"), (0, 0)), (("unclear", "unclear"), (2, 1))]:
+            with self.subTest(answers=answers):
+                drafts = iter(("clear", *answers))
+                api = Mock()
+                api.post.side_effect = lambda _, data: dict(answer=True, confidence=.98 if data["state"]["answer"] == "clear" else .51)
+                rc, out, _ = self.cli("--run", generator=lambda **_: next(drafts), judge=adapters.DecisionApiJudge(api))
+                self.assertEqual((rc, json.loads(out)["uncertain_count"]), expected)
+
     def test_watch_counts_only_prs_that_touch_a_prompt_or_skill_text(self):
         manifest = "skills/manifest.json"
         rc, out, err = self.dry_watch([manifest], ["skills/example/references/spec.md"], [manifest, "skills/example/SKILL.md"])
@@ -490,7 +500,7 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual(watch(2, "published 0; already evaluated 1"), first)
         commit("AFTER 2")
         second = watch()
-        for metric in ("uncertain: 1", "Baseline cache hits: 2", "$0.34", "judge retries: 1"):
+        for metric in ("uncertain: 1", "Baseline cache hits: 2", "$0.44", "judge retries: 1"):
             self.assertIn(metric, second)
         self.assertEqual([item["id"] for item in comments], [91, 92])
         for hidden in ("Uncertain rows", "fixture-wrong", "fixture-low", "private fixture", "AFTER_AUDIT", "fake-api-token", EXAMPLES[1]["user_correction"], EXAMPLES[0]["input"], "case-a", str(self.root)):
