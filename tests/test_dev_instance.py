@@ -566,7 +566,8 @@ allowed_bot_ids: [900003]
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
         self.assertTrue(config["cluster"]["intake_routing"]["capacity_aware"])
         self.assertTrue(manifest["preferred_node_seed_required"])
-        self.assertEqual(set(config["discord"]["bots"]), {"claude", "codex"})
+        self.assertEqual({name: bot.get("agent") for name, bot in config["discord"]["bots"].items()},
+                         {"claude": None, "codex": None})
         self.assertEqual(receipt["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"], "900004,900005")
         self.assertEqual(receipt["features"], profile()["features"])
         self.assertNotIn(SENTINEL, json.dumps(receipt))
