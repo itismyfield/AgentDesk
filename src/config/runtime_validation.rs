@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use super::{AgentChannelConfig, Config};
+use super::Config;
 use crate::services::provider_hosting::RuntimeMode;
 
 /// Inspect every raw runtime, including shadowed providers and channels without usable IDs.
