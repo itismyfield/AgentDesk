@@ -85,19 +85,34 @@ impl LiveTransport for AcpSink {
 
 pub(in crate::services::discord::router) fn acp_child(
     execution: uuid::Uuid,
-    answer: bool,
+    said_around_tools: &[&str],
 ) -> tokio::process::Child {
     use std::process::Stdio;
 
-    let reply = if answer {
-        let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
-        let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
+    let line = |update: serde_json::Value| {
+        let params = json!({"sessionId":execution,"update":update});
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","method":"session/update","params":params})
+        )
+    };
+    let tool = line(
+        json!({"sessionUpdate":"tool_call","toolCallId":"one","kind":"execute",
+        "status":"completed","rawInput":{"CommandLine":"git status"}}),
+    );
+    let said = |text: &&str| {
+        line(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}))
+    };
+    let mut reply = said_around_tools
+        .iter()
+        .map(said)
+        .collect::<Vec<_>>()
+        .join(&tool);
+    if !reply.is_empty() {
         let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","usage":{
             "inputTokens":20,"cachedReadTokens":3,"cachedWriteTokens":2,"outputTokens":7,"totalTokens":27}}});
-        format!("{chunk}\n{done}\n")
-    } else {
-        String::new()
-    };
+        reply.push_str(&format!("{done}\n"));
+    }
     let steered = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
     let person_steered = json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}});
     let script = r#"ack=

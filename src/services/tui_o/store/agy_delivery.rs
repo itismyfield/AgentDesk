@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
+pub const READABLE_VERSIONS: [u32; 6] = [1, 2, 3, 4, 5, 6];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -63,8 +63,14 @@ pub(crate) enum Terminal {
         body: String,
         sha256: Hash,
         split_version: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        posted: usize,
     },
     Failed,
+}
+
+fn is_zero(bytes: &usize) -> bool {
+    *bytes == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,7 +239,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=5) && self.receipts.is_empty()
+                matches!(self.version, 2..=6) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -293,9 +299,9 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4 | 5)
+        matches!(self.version, 4..=6)
             && (self.ended != Some(Stage::Cleared)
-                || (self.version == 5
+                || (self.version >= 5
                     && self.attempt.is_none()
                     && live.cards.iter().all(|card| {
                         card.receipt.is_some() && card.desired.is_none() && card.pending.is_none()
@@ -336,10 +342,10 @@ impl State {
     }
 
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
-        let fingerprint = match (self.version, &self.recorded) {
-            (1 | 2, None) if plan.version == 3 => plan.legacy_fingerprint,
-            (3..=5, Some(source))
-                if source == plan.recorded && (self.version == 3) == (plan.version == 3) =>
+        let fingerprint = match (self.version, plan.version, &self.recorded) {
+            (1 | 2, 3, None) => plan.legacy_fingerprint,
+            (3, 3, Some(source)) | (4 | 5, 5, Some(source)) | (6, 6, Some(source))
+                if source == plan.recorded =>
             {
                 plan.fingerprint
             }
@@ -432,7 +438,7 @@ impl<'a> Journal<'a> {
 
     #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
-        if plan.version != 5 {
+        if plan.recorded.footer.is_none() {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
@@ -599,7 +605,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if state.version != 5 || !state.valid_live() {
+        if !matches!(state.version, 5 | 6) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -646,12 +652,13 @@ impl<'a> Journal<'a> {
             .live
             .as_ref()
             .is_none_or(|live| live.origin != plan.recorded.output_origin)
-            || plan.version != 5
+            || plan.recorded.footer.is_none()
             || self.state.key != plan.key
         {
             return Err(damage("agy seal differs from admitted live source"));
         }
         self.commit(|state| {
+            state.version = plan.version;
             state.last_seq = plan.last_seq;
             state.fingerprint = plan.fingerprint;
             state.recorded = Some(plan.recorded.clone());
