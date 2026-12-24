@@ -170,6 +170,23 @@ fn outcome(settlement: &ChannelSettlement, key: &str) -> Option<Outcome> {
 }
 
 #[test]
+fn only_outstanding_obligations_need_native_retry() {
+    let mut settlement = fresh();
+    for (index, (key, terminal)) in [("unsent", MarkNotSent), ("abandoned", MarkAbandoned)]
+        .into_iter()
+        .enumerate()
+    {
+        plan(&mut settlement, key, index as u64 + 1, 42).unwrap();
+        assert!(settlement.native_retry_pending());
+        run(&mut settlement, key, terminal).unwrap();
+        assert!(!settlement.native_retry_pending());
+    }
+    plan(&mut settlement, "keyed", 3, 42).unwrap();
+    run(&mut settlement, "keyed", MarkKeyed).unwrap();
+    assert!(settlement.native_retry_pending());
+}
+
+#[test]
 fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
     #[cfg(unix)]
     store::mixed_hash_rival();

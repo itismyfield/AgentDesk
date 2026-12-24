@@ -16,7 +16,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Journal, Stage, TurnKey, survey};
+use crate::services::tui_o::store::agy_delivery::{Journal, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -64,9 +64,7 @@ pub(super) fn execution_complete(
     };
     let mut found = false;
     for state in states.into_iter().filter(|state| !state.autonomous()) {
-        if !state.is_terminal()
-            || (state.ended == Some(Stage::Complete) && state.restore_plan().is_err())
-        {
+        if !state.delivered() {
             return false;
         }
         if state
