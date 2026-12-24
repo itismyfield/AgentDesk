@@ -2407,6 +2407,11 @@ async fn check_native_claude_tool_offsets(
                 "agent-a"
             });
         }
+        let notice_span = if parent.is_some() {
+            ""
+        } else {
+            "<tool-use-id>toolu_agent_b</tool-use-id>"
+        };
         records.extend([
             json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
             "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
@@ -2414,6 +2419,14 @@ async fn check_native_claude_tool_offsets(
                 "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
             }}}),
             result,
+            json!({"type":"attachment","uuid":"notice-b","sessionId":"native","attachment":{
+                "type":"queued_command","commandMode":"task-notification",
+                "origin":{"kind":"task-notification"},
+                "prompt":format!("<task-notification><task-id>child-b</task-id>\
+                    {notice_span}<status>completed</status>\
+                    <summary>Agent \"second child\" finished</summary><usage>\
+                    <subagent_tokens>37800</subagent_tokens><tool_uses>1</tool_uses>\
+                    <duration_ms>2046</duration_ms></usage></task-notification>")}}),
             tool(
                 "second",
                 Some("toolu_second"),
@@ -2609,9 +2622,22 @@ async fn check_native_claude_tool_offsets(
         })
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
+        let notified = !ordinary;
+        let agent = rows
+            .iter()
+            .find(|e| e["span_id"] == "toolu_agent_b")
+            .unwrap();
+        assert_eq!(
+            (agent.get("exec_ms"), agent.get("tokens")),
+            (
+                notified.then(|| json!(2046)).as_ref(),
+                notified.then(|| json!(37800)).as_ref()
+            ),
+            "{channel}"
+        );
         assert!(
             rows.iter()
-                .filter(|e| e["span_id"] != "toolu_agent_a")
+                .filter(|e| e["span_id"] != "toolu_agent_a" && e["span_id"] != "toolu_agent_b")
                 .all(|e| e.get("exec_ms").is_none() && e.get("tokens").is_none())
         );
         assert_eq!(
