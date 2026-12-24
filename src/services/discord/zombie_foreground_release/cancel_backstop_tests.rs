@@ -183,12 +183,10 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let seed = discord::test_fixtures::v2_attempted_front;
-    // (channel, cancelled, authority kept, V2 input waiting, released)
-    for (channel, cancelled, kept, waiting, released) in [
-        (6_016_151, false, true, true, false),
-        (6_016_152, true, false, true, false),
-        (6_016_153, true, true, true, true),
-        (6_016_154, true, true, false, true),
+    for (channel, cancelled, waiting) in [
+        (6_016_151, false, true),
+        (6_016_153, true, true),
+        (6_016_154, true, false),
     ] {
         let channel = ChannelId::new(channel);
         let token = Arc::new(CancelToken::new());
@@ -201,15 +199,9 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
                 .await
         );
         seed(&shared, &provider, channel, waiting).await;
-        let outcome = super::release_zombie_foreground_turn_guarded(
-            &shared,
-            &provider,
-            channel,
-            "test/v2_depth",
-            move |_| kept,
-        )
-        .await;
-        assert_eq!(outcome.released, released, "{channel}");
+        let outcome =
+            release_zombie_foreground_turn(&shared, &provider, channel, "test/v2_depth").await;
+        assert_eq!(outcome.released, cancelled, "{channel}");
         assert_eq!(outcome.queue_depth_after, usize::from(waiting), "{channel}");
     }
 }

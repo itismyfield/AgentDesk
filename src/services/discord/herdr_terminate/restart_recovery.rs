@@ -19,13 +19,12 @@ pub async fn expected_for_restart(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
-    let captured = capture_turn(shared, &provider, channel)
+    capture_turn(shared, &provider, channel)
         .await
         .map_err(TerminationResult::Refused)?;
     Ok(Expected {
         owner: record.owner.clone(),
-        captured_dispatch: captured.as_ref().and_then(|turn| turn.dispatch_id.as_ref())
-            == dispatch.as_ref(),
+        captured_dispatch: dispatch.is_none(),
         dispatch,
     })
 }
@@ -112,7 +111,7 @@ pub async fn recover_ended_with_transition(
             if turn.is_some() {
                 return Err(Refused("resume channel is busy or unverified".into()));
             }
-            require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
+            require_resume_idle(&shared, channel, &record.execution_nonce).await?;
             guard
         }
         None => shared
@@ -124,10 +123,7 @@ pub async fn recover_ended_with_transition(
     let actor = shared.mailbox_peek(channel);
     // With no turn left to compare, the row's dispatch is rechecked under the fence below.
     if !same_turn(turn.as_ref(), actor.as_ref()).await
-        || expected.captured_dispatch
-            && turn
-                .as_ref()
-                .is_some_and(|turn| turn.dispatch_id != expected.dispatch)
+        || expected.captured_dispatch && expected.dispatch.is_some() && turn.is_some()
     {
         return Err(Refused("restart turn changed under transition".into()));
     }
@@ -158,7 +154,7 @@ pub async fn recover_ended_with_transition(
         return Err(Refused("restart row changed under fence".into()));
     }
     if idle_only {
-        require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
+        require_resume_idle(&shared, channel, &record.execution_nonce).await?;
     }
     if !retired {
         if execution_end((**record).clone()).await != ExecutionEnd::Ended {

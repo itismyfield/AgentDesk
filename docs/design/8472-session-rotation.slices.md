@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
+<!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs src/services/turn_orchestrator/policy_close.rs -->
 # #8472 세션 회전 구현 조각
 <!-- doc-path-refs: removed tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
@@ -30,7 +31,7 @@
 | P0 모형·지원 판정 | 설계 4판의 상태 차트, 대조·witness cfg, TLC 실제 결과, 호스트 근거. | ⑥ `AskPermitRecreated.cfg` 외 결과표의 cfg | `docs/statecharts/{session-rotation/,expected.tsv,index.d/760-session-rotation.md}`, 이 문서 | 0 | 0 |
 | P1a Owner 영속 형식 | 기존 snapshot·receipt 로드. Old/New UUID·nonce, 효과 ID, control·due를 왕복 복원. 설정 off·active 없음에서 회전 IO 0. | ② `rotation_snapshot_restores_exact_effects` | `services/turn_orchestrator/queued_head/{v2.rs,v2_types/rotation.rs,v2/rotation.rs}` | 220–320 | 1 · P0 |
 | P1b 요청 3단계 | PG consume, Owner commit, 휘발 permit 송신. PG-only·Owner-only crash에서 송신 0, 송신 후 재부팅에서 재송신 0, 래치 유지. | ② `rotation_request_send_is_at_most_once_across_boot` | `db/transcript_rotation_requests.rs`, `services/turn_orchestrator/queued_head/v2/rotation.rs`, `services/transcript_rotation/request.rs` | 180–275 | 2 · P1a |
-| P2 전사와 출력 | `services/mod.rs:138`의 `#[cfg(test)]`를 걷어 `transcript_rotation`을 운영 빌드에 넣고 `rotation_tests`만 시험 전용으로 둔다. 해당 Old source의 fresh captured와 부채 0을 모두 검증. Old 종료 뒤 tail과 ACK 유실·재시작·bind에서 같은 piece custody 유지. | ② `rotation_waits_for_fresh_final_capture`<br>② `rotation_output_replay_keeps_piece_identity` | `services/mod.rs`, `services::transcript_rotation`의 eligibility·schedules·drain, `services/tui_o/writer/{host.rs,restart_end.rs}` | 235–350 | 3 · P1b |
+| P2 전사와 출력 | `services/mod.rs`의 `#[cfg(test)]`를 걷어 `transcript_rotation`을 운영 빌드에 넣고 `rotation_tests`만 시험 전용으로 둔다. 해당 Old source의 fresh captured와 부채 0을 모두 검증. Old 종료 뒤 tail과 ACK 유실·재시작·bind에서 같은 piece custody 유지. | ② `rotation_waits_for_fresh_final_capture`<br>② `rotation_output_replay_keeps_piece_identity` | `services/mod.rs`, `services::transcript_rotation`의 eligibility·schedules·drain, `services/tui_o/writer/{host.rs,restart_end.rs}` | 235–350 | 3 · P1b |
 | P5a DB 선택 사건 | revision/event 및 active op·owner 컬럼. 명시적 같은 값 선택은 새 event, heartbeat는 revision 유지. marker claim·삭제는 같은 op·owner에서만 성공. | ③ `rotation_selector_revision_and_marker_are_conditional` | `migrations/postgres/<next>_rotation_selector.sql`, `db/dispatched_sessions/{rotation_selector.rs,rebind_override.rs}`, `db/dispatched_sessions.rs` | 210–330 | 4 · P1b |
 | P5b 선택·publication | query 후 캐시 반영, CAS false의 네 결과, exact 자기 SessionStart·receipt. 늦은 native finalizer를 해당 nonce·captured selector revision·active op로 제한해 marker 해제 뒤에도 New·외부 선택 보존. 자기 게시 뒤 seed 확정 실패면 New 정리 후 자기 event 조건부로 Old 복원, 그 결과·receipt 확인 전 장벽 해제 0. | ① `late_rotation_completion_preserves_user_selector`<br>② `rotation_publish_recovers_only_its_own_receipt`<br>② `rotation_seed_failure_after_self_publish_restores_old_selector` (rollback의 PG 성공·Owner 기록 전 crash 포함) | `services/discord/tui_prompt_relay/session_rotation_settle/selector.rs`, `services/discord/turn_finalizer/native_completion.rs`, `services/session_resume.rs`, `services/discord/{adk_session_selector.rs,recovery_engine/manual_rebind/mod.rs}` | 265–390 | 5 · P5a |
 | P3 호스트 계약 | capabilities·효과별 정산 결과·사전 manifest 계약 정의. capability 미입증이면 consume·barrier 0. 지원 계약 fixture에서 FreshExact UUID·nonce·seed 원문 보존. | ⑥ `interactive_host_rotation_rejects_unverified_capabilities`<br>⑤ `fresh_exact_manifest_preserves_initial_prompt` | `services/session_host/{traits.rs,model.rs,create.rs}`, `services/claude/tui_session_launch/prepared.rs`, `services/claude_tui/session.rs` | 255–385 | 6 · P1a, P0 지원 판정 |
@@ -53,4 +54,4 @@
 | P2-2 | P0, P3, P8b | 기준 호스트 근거를 고정하고 capability false·비활성 통합을 수용한다. |
 | P2-3 | P6b | KE 동기 실행 문맥에서 실제 mutation과 동일한 임계 구간으로 검증한다. |
 | P2-4 | P5a, P7a, P7b | 조건부 marker 해제, terminal commit 뒤 crash 복원, clear teardown 순서를 함께 수용한다. |
-| P2-5 | P0, P2 | 리뷰 서술과 달리 `src/services/mod.rs:138–139`에서 `transcript_rotation` 모듈 전체가 `#[cfg(test)]`다(기준·현 main 동일). 설계 §0 서술이 맞다. 운영 배선은 P2 DoD로 둔다. |
+| P2-5 | P0, P2 | 리뷰 서술과 달리 `src/services/mod.rs`에서 `transcript_rotation` 모듈 전체가 `#[cfg(test)]`다(기준·현 main 동일). 설계 §0 서술이 맞다. 운영 배선은 P2 DoD로 둔다. |

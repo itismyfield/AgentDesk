@@ -868,9 +868,6 @@ pub fn handle_dcserver(
         let reconcile = services::discord::ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
         );
-        // #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
-        // copied into shared UI state at boot; no path reads it yet.
-        let two_message_panel_enabled = ad_config.placeholder.two_message_panel_enabled;
 
         // The watchdog probes /api/health and arms the runtime liveness beacon.
         // Start it inside Tokio so the beacon can distinguish a runtime stall from a blocked handler.
@@ -900,7 +897,6 @@ pub fn handle_dcserver(
                         shutdown_remaining,
                         reconcile,
                         pg_pool: Some(discord_pg_pool),
-                        two_message_panel_enabled,
                         replay_restart: replay_restart.clone(),
                     },
                 )
@@ -946,7 +942,6 @@ pub fn handle_dcserver(
                     let sr = shutdown_remaining.clone();
                     let reconcile = reconcile.clone();
                     let pg_pool_clone = Some(discord_pg_pool.clone());
-                    let two_message_panel = two_message_panel_enabled;
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
                         services::discord::run_bot(
@@ -960,7 +955,6 @@ pub fn handle_dcserver(
                                 shutdown_remaining: sr,
                                 reconcile,
                                 pg_pool: pg_pool_clone,
-                                two_message_panel_enabled: two_message_panel,
                                 replay_restart,
                             },
                         )

@@ -1,15 +1,12 @@
 use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
-use super::terminal_handler::{
-    native_row_matches,
-    native_supply::{
-        check_origin, check_target,
-        native_completion::persist_ticketless,
-        native_terminal::exact_tail,
-        source_binding::{bind_channel_pending, channel_attempt as attempt},
-        source_evidence,
-    },
+use super::terminal_handler::native_supply::{
+    check_origin, check_target,
+    native_completion::persist_ticketless,
+    native_terminal::exact_tail,
+    source_binding::{bind_channel_pending, channel_attempt as attempt},
+    source_evidence,
 };
-use super::{Arc, ChannelId, SharedData, TurnKey};
+use super::{Arc, ChannelId, SharedData};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -18,7 +15,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
     actor::native_input::{
@@ -271,7 +267,7 @@ async fn recover_channel(
     let mut complete = true;
     let mut failure = None;
     for (id, keyed) in ended {
-        match settle_ended(shared, channel, owner, &id, keyed).await {
+        match settle_ended(shared, owner, &id, keyed).await {
             Ok(settled) => complete &= settled,
             Err(detail) => {
                 tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
@@ -288,13 +284,12 @@ async fn recover_channel(
 
 async fn settle_ended(
     shared: &Arc<SharedData>,
-    channel: ChannelId,
     owner: &ChannelOwner,
     id: &AttemptId,
     keyed: bool,
 ) -> Result<bool, String> {
     if keyed {
-        cancel_captured(owner, &shared.provider, channel.get(), id, true).await?;
+        cancel_captured(owner, id).await?;
     }
     NativeEffectPorts::new(shared)
         .drive_execution(owner, id, true)
@@ -319,8 +314,6 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
 async fn recover_terminated(
     owner: &ChannelOwner,
     deferred: &HashSet<AttemptId>,
-    provider: &ProviderKind,
-    channel: u64,
 ) -> Result<(), String> {
     let attempts = {
         let state = owner.lock().await;
@@ -337,67 +330,16 @@ async fn recover_terminated(
             .collect::<Vec<_>>()
     };
     for id in attempts {
-        cancel_captured(owner, provider, channel, &id, false).await?;
+        cancel_captured(owner, &id).await?;
     }
     Ok(())
 }
 
-pub async fn cancel_captured(
-    store: &ChannelOwner,
-    provider: &ProviderKind,
-    channel: u64,
-    id: &AttemptId,
-    ended: bool,
-) -> Result<(), String> {
-    if ended {
-        return super::native_control::cancel_ended(
-            &mut *store.lock().await,
-            provider,
-            channel,
-            id,
-        )
-        .await;
+pub async fn cancel_captured(owner: &ChannelOwner, id: &AttemptId) -> Result<(), String> {
+    if owner.lock().await.native_ticket(id).is_none() {
+        return Err("native control ticket missing".into());
     }
-    let ticket = store
-        .lock()
-        .await
-        .native_ticket(id)
-        .ok_or("native control ticket missing")?;
-    let row = capture_row(provider, channel, &ticket)?;
-    super::native_control::cancel_owned(store, id, row.as_ref()).await
-}
-
-pub(super) fn capture_row(
-    provider: &ProviderKind,
-    channel: u64,
-    ticket: &Ticket,
-) -> Result<Option<InflightTurnState>, String> {
-    let Some(episode) = &ticket.owning_episode else {
-        return Ok(None);
-    };
-    if episode.extra.contains_key("execution") {
-        return Ok(None);
-    }
-    let key = TurnKey::new(
-        ChannelId::new(channel),
-        episode.user_message_id,
-        episode.generation,
-    )
-    .with_episode_nonce(Some(&episode.turn_nonce));
-    let source = ticket
-        .source
-        .as_ref()
-        .ok_or("native result source missing")?;
-    let row = inflight::load_inflight_state_read_only_result(provider, channel)?
-        .ok_or("native result row not exact")?;
-    let from_pin = row.native_execution().is_none();
-    let row = row.native_projection();
-    if !native_row_matches(&row, key, source)
-        || from_pin && !inflight::historical_input_verified(&row)
-    {
-        return Err("native result row not exact".into());
-    }
-    Ok(Some(row))
+    super::native_control::cancel_owned(owner, id).await
 }
 
 fn store_error(error: StoreError) -> String {
@@ -613,7 +555,6 @@ impl Port {
                 }
             }
         }
-        let row = capture_row(&self.shared.provider, self.channel, &proof.ticket)?;
         let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
@@ -660,7 +601,7 @@ impl Port {
             let id = id.clone();
             move || {
                 let (command, capture) =
-                    capture_evidence(&captured, &id, &proof, row, None, transcript_version, true)?;
+                    capture_evidence(&captured, &id, &proof, None, transcript_version, true)?;
                 Ok::<_, String>((command, capture, captured))
             }
         })
@@ -690,7 +631,7 @@ impl Port {
                         .attempt(&peer)
                         .ok_or("native joined attempt missing")?;
                     let (peer_command, peer_capture) =
-                        capture_evidence(entry, &peer, &evidence, None, None, None, false)?;
+                        capture_evidence(entry, &peer, &evidence, None, None, false)?;
                     peers.push((peer.clone(), peer_command, peer_capture));
                     let attr = entry
                         .attribution
@@ -785,26 +726,10 @@ impl Port {
                 .then_some(id.clone())
         }).collect();
         for id in ids {
-            let ticket = state
-                .native_ticket(&id)
-                .ok_or("native abstention original missing")?;
-            let row = capture_row(&self.shared.provider, self.channel, &ticket)?;
             let capture = EffectCapture {
                 joined: Vec::new(),
-                origins: row
-                    .as_ref()
-                    .map(|row| {
-                        crate::services::discord::receipt_settle::receipt_origins(
-                            row,
-                            &self.shared.provider,
-                            crate::db::turns::TerminalOutcome::Empty,
-                        )
-                    })
-                    .unwrap_or_default(),
-                row: row
-                    .map(super::native_control::capture_effect_row)
-                    .transpose()
-                    .map_err(|error| error.to_string())?,
+                origins: Vec::new(),
+                row: None,
                 confirmed_at: chrono::Utc::now(),
                 proof: None,
                 reason: EffectReason::Outcome,
@@ -856,9 +781,7 @@ impl Port {
                 return;
             }
         };
-        if let Err(detail) =
-            recover_terminated(&owner, &deferred, &self.shared.provider, self.channel).await
-        {
+        if let Err(detail) = recover_terminated(&owner, &deferred).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
         let (unbound, effects) = {

@@ -3,20 +3,17 @@
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod test_fixture;
 
+use super::health::relay_state::{coord::RelayState, lease::DeliveryLeaseCell};
 use super::shared_state::catch_up_retry::CatchUpRetryState;
 use super::shared_state::health_ports::{RuntimeHealth, WeakRuntimeHealth};
 use super::{
     Arc, CHANNEL_ROSTER_MAX_USERS, ChannelId, ChannelMailboxHandle, DiscordBotSettings,
-    DispatchRoutingState, EngineRuntime, Ordering, PlaceholderState, QueuedPlaceholderState,
-    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, TmuxRelayCoord, UserId, UserRecord,
-    answer_flush_barrier, delivery_lease_cell, inflight, shared_state, turn_completion_events,
-    turn_finalizer, turn_view_reconciler,
+    DispatchRoutingState, EngineRuntime, PlaceholderState, QueuedPlaceholderState,
+    RestartLifecycle, RuntimeHttpCache, SessionOverrideState, UserId, UserRecord, shared_state,
+    turn_completion_events, turn_finalizer, turn_view_reconciler,
 };
 #[cfg(any(test, feature = "test-support"))]
-use super::{
-    ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_cleanup, placeholder_controller,
-    placeholder_live_events,
-};
+use super::{ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_controller};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxUnreachable};
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -32,7 +29,7 @@ pub struct SharedData {
     pub settings: tokio::sync::RwLock<DiscordBotSettings>,
     /// Per-channel timestamps of the last Discord API call (for rate limiting)
     pub api_timestamps: dashmap::DashMap<ChannelId, tokio::time::Instant>,
-    pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
+    pub tmux_relay_coords: Arc<dashmap::DashMap<ChannelId, Arc<RelayState>>>,
     /// #3038 cluster F — live-placeholder/status-panel state: cleanup tombstones,
     /// edit controller, live-event feed, and live-event/status-panel gates.
     /// Field docs live on `shared_state::PlaceholderState`; call sites use `shared.ui.*`.
@@ -45,16 +42,6 @@ pub struct SharedData {
     /// `SharedData` methods that own this cluster (no field-path changes at call
     /// sites).
     pub queued: QueuedPlaceholderState,
-    /// #3082 part B — per-channel answer-flush barrier. Set while a multi-chunk
-    /// final answer is being delivered (>1 Discord chunk) by
-    /// `send_long_message_raw*`, so a queued-turn notice POST
-    /// (`send_intake_placeholder`) does NOT interleave between the answer's
-    /// chunks. The queued-card POST path waits on this gate with a BOUNDED
-    /// timeout and proceeds regardless once it elapses, so a stuck/errored
-    /// flush can never permanently suppress the queued card. The gate is
-    /// cleared by an RAII guard on every exit path (success, error, panic) so
-    /// it never strands set.
-    pub answer_flush_barrier: Arc<answer_flush_barrier::AnswerFlushBarrier>,
     /// #3038 cluster E — restart-lifecycle state (the per-channel recovery
     /// markers and reconcile bookkeeping for the current boot, the
     /// restart/shutdown drain flags and restart generation, and the
@@ -63,11 +50,6 @@ pub struct SharedData {
     /// on `shared_state::RestartLifecycle`; call sites access the members via
     /// `shared.restart.<original field name>`.
     pub restart: RestartLifecycle,
-    /// EPIC #3016 — single-authority turn finalizer. The only code path that
-    /// owns the four finalize side-effects (inflight clear, mailbox
-    /// cancel_token release, `global_active` decrement, trailing terminal
-    /// side-effects) as an atomic, exactly-once unit. Bridge/watcher terminals
-    /// submit terminal events here instead of finalizing inline.
     pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
     /// #3479 Item 3 — dispatch intake/routing state: the intake dedup cache, the
     /// parent→dispatch-thread map, and the per-thread role/model override map.
@@ -106,8 +88,8 @@ pub struct SharedData {
     /// Used by the router to distinguish known slash commands from arbitrary
     /// `/`-prefixed user text that should fall through to the AI provider.
     pub known_slash_commands: tokio::sync::OnceCell<std::collections::HashSet<String>>,
-    /// Broadcasts terminal inflight lifecycle signals to local observers.
-    pub inflight_signals: tokio::sync::broadcast::Sender<inflight::InflightSignal>,
+    pub recorded_prompt_ends:
+        tokio::sync::broadcast::Sender<crate::services::tui_o::store::agy_delivery::TurnKey>,
     /// #4048 S3: canonical finalize-completion edge bus for idle-queue drain.
     /// The TurnFinalizer publishes after the mailbox token release point, so this
     /// is not coupled to visible status-panel/footer rendering.
@@ -188,9 +170,7 @@ impl SharedData {
         &self,
         key: crate::services::tui_o::store::agy_delivery::TurnKey,
     ) {
-        let _ = self
-            .inflight_signals
-            .send(inflight::InflightSignal::RecordedPromptEnded(key));
+        let _ = self.recorded_prompt_ends.send(key);
     }
 
     pub fn mailbox(&self, channel_id: ChannelId) -> ChannelMailboxHandle {
@@ -265,51 +245,12 @@ impl SharedData {
         self.health_registry.upgrade()
     }
 
-    /// Fetch the per-channel relay coordination state, creating a fresh one
-    /// on first access. Returned Arc is shared across all watcher instances
-    /// (outgoing and incoming) for the channel, so they coordinate relay
-    /// emission without duplicate-sending the same tmux range.
-    pub fn tmux_relay_coord(&self, channel_id: ChannelId) -> Arc<TmuxRelayCoord> {
-        delivery_lease_cell::assert_payload_not_held();
+    pub fn delivery_lease(&self, channel_id: ChannelId) -> Arc<DeliveryLeaseCell> {
         self.tmux_relay_coords
             .entry(channel_id)
-            .or_insert_with(|| Arc::new(TmuxRelayCoord::new(channel_id)))
+            .or_default()
+            .delivery_lease
             .clone()
-    }
-
-    /// #3017 single output-offset authority for the relay-dedup paths — a
-    /// read-only snapshot of the authoritative committed relayed offset.
-    ///
-    /// The per-channel `confirmed_end_offset` is the ONE authoritative "JSONL
-    /// byte offset (exclusive) past which output has already been relayed to
-    /// Discord". The single committer is the tmux watcher (the primary relay)
-    /// via `advance_watcher_confirmed_end`. The inflight-less wake /
-    /// idle-background / monitor relay paths (idle-JSONL relay, session-bound
-    /// sink) CONSULT this BEFORE relaying so a byte-range the watcher already
-    /// delivered is relayed EXACTLY ONCE regardless of which actor observes it
-    /// first (the E-13 dedup invariant). They do NOT claim it themselves —
-    /// claiming on a secondary path could suppress the primary watcher's own
-    /// delivery on a failed forward and drop the response. It is the
-    /// cross-actor generalization of the watcher's process-local
-    /// `last_relayed_offset`.
-    pub fn committed_relay_offset(&self, channel_id: ChannelId) -> u64 {
-        self.tmux_relay_coord(channel_id)
-            .confirmed_end_offset
-            .load(Ordering::Acquire)
-    }
-
-    /// #4181: `true` while some watcher is actively emitting a relay for this
-    /// channel — the `relay_slot` holds the in-progress emission's
-    /// `data_start_offset` (non-zero). A single relay POST can be in-flight for
-    /// longer than the stall grace under extreme rate-limiting, freezing the
-    /// committed offset without the turn being stalled. Redrive consults this so
-    /// it does not re-drive an already-in-flight emission (a duplicate, not a
-    /// loss).
-    pub fn relay_emission_in_flight(&self, channel_id: ChannelId) -> bool {
-        self.tmux_relay_coord(channel_id)
-            .relay_slot
-            .load(Ordering::Acquire)
-            != 0
     }
 
     pub fn record_channel_speaker(
@@ -389,23 +330,15 @@ pub fn make_shared_data_for_tests_with_ports(
         api_timestamps,
         tmux_relay_coords,
         ui: PlaceholderState {
-            placeholder_cleanup: Arc::new(
-                placeholder_cleanup::PlaceholderCleanupRegistry::default(),
-            ),
             placeholder_controller: Arc::new(
                 placeholder_controller::PlaceholderController::default(),
             ),
-            placeholder_live_events: Arc::new(
-                placeholder_live_events::PlaceholderLiveEvents::default(),
-            ),
-            two_message_panel_enabled: false,
         },
         queued: QueuedPlaceholderState {
             queued_placeholders: dashmap::DashMap::new(),
             queue_exit_placeholder_clears: dashmap::DashMap::new(),
             queued_placeholders_persist_locks: dashmap::DashMap::new(),
         },
-        answer_flush_barrier: Arc::new(answer_flush_barrier::AnswerFlushBarrier::default()),
         // #3038 S3: wrapped at the first-member position (evaluation-order
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
@@ -420,7 +353,6 @@ pub fn make_shared_data_for_tests_with_ports(
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_grants: Default::default(),
             intake_worker_lifecycle: Default::default(),
-            finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             current_generation: 0,
             restoring_inputs: Default::default(),
             restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -466,7 +398,7 @@ pub fn make_shared_data_for_tests_with_ports(
         token_hash: "test-token-hash".to_string(),
         health_registry: WeakRuntimeHealth::default(),
         known_slash_commands: tokio::sync::OnceCell::new(),
-        inflight_signals: tokio::sync::broadcast::channel(256).0,
+        recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: turn_completion_events::turn_completion_event_bus(),
         turn_view_reconciler: turn_view_reconciler::TurnViewReconciler::default(),
         router_ports,
@@ -512,33 +444,10 @@ impl SharedData {
         )
     }
 
-    pub async fn holds_native_projection(
-        &self,
-        provider: &str,
-        channel: u64,
-        message: u64,
-        generation: u64,
-        nonce: Option<&str>,
-    ) -> bool {
-        if provider != self.provider.as_str() {
-            return false;
-        }
-        let key = turn_finalizer::TurnKey::new(ChannelId::new(channel), message, generation)
-            .with_episode_nonce(nonce);
-        !matches!(self.native_episode(key).await, Ok(None))
-    }
-
     pub fn relay_settlement_clear(&self, channel: ChannelId) -> bool {
-        use super::delivery_lease_cell::LeaseSnapshot;
-
-        !self
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel)
-            && self
-                .tmux_relay_coords
-                .get(&channel)
-                .is_none_or(|coord| matches!(coord.delivery_lease.read(), LeaseSnapshot::Unleased))
+        self.tmux_relay_coords
+            .get(&channel)
+            .is_none_or(|coord| !coord.delivery_lease.is_held())
             && self
                 .restart
                 .native_channel_owners

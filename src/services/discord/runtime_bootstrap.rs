@@ -23,8 +23,6 @@ mod intake_delivery_sweep;
 #[path = "herdr_terminate/missing_marker_tests.rs"]
 mod missing_marker_tests;
 mod o_writer_host;
-#[cfg(test)]
-pub(super) use o_writer_host::local_custody;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
@@ -48,8 +46,6 @@ mod recovery_flush;
 mod restored_state;
 mod session_gc;
 mod shared_data;
-#[cfg(all(test, unix))]
-pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
 mod startup_doctor;
@@ -75,8 +71,7 @@ pub(in crate::services::discord) use self::restored_state::{
 #[cfg(test)]
 pub(in crate::services::discord) use self::shared_data::test_fixture;
 use self::shared_data::{
-    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, UiFeatureFlags,
-    run_bot_build_shared_data,
+    ProcessLifecycleCounters, RestoredSessionState, RuntimeServices, run_bot_build_shared_data,
 };
 use self::shutdown::{run_bot_run_gateway_backend, run_bot_spawn_sigterm_handler};
 #[allow(unused_imports)]
@@ -114,9 +109,6 @@ pub(crate) struct RunBotContext {
     pub(crate) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) reconcile: Arc<ReconcileBarrier>,
     pub(crate) pg_pool: Option<sqlx::PgPool>,
-    /// #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
-    /// threaded from config into shared UI state, not read by any path in PR-A.
-    pub(crate) two_message_panel_enabled: bool,
 }
 
 #[cfg(all(test, unix))]
@@ -154,7 +146,7 @@ fn agy_imessage_writer(
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
-    if !crate::services::agy_acp::plan::allows_input(enabled, provider, false) {
+    if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
     crate::services::turn_host::recorded_endpoint(destination, logical_channel)?;
@@ -196,7 +188,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         shutdown_remaining,
         reconcile,
         pg_pool,
-        two_message_panel_enabled,
     } = context;
 
     let health_registry = &reconcile.health_registry;
@@ -220,10 +211,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // the intake worker after the lease result is known; a failed acquisition
     // must not leave a detached, health-blind worker behind.
     super::internal_api::init(api_port, pg_pool.clone());
-
-    // Initialize debug logging from environment variable
-    claude::init_debug_from_env();
-    super::single_message_panel_enabled();
 
     let mut bot_settings = load_bot_settings(token);
     bot_settings.provider = provider.clone();
@@ -294,9 +281,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             global_active,
             global_finalizing,
             shutdown_remaining: shutdown_remaining.clone(),
-        },
-        UiFeatureFlags {
-            two_message_panel_enabled,
         },
         RestoredSessionState {
             model_overrides: &restored_model_overrides,
@@ -949,9 +933,6 @@ mod restart_lifecycle_characterization_tests {
                 global_active: Arc::new(AtomicUsize::new(0)),
                 global_finalizing: Arc::new(AtomicUsize::new(0)),
                 shutdown_remaining: shutdown_remaining.clone(),
-            },
-            UiFeatureFlags {
-                two_message_panel_enabled: false,
             },
             RestoredSessionState {
                 model_overrides: &[],

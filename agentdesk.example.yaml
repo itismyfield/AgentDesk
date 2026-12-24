@@ -301,24 +301,14 @@ database:
 kanban:
   relay_alert_threshold: null
 
-placeholder:
-  # Discord status-panel UI 플래그입니다. 기본값은 two_message_panel_enabled=false입니다.
-  two_message_panel_enabled: false
-  tool_activity_display: summary
-
 runtime:
-  publication_permit_mode: legacy
   relay_verdict_source: structural
   intake_delivery_sweep_dispatched_cutoff_secs: null
   intake_delivery_sweep_spawned_cutoff_secs: null
   intake_delivery_sweep_batch_limit: null
-  context_compact_percent: 60
   context_compact_percent_codex: 75
-  context_compact_percent_claude: 70
   transcript_rotation_soft_bytes: null
   context_compact_window_claude: null
-  # Minimum context occupancy (tokens) before model-aware compaction is requested.
-  context_compact_lower_bound_tokens: 300000
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600

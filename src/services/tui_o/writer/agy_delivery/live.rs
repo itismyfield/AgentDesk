@@ -265,11 +265,9 @@ impl<'a> LiveReplay<'a> {
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        execution: Uuid,
-        transcript: Option<&TranscriptSource>,
+        recorded: (Uuid, &[String], Option<&TranscriptSource>),
     ) {
-        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
-            .unwrap();
+        Self::reserve_recorded(root, gate, epoch, lease, recorded, None).unwrap();
     }
 
     pub(super) fn reserve_recorded(

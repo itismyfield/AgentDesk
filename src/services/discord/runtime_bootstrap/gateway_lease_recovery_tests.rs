@@ -1075,12 +1075,6 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
         "the configured id counts its own session before any id is published"
     );
     assert_eq!(host.local_custody(own, Claude), Ok(Custody::Free));
-    super::o_writer_host::test_host::save_claude_row(own);
-    assert_eq!(
-        host.local_custody(own, Claude),
-        Ok(Custody::Free),
-        "a leftover row must not block adoption"
-    );
     let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
     std::fs::create_dir_all(&pending).unwrap();
     let record = serde_json::json!({"provider": "claude", "channel_id": own,
@@ -1091,7 +1085,7 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
     assert_eq!(
         host.local_custody(own, Claude),
         Ok(Custody::PendingStart(None)),
-        "a durable pending start holds over the row"
+        "a durable pending start holds"
     );
 
     crate::services::cluster::node_registry::SELF_INSTANCE_ID

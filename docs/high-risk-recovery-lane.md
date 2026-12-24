@@ -8,7 +8,7 @@
 
 | Layer | Responsibility | Primary code path | Stable command |
 | --- | --- | --- | --- |
-| `unit` | 파일 단위 직렬화/저장 규약, mailbox state | `src/services/discord/inflight.rs`, `src/services/turn_orchestrator.rs` | 모듈별 `cargo test --lib <module::path>` (예: `cargo test --lib services::discord::inflight::`) |
+| `unit` | 파일 단위 직렬화/저장 규약, mailbox state | `src/services/turn_orchestrator.rs`, `src/services/tui_o/store/` | 모듈별 `cargo test --lib <module::path>` (예: `cargo test -p adk-engine --lib services::turn_orchestrator::`) |
 | `state-transition integration` | DB + policy engine + dispatch 상태 전이 | PostgreSQL이 필요한 lib 시험(`scripts/ci/pg_test_classifier.py`가 분류) | `just test-postgres` (lib 시험 전체를 PG 시험 서버에 대고 실행, `POSTGRES_TEST_DATABASE_URL_BASE` 필요) |
 | `failure-recovery` | restart / reconcile / outbox delivery / delayed-worker recovery 경계 | `scripts/ci/targeted-test-selectors.txt`의 `High-risk recovery` 절 | `cargo test --lib <선택자>` |
 
@@ -22,8 +22,7 @@
 
 | TEST_PLAN bucket | Existing coverage (code-backed) | Missing / not yet explicit |
 | --- | --- | --- |
-| `Restart During Active Turn` | `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `empty_slot_kickoff_installs_and_releases_its_own_episode` | `restart_during_turn_saves_inflight_state`, `restart_recovery_resumes_completed_turn`, `restart_recovery_reattaches_watcher_if_tmux_alive`, `restart_generation_gating_skips_old_state`, `restart_pending_drains_all_turns_first`, `restart_report_saved_on_graceful_shutdown`, `restart_deferred_until_active_turn_completes` |
-| `Inflight State Lifecycle` | `src/services/discord/inflight/host_locator.rs`: `rows_without_a_locator_keep_their_exact_bytes_for_every_runtime_kind` | `inflight_save_atomic_write`, `inflight_stale_cleanup_over_5min`, `inflight_malformed_json_graceful_skip`, `inflight_provider_mismatch_skip` |
+| `Restart During Active Turn` | `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `empty_slot_kickoff_installs_and_releases_its_own_episode` | `restart_generation_gating_skips_old_state`, `restart_pending_drains_all_turns_first`, `restart_report_saved_on_graceful_shutdown`, `restart_deferred_until_active_turn_completes` |
 | `Handoff State` | 없음. durable handoff 기록은 폐기됐다(#2613) | `handoff_dedup_prevents_double_execution`, `handoff_ttl_10min_auto_cleanup` |
 | `Turn Lifecycle` | `src/services/turn_orchestrator.rs`: `cancel_active_turn_with_reason_writes_label_and_flips_atomically`; `src/services/turn_orchestrator/recovery_kickoff_tests.rs`: `kickoff_then_try_start_preserves_the_recovery_claim`; `src/services/discord/recovery_known_ids.rs`: `active_turn_outranks_a_stale_queue_entry_for_the_same_id` | `turn_creates_placeholder_in_discord`, `turn_edits_placeholder_with_final_response`, `turn_increments_global_active_counter`, `turn_decrements_counter_on_completion` |
 

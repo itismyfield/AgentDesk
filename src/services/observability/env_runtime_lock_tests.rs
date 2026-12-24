@@ -7,7 +7,7 @@ fn env_runtime_fixtures_finish_in_parallel() {
     // The PG classifier reads each exact child ID from a single-line literal.
     let fixtures = [
         "launch::ke_turn_tests::turn_lifecycle_queue_truth::policy_observability::cancel_without_a_runtime_is_kept_and_records_no_cancel",
-        "services::discord::dl_turn_bridge_test_host::codex_replacement_tests::codex_runtime_ready_row_absent_still_cannot_claim_a_watcher",
+        "services::discord::dl_turn_bridge_unix_test_host::judged_stop_tests::stop_empty_and_unreachable_mailboxes_never_borrow_named_authority",
     ];
     let expected_summary = format!("{} passed; 0 failed; 0 ignored", fixtures.len());
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();

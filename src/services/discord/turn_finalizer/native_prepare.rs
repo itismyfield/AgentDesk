@@ -4,7 +4,10 @@ pub(in crate::services::discord) use super::terminal_handler::native_supply::sou
 use super::*;
 use crate::domain::human_input::native_source::Execution;
 use crate::services::discord::queue_io::input_owner::refusal::NoKey;
-use crate::services::tui_input::human_frame::history::v2::native::Ticket;
+use crate::services::tui_input::human_frame::history::v2::native::{RestoredRecord, Ticket};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::Path;
 
 pub async fn prepare_channel_input(
     shared: &Arc<SharedData>,
@@ -114,7 +117,6 @@ pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
 pub fn adopt_legacy(
     active: &crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot,
 ) -> Result<(), crate::services::turn_orchestrator::native_settlement::StoreError> {
-    use crate::services::discord::inflight::native_activation_custody;
     use crate::services::tui_input::human_frame::history::v2::native::legacy_activation_records;
     use crate::services::tui_o::writer::host::process_readiness;
     use crate::services::turn_orchestrator::native_settlement::{
@@ -140,50 +142,143 @@ pub fn adopt_legacy(
     })
     .map_err(|error| error.0)?;
     let writer = process_readiness();
-    let mut records = std::collections::BTreeMap::new();
     for record in history
         .iter()
         .chain(&custody)
         .filter(|record| record.namespace == active.namespace())
     {
-        let saved = &record.settlement;
-        let channel = saved.ticket.channel_id;
+        let channel = record.settlement.ticket.channel_id;
         if writer.is_hosted(channel) {
             return Err(StoreError::Unconfirmed(format!(
                 "legacy native writer still holds channel {channel}"
             )));
         }
-        let slot = records
-            .entry((channel, saved.ticket.key.to_value().to_string()))
-            .or_insert(Some(record));
-        if saved.outcome.is_some() || saved.cleanup_complete || saved.not_sent() {
-            *slot = None;
+    }
+    active.adopt_legacy_queues(|channel| writer.is_hosted(channel))
+}
+
+fn revision_index(name: &std::ffi::OsStr) -> Option<u32> {
+    name.to_str()?.strip_prefix("rev-")?.parse().ok()
+}
+
+fn native_activation_custody<E: From<String>>(
+    base: &Path,
+    provider: &ProviderKind,
+    confirm: impl Fn(&Path) -> Result<(), E>,
+) -> Result<Vec<RestoredRecord>, E> {
+    use std::fs;
+    let refuse = |detail: &str| E::from(detail.to_owned());
+    let sha = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+    let custody = base.join("runtime/discord_custody").join(provider.as_str());
+    for parent in custody.ancestors().take_while(|dir| *dir != base) {
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(refuse("native custody root escaped its owner"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string().into()),
         }
     }
-    let mut live = std::collections::BTreeMap::new();
-    for record in records.into_values().flatten() {
-        let saved = &record.settlement;
-        let ticket = &saved.ticket;
-        let channel = ticket.channel_id;
-        if saved.extra.is_true("any_key")
-            && !saved.extra.contains_key("control_intent")
-            && let Ok(evidence) = record.evidence()
-            && evidence.candidate
-            && evidence.barrier.is_none()
-            && let Ok(Some(_)) =
-                super::active_supply::capture_row(&ProviderKind::Claude, channel, ticket)
-            && let Some(ordinal) =
-                super::terminal_handler::native_supply::source_binding::legacy_ordinal(ticket)
-        {
-            live.entry(channel)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some((evidence, ordinal)));
+    match custody.canonicalize() {
+        Ok(actual) if actual == custody => {}
+        Ok(_) => return Err(refuse("native custody root escaped its owner")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string().into()),
+    }
+    let mut records = Vec::new();
+    for episode in fs::read_dir(custody).map_err(|e| e.to_string())? {
+        let episode = episode.map_err(|e| e.to_string())?;
+        let kind = episode.file_type().map_err(|e| e.to_string())?;
+        if !kind.is_dir() {
+            if kind.is_file() && episode.file_name() == ".DS_Store" {
+                continue;
+            }
+            return Err(refuse("native custody episode is not a directory"));
+        }
+        let mut revisions: Vec<_> = fs::read_dir(episode.path())
+            .and_then(Iterator::collect)
+            .map_err(|e| e.to_string())?;
+        revisions.sort_by_key(|entry| std::cmp::Reverse(revision_index(&entry.file_name())));
+        for revision in revisions {
+            if !revision.file_name().to_string_lossy().starts_with("rev-") {
+                continue;
+            }
+            if !revision.file_type().map_err(|e| e.to_string())?.is_dir() {
+                return Err(refuse("native custody revision is not a directory"));
+            }
+            let manifest = revision.path().join("manifest.json");
+            match fs::symlink_metadata(&manifest) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => return Err(refuse("native custody manifest is not a file")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    for file in fs::read_dir(revision.path()).map_err(|e| e.to_string())? {
+                        if file
+                            .map_err(|e| e.to_string())?
+                            .file_name()
+                            .to_string_lossy()
+                            .ends_with("-native_input.json")
+                        {
+                            return Err(refuse("native custody manifest missing"));
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error.to_string().into()),
+            }
+            let value: Value =
+                serde_json::from_slice(&fs::read(&manifest).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let entries = value["entries"]
+                .as_array()
+                .ok_or_else(|| refuse("native custody entries missing"))?;
+            for entry in entries.iter().filter(|e| e["kind"] == "native_input") {
+                if value["complete"] != true || !entry["error"].is_null() {
+                    return Err(refuse("native custody copy incomplete"));
+                }
+                let name = entry["copy"]
+                    .as_str()
+                    .ok_or_else(|| refuse("native custody copy missing"))?;
+                if Path::new(name).components().count() != 1
+                    || !name.ends_with("-native_input.json")
+                {
+                    return Err(refuse("native custody copy path invalid"));
+                }
+                let copy = revision.path().join(name);
+                if !fs::symlink_metadata(&copy)
+                    .map_err(|e| e.to_string())?
+                    .is_file()
+                {
+                    return Err(refuse("native custody copy is not a file"));
+                }
+                let bytes = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+                if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
+                    return Err(refuse("native custody digest mismatch"));
+                }
+                let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let record = RestoredRecord::decode_for_activation(value)?;
+                let ticket = &record.settlement.ticket;
+                let message = ticket
+                    .owning_episode
+                    .as_ref()
+                    .map(|e| e.user_message_id)
+                    .or_else(|| ticket.key.primary())
+                    .ok_or_else(|| refuse("native custody identity missing"))?;
+                let key = json!({ "provider": provider.as_str(), "channel_id": ticket.channel_id,
+                    "anchor_id": message, "anchorless": null });
+                if ticket.key.provider() != Some(provider.as_str())
+                    || episode.file_name().to_str()
+                        != Some(sha(key.to_string().as_bytes()).as_str())
+                {
+                    return Err(refuse("native custody episode mismatch"));
+                }
+                confirm(&copy)?;
+                confirm(&manifest)?;
+                records.push(record);
+            }
         }
     }
-    active.adopt_legacy_queues(
-        |channel| writer.is_hosted(channel),
-        |channel| live.remove(&channel).flatten(),
-    )
+    Ok(records)
 }
 
 struct LegacyCustodyError(crate::services::turn_orchestrator::native_settlement::StoreError);
@@ -197,10 +292,7 @@ impl From<String> for LegacyCustodyError {
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures {
     use super::*;
-    use crate::services::turn_orchestrator::native_settlement::{AttemptId, boot::ActivationRoot};
-    use crate::services::turn_orchestrator::{
-        PendingQueueItem, queued_head::v2_types::PreparedPayload,
-    };
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use std::path::Path;
 
     pub fn activate(shared: &SharedData, base: &Path) {
@@ -215,78 +307,5 @@ pub mod fixtures {
                 .set(ChannelOwners::new(active).unwrap())
                 .is_ok()
         );
-    }
-
-    pub async fn keyed(shared: &SharedData, ticket: &Ticket, nonce: &str) -> AttemptId {
-        use crate::services::tui_input::human_frame::history::v2::native::Intent;
-        use sha2::{Digest, Sha256};
-        let source = ticket.source.as_ref().unwrap();
-        let channel = ChannelId::new(ticket.channel_id);
-        let episode = ticket.owning_episode.clone().unwrap();
-        let identity = serde_json::json!({
-            "author_id": 7, "message_id": episode.user_message_id, "channel_id": ticket.channel_id,
-            "queued_generation": 1, "text": "한국어 원본 입력"
-        });
-        let original: PendingQueueItem = serde_json::from_value(identity).unwrap();
-        let attempt = serde_json::from_value(serde_json::json!({
-            "nonce": nonce, "provider": "claude", "target": source.target,
-            "source": {"kind": "existing", "session_id": source.session_id,
-                "transcript": source.transcript, "file": source.file, "offset": source.offset}
-        }))
-        .unwrap();
-        let mailbox = shared.mailbox(channel);
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            shared,
-            &ProviderKind::Claude,
-            channel,
-        );
-        mailbox
-            .v2_ensure_channel(&persistence, channel)
-            .await
-            .unwrap();
-        let item = original.clone();
-        let key = mailbox
-            .v2_request(move |slot| {
-                let slot = slot.as_mut().unwrap();
-                assert!(slot.enqueue(&item)?);
-                let digest = hex::encode(Sha256::digest(item.text.as_bytes()));
-                slot.reserve(
-                    attempt,
-                    PreparedPayload {
-                        frame: item.text,
-                        digest,
-                        attribution: Intent::Primary(episode).attribution(&[]),
-                        followers: Vec::new(),
-                    },
-                )
-            })
-            .await
-            .unwrap();
-        let owners = shared.restart.native_channel_owners.get().unwrap();
-        let owner = owners.channel(channel.get()).await.unwrap();
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let (id, permit) = owner
-            .lock()
-            .await
-            .prepare_first_key(&mailbox, &key, &original, now)
-            .await
-            .unwrap();
-        drop(permit.consume(&key).unwrap());
-        owners
-            .bind_source_for_tests(channel.get(), &id, source.clone(), 1)
-            .await
-            .unwrap();
-        mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .unwrap()
-                    .approve_native_first_key(&key, &|| now)
-            })
-            .await
-            .unwrap();
-        let mut store = owner.lock().await;
-        store.authorize_first_key(&id).await.unwrap();
-        store.retain_native_custody(&mailbox, &id).await.unwrap();
-        id
     }
 }

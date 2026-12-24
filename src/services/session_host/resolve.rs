@@ -11,7 +11,6 @@ use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HostEvidence<'a> {
     pub session_name: Option<&'a str>,
-    /// Turn-bound `runtime_kind` (inflight row or cancel token).
     pub durable_runtime_kind: Option<RuntimeHandoffKind>,
     /// `tmux_common::resolve_tmux_runtime_kind_marker(name)` as read by the caller.
     pub runtime_kind_marker: Option<RuntimeHandoffKind>,
@@ -96,7 +95,6 @@ pub enum HostWitness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetSource {
     SessionRecord,
-    InflightLocator,
     HostMarker,
     Legacy(HostKindSource),
 }
@@ -110,18 +108,11 @@ pub struct SessionTargetEvidence {
     /// Name the row records for a tmux/process host; never used for Herdr.
     pub session_name: Option<String>,
     pub session_record: HostWitness,
-    pub inflight_locator: HostWitness,
     pub host_marker: HostWitness,
     /// Turn-bound kind the caller read itself, such as a cancel token's.
     pub durable_runtime_kind: Option<RuntimeHandoffKind>,
-    /// Kind the inflight row stores; a separate vote, so a disagreement stays visible.
-    pub inflight_runtime_kind: Option<RuntimeHandoffKind>,
-    /// A runtime kind was stored but this binary does not know it.
-    pub runtime_kind_unrecognized: bool,
     pub runtime_kind_marker: Option<RuntimeHandoffKind>,
     pub process_registry_hit: bool,
-    /// Two readings named different sessions; a later merge never clears it.
-    pub name_conflict: Option<String>,
 }
 
 impl SessionTargetEvidence {
@@ -131,14 +122,10 @@ impl SessionTargetEvidence {
             session_key: None,
             session_name: None,
             session_record: unread(),
-            inflight_locator: unread(),
             host_marker: unread(),
             durable_runtime_kind: None,
-            inflight_runtime_kind: None,
-            runtime_kind_unrecognized: false,
             runtime_kind_marker: None,
             process_registry_hit: false,
-            name_conflict: None,
         }
     }
 }
@@ -207,7 +194,7 @@ pub fn resolve_session_target(
     evidence.session_record = settled_record(&evidence);
     // Every tmux or process answer needs a found legacy row (no hosted record, or a settled
     // returned one), whatever the input and whichever witness named the host.
-    let host = match resolve_target_host(&evidence) {
+    let host = match witnessed_host(&evidence) {
         TargetHost::Known {
             kind: HostKind::Process,
             ..
@@ -232,23 +219,11 @@ fn settled_record(evidence: &SessionTargetEvidence) -> HostWitness {
     }
 }
 
-/// A name disagreement between readings turns any known host into a Conflict.
-fn resolve_target_host(evidence: &SessionTargetEvidence) -> TargetHost {
-    match (&evidence.name_conflict, witnessed_host(evidence)) {
-        (Some(_), TargetHost::Known { kind, source, .. }) => TargetHost::Conflict {
-            first: (kind, source),
-            second: (kind, TargetSource::InflightLocator),
-        },
-        (_, host) => host,
-    }
-}
-
 /// Explicit witnesses decide first; only a row with none of them keeps the
 /// legacy runtime-kind reading.
 fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
     let witnesses = [
         (TargetSource::SessionRecord, &evidence.session_record),
-        (TargetSource::InflightLocator, &evidence.inflight_locator),
         (TargetSource::HostMarker, &evidence.host_marker),
     ];
     let mut known = Vec::new();
@@ -272,12 +247,6 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
                 return TargetHost::Unknown(UnknownHost::Unreadable { source, detail });
             }
         }
-    }
-    if evidence.runtime_kind_unrecognized {
-        return TargetHost::Unknown(UnknownHost::Unreadable {
-            source: TargetSource::Legacy(HostKindSource::DurableRuntimeKind),
-            detail: "unrecognized runtime kind".to_string(),
-        });
     }
     let session_name = evidence
         .session_name
@@ -332,14 +301,10 @@ fn witnessed_host(evidence: &SessionTargetEvidence) -> TargetHost {
 fn host_votes(
     evidence: &SessionTargetEvidence,
 ) -> impl Iterator<Item = (HostKind, HostKindSource)> + '_ {
-    let durable = [
-        evidence.durable_runtime_kind,
-        evidence.inflight_runtime_kind,
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
-    .map(|_| (HostKind::Process, HostKindSource::DurableRuntimeKind));
+    let durable = evidence
+        .durable_runtime_kind
+        .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
+        .map(|_| (HostKind::Process, HostKindSource::DurableRuntimeKind));
     let marker = evidence
         .runtime_kind_marker
         .filter(|kind| *kind == RuntimeHandoffKind::ProcessBackend)
@@ -347,25 +312,13 @@ fn host_votes(
     let registry = evidence
         .process_registry_hit
         .then_some((HostKind::Process, HostKindSource::ProcessRegistry));
-    durable.chain(marker).chain(registry)
+    durable.into_iter().chain(marker).chain(registry)
 }
 
 fn legacy_target_host(evidence: &SessionTargetEvidence, session_name: Option<&str>) -> TargetHost {
-    let durable = match (
-        evidence.durable_runtime_kind,
-        evidence.inflight_runtime_kind,
-    ) {
-        (Some(caller), Some(row)) if caller != row => {
-            return TargetHost::Unknown(UnknownHost::Unreadable {
-                source: TargetSource::Legacy(HostKindSource::DurableRuntimeKind),
-                detail: "conflicting runtime kinds".into(),
-            });
-        }
-        (caller, row) => caller.or(row),
-    };
     let legacy = HostEvidence {
         session_name,
-        durable_runtime_kind: durable,
+        durable_runtime_kind: evidence.durable_runtime_kind,
         runtime_kind_marker: evidence.runtime_kind_marker,
         process_registry_hit: evidence.process_registry_hit,
     };
@@ -441,7 +394,6 @@ mod tests {
     fn absent() -> SessionTargetEvidence {
         SessionTargetEvidence {
             session_record: HostWitness::Absent,
-            inflight_locator: HostWitness::Absent,
             host_marker: HostWitness::Absent,
             ..SessionTargetEvidence::unread()
         }

@@ -102,16 +102,13 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         IntakeRoute::Gateway
     );
     let home = root.path().join("claude-home");
-    let resolution = crate::services::claude::resolve_claude_tui_session_for_launch(
+    let session = uuid::Uuid::new_v4().to_string();
+    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         root.path(),
-        Some(&old.session_id),
+        &session,
         Some(&home),
     )
     .unwrap();
-    assert_ne!(resolution.session_id, old.session_id);
-    assert!(uuid::Uuid::parse_str(&resolution.session_id).is_ok());
-    assert!(!resolution.resume);
-    assert!(!resolution.transcript_path.exists());
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let context = PreparedIncarnation::create(BindingContext {
         schema: 1,
@@ -122,7 +119,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         channel_id: Some(channel),
         owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: Some("mac-a".into()),
-        expected_native_session_id: Some(resolution.session_id.clone()),
+        expected_native_session_id: Some(session.clone()),
         launch_mode: "fresh".into(),
         provider_root: Some(home.join("projects")),
         first_prompt_digest: None,
@@ -134,11 +131,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
     let (prompt, receiver) = tokio::sync::oneshot::channel();
-    let (id, path, provider_pane) = (
-        resolution.session_id.clone(),
-        resolution.transcript_path.clone(),
-        pane.clone(),
-    );
+    let (id, path, provider_pane) = (session.clone(), transcript.clone(), pane.clone());
     let provider = tokio::spawn(async move {
         assert_eq!(receiver.await.unwrap(), "first prompt");
         assert!(
@@ -160,11 +153,8 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     });
     prompt.send("first prompt").unwrap();
     let (path, through) = provider.await.unwrap();
-    let fresh = crate::services::tui_o::shadow::binding_reader::source_id_for(
-        &resolution.session_id,
-        &path,
-    )
-    .unwrap();
+    let fresh =
+        crate::services::tui_o::shadow::binding_reader::source_id_for(&session, &path).unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
         loop {
             let channel_store = store.open_channel(&era, channel).unwrap().unwrap();
@@ -211,7 +201,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         )
         .await;
         assert!(!matches!(
-            session_start(channel, &pane, &resolution.session_id, &path),
+            session_start(channel, &pane, &session, &path),
             events::Committed::Appended
         ));
     }

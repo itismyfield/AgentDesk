@@ -132,7 +132,7 @@ async fn a_continuation_that_fails_to_start_twice_is_kept_and_frees_the_queue() 
             let number = owner.claim_number();
             let members = std::slice::from_ref(&front.1);
             let kind = serde_json::from_value(json!("opaque")).map_err(|e| e.to_string())?;
-            owner.start_failed(&front, number, members, None, kind, "cli missing")
+            owner.start_failed(&front, number, members, kind, "cli missing")
         });
         failed.await.unwrap();
     }

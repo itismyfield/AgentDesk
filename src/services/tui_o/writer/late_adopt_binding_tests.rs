@@ -97,9 +97,6 @@ impl HostIo for Io {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.base.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.base.relaying(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.base.adopted(channel, provider);
     }

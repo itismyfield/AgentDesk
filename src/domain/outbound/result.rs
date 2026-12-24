@@ -3,13 +3,6 @@ use serde::{Deserialize, Serialize};
 use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::OutboundDedupKey;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiscordTransportReceipt {
-    pub requested_channel_id: String,
-    pub returned_channel_id: String,
-    pub message_id: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackUsed {

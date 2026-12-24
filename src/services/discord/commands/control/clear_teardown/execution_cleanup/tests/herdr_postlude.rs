@@ -9,9 +9,7 @@ use crate::services::session_host;
 #[derive(Clone, Copy, PartialEq)]
 enum Selector {
     Absent,
-    Same,
     Successor,
-    Unproven,
     Child,
     AgyChild,
     ParentGone,
@@ -62,19 +60,6 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         }
         sqlx::query("INSERT INTO session_key_aliases(session_key,session_id) SELECT $1,id FROM sessions WHERE session_key=$2")
             .bind(logical).bind(&key).execute(&fx.pool).await.unwrap();
-        let receipt:i64 = sqlx::query_scalar("SELECT routing_receipt_id FROM intake_outbox WHERE provider='claude' AND channel_id=$1 AND owner_generation=0")
-            .bind(channel.to_string()).fetch_one(&fx.pool).await.unwrap();
-        let mut state = discord::inflight::InflightTurnState::new(crate::services::provider::ProviderKind::Claude,
-            channel, None, 100, 90100, 9001, "old frame".into(), None, Some(logical.into()), None, None, 0);
-        if matches!(selector, Selector::Same | Selector::Successor) {
-            state.session_id=Some("provider-original".into());
-        }
-        state.replay_receipt_id=Some(receipt);
-        state.terminal_delivery_committed=true;
-        let root=discord::inflight::inflight_runtime_root().unwrap();
-        let path=discord::inflight::inflight_state_path(&root,&shared.provider,channel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes=serde_json::to_vec_pretty(&state).unwrap();std::fs::write(&path,&bytes).unwrap();
         let mut row=cleanup::claim(&fx.pool,&fx.row().await).await.unwrap().unwrap();
         if interrupted {
             let (sent, stopped)=tokio::sync::oneshot::channel();
@@ -88,7 +73,6 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
                     _=stopped=>{},
                 }
             }
-            assert!(path.exists());
             assert_eq!(herdr::row(&fx.pool,&key).await.unwrap().0,herdr::HostedState::Retired);
             assert_ne!(fx.row().await.routing_cleanup_state,"ended");
             fx.wake().await;
@@ -103,8 +87,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         if selector != Selector::Absent {
             let shared = shared.clone();
             discord::herdr_terminate::probe_after_settlement(Box::new(move || Box::pin(async move {
-                let id = if selector == Selector::Same { "provider-original" } else { "provider-successor" };
-                discord::rebind_channel_session(&shared,ChannelId::new(channel),"/tmp",id).await;
+                discord::rebind_channel_session(&shared,ChannelId::new(channel),"/tmp","provider-successor").await;
                 let mut core=shared.core.lock().await;
                 let session=core.sessions.get_mut(&ChannelId::new(channel)).unwrap();
                 session.memento_context_loaded=true;session.memento_reflected=true;
@@ -114,35 +97,24 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         if selector != Selector::Absent {
             let core=shared.core.lock().await;
             let session=&core.sessions[&ChannelId::new(channel)];
-            if selector == Selector::Same {
-                assert!(session.session_id.is_none());
-                assert!(!session.memento_context_loaded && !session.memento_reflected);
-            } else {
-                assert_eq!(session.session_id.as_deref(),Some("provider-successor"),"cleanup must preserve a successor or unproven selector");
-                assert!(session.memento_context_loaded && session.memento_reflected);
-            }
+            assert_eq!(session.session_id.as_deref(),Some("provider-successor"),"cleanup must preserve a successor or unproven selector");
+            assert!(session.memento_context_loaded && session.memento_reflected);
         }
         let writes=rig.writes();
         let pane=rig.record(hash,&key).location.unwrap().pane_id;
         assert!(writes.iter().all(|(method,actual)|method.ends_with(".close") && actual==&pane),"unexpected write: {writes:?}");
         assert_eq!(writes.len(),1);
-        assert!(!path.exists(),"retired execution must archive its completed sidecar");
-        let archives:Vec<_>=std::fs::read_dir(root.join("archive")).unwrap().map(|e|e.unwrap().path()).collect();
-        assert_eq!(archives.len(),1);assert_eq!(std::fs::read(&archives[0]).unwrap(),bytes);
         assert!(cleanup::respond(&fx.pool,&row,Response::Ended).await.unwrap());
         assert!(cleanup::advance(&fx.pool,row.id).await.unwrap());
         use crate::services::tui_o::ownership::execution::{self,SessionRef};
-        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(path.exists())).await.unwrap().unwrap();
+        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(false)).await.unwrap().unwrap();
         assert_eq!(fresh.session_ref,SessionRef::Fresh);
         let delivery=crate::db::intake_outbox::claim_pending_for_target_except(&fx.pool,"mac-b","claude","fresh-proof",&[]).await.unwrap().unwrap();
         assert!(crate::db::intake_outbox::mark_accepted(&fx.pool,delivery.id,"fresh-proof").await.unwrap());
         assert!(crate::db::intake_outbox::mark_spawned(&fx.pool,delivery.id,"fresh-proof").await.unwrap());
-        use crate::services::cluster::intake_router_hook::owner_record::input_start;
+        use crate::services::cluster::intake_router_hook::owner_record::output;
         let next=json!({"native":"new target fixture","generation":1});
-        let permit=input_start::prepare(&fx.pool,input_start::StartRequest{delivery_id:delivery.id,executor:"mac-b",claim_owner:"fresh-proof",incarnation:"new-incarnation",frame:"next",native_binding:&next}).await.unwrap();
-        let calls=Arc::new(AtomicUsize::new(0));let observed=calls.clone();
-        permit.submit("next",&next,move |_|async move{observed.fetch_add(1,Ordering::SeqCst);}).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst),1);
+        output::tests::start_delivery(&fx.pool,delivery.id,("mac-b","fresh-proof","new-incarnation"),&next).await;
         fx.pool.close().await;
     });
 }
@@ -317,10 +289,10 @@ async fn child_clear(
 }
 
 #[test]
-fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
+fn owner_cleanup_herdr_postlude_ends_before_fresh_pg() {
     let test = concat!(
         module_path!(),
-        "::owner_cleanup_herdr_postlude_archives_before_fresh_pg"
+        "::owner_cleanup_herdr_postlude_ends_before_fresh_pg"
     );
     let cases = [
         (
@@ -340,7 +312,7 @@ fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
             (73369317, false, Selector::Child),
         ),
         (
-            "owner_cleanup_herdr_postlude_archives_before_fresh_pg",
+            "owner_cleanup_herdr_postlude_ends_before_fresh_pg",
             (73369312, false, Selector::Absent),
         ),
         (
@@ -348,16 +320,8 @@ fn owner_cleanup_herdr_postlude_archives_before_fresh_pg() {
             (73369313, true, Selector::Absent),
         ),
         (
-            "owner_cleanup_herdr_matching_selector_cleared_pg",
-            (73369314, false, Selector::Same),
-        ),
-        (
             "owner_cleanup_herdr_successor_selector_preserved_pg",
             (73369315, false, Selector::Successor),
-        ),
-        (
-            "owner_cleanup_herdr_unproven_selector_preserved_pg",
-            (73369316, false, Selector::Unproven),
         ),
     ];
     if let Some((channel, interrupted, selector)) = selected_case(&cases) {

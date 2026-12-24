@@ -567,39 +567,6 @@ fn retiring_source(
     )
 }
 
-/// A finished tail must not republish a source that a later hook already replaced,
-/// nor, with hooks on, one whose hook history cannot be read.
-pub fn codex_tail_source_retired(
-    authority: &TmuxSourceAuthority<'_>,
-    binding: &TuiRuntimeBinding,
-) -> bool {
-    let channel = with_runtime_binding_state_under_source_authority(authority, |state| {
-        state
-            .channel_by_tmux
-            .get(authority.session())
-            .map(|c| c.value)
-    });
-    let Some(channel) = channel else {
-        return false;
-    };
-    match retiring_source(authority, channel, binding) {
-        Ok(retired) => retired.is_some(),
-        // With hooks off no hook can have moved the pane, so the tail installs as before.
-        Err(error) if !crate::services::codex::codex_direct_tui_hook_overrides_enabled() => {
-            tracing::warn!(%error, tmux_session = authority.session(), "Codex binding history unreadable");
-            false
-        }
-        Err(error) => {
-            tracing::error!(
-                %error,
-                tmux_session = authority.session(),
-                "Codex binding history unreadable; the tail source is held"
-            );
-            true
-        }
-    }
-}
-
 /// Restore completes a hook source whose event is durable but whose marker was never written.
 pub(super) fn restored_source(
     authority: &TmuxSourceAuthority<'_>,

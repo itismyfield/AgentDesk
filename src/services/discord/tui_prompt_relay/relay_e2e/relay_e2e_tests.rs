@@ -136,8 +136,7 @@ pub(in crate::services::discord) mod mock_support {
         message
     }
     pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
-        BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
-        serenity_context,
+        BOT_ID, discord_user_json, serenity_context,
     };
 }
 #[path = "discord_mock.rs"]
@@ -186,9 +185,10 @@ use crate::services::discord::turn_completion_events::{
     TurnCompletionEvent, subscribe_turn_completion_events,
 };
 use crate::services::discord::{
-    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, inflight, mailbox_snapshot,
-    router,
+    ChannelMailboxSnapshot, Data, Error, ProviderKind, SharedData, mailbox_snapshot,
+    mailbox_try_start_turn, router, runtime_store,
 };
+use crate::services::provider::CancelToken;
 use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::turn_orchestrator as orchestrator;
 
@@ -208,10 +208,6 @@ impl<T> Drop for AbortOnDrop<T> {
         }
     }
 }
-
-/// Hang guard for [`RelayE2eHarness::spawn_turn_held_at_placeholder`]; the POST arrives in
-/// well under a second locally, but stalled CI runners have taken over 2s to reach it.
-pub(super) const PLACEHOLDER_HOLD_LIMIT: Duration = Duration::from_secs(15);
 
 /// Polls `predicate` until it holds or `timeout` expires; reports whether it held.
 pub(super) async fn wait_until(
@@ -241,45 +237,11 @@ pub(super) fn boxed_intake<'a>(
     Box::pin(router::handle_event(ctx, event, data))
 }
 
-/// What the `claude` stand-in answers.
-#[derive(Clone, Copy)]
-pub(super) enum ProviderStub {
-    /// Every turn succeeds at once on the bound session.
-    Success,
-    /// A `--resume` launch is rejected as a stale session, as a real CLI rejects the
-    /// synthetic id; a fresh launch succeeds.
-    StaleResumeThenSuccess,
-    AgyStorage,
-}
-
-/// One line per provider launch the stand-in served, `--version` probes aside.
-const PROVIDER_STARTS_FILE: &str = "claude-stub-starts";
-/// Each launch's arguments and stdin, preceded by [`PROVIDER_INPUT_SEPARATOR`].
-const PROVIDER_INPUTS_FILE: &str = "claude-stub-inputs";
-const PROVIDER_INPUT_SEPARATOR: &str = "=== claude-stub launch ===";
-
-fn write_provider_stub(root: &std::path::Path, stub: ProviderStub) -> PathBuf {
+fn write_provider_stub(root: &std::path::Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let path = root.join("claude-stub");
-    let stale = match stub {
-        ProviderStub::Success => "",
-        ProviderStub::AgyStorage => "exit 1\n",
-        ProviderStub::StaleResumeThenSuccess => {
-            "case \"$*\" in *--resume*) echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true}'\n\
-             echo 'No conversation found with session ID' >&2; exit 1;; esac\n"
-        }
-    };
-    let starts = root.join(PROVIDER_STARTS_FILE);
-    let starts = starts.display();
-    let inputs = root.join(PROVIDER_INPUTS_FILE);
-    let inputs = inputs.display();
-    let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '0.0.0 (stub)'; exit 0; fi\n\
-         echo start >> '{starts}'\n\
-         {{ echo '{PROVIDER_INPUT_SEPARATOR}'; printf '%s\\n' \"$*\"; cat; echo; }} >> '{inputs}'\n{stale}\
-         echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{SESSION_UUID}\"}}'\n\
-         echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"session_id\":\"{SESSION_UUID}\"}}'\n"
-    );
+    let path = root.join("provider-stub");
+    let script =
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '0.0.0 (stub)'; exit 0; fi\nexit 1\n";
     std::fs::write(&path, script).expect("write provider stub");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("chmod provider stub");
@@ -327,11 +289,7 @@ impl Drop for RelayE2eHarness {
 
 impl RelayE2eHarness {
     pub(super) async fn start() -> Self {
-        Self::start_with_provider(ProviderStub::Success).await
-    }
-
-    pub(super) async fn start_with_provider(stub: ProviderStub) -> Self {
-        Self::start_inner(stub, false, std::future::ready(None), false).await
+        Self::start_inner(ProviderKind::Claude, false, std::future::ready(None), false).await
     }
 
     /// A runtime on the pool `storage` opens once the env lock is held; no session is bound.
@@ -341,7 +299,7 @@ impl RelayE2eHarness {
         // Heap-pin bootstrap before an async caller captures its storage state.
         let storage = Box::pin(async { Some(storage.await) });
         Box::pin(Self::start_inner(
-            ProviderStub::Success,
+            ProviderKind::Claude,
             false,
             storage,
             false,
@@ -354,7 +312,7 @@ impl RelayE2eHarness {
     ) -> impl std::future::Future<Output = Self> {
         let storage = Box::pin(async { Some(storage.await) });
         Box::pin(Self::start_inner(
-            ProviderStub::Success,
+            ProviderKind::Claude,
             false,
             storage,
             true,
@@ -364,18 +322,18 @@ impl RelayE2eHarness {
     /// Adds a health registry, the source of the utility bots SSH-direct
     /// announcements post through.
     pub(super) async fn start_with_health_registry() -> Self {
-        Self::start_inner(ProviderStub::Success, true, std::future::ready(None), false).await
+        Self::start_inner(ProviderKind::Claude, true, std::future::ready(None), false).await
     }
 
     async fn start_inner(
-        stub: ProviderStub,
+        provider: ProviderKind,
         with_health_registry: bool,
         storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
         bind_with_pool: bool,
     ) -> Self {
         let env_lock = acquire_shared_test_env_lock();
         Self::start_inner_with_env_lock(
-            stub,
+            provider,
             with_health_registry,
             storage,
             bind_with_pool,
@@ -385,7 +343,7 @@ impl RelayE2eHarness {
     }
 
     pub(super) async fn start_inner_with_env_lock(
-        stub: ProviderStub,
+        provider: ProviderKind,
         with_health_registry: bool,
         storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
         bind_with_pool: bool,
@@ -401,15 +359,13 @@ impl RelayE2eHarness {
             "ADK_INTAKE_ROUTING_MODE",
             std::path::Path::new("disabled"),
         );
-        // Dispatched turns must not reach a host `claude` or host config: a real
-        // CLI rejects the synthetic resume id and triggers a stale-resume re-dispatch.
-        let (provider, variable) = match stub {
-            ProviderStub::AgyStorage => (ProviderKind::Antigravity, "AGENTDESK_AGY_PATH"),
-            _ => (ProviderKind::Claude, "AGENTDESK_CLAUDE_PATH"),
+        let variable = match provider {
+            ProviderKind::Antigravity => "AGENTDESK_AGY_PATH",
+            _ => "AGENTDESK_CLAUDE_PATH",
         };
         let provider_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             variable,
-            &write_provider_stub(root.path(), stub),
+            &write_provider_stub(root.path()),
         );
         let config_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_CONFIG",
@@ -427,7 +383,6 @@ impl RelayE2eHarness {
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         if unbound {
-            use crate::services::discord::runtime_store;
             let generation = runtime_store::generation_path().unwrap();
             std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
             std::fs::write(generation, "1").unwrap();
@@ -490,6 +445,16 @@ impl RelayE2eHarness {
         }
     }
 
+    pub(super) async fn host_ready(
+        &mut self,
+    ) -> crate::services::discord::health::HerdrReadyChannel {
+        self._hosting = None;
+        let mut core = self.shared.core.lock().await;
+        let session = core.sessions.get_mut(&self.channel_id).expect("bound");
+        session.channel_name = Some("relay-e2e-cc".into());
+        crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL_ID)
+    }
+
     /// `Data` is not `Clone`; production handlers take it by reference per task.
     fn clone_data(&self) -> Data {
         Data {
@@ -544,52 +509,21 @@ impl RelayE2eHarness {
         })
     }
 
-    /// Spawns production intake for `id` and returns once the mock has its
-    /// placeholder POST parked, leaving the mailbox occupied until
-    /// [`Self::release_held_placeholder`]. The guard aborts the turn on drop.
-    pub(super) async fn spawn_turn_held_at_placeholder(
-        &self,
-        id: u64,
-        text: &str,
-        timeout: Duration,
-    ) -> AbortOnDrop<Result<(), Error>> {
-        let event = serenity::FullEvent::Message {
-            new_message: user_message(id, text),
-        };
-        // Register the waiter before the spawn that dispatches the POST:
-        // `notify_waiters` leaves no permit, so a child that outruns the parent
-        // would otherwise strand this wait until its deadline.
-        let arrived = self.mock.first_placeholder_arrived.notified();
-        tokio::pin!(arrived);
-        arrived.as_mut().enable();
-        let mut task = tokio::spawn({
-            let ctx = self.ctx.clone();
-            let data = self.clone_data();
-            async move { boxed_intake(&ctx, &event, &data).await }
-        });
-        tokio::select! {
-            _ = &mut arrived => {}
-            result = &mut task => {
-                let snapshot = self.mailbox().await;
-                let checkpoint = self.checkpoint();
-                panic!(
-                    "turn {id} exited before the placeholder POST: {result:?}; current_bot={}; active={:?}; queue_len={}; checkpoint={checkpoint:?}",
-                    self.ctx.cache.current_user().id,
-                    snapshot.active_user_message_id,
-                    snapshot.intervention_queue.len()
-                )
-            }
-            _ = tokio::time::sleep(timeout) => {
-                panic!("turn {id} did not reach the real placeholder POST")
-            }
-        }
-        AbortOnDrop(Some(task))
-    }
-
-    /// Releases the parked placeholder POST as a 500, driving the production
-    /// placeholder-failure recovery path.
-    pub(super) fn release_held_placeholder(&self) {
-        self.mock.release_first_placeholder.notify_waiters();
+    pub(super) async fn hold_turn(&self, active: u64) -> Arc<CancelToken> {
+        let token = Arc::new(CancelToken::new());
+        assert!(
+            mailbox_try_start_turn(
+                &self.shared,
+                self.channel_id,
+                token.clone(),
+                serenity::UserId::new(USER_ID),
+                serenity::MessageId::new(active),
+            )
+            .await
+        );
+        runtime_store::save_last_message_id(PROVIDER_KEY, CHANNEL_ID, active);
+        self.shared.last_message_ids.insert(self.channel_id, active);
+        token
     }
 
     pub(super) async fn mailbox(&self) -> ChannelMailboxSnapshot {
@@ -634,24 +568,6 @@ impl RelayE2eHarness {
         subscribe_turn_completion_events(&self.shared)
     }
 
-    /// Provider launches the `claude` stand-in has served so far.
-    pub(super) fn provider_starts(&self) -> usize {
-        let starts = self.root.path().join(PROVIDER_STARTS_FILE);
-        std::fs::read_to_string(starts).map_or(0, |starts| starts.lines().count())
-    }
-
-    /// What each provider launch received (arguments, then stdin), in launch order.
-    pub(super) fn provider_inputs(&self) -> Vec<String> {
-        let inputs = self.root.path().join(PROVIDER_INPUTS_FILE);
-        let inputs = std::fs::read_to_string(inputs).unwrap_or_default();
-        inputs
-            .split(PROVIDER_INPUT_SEPARATOR)
-            .skip(1)
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// Placeholder POSTs seen by the mock: the harness' dispatch witness.
     pub(super) fn placeholder_posts(&self) -> usize {
         self.mock.placeholder_posts.load(Ordering::SeqCst)
     }
@@ -715,16 +631,6 @@ impl RelayE2eHarness {
         .await;
     }
 
-    /// Level-triggered: safe to call after the POST has already landed.
-    pub(super) async fn wait_for_placeholder_posts(&self, count: usize, timeout: Duration) -> bool {
-        let posts = self.mock.placeholder_posts.clone();
-        wait_until(timeout, move || {
-            let posts = posts.clone();
-            Box::pin(async move { posts.load(Ordering::SeqCst) >= count })
-        })
-        .await
-    }
-
     /// Publishes this fixture's context and token on the shared HTTP cache, which
     /// is how relay workers reach Discord without a live gateway.
     pub(super) fn cache_relay_transport(&self) {
@@ -738,17 +644,6 @@ impl RelayE2eHarness {
             .cached_bot_token
             .set(self.data.token.clone())
             .expect("cache test bot token");
-    }
-
-    /// Answers the first `...` at once instead of parking it.
-    pub(super) fn answer_placeholders_immediately(&self) {
-        self.mock
-            .park_first_placeholder
-            .store(false, Ordering::SeqCst);
-    }
-
-    pub(super) fn answer_notes_with(&self, answer: discord_mock::NoteAnswer) {
-        *self.mock.note_answer.lock().expect("note answer") = answer;
     }
 
     /// Holds the next history `GET` open until [`Self::release_held_history`].
@@ -795,18 +690,13 @@ impl RelayE2eHarness {
     pub(super) fn ssh_direct_observation_pending(&self, tmux: &str) -> bool {
         dedupe::is_ssh_direct_observation_pending(PROVIDER_KEY, tmux)
     }
-
-    pub(super) fn prompt_anchor(&self, tmux: &str) -> Option<dedupe::TuiPromptAnchor> {
-        dedupe::prompt_anchor_for_response(PROVIDER_KEY, tmux, CHANNEL_ID)
-    }
 }
 
 mod headless_turn_provider_tests {
     use super::*;
     use crate::services::discord::{
-        mailbox_try_start_turn, make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
+        make_shared_data_for_tests, make_shared_data_for_tests_with_storage,
     };
-    use crate::services::provider::CancelToken;
     use poise::serenity_prelude::{MessageId, UserId};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -884,9 +774,34 @@ mod headless_turn_provider_tests {
         .await
         .unwrap();
         assert!(
-            matches!(result, Err(router::HeadlessTurnStartError::Internal(ref reason)) if reason.contains("no workspace resolved")),
+            matches!(
+                result,
+                Err(router::HeadlessTurnStartError::InvalidTarget(_))
+            ),
             "{result:?}"
         );
+        assert!(
+            mailbox_snapshot(&shared, harness.channel_id)
+                .await
+                .cancel_token
+                .is_none(),
+            "a refused start claims no mailbox"
+        );
+        assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+        let unstarted = Arc::new(CancelToken::new());
+        assert!(
+            mailbox_try_start_turn(
+                &shared,
+                harness.channel_id,
+                unstarted.clone(),
+                UserId::new(1),
+                MessageId::new(902)
+            )
+            .await
+        );
+        increment_global_active(&shared, "test_unstarted_turn");
+        let unwind = crate::services::discord::mailbox_finish::unwind_unstarted_turn;
+        assert!(unwind(&shared, harness.channel_id, &unstarted).await);
         assert!(
             mailbox_snapshot(&shared, harness.channel_id)
                 .await

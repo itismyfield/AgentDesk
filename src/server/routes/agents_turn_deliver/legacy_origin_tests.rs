@@ -15,10 +15,8 @@ use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
-    HealthRegistry, InjectPane, inflight_rows_for_tests, queue_texts, register_bot_auth_for_tests,
-    register_inject_runtime,
+    HealthRegistry, InjectPane, queue_texts, register_bot_auth_for_tests, register_inject_runtime,
 };
-use crate::services::provider::ProviderKind;
 
 const AGENT: &str = "legacy-origin-agent";
 
@@ -121,10 +119,6 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     assert_eq!(imsg_reply_obligation_count(&f.pool).await, 0);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
-        0
-    );
     drop(unregistered);
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
@@ -133,7 +127,6 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     let first_admissions = imsg_reply_obligation_count(&f.pool).await;
     let first_calls = f.calls.load(Ordering::SeqCst);
     let first_queue = queue_texts(&f.shared, f.channel).await;
-    let first_inflight = inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]);
 
     let pane = f.pane().await;
     let ready = f.call(&body).await;
@@ -149,7 +142,6 @@ async fn legacy_http_unready_start_preserves_origin_until_a_pane_can_deliver_pg(
     );
     assert_eq!(first_calls, 0, "preparation must stop before the backend");
     assert!(first_queue.is_empty());
-    assert_eq!(first_inflight, 0, "unready start has no turn effect");
     assert_eq!(pane.records().len(), 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     assert_eq!(f.call(&body).await, ready);
@@ -173,14 +165,6 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
     assert_eq!(pane.records().len(), 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     drop(pane);
-    assert!(crate::services::discord::clear_inflight_state(
-        &ProviderKind::Claude,
-        f.channel,
-    ));
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[f.channel]),
-        0
-    );
     let fresh_unready = f.call(&input(Some("legacy-new-while-unready"))).await;
     assert_eq!(
         fresh_unready.0,

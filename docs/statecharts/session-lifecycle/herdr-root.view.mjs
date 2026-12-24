@@ -46,7 +46,6 @@ const labels = {
   AcceptInput: "accept the original input",
   ClaimOldBinding: "claim a turn against the old binding",
   RejectOldBinding: "old pane check refuses input and retains custody",
-  SettleRestartedInflight: "settle eligible inflight from an older generation",
   SendSameRoot: "send once to the exact live execution",
   StartLaunch: "reserve Pending on the retired row",
   CreateOk: "create one physical pane with a current create permit",

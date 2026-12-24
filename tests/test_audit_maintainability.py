@@ -40,7 +40,6 @@ import audit_maintainability.common as common  # noqa: E402
 from audit_maintainability.checks import (  # noqa: E402
     direct_discord_sends,
     direct_discord_reactions,
-    footer_view_writes,
     git_subprocess,
     legacy_sqlite,
     limit_clamp_duplication,
@@ -877,154 +876,6 @@ class DirectDiscordSendsCheck(unittest.TestCase):
         self.assertEqual(shifted_hits, [])
 
 
-class FooterViewWritesCheck(unittest.TestCase):
-    def test_live_footer_write_matcher_covers_fq_alias_and_turngateway_forms(self) -> None:
-        bridge_fq = """
-        async fn update_status(http: Http, channel_id: ChannelId, status_msg_id: MessageId) {
-            let panel_text = shared.ui.placeholder_live_events.render_status_panel(
-                channel_id,
-                &provider,
-                started_at_unix,
-            );
-            crate::services::discord::http::edit_channel_message(
-                &http,
-                channel_id,
-                status_msg_id,
-                &panel_text,
-            )
-            .await
-            .ok();
-        }
-        """
-        bridge_alias = """
-        async fn stream_footer(http: Http, channel_id: ChannelId, msg_id: MessageId) {
-            let stable_display_text = build_turn_bridge_streaming_edit_text(
-                shared.ui.status_panel_v2_enabled,
-                current_portion,
-                &status_block,
-                &provider,
-            );
-            edit_channel_message(&http, channel_id, msg_id, &stable_display_text)
-                .await
-                .ok();
-        }
-        """
-        bridge_turngateway = """
-        async fn stream_bridge(gateway: Arc<dyn TurnGateway>, channel_id: ChannelId) {
-            let stable_display_text = build_turn_bridge_streaming_edit_text(
-                shared_owned.ui.status_panel_v2_enabled,
-                current_portion,
-                &status_block,
-                &provider,
-            );
-            TurnGateway::edit_message(
-                gateway.as_ref(),
-                channel_id,
-                current_msg_id,
-                &stable_display_text,
-            )
-            .await
-            .ok();
-        }
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/discord/turn_bridge/mod.rs": bridge_fq
-                + bridge_alias
-                + bridge_turngateway,
-            }
-        ):
-            hits = list(footer_view_writes.CHECK.runner(set()))
-
-        self.assertEqual(
-            [hit.message for hit in hits],
-            [
-                "live footer/status-panel Discord write pending S4-b2: "
-                "`crate::services::discord::http::edit_channel_message(`",
-                "live footer/status-panel Discord write pending S4-b2: "
-                "`edit_channel_message(`",
-                "live footer/status-panel Discord write pending S4-b2: "
-                "`TurnGateway::edit_message(`",
-            ],
-        )
-
-    def test_live_footer_write_matcher_ignores_non_footer_write(self) -> None:
-        body = """
-        async fn plain_notice(gateway: Arc<dyn TurnGateway>, channel_id: ChannelId) {
-            gateway
-                .send_message(channel_id, "plain operator notice")
-                .await
-                .ok();
-        }
-        """
-        with _FakeSrcTree({"src/services/discord/turn_bridge/mod.rs": body}):
-            hits = list(footer_view_writes.CHECK.runner(set()))
-        self.assertEqual(hits, [])
-
-    def test_masks_test_modules_only_in_files_with_footer_call_candidates(self) -> None:
-        unrelated = """
-        pub fn unrelated() -> u32 {
-            1
-        }
-
-        #[cfg(test)]
-        mod tests {
-            #[test]
-            fn noop() {}
-        }
-        """
-        test_only = """
-        pub fn product() {}
-
-        #[cfg(test)]
-        mod tests {
-            fn exercise() {
-                register_completion_footer_target(owner, target);
-            }
-        }
-        """
-        wrapped_product = """
-        pub fn product(owner: Owner, target: Target) {
-            let _ = register_completion_footer_target
-                (owner, target);
-        }
-        """
-        masked: list[str] = []
-        real_mask = footer_view_writes._strip_cfg_test_modules
-
-        def recording_mask(text: str) -> str:
-            masked.append(text)
-            return real_mask(text)
-
-        with _FakeSrcTree(
-            {
-                "src/services/unrelated.rs": unrelated,
-                "src/services/test_only.rs": test_only,
-                "src/services/wrapped_product.rs": wrapped_product,
-            }
-        ), mock.patch.object(
-            footer_view_writes, "_strip_cfg_test_modules", recording_mask
-        ):
-            hits = list(footer_view_writes.CHECK.runner(set()))
-            allowlisted = list(
-                footer_view_writes.CHECK.runner({hits[0].extra["allowlist_key"]})
-            )
-
-        self.assertFalse(any("fn unrelated()" in text for text in masked))
-        self.assertEqual(
-            [(hit.file, hit.line, hit.message) for hit in hits],
-            [
-                (
-                    "src/services/wrapped_product.rs",
-                    2,
-                    "completion-footer registry access outside reconciler: "
-                    "`register_completion_footer_target\n        (`",
-                )
-            ],
-        )
-        self.assertEqual(allowlisted, [])
-
-
 class ManualJsonMappingCheck(unittest.TestCase):
     def test_flags_serde_json_value_try_get(self) -> None:
         body = """
@@ -1235,7 +1086,6 @@ class HarnessCli(unittest.TestCase):
             "service_server_backflow",
             "direct_discord_sends",
             "direct_discord_reactions",
-            "footer_view_writes",
             "manual_json_row_mapping",
             "limit_clamp_duplication",
             "git_subprocess_callsites",
@@ -1274,7 +1124,6 @@ class HarnessCli(unittest.TestCase):
             {
                 "direct_discord_sends",
                 "direct_discord_reactions",
-                "footer_view_writes",
                 "manual_json_row_mapping",
                 "legacy_sqlite_refs",
                 "source_of_truth_alias_writes",
@@ -1302,10 +1151,10 @@ class HarnessCli(unittest.TestCase):
             yaml_text = HARNESS.render_yaml(specs, findings)
             json_payload = json.loads(HARNESS.render_json(specs, findings))
         self.assertIn("hard_gate_enabled: true", yaml_text)
-        self.assertIn("hard_gate_count: 9", yaml_text)
+        self.assertIn("hard_gate_count: 8", yaml_text)
         self.assertIn("baseline_gate_count: 3", yaml_text)
         self.assertIs(json_payload["hard_gate_enabled"], True)
-        self.assertEqual(json_payload["hard_gate_count"], 9)
+        self.assertEqual(json_payload["hard_gate_count"], 8)
         self.assertEqual(json_payload["baseline_gate_count"], 3)
 
     def test_check_mode_returns_zero_with_no_findings(self) -> None:
@@ -1451,7 +1300,6 @@ class HarnessCli(unittest.TestCase):
     def test_operational_guards_still_block_real_fixtures(self) -> None:
         fixtures = ((direct_discord_sends.CHECK, 'ch.send_message(&http, payload);'),
                     (direct_discord_reactions.CHECK, 'ch.create_reaction(&http, msg, reaction);'),
-                    (footer_view_writes.CHECK, 'register_completion_footer_target(target);'),
                     (manual_json_mapping.CHECK, 'row.try_get::<serde_json::Value, _>("data")?;'),
                     (legacy_sqlite.CHECK, 'use rusqlite::Connection;'),
                     (git_subprocess.CHECK, 'std::process::Command::new("git");'),
@@ -2173,23 +2021,23 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
     def test_real_mapping_classifies_pure_leaf_overrides(self) -> None:
         provider = "src/adk_runtime_lib.rs::crate::services::provider"
         application = "src/adk_engine_lib.rs::crate::services::routines"
-        discord, restart_mode, terminal_proof = map(self._node, (
-            "services::discord::transport", "services::discord::restart_mode",
+        discord, session_identity, terminal_proof = map(self._node, (
+            "services::discord::transport", "services::discord::session_identity",
             "cli::restart_terminal_proof"))
         graph = self._graph()
-        graph["nodes"] = [provider, discord, restart_mode, terminal_proof, application]
+        graph["nodes"] = [provider, discord, session_identity, terminal_proof, application]
         graph["edges"] = [{"source": source, "target": target, "kind": "path", "sites": ["src/fixture.rs:1"]}
-                          for source, target in ((provider, restart_mode), (discord, terminal_proof),
-                                                 (restart_mode, provider), (terminal_proof, application))]
+                          for source, target in ((provider, session_identity), (discord, terminal_proof),
+                                                 (session_identity, provider), (terminal_proof, application))]
         graph["occurrence_projection"] = [{key: edge[key] for key in ("source", "target", "kind")} | {"count": 1}
                                           for edge in graph["edges"]]
         result = self.project(graph, self.baselines.load_mapping(REPO_ROOT))
         classified = {row["module"]: row["layer"] for row in result["classifications"]}
-        for module, layer in ((restart_mode, "vocabulary"), (terminal_proof, "foundation")):
+        for module, layer in ((session_identity, "vocabulary"), (terminal_proof, "foundation")):
             with self.subTest(module=module):
                 self.assertEqual(classified[module], layer)
         self.assertEqual({(row["source"], row["target"]) for row in result["reverse_dependencies"]},
-                         {(restart_mode, provider), (terminal_proof, application)})
+                         {(session_identity, provider), (terminal_proof, application)})
 
     def test_baseline_writer_rejects_crlf_replay_without_changing_bytes(self) -> None:
         payload = self.snapshot(self._graph(), self._mapping(), "a" * 40)

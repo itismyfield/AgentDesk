@@ -266,17 +266,6 @@ fn claude_login_contract_and_operating_golden() {
                 Some(root.join("home/.adk/profiles/claude/test-claude"))
             );
             assert_eq!(overlay.env["HOME"], home.to_string_lossy());
-            let mut child = Command::new("/usr/bin/env");
-            crate::services::provider_auth_profile::apply_overlay_to_command(&mut child, &overlay)
-                .unwrap();
-            let out = child.output().unwrap();
-            let env = String::from_utf8(out.stdout).unwrap();
-            assert!(env.lines().any(|s| s == format!("HOME={}", home.display())));
-            assert!(env.lines().any(|s| s
-                == format!(
-                    "CODEX_HOME={}",
-                    root.join("home/.adk/profiles/codex/test-codex").display()
-                )));
             let shell =
                 crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay).unwrap();
             let out = Command::new("sh")
@@ -681,7 +670,6 @@ fn review_builder_purposes_and_metadata_admission() {
         let constructors = [
             B::for_simple_for_test(&binary, &resolution),
             B::for_agents(&binary, &resolution),
-            B::for_legacy_for_test(&binary, &resolution),
             B::for_future_for_test(&binary, &resolution),
             B::for_resolved_version_probe_for_test(&binary, &resolution),
         ];
@@ -705,7 +693,7 @@ fn review_builder_purposes_and_metadata_admission() {
                 .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
                 .collect::<Vec<_>>();
             let result = builder.into_command();
-            if mode.starts_with("opt-in") && i < 4 {
+            if mode.starts_with("opt-in") && i < 3 {
                 assert!(result.is_err(), "purpose {i} must refuse before spawn");
             } else {
                 let command = result.unwrap();

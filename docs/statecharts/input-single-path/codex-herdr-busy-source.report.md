@@ -1,4 +1,5 @@
 # Codex 바쁜 입력의 transcript 원천 — clear 뒤 Herdr·tmux (#8426 D1)
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs -->
 
 코드 기준 `b08f35f2a05166cd6c340db6c10cb50b6a23ac39`(D1 구현 커밋, base `fcc3fb73ba`). 새 모델 `CodexHerdrBusySource.tla`는 #8114 `HerdrBusyActiveSource`(Claude 전용 수리)를 Codex로 넓힌 독립 모듈이다. 기존 모델·cfg·`expected.tsv` 행은 바이트 그대로 두고, 9행만 새로 더했다. 모델 결과는 Rust 시험을 대신하지 않는다.
 

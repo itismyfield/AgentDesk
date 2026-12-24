@@ -139,7 +139,6 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
                 http,
                 channel_id,
                 "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
-                false,
             )
             .await
         {

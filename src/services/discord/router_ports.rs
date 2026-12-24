@@ -16,10 +16,6 @@ use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
 #[cfg(unix)]
-use crate::services::discord::inflight::{
-    InflightTurnState, synthetic_claim::DormantSyntheticClaim,
-};
-#[cfg(unix)]
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 #[cfg(unix)]
 use crate::services::session_host::HerdrExecutionReader;
@@ -28,7 +24,6 @@ use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
 use crate::services::discord::queue_io::human_input::{HumanInputRequest, InjectAttempt};
 use crate::services::discord::queue_io::transport::IntakeDeps;
-use crate::services::discord::replay_policy::{ExactHandoff, ExactRetry};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdentity};
 
@@ -39,13 +34,6 @@ pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + '
 
 /// A router future borrowed from its arguments.
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-#[cfg(unix)]
-type CaptureDormantPartial = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a InflightTurnState,
-    &'a Path,
-) -> PortFuture<'a, Option<DormantSyntheticClaim>>;
 
 #[cfg(unix)]
 type AttachRestartedHerdrSource = for<'a> fn(
@@ -103,13 +91,6 @@ pub struct RouterPorts {
         QueuedAdmission<'a>,
         PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
-    /// Starts an exact retry once the channel's mailbox is free.
-    pub start_exact_retry: for<'a> fn(
-        &'a Arc<serenity::http::Http>,
-        &'a Arc<SharedData>,
-        ChannelId,
-        ExactRetry,
-    ) -> PortFuture<'a, ExactHandoff>,
     /// Whether the queued head may be offered to the running pane.
     pub queued_head_inject_covers: QueuedHeadGate,
     pub watch_queued_parent: QueuedParentWatch,
@@ -117,9 +98,6 @@ pub struct RouterPorts {
     pub inject_queued_head: InjectQueuedHead,
     /// The intervention an intake request becomes when the input owner admits it.
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
-    /// Captures the admitted actor and holds its leases through partial delivery.
-    #[cfg(unix)]
-    pub capture_dormant_partial: CaptureDormantPartial,
     /// Proves the logged source before reconnecting an existing Herdr execution.
     #[cfg(unix)]
     pub attach_restarted_herdr_source: AttachRestartedHerdrSource,

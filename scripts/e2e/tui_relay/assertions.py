@@ -50,7 +50,7 @@ _SESSION_PANEL_CHROME_PATTERN = re.compile(
 )
 _COMPLETION_PANEL_CHROME_PATTERN = re.compile(r"^-# ✅ 완료(?:\n|$)")
 # A single-message completion/status footer is appended at an exact ``\n\n``
-# boundary (``single_message_panel::compose_completion_footer_text``).  Keep
+# boundary.  Keep
 # this list tied to producer shapes rather than treating every ``-#`` line as
 # chrome: ordinary markdown in an answer is still relay body.  The footer's
 # first line may be a terminal status or a spinner-merged activity label; the

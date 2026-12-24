@@ -589,12 +589,7 @@ pub(super) fn switch_transcript(
         super::super::session_rotation::ClaudeSessionRotation {
             tmux_session_name: tmux.to_owned(),
             old_session_id: binding.value.session_id.clone(),
-            old_output_path: binding.value.output_path.clone(),
-            old_last_offset: binding.value.relay_last_offset(),
             new_session_id: session.to_owned(),
-            new_output_path: path.to_owned(),
-            observed_drain_frontier: 0,
-            polls_without_drain_progress: 0,
             selector_followed: false,
             left_session_ids: Vec::new(),
         },

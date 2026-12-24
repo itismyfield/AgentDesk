@@ -141,12 +141,6 @@ pub struct ScanStats {
     pub malformed: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObservationKind {
-    Unknown,
-    Delegated,
-}
-
 impl ScanStats {
     pub fn add(&mut self, stats: Self) {
         self.assistant_records += stats.assistant_records;
@@ -156,9 +150,9 @@ impl ScanStats {
         self.malformed += stats.malformed;
     }
 
-    pub(crate) fn report(self, source: &Source, start: u64, end: u64, kind: ObservationKind) {
+    pub(crate) fn report(self, source: &Source, start: u64, end: u64) {
         tracing::info!(
-            status = match kind { ObservationKind::Unknown => "unknown", ObservationKind::Delegated => "delegated" },
+            status = "unknown",
             source = ?source.identity, start, end,
             assistant_records = self.assistant_records,
             records = self.records,
@@ -204,49 +198,20 @@ pub struct RestorePlan<C> {
     pub source: Source,
     pub input_start: u64,
     pub held: Option<C>,
-    pub replay_from: Option<u64>,
     pub observed_end: u64,
-    pub unknown: ScanStats,
-    pub delegated: ScanStats,
     pub owners: HashMap<String, ParkedOwnerKey>,
     pub settled_inputs: HashSet<usize>,
-    pub joined_inputs: HashMap<usize, (String, u64)>,
 }
 
 impl<C> RestorePlan<C> {
-    pub(crate) fn new(source: Source, input_start: u64, held: Option<C>, stats: ScanStats) -> Self {
+    pub(crate) fn new(source: Source, input_start: u64, held: Option<C>) -> Self {
         Self {
             observed_end: source.complete_end,
             source,
             input_start,
-            replay_from: held.as_ref().map(|_| input_start),
             held,
-            unknown: stats,
-            delegated: ScanStats::default(),
             owners: HashMap::new(),
             settled_inputs: HashSet::new(),
-            joined_inputs: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn record_unknown(
-        &mut self,
-        tmux: &str,
-        start: u64,
-        end: u64,
-        stats: ScanStats,
-        kind: ObservationKind,
-    ) {
-        if self.source.check(tmux).is_ok()
-            && end > self.observed_end
-            && stats.source_bytes == end.saturating_sub(start.max(self.observed_end))
-        {
-            self.observed_end = end;
-            match kind {
-                ObservationKind::Unknown => self.unknown.add(stats),
-                ObservationKind::Delegated => self.delegated.add(stats),
-            }
-            stats.report(&self.source, start, end, kind);
         }
     }
 }

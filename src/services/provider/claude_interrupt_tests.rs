@@ -102,59 +102,6 @@ fn herdr_owner(
     }
 }
 
-/// A live Herdr turn stays found by its own nonce whichever other turns, of this or another
-/// channel, its session registers or drops.
-#[test]
-fn a_live_herdr_turn_is_found_by_its_own_nonce_beside_other_turns() {
-    let logical = format!("AgentDesk-codex-turn-index-{}", std::process::id());
-    let older = CancelToken::new();
-    let a = older.prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("1", &logical));
-    let newer = CancelToken::new();
-    let b = newer.prepare_herdr_interrupt(ProviderKind::Codex, &herdr_owner("2", &logical));
-    let (a_nonce, b_nonce) = (older.turn_nonce().unwrap(), newer.turn_nonce().unwrap());
-    let found = |nonce: &str, state: &Arc<HerdrInterruptState>| {
-        herdr_turn(&logical, nonce).is_some_and(|found| Arc::ptr_eq(&found, state))
-    };
-    assert!(
-        found(a_nonce, &a),
-        "a newer turn never evicts a live older one"
-    );
-    assert!(found(b_nonce, &b));
-    assert!(herdr_turn("AgentDesk-codex-turn-index-other", a_nonce).is_none());
-    let b_nonce = b_nonce.to_owned();
-    drop((b, newer));
-    assert!(
-        herdr_turn(&logical, &b_nonce).is_none(),
-        "a dropped turn is gone"
-    );
-    assert!(
-        found(a_nonce, &a),
-        "dropping the newer turn keeps the older one"
-    );
-    let a_nonce = a_nonce.to_owned();
-    drop((a, older));
-    assert!(herdr_turn(&logical, &a_nonce).is_none());
-}
-
-/// A nonce two live turns share names neither; the survivor is found once the other drops.
-#[test]
-fn a_nonce_two_live_herdr_turns_share_names_neither() {
-    let logical = format!("AgentDesk-codex-turn-collision-{}", std::process::id());
-    let nonce = format!("collision-{}", std::process::id());
-    let owner = herdr_owner("1", &logical);
-    let first = CancelToken::from_persisted_turn_nonce(Some(nonce.clone()));
-    let a = first.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    let second = CancelToken::from_persisted_turn_nonce(Some(nonce.clone()));
-    let b = second.prepare_herdr_interrupt(ProviderKind::Codex, &owner);
-    assert!(
-        herdr_turn(&logical, &nonce).is_none(),
-        "a shared nonce is unknown"
-    );
-    drop((b, second));
-    let survivor = herdr_turn(&logical, &nonce);
-    assert!(survivor.is_some_and(|found| Arc::ptr_eq(&found, &a)));
-}
-
 /// A token's Herdr state is taken once, by its own owner: another owner's prepare gets none
 /// and changes nothing.
 #[test]

@@ -29,8 +29,6 @@ pub enum TurnOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unobserved;
 
-/// Admission's re-read of a Claude turn from its descriptor: from the first record stamped at or
-/// after the input, as the reader starts, to the first terminal `HerdrTurnLines` accepts.
 pub fn replay_herdr_turn(
     file: &mut std::fs::File,
     submitted_at: chrono::DateTime<chrono::Utc>,

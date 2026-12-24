@@ -153,12 +153,12 @@ pub(super) async fn admit_after_remote_check(
         let preflight = replay_admission::preflight_source(pool, &input).await;
         proof.finish(match &preflight {
             replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
-            replay_admission::ReplayPreflight::ConsumeProtected(_) => "protected",
+            replay_admission::ReplayPreflight::ConsumeProtected => "protected",
             replay_admission::ReplayPreflight::Defer(_) => "deferred",
         });
         match preflight {
             replay_admission::ReplayPreflight::LegacyUnprotected => {}
-            replay_admission::ReplayPreflight::ConsumeProtected(_) => {
+            replay_admission::ReplayPreflight::ConsumeProtected => {
                 return IntakeAdmission::ConsumedToHold;
             }
             replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(

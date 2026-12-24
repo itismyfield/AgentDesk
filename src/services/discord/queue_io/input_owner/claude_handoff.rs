@@ -30,7 +30,7 @@ pub fn observe_busy(
     let plan = match host {
         TurnHost::Hosted(plan) => plan,
         // Lifecycle refusals and returns keep the existing driver's recovery policy.
-        TurnHost::NonTerminal | TurnHost::StreamJson | TurnHost::Refused(_) => {
+        TurnHost::NonTerminal | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);
         }
     };

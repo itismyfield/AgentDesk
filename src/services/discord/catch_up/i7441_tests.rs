@@ -1,50 +1,5 @@
 use super::*;
 use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
-use crate::services::discord::outbound::completed_turn_ledger;
-
-pub(in crate::services::discord) async fn assert_aged_delivery_settled(
-    root: &std::path::Path,
-    shared: &Arc<super::super::SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    message: MessageId,
-) {
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-    write_checkpoint(root, provider, channel, message.get() - 1);
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel,
-        message,
-        HUMAN_ID,
-        false,
-        "already answered input",
-    )]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, shared, provider)).await;
-    assert!(
-        api.dead_letters.lock().unwrap().is_empty(),
-        "answered input became TooOld"
-    );
-    assert!(
-        super::super::super::mailbox_snapshot(shared, channel)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-    let settled = completed_turn_ledger::settled_user_msg_ids(provider, channel.get());
-    assert!(
-        settled.contains(&message.get()),
-        "actual delivery must produce settlement evidence"
-    );
-    let mut input = view(HUMAN_ID, false, 400, "already answered input");
-    input.message_id = message.get();
-    assert_eq!(
-        classify_catch_up_message(&input, &HashSet::new(), &settled, 300, &[], None, None),
-        CatchUpClassification::Settled
-    );
-}
 
 #[tokio::test(flavor = "current_thread")]
 async fn i7441_failed_dlq_preserves_frontier_and_retry() {

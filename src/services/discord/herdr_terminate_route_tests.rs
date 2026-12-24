@@ -515,18 +515,10 @@ fn clear_confirms_a_sibling_retirement_without_closing_again_pg() {
 #[test]
 fn clear_retires_a_live_turn_without_inflight_pg() {
     use crate::services::discord::herdr_terminate::test_turn;
-    use crate::services::provider::ProviderKind;
     let name = "clear_retires_a_live_turn_without_inflight_pg";
     with_node(name, Stored::Bound, async |rig, node| {
         let channel = ChannelId::new(CHANNEL);
-        test_turn::start_without_inflight(
-            &node.shared,
-            ProviderKind::Claude,
-            channel,
-            51,
-            "clear-active",
-        )
-        .await;
+        test_turn::start(&node.shared, channel, 51, "clear-active").await;
         let request = OperatorTerminate {
             session_key: node.key.clone(),
             execution_nonce: herdr::EXECUTION.into(),
@@ -538,7 +530,6 @@ fn clear_retires_a_live_turn_without_inflight_pg() {
         assert_eq!(result, TerminationResult::Retired);
         assert_eq!(closes(rig), 1);
         assert!(test_turn::active(&node.shared, channel).await.is_none());
-        assert_eq!(test_turn::inflight(channel), None);
     });
 }
 
@@ -572,19 +563,11 @@ fn idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg() {
 #[test]
 fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
     use crate::services::discord::herdr_terminate::test_turn;
-    use crate::services::provider::ProviderKind;
     use session_host::herdr_host::{HostedIdlePolicy, confirm_idle_cleanup_key_pg};
     let name = "six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg";
     with_node(name, Stored::Bound, async |rig, node| {
         let channel = ChannelId::new(CHANNEL);
-        test_turn::start_without_inflight(
-            &node.shared,
-            ProviderKind::Claude,
-            channel,
-            51,
-            "idle-active",
-        )
-        .await;
+        test_turn::start(&node.shared, channel, 51, "idle-active").await;
         node.shared
             .mailbox(channel)
             .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))
@@ -626,7 +609,6 @@ mod session_core_tests {
     use crate::services::discord::herdr_terminate::{
         root_replaced::close_expired_bound, test_turn,
     };
-    use crate::services::provider::ProviderKind;
     use session_host::herdr_host::{HostedIdlePolicy, confirm_idle_cleanup_key_pg};
     use session_host::registry::CoreExecution;
     use session_host::registry::session_core_rig_tests::FakeCore;
@@ -692,9 +674,8 @@ mod session_core_tests {
     fn a_clear_ends_a_core_session_and_settles_its_turn_pg() {
         let name = "a_clear_ends_a_core_session_and_settles_its_turn_pg";
         on_each_core(name, async |node, core, _| {
-            let (channel, claude) = (ChannelId::new(CHANNEL), ProviderKind::Claude);
-            test_turn::start_without_inflight(&node.shared, claude, channel, 51, "core-clear")
-                .await;
+            let channel = ChannelId::new(CHANNEL);
+            test_turn::start(&node.shared, channel, 51, "core-clear").await;
             let request = OperatorTerminate {
                 session_key: node.key.clone(),
                 execution_nonce: herdr::EXECUTION.into(),

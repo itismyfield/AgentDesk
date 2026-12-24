@@ -190,10 +190,6 @@ fn semantic_sentence_split_boundary_from(text: &str, starts_in_code_block: bool)
     boundary
 }
 
-pub fn semantic_sentence_split_boundary(text: &str) -> Option<usize> {
-    semantic_sentence_split_boundary_from(text, false)
-}
-
 pub fn message_split_boundary(
     remaining: &str,
     safe_end: usize,

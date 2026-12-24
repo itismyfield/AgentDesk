@@ -15,10 +15,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     SourceRef, list_local_rows_pg, retire_pg,
 };
 use crate::services::claude::herdr_turn::HoldRelease;
+use crate::services::session_host::PaneReading;
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
 };
-use crate::services::session_host::{HostKind, PaneReading};
 
 const CHANNEL: &str = "900000000084785000";
 const TOKEN: &str = "discord_0123456789abcdef";
@@ -503,10 +503,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         // Nothing settled the captured turn: it still holds the channel.
         let active = test_turn::active(&shared, channel).await;
         assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
-        assert_eq!(
-            test_turn::inflight(channel),
-            Some((51, Some("turn-a".into())))
-        );
 
         pool.close().await;
         db.drop().await;

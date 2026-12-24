@@ -1,38 +1,28 @@
-//! Cancelled foreground ownership through real intake, dequeue, provider and relay.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::discord_mock::USER_ID;
-use super::stop_command_catch_up_e2e::{hold_a_turn, queued_ids, recent_snowflake_base};
-use super::{AbortOnDrop, RelayE2eHarness, wait_until};
-use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
-use crate::services::discord::session_banner::relays_body;
-use crate::services::discord::{self as discord, inflight, mailbox_snapshot, queue_io};
+use super::stop_command_catch_up_e2e::{queued_ids, recent_snowflake_base};
+use super::{RelayE2eHarness, wait_until};
+use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
+use crate::services::discord::{self as discord, mailbox_snapshot};
 use crate::services::provider::ProviderKind;
 
 const WAIT: Duration = Duration::from_secs(15);
 const Q: &str = "i6016 preserved queued question [cancel-reclaim-q]";
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 
-fn fixture_env_lock() -> SharedTestEnvLockGuard {
-    acquire_shared_test_env_lock()
-}
-
-async fn harness() -> RelayE2eHarness {
-    harness_on(std::future::ready(None)).await
-}
-
 async fn harness_on(
     storage: impl std::future::Future<Output = Option<sqlx::PgPool>>,
 ) -> RelayE2eHarness {
     let h = RelayE2eHarness::start_inner_with_env_lock(
-        super::ProviderStub::Success,
+        CLAUDE,
         true,
         storage,
         true,
-        fixture_env_lock(),
+        acquire_shared_test_env_lock(),
     )
     .await;
     h.register_channel_in_role_map();
@@ -49,10 +39,6 @@ async fn harness_on(
     h
 }
 
-fn isolated(test: &str) -> bool {
-    crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
-}
-
 fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -62,195 +48,11 @@ fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
         .block_on(scenario);
 }
 
-fn clear_row(h: &RelayE2eHarness, active: u64) {
-    assert_eq!(
-        inflight::clear_inflight_state_if_matches(&CLAUDE, h.channel_id.get(), active),
-        inflight::GuardedClearOutcome::Cleared,
-        "only the previous episode's fixture may be removed"
-    );
-}
-
-// The placeholder rendezvous precedes spawn_turn_bridge; the persisted row is a separate fixture.
-async fn abort_held_intake<T>(mut held: AbortOnDrop<T>) {
-    let task = held.0.take().expect("placeholder-held intake task");
-    task.abort();
-    match task.await {
-        Err(error) => assert!(error.is_cancelled(), "held intake actually ended"),
-        Ok(_) => panic!("the fixture intake exited before the abort"),
-    }
-}
-
-fn wake_existing(h: &RelayE2eHarness) {
-    discord::schedule_deferred_idle_queue_kickoff_immediate(
-        h.shared.clone(),
-        CLAUDE,
-        h.channel_id,
-        "cancel_reclaim_e2e_wake",
-    );
-}
-
-async fn held_fire(h: &RelayE2eHarness) {
-    assert!(
-        wait_until(WAIT, {
-            let channel = h.channel_id;
-            move || {
-                Box::pin(async move {
-                    queue_io::cancel_backstop_test_support::backstop_waiting(channel)
-                })
-            }
-        })
-        .await,
-        "the production backstop reached its slow wait"
-    );
-    let before = queue_io::cancel_backstop_test_support::completed_fires(h.channel_id);
-    wake_existing(h);
-    let completed = wait_until(WAIT, {
-        let channel = h.channel_id;
-        move || {
-            Box::pin(async move {
-                queue_io::cancel_backstop_test_support::completed_fires(channel) > before
-            })
-        }
-    })
-    .await;
-    assert!(
-        completed,
-        "the awakened backstop completed a real evaluation"
-    );
-}
-
-async fn answered_once(h: &RelayE2eHarness) {
-    let completed = wait_until(WAIT, {
-        let shared = h.shared.clone();
-        let channel = h.channel_id;
-        let messages = h.mock.messages.clone();
-        move || {
-            let shared = shared.clone();
-            let messages = messages.clone();
-            Box::pin(async move {
-                let snapshot = mailbox_snapshot(&shared, channel).await;
-                snapshot.cancel_token.is_none()
-                    && snapshot.intervention_queue.is_empty()
-                    && snapshot.pending_user_dispatch.is_none()
-                    && messages
-                        .lock()
-                        .unwrap()
-                        .values()
-                        .any(|message| relays_body(&message.content, "ok"))
-            })
-        }
-    })
-    .await;
-    assert!(
-        completed,
-        "Q must execute and answer: inputs={:?}; messages={:?}; queue={:?}",
-        h.provider_inputs(),
-        h.messages(),
-        queued_ids(h).await
-    );
-    assert!(
-        h.root.path().join(super::PROVIDER_INPUTS_FILE).is_file(),
-        "actual provider delivery must create its recording file"
-    );
-    let inputs = h.provider_inputs();
-    assert!(
-        inputs.concat().matches(Q).count() >= 1,
-        "the provider must have received Q: {inputs:?}"
-    );
-    assert_eq!(
-        inputs.concat().matches(Q).count(),
-        1,
-        "Q input must occur exactly once: {inputs:?}"
-    );
-    assert_eq!(
-        h.messages()
-            .iter()
-            .filter(|(_, text)| relays_body(text, "ok"))
-            .count(),
-        1,
-        "Q answer must remain visible exactly once"
-    );
-    assert!(h.durable_queue().is_empty());
-    assert!(
-        h.unhandled_requests().is_empty(),
-        "mock must answer every production request: {:?}",
-        h.unhandled_requests()
-    );
-}
-
 #[test]
-fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
-    if !isolated(concat!(
+fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(concat!(
         module_path!(),
-        "::bang_stop_with_dead_bridge_parks_then_owner_runs_q_once"
-    )) {
-        return;
-    }
-    run_scenario(async {
-        let h = harness().await;
-        let base = recent_snowflake_base();
-        let (active, queued, stop) = (base | 1, base | 2, base | 3);
-        let bridge =
-            discord::turn_bridge::cancel_backstop_test_support::BridgePause::install(h.channel_id);
-        h.answer_placeholders_immediately();
-        h.deliver_user_message(active, "long running work")
-            .await
-            .unwrap();
-        assert!(
-            bridge.wait_for_entry(WAIT).await,
-            "production intake spawned a real bridge and it entered its task"
-        );
-        let token = h
-            .mailbox()
-            .await
-            .cancel_token
-            .expect("real foreground owner");
-        let row = inflight::load_inflight_state_read_only(&CLAUDE, h.channel_id.get())
-            .expect("production intake persisted inflight before handing off to the real bridge");
-        assert_eq!(row.user_msg_id, active);
-        assert!(row.tmux_session_name.is_none());
-        h.deliver_user_message(queued, Q).await.unwrap();
-        h.deliver_user_message(stop, "!stop").await.unwrap();
-        assert!(token.cancelled.load(Ordering::SeqCst));
-        assert!(
-            bridge.abort_and_wait(WAIT).await,
-            "the fixture-owned actual bridge ended after !stop"
-        );
-        drop(bridge);
-        assert!(
-            h.mailbox()
-                .await
-                .cancel_token
-                .as_ref()
-                .is_some_and(|now| Arc::ptr_eq(now, &token))
-        );
-        held_fire(&h).await;
-        assert_eq!(queued_ids(&h).await, vec![queued]);
-        assert_eq!(h.provider_inputs().concat().matches(Q).count(), 0);
-        use crate::services::process::reaping::CommandReapExt;
-        let mut child = std::process::Command::new("/bin/cat")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn_reaping()
-            .unwrap();
-        token.store_child_pid(child.id());
-        drop(child.stdin.take());
-        assert!(child.wait().unwrap().success());
-        assert_eq!(
-            discord::zombie_foreground_release::tui_structurally_idle(&CLAUDE, &token),
-            Some(true)
-        );
-        clear_row(&h, active);
-        wake_existing(&h);
-        answered_once(&h).await;
-    });
-}
-
-#[test]
-fn restart_delivers_persisted_input_once_without_a_turn_row() {
-    if !isolated(concat!(
-        module_path!(),
-        "::restart_delivers_persisted_input_once_without_a_turn_row"
+        "::a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it"
     )) {
         return;
     }
@@ -272,14 +74,12 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
         crate::config_live_reload::install(config);
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
-        let (held, _) = hold_a_turn(&h, active).await;
+        h.hold_turn(active).await;
         h.deliver_user_message(queued, Q).await.unwrap();
         assert_eq!(queued_ids(&h).await, vec![queued]);
         let persisted = h.durable_queue();
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].message_id.get(), queued);
-        abort_held_intake(held).await;
-        h.answer_placeholders_immediately();
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let registry = Arc::new(discord::health::HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
@@ -302,9 +102,37 @@ fn restart_delivers_persisted_input_once_without_a_turn_row() {
         )
         .await;
         assert!(cards.is_empty(), "the restored queue has no stale cards");
+        let (kicked, resume) = install_owner_race_pause(h.channel_id, "kickoff_before_take");
         discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
-        discord::spawn_turn_completion_idle_queue_listener(shared, CLAUDE);
-        answered_once(&h).await;
+        discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
+        tokio::time::timeout(WAIT, kicked.notified())
+            .await
+            .expect("the restored queue reaches the kickoff");
+        resume.notify_one();
+        let settled = wait_until(WAIT, {
+            let channel = h.channel_id;
+            move || {
+                let shared = shared.clone();
+                Box::pin(async move {
+                    let snapshot = mailbox_snapshot(&shared, channel).await;
+                    snapshot.cancel_token.is_none()
+                        && snapshot.pending_user_dispatch.is_none()
+                        && snapshot.intervention_queue.len() == 1
+                })
+            }
+        })
+        .await;
+        assert!(settled, "queue={:?}", queued_ids(&h).await);
+        assert_eq!(queued_ids(&h).await, vec![queued]);
+        let kept = h.durable_queue();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].message_id.get(), queued);
+        assert_eq!(kept[0].text, Q);
+        assert!(
+            h.unhandled_requests().is_empty(),
+            "{:?}",
+            h.unhandled_requests()
+        );
         pool.close().await;
         database.drop().await;
     });

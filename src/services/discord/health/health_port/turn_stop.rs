@@ -67,20 +67,9 @@ pub const FINISH_UNOBSERVED_PATH: &str = "finish-unobserved";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InflightDisposition {
-    Cleared,
     NotNeeded,
     PreservedByHostGuard,
     PreservedByNativeStop,
-}
-
-impl InflightDisposition {
-    pub fn cleared_if(cleared: bool) -> Self {
-        if cleared {
-            Self::Cleared
-        } else {
-            Self::NotNeeded
-        }
-    }
 }
 
 pub trait PendingQueueView {
@@ -153,10 +142,7 @@ pub trait TurnStopPort: Send + Sync {
 
     fn runtime_target_holds<'a>(
         shared: &'a Self::Shared,
-        provider: &'a ProviderKind,
         channel_id: ChannelId,
         approved: Option<&'a str>,
     ) -> BoxFuture<'a, bool>;
-
-    fn clear_inflight_by_channel(provider: &ProviderKind, channel_id: ChannelId) -> bool;
 }

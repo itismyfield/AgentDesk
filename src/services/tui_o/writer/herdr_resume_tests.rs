@@ -2,7 +2,6 @@
 //! back from its store and posts each recorded result once, while Legacy's body claim stays O's.
 
 use super::*;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
 
 /// The startup event a Herdr launch logs, naming its execution.
 fn herdr_launch(source: SourceId) -> Vec<u8> {
@@ -30,10 +29,9 @@ async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_r
     let written = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
 
     let released = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
-    let claim = Some(BodyClaim::new(CHANNEL, Some(ClaudeTui)));
-    let legacy = claim_then_send(claim, || async { "a Legacy body" }).await;
-    assert!(
-        matches!(legacy, Ok(BodySend::Sent(_))),
+    assert_eq!(
+        cutover::o_owns_tui_output_for_channel(CHANNEL, Some(ClaudeTui)),
+        Ok(false),
         "Legacy took the new boot"
     );
     assert_eq!(adoption(CHANNEL), Adoption::Released);

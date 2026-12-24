@@ -69,6 +69,20 @@ T3 retires the old managed tmux session and cross-host migration models. Current
 The service socket, isolation and naming probes in `TmuxSocketBoot`, `SessionNameDualRead` and
 `SessionNaming` remain in scope; their appearances of tmux do not authorize a managed TUI session.
 
+### #7651: old Discord relay retirement
+
+The turn bridge, its watcher and the in-flight row file are deleted, so their models are gone too:
+`InflightLock`, `HerdrWatcherCompletion`, `WatcherRetryReceipt`, `WatcherReacquire` and
+`PreKeyHoldCapRowEnd`.
+`StaleTurnRelease` kept only its receipt budget half, now
+[`AdmissionReceiptCap`](input-single-path/admission-receipt-cap.report.md).
+`AtomicWrite`, `HerdrComposerWaitCause`, `ClaudeReadiness`, `DeleteOwnership`, `HerdrRootRecovery` and
+`WriterAdoption` lost only their row transitions.
+
+`NativeReceiptRestart`, `HerdrSyntheticStart`, `ThreadIngressTerminal`, `InputOwnership`,
+`HerdrBusyActiveSource` and `UnkeyedEvidenceLifetime` still name an in-flight row. They are projections
+of the code SHA in their report, not claims about current code.
+
 ### SerialGC load at eight jobs (#8701)
 
 Did not meet the load target: steady-state load1 median **13.65** (1.71× jobs; limit 12.00), maximum **15.24** (1.91×). The executor width is a limit on concurrent configs, not on OS runnable threads. Partial and final JSON record this width as `jobs`.
@@ -354,8 +368,6 @@ keep custody reads and their existing properties; this pair adds no liveness pro
 The model abstracts the full raw wait into `output = held`; the real guard has an effective
 upper bound of about 65 seconds from the server `idle_in_transaction_session_timeout`.
 Routing/staging can still wait for that guard; admission here does not mean durable staging has completed.
-
-The [Claude Herdr watcher completion row](index.d/690-input-single-path-herdr-watcher-completion.md) checks held input delivery after the same-episode soft terminal, including strict deadline deferral, restart, and nonce and file boundaries.
 
 The Claude readiness refinement also checks terminal-free self-compact completion: [before](input-single-path/InputPathReadyCompactNoCompletion.cfg) breaks next-input liveness; [after](input-single-path/InputPathReadyCompactCompletion.cfg) satisfies it. Source, generation, reservation and Unknown-transfer guards remain caller obligations documented in [the readiness report](input-single-path/transcript-readiness.report.md).
 

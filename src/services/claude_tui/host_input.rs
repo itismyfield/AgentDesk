@@ -242,7 +242,7 @@ impl Plan<'_> {
             && self.confirmed == 0
             && self
                 .cancel_token
-                .is_some_and(|token| !token.native_stop.receipt_sink().writer_first_key())
+                .is_some_and(|token| !token.native_stop.first_key().write())
         {
             self.gate.discard();
             return Err(InputRun::Cancelled { confirmed: 0 });
@@ -639,7 +639,6 @@ mod tests {
     }
 }
 
-pub struct CompactPane(pub HerdrTarget);
 pub(crate) struct CurrentPane<'a> {
     pub(crate) pane: &'a HerdrTarget,
     pub(crate) current: &'a dyn Fn() -> bool,

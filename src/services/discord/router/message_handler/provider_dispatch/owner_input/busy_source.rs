@@ -3,21 +3,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-/// The transcript path and native session a busy front on `session` registers with, owned.
-pub(super) fn live_source(
-    provider: &ProviderKind,
-    host: &TurnHost,
-    session: &str,
-    row: &InflightTurnState,
-) -> Option<(String, Option<String>)> {
-    if let Some(bound) = bound_codex_herdr(provider, host, session) {
-        return Some(bound);
-    }
-    row.output_path
-        .as_ref()
-        .map(|path| (path.clone(), row.session_id.clone()))
-}
-
 pub(super) fn bound_codex_herdr(
     provider: &ProviderKind,
     host: &TurnHost,
@@ -92,7 +77,6 @@ pub(super) async fn survived_restart(
         session,
         key,
         token: None,
-        row: None,
     })
 }
 

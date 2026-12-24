@@ -85,12 +85,9 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
         [intake_gate.rs] as IntakeGate
     }
 
-    package "Turn Bridge  (turn_bridge/)" as TurnPkg {
-        [mod.rs\n(turn lifecycle)] as TurnMod
-        [retry_state.rs] as RetryState
-        [memory_lifecycle.rs] as MemLife
-        [context_window.rs] as CtxWindow
-        [skill_usage.rs] as SkillUsage
+    package "Turn Settlement  (turn_finalizer/)" as TurnPkg {
+        [finalize.rs\n(turn end)] as TurnEnd
+        [native_completion.rs\n(transcript, memory capture)] as TurnDone
     }
 
     package "Slash Commands  (commands/)" as CmdsPkg {
@@ -105,8 +102,7 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
     [gateway.rs] as Gateway
     [discord_io.rs] as DiscordIO
     [queue_io.rs] as QueueIO
-    [tmux.rs\n(session watcher)] as Tmux
-    [recovery_engine.rs] as Recovery
+    [recovery_engine.rs\n(Herdr reattachment)] as Recovery
     [session_runtime.rs] as SessRT
     [prompt_builder/] as PromptBuilder
     [shared_memory.rs] as SharedMem
@@ -128,6 +124,8 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [session_backend.rs] as SessBackend
     [process.rs] as Process
     [turn_orchestrator.rs] as TurnOrch
+    [tui_o/writer/\n(answer writer)] as Writer
+    [session_host/] as SessionHost
     [turn_lifecycle.rs] as TurnLife
     [queue.rs] as Queue
 }
@@ -190,15 +188,16 @@ DbMod --> PostgresDB : sqlx
 ' --- Discord Service -> External ---
 Gateway --> DiscordAPI : Serenity/Poise
 DiscordIO --> DiscordAPI : send messages
-MsgHandler --> TurnMod : spawn turn
-TurnMod --> Claude : execute
-TurnMod --> Codex : execute
+MsgHandler --> Claude : hand over input
+MsgHandler --> Codex : hand over input
+Writer --> DiscordAPI : post answer
+Writer --> TurnEnd : evidence of the end
 SessRT --> SessBackend : spawn process
 
 ' --- Providers -> Platform ---
 Claude --> Shell : shell commands
-Claude --> PlatTmux : TUI session
-Codex --> PlatTmux : TUI session
+Claude --> SessionHost : TUI session
+Codex --> SessionHost : TUI session
 Process --> Shell
 
 ' --- Turn orchestration ---
@@ -211,12 +210,12 @@ GhSync --> DbMod
 
 ' --- Memory backends ---
 PromptBuilder --> SharedMem
-MemLife --> MemMod
+TurnDone --> MemMod
 MemMod --> MemMemento
 
 ' --- Recovery ---
-Recovery --> Tmux : restore inflight
-Recovery --> TurnMod
+Recovery --> SessionHost : read panes
+Recovery --> TurnOrch : start the queue again
 
 ' --- Route handlers -> services ---
 RGithub --> GhSync

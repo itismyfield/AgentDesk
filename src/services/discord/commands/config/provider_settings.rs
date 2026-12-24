@@ -106,14 +106,6 @@ impl ProviderSettingsExt for SharedData {
     }
 }
 
-pub(super) fn tui_driver(provider: &ProviderKind, channel: serenity::ChannelId) -> bool {
-    use crate::services::provider_hosting::{
-        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
-    };
-    resolve_provider_session_selection_with_channel(provider, true, Some(channel.get())).driver
-        == ProviderSessionDriver::TuiHosting
-}
-
 pub(in crate::services::discord) async fn session_endpoint(
     shared: &SharedData,
     provider: &ProviderKind,

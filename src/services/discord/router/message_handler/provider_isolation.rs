@@ -175,15 +175,6 @@ pub(super) async fn restore_live_tui_provider_session_from_binding(
     None
 }
 
-pub(super) fn apply_prelaunch_runtime_kind(
-    state: &mut InflightTurnState,
-    runtime_kind: Option<RuntimeHandoffKind>,
-) {
-    if let Some(kind) = runtime_kind {
-        state.runtime_kind = Some(kind);
-    }
-}
-
 pub(super) fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
     metadata
         .and_then(|value| value.get("silent"))
@@ -495,7 +486,6 @@ mod thread_role_inheritance_tests {
             Some(&memory),
             true,
             true,
-            None,
             None,
             None,
         );

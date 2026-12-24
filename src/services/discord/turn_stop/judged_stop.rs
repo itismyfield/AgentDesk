@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy, inflight};
+use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy};
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::turn_orchestrator::{
@@ -45,7 +45,6 @@ impl ChannelStop {
         provider: &ProviderKind,
         channel: ChannelId,
         approved: Option<Option<&str>>,
-        bind_unbound: bool,
     ) -> ChannelJudgement {
         let fenced = fenced_execution();
         let changed = || {
@@ -80,12 +79,7 @@ impl ChannelStop {
         let Some(token) = token else {
             return Ok(None);
         };
-        let bound = token.tmux_session_name();
-        let unbound = bound.is_none() && bind_unbound;
-        let name = match unbound {
-            true => inflight_name(provider, channel).map_err(|error| unobserved(channel, error))?,
-            false => bound,
-        };
+        let name = token.tmux_session_name();
         let stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
         #[cfg(all(any(test, feature = "test-support"), unix))]
         let stop = match super::judged_stop_test_support::NEXT_TARGET.with_borrow_mut(Option::take)
@@ -190,11 +184,6 @@ impl ChannelStop {
     }
 }
 
-fn inflight_name(provider: &ProviderKind, channel: ChannelId) -> Result<Option<String>, String> {
-    let row = inflight::legacy_channel_state_result(provider, channel.get())?;
-    Ok(row.and_then(|row| row.tmux_session_name))
-}
-
 fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
     let channel_id = channel.get();
     tracing::warn!(channel_id, %error, "stop keeps a turn it could not judge");
@@ -215,24 +204,14 @@ pub enum CommandStop {
     Herdr(super::codex_stop_delivery::HerdrStop),
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub async fn begin_command_stop(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    bind_unbound: bool,
-) -> CommandStop {
-    begin_stop(shared, provider, channel, bind_unbound, None).await
-}
-
 pub async fn begin_user_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    bind_unbound: bool,
     reason: &str,
 ) -> CommandStop {
-    begin_stop(shared, provider, channel, bind_unbound, Some(reason)).await
+    let judgement = ChannelStop::judge(shared, provider, channel, None).await;
+    begin_judged_stop(shared, provider, channel, Some(reason), judgement).await
 }
 
 pub async fn begin_slash_stop(
@@ -240,7 +219,7 @@ pub async fn begin_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
-    let judgement = ChannelStop::judge(shared, provider, channel, None, false).await;
+    let judgement = ChannelStop::judge(shared, provider, channel, None).await;
     #[cfg(unix)]
     let cancelled_herdr = herdr_turn(&judgement)
         .filter(|token| token.cancelled.load(Ordering::Acquire))
@@ -294,7 +273,7 @@ impl ChannelStop {
         provider: &ProviderKind,
         channel: ChannelId,
     ) -> Option<CommandStop> {
-        let judgement = Self::judge(shared, provider, channel, None, false).await;
+        let judgement = Self::judge(shared, provider, channel, None).await;
         #[cfg(unix)]
         if let Some(token) = herdr_turn(&judgement) {
             #[cfg(any(test, feature = "test-support"))]
@@ -307,17 +286,6 @@ impl ChannelStop {
         let _ = judgement;
         None
     }
-}
-
-async fn begin_stop(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    bind_unbound: bool,
-    reason: Option<&str>,
-) -> CommandStop {
-    let judgement = ChannelStop::judge(shared, provider, channel, None, bind_unbound).await;
-    begin_judged_stop(shared, provider, channel, reason, judgement).await
 }
 
 async fn begin_judged_stop(

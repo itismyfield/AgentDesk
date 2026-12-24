@@ -73,19 +73,12 @@ where
         };
     };
     let mailbox = discord::mailbox_snapshot(shared, channel_id).await;
-    if mailbox.cancel_token.is_some()
-        || mailbox.pending_user_dispatch.is_some()
-        || shared.relay_emission_in_flight(channel_id)
-        || discord::terminal_delivery_custody::retains_channel(channel) != Ok(false)
-    {
+    if mailbox.cancel_token.is_some() || mailbox.pending_user_dispatch.is_some() {
         return if proven {
             Response::Busy
         } else {
             Response::Retry
         };
-    }
-    if let Err(response) = inflight_ready(shared, row).await {
-        return response;
     }
     let Some(native) = row.routing_cleanup.native.as_ref() else {
         return Response::NeedsOperator;
@@ -158,7 +151,7 @@ where
             #[cfg(unix)]
             {
                 return if crate::services::session_backend::process_session_pid(owner).is_none() {
-                    archive_completed(shared, row).await
+                    Response::Ended
                 } else {
                     Response::IdentityChanged
                 };
@@ -236,24 +229,6 @@ async fn finish_herdr(
         HostedLookup::Unknown(_) => return Response::Retry,
         _ => return Response::IdentityChanged,
     }
-    let (response, original_session) = archive_completed_identity(shared, row).await;
-    if response != Response::Ended {
-        return response;
-    }
-    if let Some(session) = shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&exclusion.channel())
-    {
-        let matches_original = original_session
-            .as_ref()
-            .is_some_and(|id| session.session_id.as_ref() == Some(id));
-        if matches_original {
-            session.clear_provider_session();
-        }
-    }
     Response::Ended
 }
 
@@ -301,153 +276,12 @@ async fn normal_end(
     };
     #[cfg(unix)]
     drop(fence);
-    let archived = archive_completed(shared, row).await;
-    if archived != Response::Ended {
-        return archived;
-    }
     let channel = ChannelId::new(row.raw_channel_id.parse().unwrap());
     if let Some(session) = shared.core.lock().await.sessions.get_mut(&channel) {
         session.clear_provider_session();
     }
     drop(transition);
     Response::Ended
-}
-
-// A completed sidecar can survive a crash; its original receipt and native binding remain authority.
-async fn inflight_ready(
-    shared: &Arc<SharedData>,
-    row: &Record,
-) -> Result<Option<discord::inflight::InflightTurnState>, Response> {
-    let channel = row
-        .raw_channel_id
-        .parse()
-        .map_err(|_| Response::NeedsOperator)?;
-    let state = discord::inflight::load_inflight_state_read_only_result(&shared.provider, channel)
-        .map_err(|_| Response::Retry)?;
-    let Some(state) = state else { return Ok(None) };
-    let Some(native) = row.routing_cleanup.native.as_ref() else {
-        return Err(Response::NeedsOperator);
-    };
-    if state.provider != row.provider
-        || state.channel_id != channel
-        || state.tmux_session_name.as_deref() != native["owner"].as_str()
-    {
-        return Err(Response::IdentityChanged);
-    }
-    let pool = shared.pg_pool.as_ref().ok_or(Response::Retry)?;
-    let authority: Option<(String, bool)> = sqlx::query_as("SELECT r.replay_disposition, o.status<>'active' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation WHERE r.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.user_msg_id=$6 AND r.replay_preserved #> '{projection,binding}'=$7")
-        .bind(state.replay_receipt_id).bind(&row.provider).bind(&row.raw_channel_id)
-        .bind(&row.owner_instance_id).bind(row.generation).bind(state.user_msg_id.to_string()).bind(native)
-        .fetch_optional(pool).await.map_err(|_| Response::Retry)?;
-    let Some((disposition, fenced)) = authority else {
-        return Err(Response::NeedsOperator);
-    };
-    if state.terminal_delivery_completed() {
-        return Ok(Some(state));
-    }
-    let gone = native["host"] == "process"
-        && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
-            .is_none();
-    if fenced && disposition == "withheld" && (gone || native_completed(shared, &state)?) {
-        return Ok(Some(state));
-    }
-    Err(Response::Busy)
-}
-
-fn native_completed(
-    shared: &Arc<SharedData>,
-    state: &discord::inflight::InflightTurnState,
-) -> Result<bool, Response> {
-    read_native_completion(shared, state, 64)
-}
-
-fn read_native_completion(
-    shared: &Arc<SharedData>,
-    state: &discord::inflight::InflightTurnState,
-    max_chunks: usize,
-) -> Result<bool, Response> {
-    use crate::services::tui_o::{
-        shadow::{SourceBinding, SourceId},
-        writer::input_facts::{InputFacts, TurnState},
-    };
-    let (Some(path), Some(session), Some(offset), Some((dev, ino))) = (
-        &state.output_path,
-        &state.session_id,
-        state.turn_start_offset,
-        state.tui_terminal_source_file_identity,
-    ) else {
-        return Ok(false);
-    };
-    let source = SourceId {
-        session_id: session.clone(),
-        path: path.into(),
-        dev,
-        ino,
-    };
-    let provider = match shared.provider {
-        crate::services::provider::ProviderKind::Claude => {
-            crate::services::tui_o::shadow::ShadowProvider::Claude
-        }
-        crate::services::provider::ProviderKind::Codex => {
-            crate::services::tui_o::shadow::ShadowProvider::Codex
-        }
-        _ => return Ok(false),
-    };
-    let Ok(mut facts) = InputFacts::open_at(
-        SourceBinding {
-            channel_id: state.channel_id,
-            provider,
-            source,
-        },
-        offset,
-    ) else {
-        return Err(Response::Retry);
-    };
-    for _ in 0..max_chunks {
-        let fact = facts.poll(1024 * 1024).map_err(|_| Response::Retry)?;
-        if facts.caught_up().map_err(|_| Response::Retry)? {
-            return Ok(fact.state == TurnState::Idle
-                && shared.turn_finalizer.completion_signal_state(
-                    &shared.provider,
-                    Some(state.runtime_kind_for_recovery()),
-                    std::path::Path::new(path),
-                ) == discord::turn_finalizer::CompletionSignal::Done);
-        }
-    }
-    Err(Response::Retry)
-}
-
-async fn archive_completed(shared: &Arc<SharedData>, row: &Record) -> Response {
-    archive_completed_identity(shared, row).await.0
-}
-
-// Only the exact archived sidecar supplies authority to clear its in-memory selector.
-async fn archive_completed_identity(
-    shared: &Arc<SharedData>,
-    row: &Record,
-) -> (Response, Option<String>) {
-    use discord::inflight::{self, GuardedClearOutcome, InflightTurnIdentity};
-    let state = match inflight_ready(shared, row).await {
-        Ok(None) => return (Response::Ended, None),
-        Ok(Some(state)) => state,
-        Err(response) => return (response, None),
-    };
-    let channel = row.raw_channel_id.parse().unwrap();
-    match inflight::archive_inflight_state_if_matches_identity_generation(
-        &shared.provider,
-        channel,
-        &InflightTurnIdentity::from_state(&state),
-        &state.updated_at,
-        state.save_generation,
-        "owner-normal-end",
-    ) {
-        GuardedClearOutcome::Cleared => (
-            Response::Ended,
-            state.session_id.filter(|id| !id.trim().is_empty()),
-        ),
-        GuardedClearOutcome::Missing => (Response::Ended, None),
-        _ => (Response::Retry, None),
-    }
 }
 
 #[cfg(test)]
