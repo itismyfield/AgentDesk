@@ -537,6 +537,54 @@ impl DelegationControl for FakeControl {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn delegation_stage_labels_distinguish_accept_start_and_completion() {
+    let control = FakeControl::default();
+    let origin = DelegationOrigin::new(42, "worker").unwrap();
+    let actor = Actor {
+        owner: Some(7),
+        user: 7,
+        channel: 42,
+    };
+    let consumed = "consumed";
+    let terminal = |outcome: &str, status: &str, answer: &str| {
+        json!({
+            "outcome": outcome, "status": (!status.is_empty()).then_some(status),
+            "final_answer_text": (!answer.is_empty()).then_some(answer), "confirmed_at": "now",
+        })
+    };
+    let completed = |status: &str, answer: &str| terminal("completed", status, answer);
+    let summary_only = json!({"outcome":"completed", "status":"success", "summary":"draft"});
+    for (state, end, label) in [
+        ("accepted", Value::Null, "⏳ 접수 · 대기 중"),
+        (consumed, Value::Null, "▶️ 착수 · 실행 중"),
+        (consumed, completed("success", "ok"), "✅ 완료"),
+        (consumed, completed("partial", "draft"), "⚠️ 부분 결과"),
+        (consumed, completed("partial", ""), "∅ 빈 응답"),
+        (consumed, terminal("empty", "partial", ""), "∅ 빈 응답"),
+        (consumed, terminal("failed", "failed", ""), "❌ 실패"),
+        (consumed, completed("failed", ""), "❌ 실패"),
+        (consumed, terminal("cancelled", "cancelled", ""), "⏹ 중단됨"),
+        (consumed, completed("", ""), "∅ 빈 응답"),
+        (consumed, completed("success", ""), "∅ 빈 응답"),
+        (consumed, summary_only, "⚠️ 부분 결과"),
+        (consumed, terminal("failed", "success", "draft"), "❌ 실패"),
+        ("retained", Value::Null, "📥 실행하지 않고 보관"),
+    ] {
+        *control.state.lock().unwrap() = Some(json!({
+            "origin_id": origin.id(), "channel_id": "9", "consumption": state, "terminal": end,
+            "execution_id": (state == "consumed").then_some("discord:9:5"),
+            "retained_reason": (state == "retained").then_some("unavailable"),
+        }));
+        let line = click_reply(&control, Click::Status, &origin, &actor).await;
+        assert!(
+            line.starts_with(label) && line.contains("<#9>"),
+            "{label}: {line}"
+        );
+    }
+    assert_eq!(control.stops.load(Ordering::SeqCst), 0);
+}
+
 /// Only the owner in the requesting channel reaches the APIs; `[중단]` cancels the channel the
 /// running execution is on, never the worker agent, nor after it ends or on an unreadable state.
 #[tokio::test(flavor = "current_thread")]
