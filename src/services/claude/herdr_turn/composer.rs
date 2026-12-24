@@ -1,4 +1,3 @@
-use crate::services::claude::herdr_stop_restored;
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
@@ -101,7 +100,6 @@ pub(super) fn run_followup(
     if cancel_requested(cancel) {
         return InputRun::Cancelled { confirmed: 0 };
     }
-    herdr_stop_restored::clear_settled(path, target);
     let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
         return InputRun::Refused(InputRefusal::Unknown);
     };
@@ -115,10 +113,7 @@ pub fn run_ready(
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
-    when_idle(session, path, cancel, || {
-        herdr_stop_restored::clear_settled(path, target);
-        run_herdr(target, plan, cancel)
-    })
+    when_idle(session, path, cancel, || run_herdr(target, plan, cancel))
 }
 
 pub(crate) fn when_idle(

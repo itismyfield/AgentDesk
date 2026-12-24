@@ -1,8 +1,8 @@
 //! Resolves an earlier input's hold under the composer lock, right before the next first key.
 //! Only an exact transcript record after the stored offset proves delivery.
-use super::InputRun;
 use super::hold_record::{self, Held, HoldRecord, SendOutcome};
-use crate::services::claude_tui::busy_inject::Screen;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::claude_tui::busy_inject::{Screen, question_answer};
 use crate::services::claude_tui::readiness::Reservation;
 use crate::services::claude_tui::source_verify::renumbered_file;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity};
@@ -14,10 +14,9 @@ pub(crate) const RECEIPT: Duration = Duration::from_secs(15);
 const SELF_RETRY: Duration = Duration::from_secs(30);
 const IN_FLIGHT_WARN_AFTER: Duration = Duration::from_secs(60);
 
-/// What a resolver pass may touch: execution identity, the gated pane and this hold's notice row.
+/// What a resolver pass may touch: execution identity and this hold's notice row.
 pub(crate) trait Ports {
     fn confirmed(&self) -> bool;
-    fn clear(&self) -> InputRun;
     fn notice(&self, hold_id: &str) -> Result<i64, String>;
 }
 
@@ -30,9 +29,6 @@ pub(crate) struct LivePorts<'a> {
 impl Ports for LivePorts<'_> {
     fn confirmed(&self) -> bool {
         self.target.execution_confirmed()
-    }
-    fn clear(&self) -> InputRun {
-        crate::services::claude_tui::host_input::empty_composer(self.target)
     }
     fn notice(&self, hold: &str) -> Result<i64, String> {
         self.notice.ok_or("herdr turn: no hold notice outbox")?(hold)
@@ -148,19 +144,6 @@ pub(crate) fn judge_with(
     if !receipt_elapsed(&record) || !secure_notice(&mut record, ports)? {
         return Ok(Verdict::Kept);
     }
-    let emptied = match record.submitted() {
-        true => InputRun::Applied,
-        false => ports.clear(),
-    };
-    if emptied != InputRun::Applied {
-        tracing::warn!(
-            logical,
-            nonce,
-            ?emptied,
-            "herdr turn: held frame not cleared"
-        );
-        return Ok(Verdict::Kept);
-    }
     release(record, Disposition::Undelivered)
 }
 
@@ -256,12 +239,12 @@ fn unlink(nonce: &str, disposition: Disposition) -> Result<Verdict, String> {
     }
 }
 
-/// A user record after the hold's offset in the same file whose body is the frame.
+/// A prompt or a question's answer after the hold's offset in the same file whose body is the frame.
 fn delivered(record: &HoldRecord) -> bool {
     transcript_matches(record, |line| {
-        super::is_turn_prompt(line)
-            && prompt_bodies(line)
-                .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
+        let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        input_bodies(&json)
+            .any(|body| hold_record::sha256_hex(body.as_bytes()) == record.frame_sha256)
     })
 }
 
@@ -298,17 +281,17 @@ pub(crate) fn transcript_matches(record: &HoldRecord, matches: impl Fn(&str) -> 
         .any(|line| matches(&line))
 }
 
-fn prompt_bodies(line: &str) -> impl Iterator<Item = String> {
-    let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
-    let bodies = match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => vec![text.clone()],
-        Some(serde_json::Value::Array(blocks)) => blocks
-            .iter()
-            .filter_map(|block| block.get("text")?.as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
-    };
-    bodies.into_iter()
+fn input_bodies(json: &serde_json::Value) -> impl Iterator<Item = &str> {
+    let row = ClaudeRecord::new(json);
+    let answer = question_answer(json).filter(|_| !row.sidechain);
+    let prompt = answer.is_none() && row.human_prompt();
+    let content = prompt.then_some(row.content);
+    let blocks = content.and_then(serde_json::Value::as_array);
+    let texts = blocks.into_iter().flatten();
+    answer
+        .into_iter()
+        .chain(content.and_then(serde_json::Value::as_str))
+        .chain(texts.filter_map(|block| block.get("text")?.as_str()))
 }
 
 /// Evidence that can change the next resolver pass.

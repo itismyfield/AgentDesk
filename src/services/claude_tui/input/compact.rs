@@ -65,9 +65,13 @@ fn send_herdr(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> 
                     if Instant::now() >= deadline || !ready() {
                         return None;
                     }
+                    let current = || current() && ready();
                     Some(outcome(run_plan(
                         &InputTarget::Herdr(pane.clone()),
-                        &CurrentPane { pane, current },
+                        &CurrentPane {
+                            pane,
+                            current: &current,
+                        },
                         &TuiInputAction::command(COMMAND),
                         None,
                     )))

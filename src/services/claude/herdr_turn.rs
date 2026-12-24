@@ -945,12 +945,6 @@ pub fn herdr_terminal_frame(
     Some(read.frame(transcript, logical, token))
 }
 
-/// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
-/// interrupt marker.
-fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
-}
-
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
 /// call bound it; until then it stays Pending and the next turn attaches it again.
 async fn bind_once_logged(

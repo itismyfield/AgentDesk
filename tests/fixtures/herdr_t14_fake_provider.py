@@ -320,7 +320,7 @@ def read_frame(raw):
         chunk = os.read(0, 1)
         if not chunk:
             raise RuntimeError("T14 stdin ended before its three real inputs")
-        if chunk == b"\x15" and not bracket:
+        if chunk in (b"\x13", b"\x15") and not bracket:
             raw.clear()
             continue
         raw.extend(chunk)

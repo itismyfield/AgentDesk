@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::claude::herdr_turn::hold_record::{CleanupPhase, UnsentProof, read, write};
-use crate::services::claude_tui::host_input::InputRefusal;
 use std::cell::{Cell, RefCell};
 
 const FRAME: &str = "[User: a] hold me";
@@ -10,24 +9,11 @@ struct Fake {
     unconfirmed: bool,
     notices: RefCell<Vec<String>>,
     fail: Cell<bool>,
-    clears: Cell<usize>,
-    refused_clears: Cell<usize>,
 }
 
 impl Ports for Fake {
     fn confirmed(&self) -> bool {
         !self.unconfirmed
-    }
-
-    fn clear(&self) -> InputRun {
-        self.clears.set(self.clears.get() + 1);
-        match self.refused_clears.get() {
-            0 => InputRun::Applied,
-            left => {
-                self.refused_clears.set(left - 1);
-                InputRun::Refused(InputRefusal::Unknown)
-            }
-        }
     }
 
     fn notice(&self, hold: &str) -> Result<i64, String> {
@@ -263,8 +249,7 @@ fn claude_hold_scan_after_a_releasing_pass_warns_once() {
 }
 
 #[test]
-fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation_next_input_submits_once()
- {
+fn an_enter_refused_hold_settles_its_reservation_and_the_next_input_submits_once() {
     use crate::services::claude::herdr_turn::composer::when_idle;
     use crate::services::claude_tui::host_input::InputRun;
     use crate::services::claude_tui::readiness;
@@ -297,7 +282,6 @@ fn hold_resolve_enter_refused_from_real_reserve_clears_paste_settles_reservation
         InputRun::Applied
     );
     assert_eq!(sends.get(), 1);
-    assert_eq!(ports.clears.get(), 1);
 }
 
 // `herdr status` keeps showing the phase an earlier resolve left in a hold.
@@ -316,50 +300,4 @@ fn status_reports_the_cleanup_phase_an_earlier_resolve_recorded() {
         let summary = hold_record::summary(nonce).unwrap();
         assert_eq!(summary["cleanup_phase"], shown, "{nonce}");
     }
-}
-
-#[test]
-fn an_expired_hold_ends_only_after_the_composer_was_emptied() {
-    use crate::services::claude::herdr_turn::composer::when_idle;
-    use crate::services::claude_tui::readiness;
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let path = root.path().join("turn.jsonl");
-    readiness::test_support::pre_source("hold-session", &path);
-    let record = hold("left", SendOutcome::EnterRefused, &path);
-    write(&record).unwrap();
-    let reserved = readiness::observe("hold-session", Some(&path)).and_then(readiness::reserve);
-    entrust(&record.hold_id, reserved.unwrap());
-    let ports = Fake {
-        refused_clears: Cell::new(1),
-        ..Fake::default()
-    };
-    assert_eq!(resolve("hold-session", "left", &ports), Ok(Verdict::Kept));
-    assert!(read("left").unwrap().is_some());
-    assert_eq!(
-        resolve("hold-session", "left", &ports),
-        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
-    );
-    assert_eq!(ports.clears.get(), 2);
-    assert_eq!(read("left"), Ok(None));
-    assert_eq!(
-        *ports.notices.borrow(),
-        std::slice::from_ref(&record.hold_id)
-    );
-    let sends = Cell::new(0);
-    let run = when_idle("hold-session", &path, None, || {
-        sends.set(sends.get() + 1);
-        InputRun::Applied
-    });
-    assert_eq!((run, sends.get()), (InputRun::Applied, 1));
-
-    let mut entered = hold("entered", SendOutcome::InFlight, &path);
-    entered.outcome_at = Some(entered.recorded_at.clone());
-    write(&entered).unwrap();
-    let ports = Fake::default();
-    assert_eq!(
-        resolve("hold-session", "entered", &ports),
-        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
-    );
-    assert_eq!(ports.clears.get(), 0);
 }

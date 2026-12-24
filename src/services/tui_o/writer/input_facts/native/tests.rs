@@ -587,6 +587,7 @@ fn a_message_taken_as_a_question_answer_settles_with_the_turn_it_joined() {
     let f = Fixture::new();
     let text = "[User: ann (ID: 7)] left";
     let ticket = f.register("answer", text);
+    f.history.note_native_any_key("native-b1", &ticket).unwrap();
     f.append(&[
         user("u1", "which way should it go"),
         json!({"type":"user","uuid":"a1","sessionId":"parent",

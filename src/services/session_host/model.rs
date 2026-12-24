@@ -49,6 +49,7 @@ impl From<SessionPresence> for HostPresence {
 pub enum HostKey {
     Enter,
     Escape,
+    CtrlS,
     CtrlU,
 }
 

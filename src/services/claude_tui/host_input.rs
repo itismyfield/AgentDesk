@@ -80,6 +80,7 @@ impl Step<'_> {
             Self::Paste(_) => PASTE_STEP,
             Self::Key(HostKey::Enter) => "enter",
             Self::Key(HostKey::Escape) => "escape",
+            Self::Key(HostKey::CtrlS) => "set-draft-aside",
             Self::Key(HostKey::CtrlU) | Self::EmptyComposer => "empty-composer",
         }
     }
@@ -509,6 +510,7 @@ impl TuiInputAction {
             Self::PasteBuffer(text) => Step::Paste(text),
             Self::Enter => Step::Key(HostKey::Enter),
             Self::Escape => Step::Key(HostKey::Escape),
+            Self::SetDraftAside => Step::Key(HostKey::CtrlS),
             Self::EmptyComposer => Step::EmptyComposer,
         }
     }

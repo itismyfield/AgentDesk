@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop;
@@ -7,32 +6,24 @@ use crate::services::session_host::HerdrTarget;
 
 const PUT_BACK: Duration = Duration::from_millis(500);
 
-pub(crate) fn clear_settled(transcript: &Path, target: &HerdrTarget) {
-    let Some(settled) = herdr_unanswered_stop::settled(transcript) else {
-        return;
-    };
-    if settled.prompt.is_none() {
-        return;
-    }
-    let run = empty_composer(target);
-    if run == InputRun::Applied {
-        herdr_unanswered_stop::record_settled(transcript, settled.file, settled.end, None);
-    }
-    tracing::info!(
-        event = "herdr_stop_restored_input",
-        phase = "next_input",
-        ?run,
-        "herdr composer emptied before the next input"
-    );
-}
-
-fn unanswered(transcript: &str, submitted_at: chrono::DateTime<chrono::Utc>) -> bool {
+fn put_back(transcript: &str, submitted_at: chrono::DateTime<chrono::Utc>) -> bool {
     let read = || {
         let mut file = std::fs::File::open(transcript).ok()?;
         let len = file.metadata().ok()?.len();
         herdr_unanswered_stop::read(&mut file, submitted_at, len)?.prompt
     };
     read().is_some()
+}
+
+pub(crate) fn clear_put_back(
+    target: &HerdrTarget,
+    logical: &str,
+    transcript: &str,
+    submitted_at: chrono::DateTime<chrono::Utc>,
+) -> Option<InputRun> {
+    crate::services::claude_tui::composer_lock::with_composer_mutation_lock(logical, || {
+        put_back(transcript, submitted_at).then(|| empty_composer(target))
+    })
 }
 
 /// The best-effort cleanup after a delivered stop, off the stop's own thread.
@@ -44,10 +35,7 @@ pub fn spawn(
 ) {
     let cleanup = move || {
         std::thread::sleep(PUT_BACK);
-        let run = crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
-            &logical,
-            || unanswered(&transcript, submitted_at).then(|| empty_composer(&target)),
-        );
+        let run = clear_put_back(&target, &logical, &transcript, submitted_at);
         tracing::info!(
             event = "herdr_stop_restored_input",
             logical = %logical,

@@ -65,6 +65,28 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
         .unwrap();
     let (_, attached) = regression_attached(&rig, logical, &transcript);
     readiness::test_support::forget_session(logical);
+    readiness::note_hook(
+        "claude",
+        &HookEventKind::SessionStart,
+        logical,
+        &serde_json::json!({"session_id":native,"transcript_path":transcript,"source":"startup"}),
+        Some(&context),
+        Some(chrono::Utc::now()),
+        false,
+    );
+    let rows = |rows: &[serde_json::Value]| {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        for row in rows {
+            writeln!(file, "{row}").unwrap();
+        }
+    };
+    rows(&[serde_json::json!({"type":"user","sessionId":native,
+        "message":{"role":"user","content":"typed at the terminal"}})]);
     let target = attached.target_for_test().clone();
     let fresh = || {
         let (native, path) = (native.clone(), transcript.clone());
@@ -106,15 +128,11 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
     assert!(snapshot["retained_inputs"].as_array().unwrap().is_empty());
     assert!(rig.sends().is_empty());
     let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
-    readiness::note_hook(
-        "claude",
-        &HookEventKind::SessionStart,
-        logical,
-        &serde_json::json!({"session_id":native,"transcript_path":transcript,"source":"startup"}),
-        Some(&context),
-        Some(chrono::Utc::now()),
-        false,
-    );
+    rows(&[
+        serde_json::json!({"type":"assistant","sessionId":native,
+            "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+        serde_json::json!({"type":"system","subtype":"turn_duration","sessionId":native}),
+    ]);
     let (woken, wake) = tokio::sync::oneshot::channel();
     let woken = Arc::new(std::sync::Mutex::new(Some(woken)));
     let drive = Arc::new(drive::Drive {

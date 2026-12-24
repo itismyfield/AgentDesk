@@ -119,13 +119,11 @@ pub fn settles(state: &HerdrInterruptState, transcript: &str, start: u64, read_t
         && read(&mut file, submitted_at, read_to).is_some_and(|turn| turn.start == start)
 }
 
-/// A stop admission settled: the transcript file's (dev, ino), the settled range's end and the
-/// stopped turn's own prompt, the input Claude puts back in the composer.
+/// A stop admission settled: the transcript file's (dev, ino) and the settled range's end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settlement {
     pub file: (u64, u64),
     pub end: u64,
-    pub prompt: Option<String>,
 }
 
 type SettledMap = std::collections::HashMap<std::path::PathBuf, Settlement>;
@@ -164,7 +162,7 @@ pub fn record_file(key: &std::path::Path) -> std::path::PathBuf {
 fn store(key: &std::path::Path, settled: Option<&Settlement>) -> Result<(), String> {
     let body = match settled {
         Some(settled) => serde_json::json!({"path": key, "dev": settled.file.0,
-            "ino": settled.file.1, "end": settled.end, "prompt": settled.prompt}),
+            "ino": settled.file.1, "end": settled.end}),
         None => serde_json::json!({"path": key, "cleared": true}),
     };
     let record = record_file(key);
@@ -186,10 +184,6 @@ fn load(key: &std::path::Path) -> Option<Settlement> {
     Some(Settlement {
         file: (field("dev")?, field("ino")?),
         end: field("end")?,
-        prompt: body
-            .get("prompt")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
     })
 }
 
@@ -218,14 +212,9 @@ pub fn forget_settled(path: &std::path::Path, expected: &Settlement) {
 
 /// Admission took a stop that met its turn unanswered at `end` of `file`. A failed disk write never
 /// costs the abort: the settlement still stands in memory. Readiness then spends that turn's fence.
-pub fn record_settled(
-    path: &std::path::Path,
-    file: (u64, u64),
-    end: u64,
-    prompt: Option<String>,
-) -> Settlement {
+pub fn record_settled(path: &std::path::Path, file: (u64, u64), end: u64) -> Settlement {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let settled = Settlement { file, end, prompt };
+    let settled = Settlement { file, end };
     {
         let mut map = settled_map();
         let _ = store(&key, Some(&settled));
@@ -439,7 +428,7 @@ mod tests {
 
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
         // A daemon restart loses what it held in memory; the settlement still stands.
         settled_map().clear();
         assert_eq!(observe_claude_jsonl_turn_state(&path), TuiTurnState::Idle);
@@ -482,7 +471,7 @@ mod tests {
         let prompt = serde_json::json!({"type":"user","message":{"role":"user","content":"멈춰"}});
         append(&path, std::slice::from_ref(&prompt));
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
         let write = |text: &str| {
             let mut file = std::fs::OpenOptions::new()
                 .append(true)
@@ -520,10 +509,10 @@ mod tests {
         append(&path, &[prompt("[User: a] 하나")]);
         let meta = std::fs::metadata(&path).unwrap();
         let file = (meta.dev(), meta.ino());
-        let a = record_settled(&path, file, meta.len(), Some("[User: a] 하나".into()));
+        let a = record_settled(&path, file, meta.len());
         append(&path, &[prompt("[User: a] 둘")]);
         let end = std::fs::metadata(&path).unwrap().len();
-        let b = record_settled(&path, file, end, Some("[User: a] 둘".into()));
+        let b = record_settled(&path, file, end);
 
         let key = std::fs::canonicalize(&path).unwrap();
         forget(&key, &a);
@@ -537,16 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn the_next_input_clears_a_settled_stops_own_prompt_left_in_the_composer() {
+    fn a_stop_clears_only_the_prompt_that_claude_put_back() {
+        use crate::services::claude::herdr_stop_restored::clear_put_back;
         use serde_json::json;
-        use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
         let rig = HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
         let context = rig.context(NONCE);
         rig.run_provider(&context, false);
-        let logical = "unanswered-stop-left-prompt";
+        let logical = "unanswered-stop-put-back";
         std::fs::write(session_temp_path(logical, "host_kind"), "herdr").unwrap();
         let target = bound_target(&rig, logical);
         let _admission = crate::services::herdr_admission::force_for_test(
@@ -555,66 +544,30 @@ mod tests {
                 Some(root.path().join("no-stop")),
             ),
         );
-        let wait = &crate::services::claude::herdr_turn::composer::READY_WAIT_FOR_TESTS;
-        wait.with(|budget| budget.set(Some(Duration::from_millis(500))));
-        let plan = [
-            TuiInputAction::PasteBuffer("input".into()),
-            TuiInputAction::Enter,
-        ];
-        let path = root.path().join("left-prompt.jsonl");
-        crate::services::claude_tui::readiness::test_support::pre_source(logical, &path);
-        append(
-            &path,
-            &[
-                json!({"type":"assistant","message":{"content":"done"}}),
-                json!({"type":"system","subtype":"turn_duration"}),
-            ],
-        );
-        assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
-            InputRun::Applied
-        );
-        let sent = "[User: a] 멈춰";
-        append(
-            &path,
-            &[
-                json!({"type":"user","message":{"role":"user","content":sent}}),
-                json!({"type":"system","subtype":"api_request"}),
-            ],
-        );
-        let meta = std::fs::metadata(&path).unwrap();
-        record_settled(
-            &path,
-            (meta.dev(), meta.ino()),
-            meta.len(),
-            Some(sent.into()),
-        );
-        settled_map().clear();
+        let submitted_at = chrono::Utc::now();
+        let user = |text: &str| {
+            json!({"type":"user","timestamp":chrono::Utc::now(),
+                "message":{"role":"user","content":[{"type":"text","text":text}]}})
+        };
+        let path = root.path().join("put-back.jsonl");
+        append(&path, &[user("[User: a] 멈춰")]);
+        let clear = || {
+            let path = path.to_str().unwrap();
+            clear_put_back(&target, logical, path, submitted_at)
+        };
+        assert_eq!(clear(), Some(InputRun::Applied));
+        let sends = rig.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["keys"], json!(vec!["ctrl+u"; 64]));
 
-        let sends = rig.sends().len();
-        let cancel = crate::services::provider::CancelToken::new();
-        cancel
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(matches!(
-            run_ready(logical, &path, &target, &plan, Some(&cancel)),
-            InputRun::Cancelled { .. }
-        ));
-        assert_eq!(rig.sends().len(), sends);
-
-        assert_eq!(
-            run_ready(logical, &path, &target, &plan, None),
-            InputRun::Applied
-        );
-        let written = rig.sends().split_off(sends);
-        assert_eq!(written.len(), 3, "{written:?}");
-        assert_eq!(written[0]["keys"], json!(vec!["ctrl+u"; 64]));
+        append(&path, &[user("[Request interrupted by user]")]);
+        assert_eq!(clear(), None, "the composer holds a person's draft");
+        assert_eq!(rig.sends(), sends);
         assert!(
             rig.requests()
                 .iter()
                 .all(|request| request["method"] != "pane.read")
         );
-        wait.with(|budget| budget.set(None));
     }
 
     /// Input, recorded prompt, UserPromptSubmit fence, then a stop settling the turn unanswered:
@@ -706,12 +659,7 @@ mod tests {
         );
         // The stop met the turn with its prompt as the last record: the fence is at the end.
         let meta = std::fs::metadata(&path).unwrap();
-        record_settled(
-            &path,
-            (meta.dev(), meta.ino()),
-            meta.len(),
-            Some("[User: a] 멈춰".into()),
-        );
+        record_settled(&path, (meta.dev(), meta.ino()), meta.len());
 
         assert_eq!(
             run_ready(&logical, &path, &target, &plan, None),

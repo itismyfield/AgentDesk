@@ -219,19 +219,8 @@ fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
         .ok_or("pane ready 대기 시간 초과".into())
 }
 
-fn close_after(pane: &HerdrTarget, logical: &str, reason: String) -> String {
-    if ready_pane(pane, logical).is_err() {
-        return reason;
-    }
-    let escape = [input::TuiInputAction::Escape];
-    match host_input::run_herdr(pane, &escape, None).into_legacy() {
-        Ok(()) => reason,
-        Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
-    }
-}
-
 fn submit(
-    (pane, logical): (&HerdrTarget, &str),
+    pane: &HerdrTarget,
     timeout: Duration,
     command: &str,
     applied: impl FnMut() -> Result<(), String>,
@@ -239,7 +228,6 @@ fn submit(
     host_input::run_herdr(pane, &input::TuiInputAction::command(command), None)
         .into_legacy()
         .and_then(|()| wait(timeout, applied))
-        .map_err(|reason| close_after(pane, logical, reason))
 }
 
 fn with_next_step(error: String) -> String {
@@ -314,18 +302,13 @@ pub(super) async fn effort(
     channel: ChannelId,
     level: &'static str,
 ) -> Result<(), String> {
-    let apply = move |pane: &HerdrTarget, logical: &str, native: &str, after, timeout| {
-        submit(
-            (pane, logical),
-            timeout,
-            &format!("/effort {level}"),
-            || {
-                let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
-                (seen.as_str() == Some(level))
-                    .then_some(())
-                    .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-            },
-        )
+    let apply = move |pane: &HerdrTarget, _: &str, native: &str, after, timeout| {
+        submit(pane, timeout, &format!("/effort {level}"), || {
+            let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
+            (seen.as_str() == Some(level))
+                .then_some(())
+                .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
+        })
     };
     let key = channel.get().to_string();
     with_ready_pane(shared, (token, channel), apply, |(), settings| {
@@ -364,7 +347,7 @@ pub(in crate::services::discord::commands) async fn fast(
             .as_secs_f64();
         let command = format!("/fast {}", if next { "on" } else { "off" });
         ready_pane(pane, logical)?;
-        submit((pane, logical), timeout, &command, || {
+        submit(pane, timeout, &command, || {
             let seen = read(sent_at)?;
             (seen == next)
                 .then_some(())
