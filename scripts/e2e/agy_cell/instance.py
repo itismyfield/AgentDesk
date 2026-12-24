@@ -21,6 +21,7 @@ from scripts.dev_instance import keeper, lease as pool_lease, manifest
 from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError, instance_root,
                                         safe_absolute)
 from scripts.dev_instance.profile import validate_profile
+from scripts.dev_instance.resources import existing_resources
 from scripts.e2e.continuous import channel_lock, companion, inbox, plan, runner
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
@@ -212,10 +213,10 @@ def _cached(config, record, expected_profile):
         raise InstanceError("cached instance is not private and owned")
     declaration = manifest.read_json(root / manifest.MANIFEST_NAME)
     try:
-        owned = ((declaration["root"], declaration["instance_id"], declaration["worktree"], declaration["head"])
-                 == (str(root), previous, str(config["worktree"]), record["head"])
-                 and declaration["profile"]["name"] in ("agy-acp", "agy-headless")
-                 and (expected_profile is None or declaration["profile"] == expected_profile)
+        profile = declaration["profile"]
+        owned = (profile["name"] in ("agy-acp", "agy-headless") and (expected_profile is None or profile == expected_profile)
+                 and declaration == manifest.declared_manifest(root.parent, previous, config["worktree"], record["head"],
+                     profile, declaration["api"]["port"], declaration["postgres"]["port"], agy_login=declaration["agy_login"])
                  and manifest.read_json(root / manifest.RECEIPT_NAME) == manifest.receipt_for(declaration))
     except (TypeError, KeyError):
         owned = False
@@ -223,10 +224,11 @@ def _cached(config, record, expected_profile):
         raise InstanceError("cached instance does not belong to this agy cell")
     if not pool_idle(config) or os.path.lexists(root.parent / keeper.MARKER_NAME):
         raise Busy()
-    empty = all((path := safe_absolute(root / sub)).is_dir() and not any(path.iterdir())
-                for sub in ("postgres/data", "postgres/socket", "runtime/herdr", "runtime/tmux"))
-    return previous, (empty and set(os.listdir(root / "runtime")) == {"herdr", "tmux"}
-                      and not any(name.startswith(".s.PGSQL.") for name in os.listdir(root)))
+    dirs = ("postgres/data", "postgres/socket", "runtime/herdr", "runtime/tmux")
+    unused = (all(safe_absolute(root / sub).is_dir() for sub in dirs) and not existing_resources(declaration)
+              and set(os.listdir(root / "runtime")) == {"herdr", "tmux"}
+              and not os.path.lexists(root / "runtime/herdr/socket-client.sock") and not any((root / "postgres/socket").iterdir()))
+    return previous, unused
 
 
 def ensure(config, head, *, execute=_execute, pipe=_pipe):
@@ -245,17 +247,12 @@ def ensure(config, head, *, execute=_execute, pipe=_pipe):
     previous, unused = _cached(config, current, json.loads(profile_bytes) if matches else None)
     if matches and unused:
         return previous
-    revision = ["git", "-C", worktree, "rev-parse", "HEAD"]
-    binary = worktree / "target/debug/agentdesk"
-    built = matches and binary.is_file() and os.access(binary, os.X_OK) and execute(revision, 30).strip() == head
-    if not built:
-        execute(["git", "-C", worktree, "fetch", "origin"], 120)
-        execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
-    if (execute(revision, 30).strip() != head
+    execute(["git", "-C", worktree, "fetch", "origin"], 120)
+    execute(["git", "-C", worktree, "checkout", "--detach", head], 60)
+    if (execute(["git", "-C", worktree, "rev-parse", "HEAD"], 30).strip() != head
             or execute(["git", "-C", worktree, "status", "--porcelain"], 30).strip()):
         raise InstanceError("agy cell worktree is not the clean requested head")
-    if not built:
-        execute(["cargo", "build", "--bin", "agentdesk"], 1800, cwd=worktree)
+    execute(["cargo", "build", "--bin", "agentdesk"], 1800, cwd=worktree)
     instance_id = json.loads(execute([script, "prepare", worktree, "--profile", config["profile"], "--agy-login"],
                                      120, env=env))["instance_id"]
     for name in sorted(config["credentials"]):

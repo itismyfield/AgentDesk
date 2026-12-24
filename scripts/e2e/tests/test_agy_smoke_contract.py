@@ -68,7 +68,7 @@ class AgySmokeContract(fx.CellFixture):
                 finally:
                     residue.unlink()
         self.assertEqual(len(prepared), len(removed) + 1)
-        self.assertEqual(sum("build" in call for call in commands), 1)
+        self.assertEqual(sum("build" in call for call in commands), len(prepared))
 
     def test_ensure_does_not_replace_a_busy_or_mismatched_instance(self):
         ensure, commands, prepared, removed = self.cached_cell()
