@@ -95,6 +95,7 @@ impl Recording {
             } else {
                 state
                     .append(Record::Inbound {
+                        tool_images: Value::Null,
                         raw,
                         terminal_at: None,
                     })
