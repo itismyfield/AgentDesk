@@ -26,8 +26,7 @@ about the generated report or its generator.
   failure and does not need to be committed in unrelated PRs.
 - `ci-nightly.yml` regenerates all inventory views, then reports drift only for
   the tracked outputs: `ARCHITECTURE.md`, route inventory, and worker inventory.
-  The warning points contributors to the weekly refresh workflow or to a local
-  regeneration command.
+  The warning points to the daily landing bundle; no separate PR is opened.
 - `python3 scripts/audit_maintainability.py --check` is still allowed to fail
   for configured hard or baseline maintainability gates. The warning-only drift
   policy applies to the committed markdown report freshness, not to new
@@ -57,15 +56,9 @@ carry mechanical report churn.
 
 ## Refresh Path
 
-The weekly `Regen inventory docs` workflow in `.github/workflows/regen-docs.yml`
-runs every Monday at 01:00 UTC (10:00 KST). It runs
-`python3 scripts/generate_inventory_docs.py --review-docs-only`,
-`python3 scripts/generate_env_reference.py`, and
-`python3 scripts/generate_cli_reference.py`, detects drift in the five tracked
-files (`ARCHITECTURE.md`, `docs/generated/route-inventory.md`,
-`docs/generated/worker-inventory.md`, `docs/generated/env-reference.md`, and
-`docs/generated/cli-reference.md`), and opens a maintenance PR when any of them
-changed. That maintenance PR is intentionally review-and-merge, not auto-merge.
+The first landing bundle of the day runs `scripts/landing/regen_after_merge.py`
+and includes changed outputs in the bundle. No landing means no scheduled
+refresh. A failed regeneration can be retried by the next bundle.
 
 `docs/generated/maintainability-audit.md` is refreshed intentionally with
 `python3 scripts/audit_maintainability.py --write-report` when maintainability
