@@ -17,9 +17,13 @@ pub struct TranscriptView {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub dispatch_id: Option<String>,
+    #[sqlx(skip)]
     pub kanban_card_id: Option<String>,
+    #[sqlx(skip)]
     pub dispatch_title: Option<String>,
+    #[sqlx(skip)]
     pub card_title: Option<String>,
+    #[sqlx(skip)]
     pub github_issue_number: Option<i64>,
     pub user_message: String,
     pub assistant_message: String,
@@ -289,8 +293,7 @@ async fn transcript_page(
                 GROUP BY p.id
            )
            SELECT st.id, st.turn_id, st.session_key, st.channel_id, st.agent_id, st.provider,
-                  st.dispatch_id, d.kanban_card_id, d.title AS dispatch_title, c.title AS card_title,
-                  c.github_issue_number, st.user_message, st.assistant_message,
+                  st.dispatch_id, st.user_message, st.assistant_message,
                   CASE WHEN t.input_tokens > 0 THEN t.input_tokens END AS input_tokens,
                   CASE WHEN t.output_tokens > 0 THEN t.output_tokens END AS output_tokens,
                   CASE WHEN t.cache_create_tokens > 0 THEN t.cache_create_tokens END AS cache_create_tokens,
@@ -306,8 +309,6 @@ async fn transcript_page(
              FROM page p JOIN session_transcripts st ON st.id = p.id
              LEFT JOIN parents ON parents.id = p.id
              LEFT JOIN children ON children.id = p.id
-             LEFT JOIN task_dispatches d ON d.id = st.dispatch_id
-             LEFT JOIN kanban_cards c ON c.id = d.kanban_card_id
              LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)"#);
     if summary {
         query.push(SUMMARY_JOIN);

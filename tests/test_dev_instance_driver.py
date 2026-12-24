@@ -325,7 +325,7 @@ class DriverTests(unittest.TestCase):
             sent=0
             def __init__(self):
                 self.inputs, self.replies = {}, {}
-            def create_thread(self,channel,name):
+            def create_thread(self,channel):
                 (root/'logs/dcserver.stdout.log').write_text('')
                 self.parent=channel;return '900008'
             def archive_thread(self, thread):
@@ -1247,7 +1247,7 @@ class DriverTests(unittest.TestCase):
             return []
         client=rest.Client(admitted,time.monotonic()+10,request=request)
         author = '900003'
-        thread=client.create_thread('900004','owned');client.send_prompt(thread,'DISPATCH:synthetic')
+        thread=client.create_thread('900004');client.send_prompt(thread,'DISPATCH:synthetic')
         self.assertEqual(client.messages(thread,'900009'),[])
         self.assertEqual([row[:2] for row in calls],[('notify','POST'),('notify','POST'),('command','GET')])
         self.assertEqual(calls[0][3]['type'],11)
@@ -1316,7 +1316,7 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(rest,'_transport') as transport:
             transport.return_value.__enter__.return_value.open.side_effect=open_request
             client=rest.Client(admitted,time.monotonic()+10)
-            thread=client.create_thread('900004','owned');client.messages(thread,'900009')
+            thread=client.create_thread('900004');client.messages(thread,'900009')
         self.assertEqual([row[:2] for row in seen],[
             ('https://discord.com/api/v10/channels/900004/threads','POST'),
             ('https://discord.com/api/v10/channels/900008/messages?after=900009&limit=100','GET')])
@@ -1341,7 +1341,7 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(rest,'_transport') as transport:
             transport.return_value.__enter__.return_value.open.side_effect=error
             with self.assertRaises(Exception) as caught:
-                rest.Client(admitted,time.monotonic()+10).create_thread('900004','owned')
+                rest.Client(admitted,time.monotonic()+10).create_thread('900004')
         self.assertNotIn(secret,str(caught.exception));self.assertIsNone(caught.exception.__cause__)
 
 

@@ -49,7 +49,6 @@ struct AgentDispatchedSessionRow {
     cwd: Option<String>,
     last_heartbeat: Option<DateTime<Utc>>,
     thread_channel_id: Option<String>,
-    kanban_card_id: Option<String>,
 }
 
 pub(super) fn pg_timestamp_to_rfc3339(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -163,10 +162,8 @@ pub async fn load_agent_dispatched_sessions_pg(
     }
     let rows = sqlx::query_as(
         "SELECT s.id, s.session_key, s.agent_id, s.provider, s.status, s.active_dispatch_id,
-                s.model, COALESCE(s.tokens, 0) AS tokens, s.cwd, s.last_heartbeat, s.thread_channel_id,
-                td.kanban_card_id AS kanban_card_id
+                s.model, COALESCE(s.tokens, 0) AS tokens, s.cwd, s.last_heartbeat, s.thread_channel_id
          FROM sessions s
-         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
          WHERE s.agent_id = $1
          ORDER BY COALESCE(s.last_heartbeat, s.created_at) DESC NULLS LAST, s.id DESC",
     )
@@ -216,7 +213,6 @@ fn build_agent_dispatched_sessions(
                 thread_deeplink_url: channel_deeplink_url.clone(),
                 channel_web_url,
                 channel_deeplink_url,
-                kanban_card_id: row.kanban_card_id,
             }
         })
         .collect();
@@ -382,7 +378,6 @@ mod tests {
                 cwd: Some("/work/repo".to_string()),
                 last_heartbeat: Some("2026-05-06T01:00:00+00:00".parse().unwrap()),
                 thread_channel_id: Some("1501302620690000000".to_string()),
-                kanban_card_id: Some("card-1".to_string()),
             }],
             Some("1900000000000847601"),
         );
@@ -411,7 +406,6 @@ mod tests {
                 "channel_deeplink_url": deep,
                 "deeplink_url": web,
                 "thread_deeplink_url": deep,
-                "kanban_card_id": "card-1",
             })
         );
     }
