@@ -1,5 +1,3 @@
-//! Settings PG round trip through the root CLI runtime-config payload, moved out of KRX services.
-
 use crate::services::settings::tests::TestDatabase;
 use crate::services::settings::{SettingsService, seed_runtime_config_defaults_pg};
 use serde_json::json;
