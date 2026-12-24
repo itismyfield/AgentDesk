@@ -7,17 +7,25 @@ use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 pub(super) async fn admitted_owner_uploads(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
+    (provider, channel): (&ProviderKind, Option<&serenity::Channel>),
     (channel_id, original_channel_id, queued_drain): (ChannelId, ChannelId, bool),
     owner: Option<&super::super::OwnerTurn>,
     (uploads, agy_ready): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
+    use super::super::headless_turn::planned_session_key;
     use crate::services::turn_host::HerdrRefusal;
     let agy_ready = agy_ready.filter(|_| owner.is_none());
     let refusal = if agy_ready == Some(false) {
         Some(HerdrRefusal::OWriterNotReady)
     } else {
-        let session_key = || build_adk_session_key(shared, channel_id, provider, None);
+        let channel_name = match channel {
+            Some(serenity::Channel::Guild(guild)) if !is_actual_thread_kind(guild.kind) => {
+                Some(guild.name.as_str())
+            }
+            _ => None,
+        };
+        let session_key =
+            || planned_session_key(shared, channel_id, provider, channel_name, None, None);
         crate::services::turn_host::intake_refusal_before_turn(
             shared.pg_pool.as_ref(),
             provider,
