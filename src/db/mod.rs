@@ -5,6 +5,7 @@ pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
 pub mod channel_home_preferences;
+pub mod dashboard_users;
 pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]

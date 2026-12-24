@@ -53,6 +53,7 @@ export type DashboardRecoveryIdentifiers = { session_key: string | null, thread_
 export type DashboardSession = { ok: boolean, auth_enabled: boolean, authenticated: boolean, csrf_token: string, };
 export type DashboardSocketTicket = { ticket: string, expires_in: number, };
 export type DashboardStats = { agents: AgentStatusCounts, dispatched_count: number, };
+export type DashboardUser = { id: string, name: string, role: "owner" | "member", color: string, discord_user_id: string | null, revision: number, };
 export type DecisionDetailResponse = { decision: DecisionEntry, };
 export type DecisionDiscordPost = { publication: string, thread_id: string | null, thread_url: string | null, };
 export type DecisionEntry = { request_id: string, ref: string, title: string, context: string, agent_id: string, record_only: boolean, multiple: boolean, created_at: string, lifecycle: DecisionLifecycle, selectable: boolean, not_selectable_reason: string | null, options: Array<DecisionOption>, selection: DecisionSelection | null, delivery: string | null, delivery_detail: string | null, opinion_count: number, images: Array<DecisionImage>, conclusion: string | null, closed_at: string | null, discord: DecisionDiscordPost, opinions?: Array<DecisionOpinion>, };
@@ -278,6 +279,8 @@ export type TranscriptChannelSummary = { channel_id: string, name: string | null
 export type TranscriptEventSummary = { tools: number, errors: number, thinking: number, };
 export type TranscriptView = { id: number, turn_id: string, session_key: string | null, channel_id: string | null, agent_id: string | null, provider: string | null, dispatch_id: string | null, kanban_card_id: string | null, dispatch_title: string | null, card_title: string | null, github_issue_number: number | null, user_message: string, assistant_message: string, input_tokens?: number, output_tokens?: number, cache_create_tokens?: number, cache_read_tokens?: number, model?: string, cost_usd?: number, parent_turn_id?: string, child_turn_ids?: Array<string>, events: Array<JsonValue>, event_summary?: TranscriptEventSummary, duration_ms: number | null, created_at: string, };
 export type TurnToolEvent = { kind: string, status: string, tool_name: string | null, summary: string, line: string, };
+export type UserListResponse = { users: Array<DashboardUser>, };
+export type UserResponse = { user: DashboardUser, };
 export type UserSessionResponse = { authenticated: boolean, user: BrowserUser | null, expires_at: string | null, };
 export type Verdict = "passed" | "failed";
 export type Verification = { attempt_id: string, stage: Stage, merge_sha: string, deploy_target: string, targets: Array<string>, armed_at: string, deployment_deadline: string, checks: Array<Check>, observation: Observation | null, claim: Claim | null, last_claimed_at: string | null, };
@@ -384,6 +387,8 @@ export interface DashboardResponses {
   UserSessionResponse: UserSessionResponse;
   PairingResponse: PairingResponse;
   SessionRevokedResponse: SessionRevokedResponse;
+  UserListResponse: UserListResponse;
+  UserResponse: UserResponse;
   CampaignSummaryList: CampaignSummaryList;
   DashboardHealthDetail: DashboardHealthDetail;
 }

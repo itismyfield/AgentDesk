@@ -28,7 +28,7 @@ pub mod dispatched_sessions;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
-mod etag;
+pub(super) mod etag;
 mod execution_requirements;
 pub mod github;
 pub mod health_api;
@@ -63,6 +63,7 @@ pub mod stats;
 mod telemetry_latency;
 mod transcript_rotation;
 mod user_session;
+mod users;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 #[cfg(unix)]
