@@ -76,9 +76,18 @@ async fn slow_discord() -> (Arc<serenity::Http>, Arc<std::sync::Mutex<RestLoad>>
     use axum::response::IntoResponse;
     let load = Arc::new(std::sync::Mutex::new(RestLoad::default()));
     let seen = Arc::clone(&load);
-    let app = axum::Router::new().fallback(axum::routing::any(move |uri: axum::http::Uri| {
+    let bot = format!("Bot i10742-boot-cap-{}", std::process::id());
+    let http = serenity::HttpBuilder::new(&bot);
+    let serve = move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
         let load = Arc::clone(&seen);
+        let own = headers
+            .get("authorization")
+            .is_some_and(|sent| sent == bot.as_str());
         async move {
+            println!("own={own} {uri} {:?}", headers.get("user-agent"));
+            if !own {
+                return axum::http::StatusCode::NOT_FOUND.into_response();
+            }
             let _in_flight = InFlight::enter(&load);
             let path = uri.path();
             let slow = path.contains("/guilds/");
@@ -108,14 +117,12 @@ async fn slow_discord() -> (Arc<serenity::Http>, Arc<std::sync::Mutex<RestLoad>>
             };
             axum::Json(body).into_response()
         }
-    }));
+    };
+    let app = axum::Router::new().fallback(axum::routing::any(serve));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let http = serenity::HttpBuilder::new("i10742-boot-cap")
-        .proxy(origin)
-        .ratelimiter_disabled(true)
-        .build();
+    let http = http.proxy(origin).ratelimiter_disabled(true).build();
     (Arc::new(http), load)
 }
 
