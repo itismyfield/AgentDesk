@@ -36,6 +36,7 @@ leak-timeout = { period = "2s", result = "fail" }
 filter = '''
 binary_id(=agentdesk) & test(/_pg$/) &
     test(/^services::discord::(router|commands|dl_turn_presence_test_host|dl_herdr_terminate_test_host|tui_prompt_relay)::/)
+| (binary_id(=adk-discord) & test(/_pg$/))
 '''
 test-group = "serial-pg-a"
 priority = 1

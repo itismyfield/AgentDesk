@@ -466,6 +466,26 @@ Stabilize → Boot → Backstop and then stalled on the waiting head (TLC exit 1
 all six committed-model configurations. These are model checks, not a live
 ACP run.
 
+## Planned restart while a recorded turn is starting (#8339)
+
+A recorded turn has no inflight row, and its journal cannot rerun an input that never reached the provider. Before this change the planned restart waited only for claimed intake ticks. A Discord input whose agy launch was still preparing was therefore absent from the saved queue, and boot sealed it as failed without running it (test instance, 2026-12-24). [`AgyAcpRestartDrain.tla`](AgyAcpRestartDrain.tla) follows that one input across the restart.
+
+| Config | TLC 1.7.4 result | Evidence |
+|---|---|---|
+| [Start counted](AgyAcpRestartDrain.cfg) | GREEN, exit 0, 63 generated / 50 distinct | `RunsAtMostOnce`, `InputKept`, `InputRuns` and `RestartCompletes` hold. |
+| [Start not counted](AgyAcpRestartDrainUncounted.cfg) | RED, exit 12 | `InputKept` and `InputRuns` fail: the queue is saved while the input is still preparing, so boot has nothing to run. |
+
+| Transition | Code |
+|---|---|
+| `Start` | `intake_turn/agy_recorded.rs::candidate` takes a `RestartHold` before it checks the channel. |
+| `PromptHandoff` | `producer.rs::Writer::on_handed_off` runs the callback from `Handoff::run`, which releases the hold. From here the journal and relay carry the turn. |
+| `ReturnUnsent` | A failed `Candidate::prepare` on the Discord path and `Handoff::run`'s `unsent` exit return the input before the last hold drops. A failed HTTP preparation answers 409 instead, so the caller still owns that input. |
+| `Fence` / `DrainAndSave` | `deferred_restart.rs::prepare_deferred_restart` waits on `IntakeWorkerLifecycle::wait_until_drained`, then `mailbox_restart_drain_all` saves the queue. |
+| `QueueWhileDraining` | `router/intake_gate.rs` queues new input once `restart_pending` is set. |
+| `Exit` / `Boot` | `runtime_bootstrap/spawns.rs` exits after publishing the receipt. Boot starts the saved input. |
+
+The model covers a planned restart only. A crash, SIGKILL or SIGTERM during preparation does not wait for the hold. Boot then reports the unsent input as failed and does not rerun it.
+
 ## Settlement from the delivery record (#8339, #9802)
 
 [`AgyAcpJournalSettle.tla`](AgyAcpJournalSettle.tla) follows one recorded turn K from reservation through at most one crash. The version-5 delivery record owns K. Its execution nonce identifies the relay, the input list records consumed origins, and the durable attempt identifies a POST with no receipt yet. Normal settlement goes through `Footer → Settle → Release → Queue → Complete`. It still requires a footer receipt and settles the session with the original input set. The old disk label `Inflight` denotes `Settle`; there is no dependency on an inflight row.
