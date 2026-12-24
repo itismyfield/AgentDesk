@@ -28,6 +28,8 @@ use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 const BORDER: &str = "────────────────────────────────────────────────────────────";
 const BUSY_SCREEN: &str = "⏺ Working on it.\n\n✻ Thinking… (12s · esc to interrupt)\n\n";
 const FOOTER: &str = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+const OPEN_QUESTION: &str =
+    "Which way?\n❯ 1. Left\n  2. Right\n\nEnter to select · ↑/↓ to navigate · Esc to cancel";
 
 /// Every runtime thread admits Herdr input, as an unstopped node does.
 fn runtime() -> tokio::runtime::Runtime {
@@ -42,7 +44,12 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// The busy Claude screen with an empty composer, as Herdr reads the pane.
 fn busy_screen() -> Value {
-    let text = format!("{BUSY_SCREEN}{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}");
+    pane_read(&format!(
+        "{BUSY_SCREEN}{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}"
+    ))
+}
+
+fn pane_read(text: &str) -> Value {
     json!({"type": "pane_read", "read": {
         "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
         "format": "text", "text": text, "revision": 3, "truncated": false
@@ -152,6 +159,7 @@ enum Logged {
     Exact,
     /// Another body under the frame's header, as a submit mixed with other keys.
     OtherBody,
+    OpenQuestionAnswer,
 }
 
 /// Claude logs each pasted frame as `logged` when its Enter arrives, as it records a queued prompt.
@@ -167,12 +175,20 @@ fn claude_logs(rig: &HerdrRig, pane: &InjectPane, logged: Logged) {
         if params["keys"] != json!(["enter"]) {
             return;
         }
-        let content = match logged {
-            Logged::Exact => pasted.clone(),
-            Logged::OtherBody => format!("{pasted}\nand more"),
+        let queued = |content: String| {
+            json!({"type": "queue-operation", "operation": "enqueue",
+                "content": content, "sessionId": "5340", "timestamp": "2026-10-15T00:00:00.000Z"})
         };
-        let record = json!({"type": "queue-operation", "operation": "enqueue",
-            "content": content, "sessionId": "5340", "timestamp": "2026-10-15T00:00:00.000Z"});
+        let record = match logged {
+            Logged::Exact => queued(pasted.clone()),
+            Logged::OtherBody => queued(format!("{pasted}\nand more")),
+            Logged::OpenQuestionAnswer => json!({
+                "type": "user", "uuid": uuid::Uuid::new_v4(), "isSidechain": false, "sessionId": "5340",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                    "content": format!("The user answered: \"Which way?\"=\"{pasted}\".")}]},
+                "toolUseResult": {"answers": {"Which way?": pasted.clone()}, "annotations": {}}
+            }),
+        };
         let mut file = std::fs::OpenOptions::new().append(true).open(&transcript);
         writeln!(file.as_mut().unwrap(), "{record}").unwrap();
     });
@@ -234,20 +250,8 @@ fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
     });
 }
 
-fn narrow_busy_screen() -> Value {
-    let border = "─".repeat(24);
-    let busy = "⏺ Working on it.\n\n✻ Thinki\nng… (12s\n · esc to inter\nrupt)\n\n";
-    let footer = "  ⏵⏵ bypass\n  permissions on\n  (shift+tab to\n  cycle)";
-    let text = format!("{busy}{border}\n❯\u{00a0}\n{border}\n{footer}");
-    assert!(!crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&text));
-    json!({"type": "pane_read", "read": {
-        "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
-        "format": "text", "text": text, "revision": 3, "truncated": false
-    }})
-}
-
 #[test]
-fn herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg() {
+fn a_message_sent_under_an_open_question_is_taken_once_without_reading_the_pane_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 5_340_815;
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(channel, NODE)]);
@@ -259,8 +263,8 @@ fn herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg() {
         let registry = HealthRegistry::new();
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let pane = herdr_channel(&rig, &pool, &shared.token_hash, channel).await;
-        rig.answer("pane.read", narrow_busy_screen());
-        claude_logs(&rig, &pane, Logged::Exact);
+        rig.answer("pane.read", pane_read(OPEN_QUESTION));
+        claude_logs(&rig, &pane, Logged::OpenQuestionAnswer);
         let delivered = deliver_human_input(&registry, request(channel)).await;
         assert!(
             matches!(delivered, Ok(HumanInputDelivery::Injected { .. })),
@@ -270,7 +274,8 @@ fn herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg() {
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert!(sends[0]["text"].as_str().unwrap().contains("] status?"));
         assert_eq!(sends[1]["keys"], json!(["enter"]));
-        assert_eq!(pane.tmux_calls(), 0);
+        let requests = rig.requests();
+        assert!(!requests.iter().any(|r| r["method"] == "pane.read"));
         assert!(queue_texts(&shared, channel).await.is_empty());
     });
 }
