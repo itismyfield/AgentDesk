@@ -275,7 +275,12 @@ async fn follow_project(
 ) -> Result<(), anyhow::Error> {
     if project.status != ProjectStatus::Archived && project.control != Control::Stopping {
         let read_at = Utc::now();
-        let (reason, synced) = match sub_issues::read_project(pool, adapter, project, muted).await {
+        let seen = async {
+            let umbrella = sub_issues::read_project(adapter, project).await?;
+            let pulls = pull_requests::read(pool, adapter, &project.id, muted).await?;
+            anyhow::Ok((umbrella, pulls))
+        };
+        let (reason, synced) = match seen.await {
             Ok(seen) => {
                 let saved = sub_issues::save_project(pool, workspaces, project, read_at, seen);
                 (UNSAVED, saved.await)

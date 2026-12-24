@@ -270,20 +270,17 @@ async fn read(
     }
 }
 
-pub(super) struct Seen(Value, Vec<Child>, Value);
+pub(super) struct Umbrella(Value, Vec<Child>);
 
 pub(super) async fn read_project(
-    pool: &PgPool,
     adapter: &dyn GitHubAdapter,
     project: &Project,
-    muted: &[String],
-) -> Result<Seen> {
+) -> Result<Umbrella> {
     let (umbrella, children) = match (&project.repo, project.umbrella_issue) {
         (Some(repo), Some(number)) => read(adapter, repo, number).await?,
         _ => (Value::Null, Vec::new()),
     };
-    let pulls = super::pull_requests::read(pool, adapter, &project.id, muted).await?;
-    Ok(Seen(umbrella, children, pulls))
+    Ok(Umbrella(umbrella, children))
 }
 
 pub(super) async fn save_project(
@@ -291,7 +288,7 @@ pub(super) async fn save_project(
     workspaces: &Workspaces,
     project: &Project,
     read_at: DateTime<Utc>,
-    Seen(umbrella, children, pulls): Seen,
+    (Umbrella(umbrella, children), pulls): (Umbrella, Value),
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     let current: Option<Json<Project>> = sqlx::query_scalar(
