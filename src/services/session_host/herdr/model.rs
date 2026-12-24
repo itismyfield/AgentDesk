@@ -301,6 +301,7 @@ pub struct HerdrPane {
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
     pub agent_status: Option<String>,
+    pub terminal_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
