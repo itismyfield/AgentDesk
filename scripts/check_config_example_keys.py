@@ -148,7 +148,7 @@ class RustConfigKeys:
             options = list(self.serde_options(attrs))
             flags = {v[a] for a, _ in options}
             ty = "".join(v[field + 2:end])
-            if flags & {"skip", "skip_deserializing"} or ty == "()":
+            if flags & {"skip", "skip_deserializing"} or (ty == "()" and {"deserialize_with", "skip_serializing"} <= flags):
                 continue
             if "flatten" in flags:
                 child = re.fullmatch(r"(?:Option<(?:self::)?(\w+)>|(?:self::)?(\w+))", ty)
