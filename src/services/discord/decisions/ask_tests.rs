@@ -224,6 +224,10 @@ mod forum {
 
     #[derive(Default)]
     struct Forum {
+        channel_read: Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
         name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
@@ -389,6 +393,11 @@ mod forum {
     }
 
     async fn read_channel(State(mock): State<Mock>, Path(id): Path<u64>) -> Json<Value> {
+        let pause = mock.lock().unwrap().channel_read.take();
+        if let Some((ready, resume)) = pause {
+            ready.send(()).unwrap();
+            resume.await.unwrap();
+        }
         Json(channel_json(id, &mock.lock().unwrap()))
     }
 
@@ -1290,7 +1299,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unanswered_approval_repost_once_pg() {
-        for case in ["silent", "fresh", "answered", "closed", "answered_late"] {
+        for case in [
+            "silent",
+            "fresh",
+            "answered",
+            "closed",
+            "answered_late",
+            "closed_during_read",
+        ] {
             let rig = Rig::new().await;
             let id = rig.ask().await;
             rig.sweep().await;
@@ -1323,7 +1339,10 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             .fetch_one(&rig.pool)
             .await
             .unwrap();
-            let expected = i64::from(matches!(case, "silent" | "answered_late"));
+            let expected = i64::from(matches!(
+                case,
+                "silent" | "answered_late" | "closed_during_read"
+            ));
             assert_eq!(staged, (expected, expected), "{case}");
             if case == "answered_late" {
                 rig.says(OWNER, "진행");
@@ -1333,7 +1352,23 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 let inputs = store::pending(&rig.pool, id).await.unwrap().len();
                 assert_eq!(inputs, usize::from(case == "answered_late"), "{case}");
                 let before = rig.mock.lock().unwrap().messages.len();
-                let sent = rig.drain().await;
+                let sent = if case == "closed_during_read" {
+                    let (ready, reading) = tokio::sync::oneshot::channel();
+                    let (resume, paused) = tokio::sync::oneshot::channel();
+                    rig.mock.lock().unwrap().channel_read = Some((ready, paused));
+                    let close = async {
+                        reading.await.unwrap();
+                        assert!(
+                            followup::close(&rig.pool, (id, CAPABILITY), "끝냄")
+                                .await
+                                .unwrap()
+                        );
+                        resume.send(()).unwrap();
+                    };
+                    tokio::join!(rig.drain(), close).0
+                } else {
+                    rig.drain().await
+                };
                 let posted = rig.mock.lock().unwrap().messages.len() - before;
                 let answer = match case {
                     "silent" => ("200 OK", 1),

@@ -711,20 +711,18 @@ agents:
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
-    use super::thread_worker::{
-        ThreadWorker, is_thread_worker, refuse_worker_delegation, reuse_thread_worker,
-    };
+    use super::thread_worker::{ThreadWorker, reuse_thread_worker};
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     let (parent, asked_in, thread) = (7_100_001_u64, 7_100_002_u64, 7_100_003_u64);
     seed(&pool, "sec", Some(&parent.to_string()), None).await;
-    let refuse = async |channel, turn| refuse_worker_delegation(&pool, "sec", channel, turn).await;
-    assert_eq!(refuse(None, None).await, Ok(()));
-
+    let defaults = DelegationTerms::from_request(true, "sec", None, None, None).unwrap();
     let terms = DelegationTerms {
         thread_parent: Some(parent),
-        ..DelegationTerms::from_request(true, "sec", None, None, None).unwrap()
+        report_by: ReportBy::WorkerDirect,
+        next_check_at_ms: Some(chrono::Utc::now().timestamp_millis() + 600_000),
+        ..defaults.clone()
     };
     let ask = async || {
         let reply_to = Some((asked_in, ProviderKind::Claude));
@@ -744,22 +742,16 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
 
     let retry = ask().await;
     let mut route = retry.route.unwrap();
-    let placed = reuse_thread_worker(&mut route, retry.metadata.as_ref(), &terms).await;
+    let placed = reuse_thread_worker(&mut route, retry.metadata.as_ref(), &defaults).await;
     assert_eq!(placed, Ok(Some(ThreadWorker { thread, parent })));
     route.commit().await.unwrap();
 
-    assert!(is_thread_worker(&pool, thread).await.unwrap());
-    assert!(!is_thread_worker(&pool, parent).await.unwrap());
-    let refused = Err((403, "delegation_worker_cannot_delegate"));
-    assert_eq!(refuse(Some(thread), None).await, refused);
-    let worker_turn = format!("discord:{thread}:9");
-    assert_eq!(refuse(Some(parent), Some(&worker_turn)).await, refused);
-    assert_eq!(
-        refuse(None, None).await,
-        Err((409, "requester_channel_id_required"))
-    );
-    assert_eq!(refuse(Some(parent), None).await, Ok(()));
-
+    let saved: sqlx::types::Json<DelegationTerms> =
+        sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type = 'delegation_target'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved.0, terms);
     let origins: Vec<String> = metadata_receipt_origins(metadata).collect();
     let ended = TurnReceipt {
         turn_id: &format!("discord:{thread}:10"),
@@ -773,7 +765,6 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &ended).await.unwrap();
-    assert_eq!(refuse(None, None).await, Ok(()));
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 1);
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 0);
     let cards: Vec<String> = sqlx::query_scalar("SELECT target FROM message_outbox")

@@ -110,7 +110,7 @@ pub(crate) struct DiscordMockState {
     pub(super) release_held_history: Arc<Notify>,
     /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
-    pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(crate) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
@@ -120,6 +120,10 @@ pub(crate) struct DiscordMockState {
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
     threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
+    pub(crate) accept_started: Arc<Notify>,
+    pub(crate) release_accept: Arc<Notify>,
+    pub(crate) hold_accept: Arc<AtomicBool>,
+    pub(crate) thread_creates: Arc<Mutex<Vec<Value>>>,
     pub(crate) opened_threads: Arc<AtomicUsize>,
     /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
@@ -173,6 +177,10 @@ impl DiscordMockState {
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            accept_started: Arc::default(),
+            release_accept: Arc::default(),
+            hold_accept: Arc::default(),
+            thread_creates: Arc::default(),
             opened_threads: Arc::default(),
             named: Arc::new(Mutex::new(std::collections::HashMap::new())),
             failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -667,10 +675,18 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         let threads = state.threads.lock().expect("threads").clone();
         if let Some(thread) = threads
             .values()
-            .find(|thread| thread["parent_id"] == parent)
+            .filter(|thread| thread["parent_id"] == parent)
+            .min_by_key(|thread| thread["id"].as_str().unwrap().parse::<u64>().unwrap())
         {
+            let body = axum::body::to_bytes(request.into_body(), 65536)
+                .await
+                .unwrap();
+            let create: Value = serde_json::from_slice(&body).unwrap();
+            let mut thread = thread.clone();
+            thread["type"] = create["type"].clone();
+            state.thread_creates.lock().unwrap().push(create);
             state.opened_threads.fetch_add(1, Ordering::SeqCst);
-            return (StatusCode::CREATED, Json(thread.clone())).into_response();
+            return (StatusCode::CREATED, Json(thread)).into_response();
         }
     }
     if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
@@ -717,6 +733,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .lock()
             .expect("channel posts")
             .push((channel_id, content.clone()));
+        if content.contains("위임 접수") && state.hold_accept.swap(false, Ordering::SeqCst) {
+            state.accept_started.notify_one();
+            state.release_accept.notified().await;
+        }
         if state
             .invalid_post
             .lock()
