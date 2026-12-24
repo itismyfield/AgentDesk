@@ -164,6 +164,19 @@ impl TurnViewReconciler {
         );
     }
 
+    pub(in crate::services::discord) async fn clear_told(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+    ) {
+        const SOURCE: &str = "retained_notice_told";
+        if let Some(view) = self.current_view(shared, target, SOURCE) {
+            let identity = TurnViewIdentity::IntakeShared;
+            self.note_turn_cleared(shared, target, view.owner, identity, SOURCE)
+                .await;
+        }
+    }
+
     async fn settle_early_locked<F, Q>(
         &self,
         shared: &SharedData,

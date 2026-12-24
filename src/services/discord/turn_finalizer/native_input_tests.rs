@@ -1546,9 +1546,12 @@ mod native_redesign_red {
                 assert!(state["items"].as_array().unwrap().is_empty(), "{state}");
                 assert!(state["head_injection"].is_null(), "{state}");
                 if *receipt_at == 4 {
-                    assert_no_catch_up_remove(&shared, *target).await;
+                    let removed = (shared.turn_view_reconciler.ops().iter())
+                        .filter(|op| op.target == *target && op.emoji == '⏳' && !op.add)
+                        .count();
+                    assert_eq!(removed, usize::from(generation == 3));
                     assert!(
-                        shared
+                        !shared
                             .turn_view_reconciler
                             .early_persisted_for_tests(&shared, *target)
                     );
@@ -1594,7 +1597,9 @@ mod native_redesign_red {
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0].0, format!("channel:{channel}"));
             assert!(
-                rows[0].1.contains("재시작 시")
+                rows[0]
+                    .1
+                    .contains("이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다")
                     && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
                 "{rows:?}"
             );
