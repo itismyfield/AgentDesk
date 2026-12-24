@@ -44,6 +44,23 @@ impl TurnViewReconciler {
         }
     }
 
+    pub(in crate::services::discord) async fn confirm_stopped(
+        &self,
+        shared: &SharedData,
+        channel: u64,
+        message: u64,
+    ) {
+        if reaction_lifecycle::is_real_discord_message_id_value(message) {
+            self.native_marker(
+                shared,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                TurnViewState::Stopped,
+            )
+            .await;
+        }
+    }
+
     pub(in crate::services::discord) async fn confirm_consumed(
         &self,
         shared: &SharedData,
@@ -66,7 +83,7 @@ impl TurnViewReconciler {
         let result = 'marker: {
             let _guard = lock.lock().await;
             let generation = shared.restart.current_generation;
-            if state == TurnViewState::Joined
+            if matches!(state, TurnViewState::Joined | TurnViewState::Stopped)
                 && self.recently_finalized_state(target, generation).is_some()
             {
                 break 'marker TurnViewDelivery::Delivered;
@@ -80,10 +97,10 @@ impl TurnViewReconciler {
                 break 'marker TurnViewDelivery::Failed;
             };
             let desired = reaction_set::for_state(state)[0];
-            let reactions: &[char] = if state == TurnViewState::Joined {
-                &['➕', '📬', '⏳', '🔄']
-            } else {
-                &['✅', '📬', '⏳', '➕', '🔄']
+            let reactions: &[char] = match state {
+                TurnViewState::Joined => &['➕', '📬', '⏳', '🔄'],
+                TurnViewState::Stopped => &['🛑', '📬', '⏳', '➕', '🔄'],
+                _ => &['✅', '📬', '⏳', '➕', '🔄'],
             };
             for &emoji in reactions {
                 let delivery = self
