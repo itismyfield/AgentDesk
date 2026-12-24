@@ -239,7 +239,6 @@ pub(super) async fn channel_entries<'s>(
             provider: entry.name.clone(),
             channel_id: channel.get(),
             has_cancel_token: mailbox_has_cancel_token,
-            // The owner's queue, as a cancel's `queued_remaining` counts it.
             queue_depth: snapshot.queue_depth(),
             #[cfg(unix)]
             front_wait: hold_once::front_wait(snapshot, channel.get()),
