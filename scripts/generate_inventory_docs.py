@@ -1769,7 +1769,7 @@ def collect_workers() -> list[WorkerEntry]:
     if array_match is None:
         raise ParseError("could not locate WORKER_SPECS definition")
 
-    spec_re = re.compile(r"WorkerSpec\s*\{(?P<body>.*?)\n\s*\}", re.DOTALL)
+    defaults = re.search(r"const DEFAULT_WORKER_SPEC:[^=]*=\s*WorkerSpec\s*\{(.*?)\n\};", text, re.DOTALL)
     kind_labels = {
         "TokioTask": "tokio::spawn",
         "DedicatedThread": "std::thread::spawn",
@@ -1796,8 +1796,13 @@ def collect_workers() -> list[WorkerEntry]:
         return match.group(1)
 
     array_body = array_match.group("body")
-    for match in spec_re.finditer(array_body):
-        body = match.group("body")
+    for match in re.finditer(r"\bworker_spec!\(", array_body):
+        sections = split_top_level(scan_balanced(array_body, match.end() - 1)[0], ";", maxsplit=4)
+        header = split_top_level(sections[0], ",", maxsplit=2)
+        fields = ("name", "target", "start_order", "responsibility", "health_owner", "notes")
+        values = (header[0].split("=>", 1)[-1], *header[1:], *sections[1:4])
+        body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
+        body += "\n" + "".join(sections[4:]) + (defaults.group(1) if defaults else "")
         full_offset = array_match.start("body") + match.start()
         line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
@@ -1820,7 +1825,7 @@ def collect_workers() -> list[WorkerEntry]:
             )
         ]
         responsibility = capture(body, r'responsibility:\s*"([^"]+)"', "responsibility")
-        owner = capture(body, r'owner:\s*"([^"]+)"', "owner")
+        owner = capture(body, r'\bowner:\s*"([^"]+)"', "owner")
         health_owner = capture(body, r'health_owner:\s*"([^"]+)"', "health_owner")
         notes = capture(body, r'notes:\s*"([^"]*)"', "notes")
         workers.append(
