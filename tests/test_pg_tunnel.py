@@ -1234,6 +1234,56 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             events = event_log.read_text(encoding="utf-8") if event_log.exists() else ""
             return p.returncode, events
 
+    def test_sql_probe_logs_only_final_safe_reason_and_owned_process_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mock = root / "psql"
+            mock.write_text("""#!/bin/sh
+n=0
+[ ! -e "$COUNT" ] || read -r n < "$COUNT"
+n=$((n + 1))
+echo "$n" > "$COUNT"
+if [ "$n" != 20 ]; then echo "psql: timeout expired" >&2; exit 1; fi
+printf '%s\\n' "$FIRST_LINE" 'password authentication failed: private followup' >&2
+echo "private query output"
+exit "$FINAL_STATUS"
+""", encoding="utf-8")
+            mock.chmod(0o755)
+            script = """
+set -euo pipefail
+. "$1"
+_pg_psql_bin() { echo "$MOCK"; }
+_pg_write_probe_conninfo() { :; }
+sleep() { :; }
+case "$2" in
+  alive) PG_TUNNEL_PREFLIGHT_PID=$$ ;;
+  dead) (exit 0) & PG_TUNNEL_PREFLIGHT_PID=$!; wait "$PG_TUNNEL_PREFLIGHT_PID" ;;
+esac
+_pg_sql_probe 25432
+"""
+            for state, first, reason, status in [
+                ("alive", "password authentication failed for private user", "authentication failed", 1),
+                ("dead", "postgresql://user:private@invalid/db: Connection refused", "connection refused", 1),
+                ("unknown", "password=private", "unclassified error", 1),
+                ("alive", "warning with private context", "", 0),
+            ]:
+                with self.subTest(state=state, status=status):
+                    count = root / "count"
+                    count.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        ["/bin/bash", "-c", script, "probe", str(PG_MODULE), state],
+                        env={
+                            "PATH": os.defpath, "TMPDIR": tmp, "MOCK": str(mock),
+                            "COUNT": str(count), "FIRST_LINE": first, "FINAL_STATUS": str(status),
+                        },
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, status)
+                    self.assertEqual(count.read_text().strip(), "20")
+                    self.assertEqual(result.stdout, "")
+                    diagnostic = f"PostgreSQL SELECT 1 failed: psql={reason}; tunnel_process={state}\n"
+                    self.assertEqual(result.stderr, diagnostic if status else "")
+
     def test_probe_defaults_connect_timeout_when_dsn_omits_it(self):
         status, events = self._run_production_probe(
             "postgresql://agentdesk@db.internal/agentdesk"

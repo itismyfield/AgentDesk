@@ -353,7 +353,7 @@ _pg_sql_probe() {
 
 _pg_run_sql_probe() {
     local local_port=$1 minimum_wait_secs=${2:-5} conninfo_dir password_file psql_bin
-    local attempt=0 max_attempts name value connect_timeout_seen=0
+    local attempt=0 max_attempts name value connect_timeout_seen=0 reason tunnel_process=unknown
     local -a psql_env=(env -u DATABASE_URL)
     local -a clear_names=(
         PGAPPNAME PGCHANNELBINDING PGCLIENTENCODING PGCONNECT_TIMEOUT PGDATABASE
@@ -401,13 +401,27 @@ _pg_run_sql_probe() {
     max_attempts=$((minimum_wait_secs * 4))
     [ "$max_attempts" -ge 20 ] || max_attempts=20
     while [ "$attempt" -lt "$max_attempts" ]; do
-        if "${psql_env[@]}" "$psql_bin" --no-psqlrc \
-          -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' >/dev/null 2>&1; then
+        if reason=$(
+            "${psql_env[@]}" "$psql_bin" --no-psqlrc -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' 2>&1 >/dev/null |
+                LC_ALL=C awk 'NR == 1 {
+                    line = tolower($0)
+                    if (line ~ /authentication failed|no password supplied|no pg_hba.conf entry/) reason = "authentication failed"
+                    else if (line ~ /connection refused/) reason = "connection refused"
+                    else if (line ~ /timeout expired|timed out/) reason = "connection timed out"
+                    else if (line ~ /server closed the connection|connection reset/) reason = "connection closed"
+                    else if (line ~ /no such file or directory|could not translate host name/) reason = "endpoint unavailable"
+                } END { print reason ? reason : "unclassified error" }'
+            exit "${PIPESTATUS[0]}"
+        ); then
             return 0
         fi
         sleep 0.25
         attempt=$((attempt + 1))
     done
+    if [ -n "${PG_TUNNEL_PREFLIGHT_PID:-}" ]; then
+        if kill -0 "$PG_TUNNEL_PREFLIGHT_PID" 2>/dev/null; then tunnel_process=alive; else tunnel_process=dead; fi
+    fi
+    printf 'PostgreSQL SELECT 1 failed: psql=%s; tunnel_process=%s\n' "${reason:-unclassified error}" "$tunnel_process" >&2
     return 1
 }
 
