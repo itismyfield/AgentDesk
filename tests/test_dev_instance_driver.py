@@ -1611,3 +1611,73 @@ class AgySingleTurnDriverTests(unittest.TestCase):
                 result, sends = self.single_turn(**options)
                 self.assertEqual((result["transmissions"], sends), (0, 0))
                 self.assertNotEqual(result["status"], "OBSERVED")
+
+    def test_home_cycle_posts_one_command_on_standby_and_observes_only_after_home_returns(self):
+        from types import SimpleNamespace
+        from scripts.dev_instance import driver
+        from scripts.e2e.agy_cell import scenario
+
+        self.manifest["profile"]["features"].update(capacity_aware=True, preferred_node="test-home")
+        command = "900047"
+        admitted = SimpleNamespace(manifest=self.manifest, run=self.run,
+                                   observed=[{"name": "command_bot_token", "application_id": command}])
+        client, messages, replies = mock.Mock(), {}, {}
+        log = self.root / "logs/dcserver.stdout.log"
+        log.write_bytes(b"")
+        log.chmod(0o600)
+        def send(channel, text):
+            self.assertEqual(channel, str(self.channel))
+            message = str(self.original + len(messages))
+            messages[message] = {"id":message, "content":text, "channel_id":channel, "author":{"id":command,"bot":True}}
+            return message
+        def record(manifest, message, proof=None):
+            if self.run["home_phase"] == 1: return None
+            marker = messages[str(message)]["content"].removeprefix("Reply with exactly: ")
+            reply = str(message+100)
+            replies[reply] = {"id":reply,"author":{"id":self.bot,"bot":True},"content":marker, "channel_id":str(self.channel)}
+            state = {**self.row,"ended":"Complete","recorded":{"terminal":{"Done":{"conversation":str(self.log),"body":marker}}},
+                     "receipts":[{"message":reply,"bot":self.bot}],"footer":{"message":message+101,"bot":self.bot}}
+            return state, {**self.proof,"id":message}
+        def read(channel,after):
+            if self.run["home_phase"] == 1:
+                return [messages[str(self.steering)]]
+            return [*messages.values(),*replies.values()]
+        client.send_command.side_effect = send
+        client.channel_messages.side_effect = read
+        self.run["home_phase"] = 0
+        def stage(phase):
+            return driver.run(self.fixture.base,self.root.name,"agy",2,rest_factory=lambda *_: client,home_phase=phase)
+        with (
+            mock.patch.object(driver, "admit", return_value=admitted),
+            mock.patch.object(scenario, "local_json", side_effect=lambda *args:{"tui_o_writer_readiness":[
+                {"provider":"antigravity","channel_id":str(self.channel),"accepts":self.run["home_phase"] != 1}]}),
+            mock.patch.object(driver, "turn_state", side_effect=record),
+            mock.patch.object(scenario, "deliver", side_effect=AssertionError("human API input used")),
+        ):
+            initial = stage("baseline")
+            self.assertEqual(initial["frame"]["action"], "agy-standby",initial)
+            self.run.update(home_phase=1, restarted_from=self.run["pid"],pid=self.run["pid"]+1)
+            post=stage("post")
+            self.assertEqual((post["status"],post["message_id"]),("SUBMITTED",str(self.steering)),post)
+            self.assertEqual(stage("post")["transmissions"],0)
+            self.run["restarted_from"] += 1
+            self.assertIn("observation_error",stage("release"))
+            self.run["restarted_from"] -= 1
+            self.assertNotIn("frame",stage("release"))
+            with log.open("a") as target:
+                target.write(f"INFO adk_runtime::logging::intake_stage: intake_stage msg_id={self.steering} stage=auth since_created_ms=4 result=allowed_automation\n")
+                target.write(f"INFO adk_discord::services::discord::router::intake_gate::gate: O input left unread for its remote writer channel={self.channel} owner={self.root.name}\n")
+            messages[str(self.steering)]["author"]["id"] = self.bot
+            self.assertNotIn("frame",stage("release"))
+            messages[str(self.steering)]["author"]["id"] = command
+            self.assertEqual(stage("release")["frame"]["action"], "agy-home")
+            self.run.update(home_phase=2, restarted_from=self.run["pid"],pid=self.run["pid"]+1)
+            conversation = self.log
+            self.log = uuid.uuid4()
+            self.assertEqual(stage("verify")["status"], "FAIL(changed_conversation)")
+            self.log = conversation
+            done=stage("verify")
+            self.assertEqual((done["status"],done["message_id"],done["conversation"]),
+                             ("OBSERVED",str(self.steering),str(self.log)),done)
+        self.assertEqual(client.send_command.call_count,2)
+        client.send_prompt.assert_not_called()

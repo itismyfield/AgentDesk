@@ -165,7 +165,14 @@ pub async fn try_busy(
         return true;
     }
     if *provider == ProviderKind::Claude
-        && matches!(attempt, InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } if preparation_veto(veto))
+        && matches!(
+            attempt,
+            InjectAttempt::NotSent("lock_contended")
+                | InjectAttempt::HandedBack {
+                    veto: "lock_contended",
+                    ..
+                }
+        )
     {
         super::super::followup::preparation_notice::enqueue(
             deps.shared,
@@ -182,17 +189,5 @@ pub async fn try_busy(
     !matches!(
         attempt,
         InjectAttempt::NotSent(_) | InjectAttempt::HandedBack { .. }
-    )
-}
-
-fn preparation_veto(veto: &str) -> bool {
-    matches!(
-        veto,
-        "modal"
-            | "unpredictable_render"
-            | "pane_unavailable"
-            | "human_attached"
-            | "attach_unknown"
-            | "lock_contended"
     )
 }

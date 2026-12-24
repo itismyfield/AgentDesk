@@ -37,14 +37,6 @@ pub async fn handle_terminal(
         return FinalizeOutcome::Deferred;
     }
 
-    let released = if let TerminalEvent::OperatorRelease(release) = &event {
-        let Some(finish) = release.claim(shared, &provider, key).await else {
-            return FinalizeOutcome::AlreadyFinalized;
-        };
-        Some(finish)
-    } else {
-        None
-    };
     // A producer lacking episode evidence cannot borrow a known successor's
     // ledger, nor enter the legacy AlreadyFinalized repair path.
     if key.episode.is_none()
@@ -92,12 +84,6 @@ pub async fn handle_terminal(
         .entry(ledger_key)
         .or_insert_with(|| LedgerEntry::orphan(key, provider));
     apply_pending_completion_admission(entry, pending);
-
-    // A newly CAS-released lease may share a previously finalized episode.
-    // Reopen only its phase; retain its delivery evidence and admission plan.
-    if released.is_some() {
-        entry.phase = Phase::Pending;
-    }
 
     match entry.phase {
         Phase::Finalizing | Phase::Finalized => {
@@ -186,7 +172,7 @@ pub async fn handle_terminal(
     // poison `ledger_has_live_watcher_pending` / `resolve_channel_only` for this
     // channel+generation. Resetting it to `Finalized` (the normal post-finalize
     // flip) lets GC reap it and frees the channel for the next turn.
-    let exact_normal = released.is_none() && finalize_key.episode.is_some();
+    let exact_normal = finalize_key.episode.is_some();
     let witness = super::episode::RuntimeWitness {
         native_prepared_before: None,
         probed_tmux: probed_tmux.as_deref(),
@@ -199,7 +185,7 @@ pub async fn handle_terminal(
         effective_ctx,
         witness,
         shared,
-        (released, false),
+        (None, false),
     ))
     .catch_unwind()
     .await
@@ -350,7 +336,7 @@ pub mod native_supply;
 
 #[cfg(unix)]
 impl SharedData {
-    pub(super) fn stage_native_placeholder(
+    pub(in crate::services::discord) fn stage_native_placeholder(
         &self,
         provider: &ProviderKind,
         current: &inflight::InflightTurnState,

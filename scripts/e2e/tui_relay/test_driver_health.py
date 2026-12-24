@@ -536,54 +536,50 @@ class DiscordE2eControlClient(unittest.TestCase):
 
 
 class HealthWait(unittest.TestCase):
-    def test_wait_for_health_requires_json_healthy_not_just_http_200(self):
-        degraded = {
-            "status": "degraded",
-            "ok": False,
-            "degraded": True,
-            "fully_recovered": False,
-        }
-        healthy = {"status": "healthy", "ok": True, "fully_recovered": True}
-        payloads = {"/api/health": [(200, degraded), (200, healthy)]}
+    def wait(self, payload):
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for({
+            "/api/health/detail": payload,
+        })):
+            driver.wait_for_health("http://agentdesk.test", timeout_s=0.01, poll_interval_s=0,
+                                   target_channel="42", cell="codex-herdr")
 
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            driver.wait_for_health("http://agentdesk.test", timeout_s=1, poll_interval_s=0)
+    def test_wait_accepts_foreign_and_unclassified_node_reasons(self):
+        detail = _health_detail(_idle_mailbox(), _busy_mailbox(), status="degraded")
+        detail.update(degraded_reasons=["new_reason"], global_active=-1)
+        self.wait([(200, detail)])
 
-    @patch("run_tui_relay.time.monotonic", side_effect=(0, 0, 1))
-    @patch("run_tui_relay.time.sleep")
-    def test_wait_for_health_times_out_on_degraded_payload(self, _sleep, _clock):
-        degraded = {
-            "status": "degraded",
-            "ok": False,
-            "degraded": True,
-            "fully_recovered": False,
-        }
-        payloads = {"/api/health": [(200, degraded)]}
+    def test_progressing_target_can_resume_but_stall_cannot(self):
+        for mutation, passes in ((None, True), ("recovery_started", False),
+                                 ("queue_holds_input", False), ("mismatched_id", False),
+                                 ("stalled", False), ("queue_depth", False)):
+            box = _busy_mailbox("42", "codex")
+            box.update(queue_depth=0, relay_stall_state="active_foreground_stream")
+            box["relay_health"].update(queue_depth=0, pending_discord_callback_msg_id=None, desynced=False)
+            if mutation in {"recovery_started", "queue_holds_input"}:
+                box[mutation] = True
+            elif mutation == "mismatched_id":
+                box["relay_health"]["mailbox_active_user_msg_id"] += 1
+            elif mutation == "stalled":
+                box["relay_stall_state"] = "queue_blocked"
+            elif mutation == "queue_depth":
+                box["relay_health"]["queue_depth"] = 1
+            with self.subTest(mutation=mutation):
+                if passes:
+                    self.wait([(200, _health_detail(box))])
+                else:
+                    with self.assertRaises(assertions.AssertionError):
+                        self.wait([(200, _health_detail(box))])
 
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.wait_for_health(
-                    "http://agentdesk.test",
-                    timeout_s=0.01,
-                    poll_interval_s=0.01,
-                )
-        self.assertIn("status=degraded", str(ctx.exception))
+    def test_wait_rejects_target_residue_and_readable_non_200(self):
+        for status, detail in ((200, _health_detail(_busy_mailbox("42","codex"))),
+                               (503, _health_detail(_idle_mailbox()))):
+            with self.subTest(status=status), self.assertRaises(assertions.AssertionError):
+                self.wait([(status, detail)])
 
-    @patch("run_tui_relay.time.monotonic", side_effect=(0, 0, 1))
-    @patch("run_tui_relay.time.sleep")
-    def test_wait_for_health_preserves_non_json_body_in_timeout(self, _sleep, _clock):
-        payloads = {"/api/health": [(200, "not-json-body")]}
+    def test_wait_preserves_non_json_in_timeout(self):
+        with self.assertRaisesRegex(driver.HarnessEvidenceError, "not-json-body"):
+            self.wait([(200, "not-json-body")])
 
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.wait_for_health(
-                    "http://agentdesk.test",
-                    timeout_s=0.01,
-                    poll_interval_s=0.01,
-                )
-        message = str(ctx.exception)
-        self.assertIn("non-JSON", message)
-        self.assertIn("not-json-body", message)
 
 class RestartGuard(unittest.TestCase):
     def test_foreign_active_mailbox_blocks_restart_even_when_sessions_empty(self):
@@ -603,6 +599,15 @@ class RestartGuard(unittest.TestCase):
         self.assertIn("claude:99", message)
         self.assertIn("relay_health.delivery_active=true", message)
         self.assertIn("relay_stall_state=tmux_alive_relay_dead", message)
+
+    def test_explicit_foreign_session_cannot_alias_cell_workspace(self):
+        session = {"session_key": driver.cell_workspace_substring("codex-herdr"), "channel_id":"99",
+                   "status":"active"}
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for({
+                "/api/health/detail":[(200,_health_detail(_idle_mailbox()))],
+                "/api/sessions":[(200,{"sessions":[session]})],
+        })), self.assertRaisesRegex(assertions.AssertionError, "live turn"):
+            driver._guard_no_foreign_active_turns("http://agentdesk.test","42","codex-herdr")
 
     def test_foreign_guard_fails_closed_with_context_on_health_read_error(self):
         payloads = {
@@ -1051,356 +1056,37 @@ class WaitTimeoutClassification(unittest.TestCase):
 
 
 class ScenarioHealthProbe(unittest.TestCase):
-    def test_assert_health_passes_with_status_and_counter_caps(self):
-        payloads = {
-            "/api/health/detail": [
-                (200, _health_detail(_idle_mailbox("42", provider="codex")))
-            ],
-            "/api/health": [
-                (
-                    200,
-                    {
-                        "status": "healthy",
-                        "ok": True,
-                        "fully_recovered": True,
-                        "degraded_reasons": [],
-                    },
-                )
-            ],
-        }
+    def probe(self, rows, *, timeout=0):
+        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for({
+            "/api/health/detail": rows,
+        })):
+            return driver.assert_health("http://agentdesk.test", {"timeout_s": timeout,"poll_interval_s": 0},
+                                        channel_id="42", cell="codex-herdr")
 
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            result = driver.assert_health(
-                "http://agentdesk.test",
-                {
-                    "require_status": "healthy",
-                    "forbid_degraded_reasons": ["global_active_counter_out_of_bounds"],
-                    "global_active_max": 0,
-                    "global_finalizing_max": 0,
-                },
-                channel_id="42", cell="codex-herdr",
-            )
+    def test_assert_health_ignores_global_status_counter_and_reason(self):
+        detail = _health_detail(_idle_mailbox(), _busy_mailbox(), status="degraded")
+        detail.update(global_active=-1, global_finalizing="malformed",
+                      degraded_reasons=["global_active_counter_out_of_bounds"])
+        self.assertEqual(self.probe([(200, detail)])["target_mailbox_idle"]["status"], "idle")
 
-        self.assertEqual(result["status"], "healthy")
-        self.assertEqual(result["global_active"], 0)
-        self.assertEqual(result["global_finalizing"], 0)
+    def test_read_failure_blocks_its_own_channel_even_when_a_partial_mailbox_looks_idle(self):
+        detail = _health_detail(_idle_mailbox())
+        failed = {"provider": "codex", "channel_id": 99, "read": "thread_proof"}
+        detail["mailbox_observation_failures"] = [failed]
+        self.assertEqual(self.probe([(200, detail)])["target_mailbox_idle"]["status"], "idle")
+        failed["channel_id"] = 42
+        with self.assertRaisesRegex(assertions.AssertionError, "target mailbox observation failed"):
+            self.probe([(200, detail)])
 
-    def test_assert_health_fails_on_forbidden_reason_and_counter_cap(self):
-        payloads = {
-            "/api/health/detail": [
-                (
-                    503,
-                    {
-                        **_health_detail(_busy_mailbox("42", provider="codex")),
-                        "global_active": 2,
-                        "global_finalizing": 2,
-                    },
-                )
-            ],
-            "/api/health": [
-                (
-                    503,
-                    {
-                        "status": "unhealthy",
-                        "ok": False,
-                        "fully_recovered": False,
-                        "degraded": True,
-                        "degraded_reasons": [
-                            "global_active_counter_out_of_bounds:raw=4"
-                        ],
-                    },
-                )
-            ],
-        }
+    def test_assert_health_polls_until_target_idle(self):
+        self.assertEqual(self.probe([
+            (200, _health_detail(_busy_mailbox("42", "codex"))),
+            (200, _health_detail(_idle_mailbox())),
+        ], timeout=1)["target_mailbox_idle"]["status"], "idle")
 
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_health(
-                    "http://agentdesk.test",
-                    {
-                        "forbid_degraded_reasons": [
-                            "global_active_counter_out_of_bounds"
-                        ],
-                        "global_active_max": 1,
-                        "global_finalizing_max": 1,
-                    },
-                )
-
-        message = str(ctx.exception)
-        self.assertIn("forbidden_degraded_reasons", message)
-        self.assertIn("global_active=2 > 1", message)
-        self.assertIn("global_finalizing=2 > 1", message)
-
-    def test_assert_health_fails_on_negative_global_counter(self):
-        payloads = {
-            "/api/health/detail": [
-                (
-                    200,
-                    {
-                        **_health_detail(_idle_mailbox("42", provider="codex")),
-                        "global_active": -1,
-                    },
-                )
-            ],
-            "/api/health": [
-                (
-                    200,
-                    {
-                        "status": "healthy",
-                        "ok": True,
-                        "fully_recovered": True,
-                        "degraded_reasons": [],
-                    },
-                )
-            ],
-        }
-
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_health(
-                    "http://agentdesk.test",
-                    {
-                        "global_active_max": 0,
-                        "global_finalizing_max": 0,
-                    },
-                    channel_id="42", cell="codex-herdr",
-                )
-
-        self.assertIn("global_active=-1 < 0", str(ctx.exception))
-
-    def test_assert_health_polls_until_public_health_recovers(self):
-        payloads = {
-            "/api/health/detail": [
-                (
-                    503,
-                    {
-                        **_health_detail(_idle_mailbox("42", provider="codex")),
-                        "global_active": 1,
-                        "global_finalizing": 1,
-                    },
-                ),
-                (200, _health_detail(_idle_mailbox("42", provider="codex"))),
-            ],
-            "/api/health": [
-                (
-                    503,
-                    {
-                        "status": "degraded",
-                        "ok": False,
-                        "fully_recovered": False,
-                        "degraded": True,
-                        "degraded_reasons": [],
-                    },
-                ),
-                (
-                    200,
-                    {
-                        "status": "healthy",
-                        "ok": True,
-                        "fully_recovered": True,
-                        "degraded_reasons": [],
-                    },
-                ),
-            ],
-        }
-
-        with (
-            patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.time.sleep", return_value=None) as sleep,
-        ):
-            result = driver.assert_health(
-                "http://agentdesk.test",
-                {
-                    "timeout_s": 1,
-                    "poll_interval_s": 0,
-                    "global_active_max": 0,
-                    "global_finalizing_max": 0,
-                },
-                channel_id="42", cell="codex-herdr",
-            )
-
-        self.assertEqual(result["global_active"], 0)
-        self.assertEqual(result["global_finalizing"], 0)
-        sleep.assert_called_once_with(0.0)
-
-    def test_assert_health_polls_healthy_status_until_target_residue_clears(self):
-        payloads = {
-            "/api/health/detail": [
-                (
-                    200,
-                    {
-                        **_health_detail({**_idle_mailbox("42", provider="codex"),
-                                          "agent_turn_status": "residual"}),
-                        "global_finalizing": 1,
-                    },
-                ),
-                (200, _health_detail(_idle_mailbox("42", provider="codex"))),
-            ],
-            "/api/health": [
-                (
-                    200,
-                    {
-                        "status": "healthy",
-                        "ok": True,
-                        "fully_recovered": True,
-                        "degraded_reasons": [],
-                    },
-                ),
-                (
-                    200,
-                    {
-                        "status": "healthy",
-                        "ok": True,
-                        "fully_recovered": True,
-                        "degraded_reasons": [],
-                    },
-                ),
-            ],
-        }
-
-        with (
-            patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.time.sleep", return_value=None) as sleep,
-        ):
-            result = driver.assert_health(
-                "http://agentdesk.test",
-                {
-                    "timeout_s": 1,
-                    "poll_interval_s": 0,
-                    "global_active_max": 0,
-                    "global_finalizing_max": 0,
-                },
-                channel_id="42", cell="codex-herdr",
-            )
-
-        self.assertEqual(result["status"], "healthy")
-        self.assertEqual(result["global_active"], 0)
-        self.assertEqual(result["global_finalizing"], 0)
-        sleep.assert_called_once_with(0.0)
-
-    def test_assert_health_times_out_when_healthy_status_target_residue_persists(self):
-        healthy_payload = {
-            "status": "healthy",
-            "ok": True,
-            "fully_recovered": True,
-            "degraded_reasons": [],
-        }
-        stuck_detail = {
-            **_health_detail({**_idle_mailbox("42", provider="codex"),
-                              "agent_turn_status": "residual"}),
-            "global_finalizing": 1,
-        }
-        payloads = {
-            "/api/health/detail": [(200, stuck_detail) for _ in range(4)],
-            "/api/health": [(200, healthy_payload) for _ in range(4)],
-        }
-
-        with (
-            patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)),
-            patch("run_tui_relay.time.sleep", return_value=None),
-        ):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_health(
-                    "http://agentdesk.test",
-                    {
-                        "timeout_s": 0.2,
-                        "poll_interval_s": 0.1,
-                        "global_active_max": 0,
-                        "global_finalizing_max": 0,
-                    },
-                    channel_id="42", cell="codex-herdr",
-                )
-
-        message = str(ctx.exception)
-        self.assertIn("assert_health did not pass within 0.2s", message)
-        self.assertIn("agent_turn_status=residual", message)
-
-    def test_assert_health_forbid_only_allows_unrelated_transitional_reasons(self):
-        health = {
-            "status": "degraded",
-            "ok": False,
-            "fully_recovered": True,
-            "degraded": True,
-            "degraded_reasons": ["provider:claude:reconcile_in_progress"],
-        }
-        options = {
-            "require_status": ["healthy", "degraded"],
-            "forbid_degraded_reasons": ["global_active_counter_out_of_bounds"],
-        }
-
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for({"/api/health": [(200, health)]})):
-            result = driver.assert_health("http://agentdesk.test", options)
-        self.assertEqual(result["status"], "degraded")
-
-        # Allowing unrelated reasons never waives unfinished startup recovery.
-        unrecovered = {"/api/health": [(200, {**health, "fully_recovered": False})]}
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(unrecovered)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_health("http://agentdesk.test", options)
-        self.assertIn("fully_recovered=false", str(ctx.exception))
-
-    def test_assert_health_forbid_non_strict_still_raises_on_forbidden(self):
-        payloads = {
-            "/api/health": [
-                (
-                    200,
-                    {
-                        "status": "degraded",
-                        "ok": False,
-                        "fully_recovered": False,
-                        "degraded": True,
-                        "degraded_reasons": [
-                            "global_active_counter_out_of_bounds:raw=4"
-                        ],
-                    },
-                )
-            ],
-        }
-
-        with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
-            with self.assertRaises(assertions.AssertionError) as ctx:
-                driver.assert_health(
-                    "http://agentdesk.test",
-                    {
-                        "require_status": ["healthy", "degraded"],
-                        "forbid_degraded_reasons": [
-                            "global_active_counter_out_of_bounds"
-                        ],
-                    },
-                )
-
-        self.assertIn("forbidden_degraded_reasons", str(ctx.exception))
-
-    def test_cancel_turn_posts_expected_endpoint(self):
-        captured = {}
-
-        def fake_urlopen(request, timeout=0):  # noqa: ANN001
-            captured["url"] = request.full_url
-            captured["method"] = request.get_method()
-            captured["timeout"] = timeout
-            return FakeResponse(
-                200,
-                {
-                    "ok": True,
-                    "queued_remaining": 0,
-                    "queue_purged": True,
-                    "tmux_killed": False,
-                    "lifecycle_path": "preserve",
-                },
-            )
-
-        with patch("run_tui_relay.urllib.request.urlopen", fake_urlopen):
-            result = driver.cancel_turn(
-                base_url="http://agentdesk.test",
-                channel_id="42",
-                force=False,
-                timeout_s=7,
-            )
-
-        self.assertEqual(captured["url"], "http://agentdesk.test/api/turns/42/cancel?force=false")
-        self.assertEqual(captured["method"], "POST")
-        self.assertEqual(captured["timeout"], 7)
-        self.assertEqual(result["queue_purged"], True)
+    def test_assert_health_refuses_target_residue_even_with_healthy_node(self):
+        with self.assertRaisesRegex(assertions.AssertionError, "target .* busy"):
+            self.probe([(200, _health_detail(_busy_mailbox("42","codex")))])
 
 
 class ControlFlowPrimitives(unittest.TestCase):
@@ -2572,7 +2258,6 @@ class FeatureOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.client.send_prompt.side_effect = send_prompt
         return rows
 
-    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_e9_e15_require_summary_and_reject_retired_panels_without_feature_gates(self):
         self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         self.stub(driver, "assert_health", return_value={"status": "healthy"})
@@ -2791,15 +2476,16 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         has_restart = any("restart_dcserver" in step for step in steps)
 
         def health(base, path, **k):
-            if path == "/api/health/detail":
-                incarnation = incarnations[1] if kicked else incarnations[0]
-                return 200, {} if incarnation is None else {"boot_incarnation": incarnation}
-            if path != "/api/health":
-                return 200, {"sessions": []}
-            if has_restart and not kicked:
-                return 200, self.HEALTHY
-            reads.append(path)
-            return 200, after[min(len(reads), len(after)) - 1]
+            if path != "/api/health/detail":
+                return 200, self.HEALTHY if path == "/api/health" else {"sessions": []}
+            incarnation = incarnations[1] if kicked else incarnations[0]
+            detail = _health_detail(_idle_mailbox("99", "claude"))
+            if not has_restart or kicked:
+                reads.append(path)
+                detail.update(after[min(len(reads), len(after)) - 1])
+            if incarnation is not None:
+                detail["boot_incarnation"] = incarnation
+            return 200, detail
 
         def kickstart(cmd, **k):
             kicked.append(cmd[:3])
@@ -2836,20 +2522,11 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                 self.assert_unevaluable(row)
                 self.assertIn("has no boot_incarnation", row["reason"])
 
-    def test_restart_health_wait_takes_assert_health_allowlist(self):
-        # A fully recovered restart can keep only the bulk baseline degraded reasons.
-        baseline = ["tui_o:released:900000000008476341", "tui_o:too_many_readers:99"]
-        allow = {"require_status": ["healthy", "degraded"], "allowed_degraded_reasons": baseline}
-        for options, after, missing in ((allow, self.degraded(baseline), None),
-                                        (allow, self.degraded(baseline + ["tui_o:unexpected:7"]), "tui_o:unexpected:7"),
-                                        (allow, self.degraded(baseline, recovered=False), "fully_recovered=false"),
-                                        ({}, self.degraded(baseline), "status=degraded"), ({}, self.HEALTHY, None)):
-            with self.subTest(options=options, after=after):
-                row = self.health_steps_result("E-X", [{"restart_dcserver": {"target": "release", **options}}], [after])
-                self.assertEqual(row["status"], "fail" if missing else "pass", row.get("reason"))
-                if missing:
-                    self.assertIn("did not become healthy", row["reason"])
-                    self.assertIn(missing, row["reason"])
+    def test_restart_wait_uses_target_readiness_not_global_allowlist(self):
+        foreign = self.degraded(["new_unclassified_reason"], recovered=False)
+        for after, passes in ((foreign, True), ({**foreign,"mailboxes":[]}, False)):
+            row = self.health_steps_result("E-X", [{"restart_dcserver":{"target":"release"}}], [after])
+            self.assertEqual(row["status"], "pass" if passes else "fail", row.get("reason"))
 
     def test_restart_fails_when_launchctl_kickstart_fails(self):
         # A refused kickstart must not pass against the old server that still answers healthy.
@@ -2859,43 +2536,17 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertIn("launchctl kickstart failed", row["reason"])
         self.assertIn("kickstart refused", row["reason"])
 
-    def test_bulk_baseline_scenarios_hold_through_final_health(self):
+    def test_live_scenarios_have_no_operator_policy_requirements(self):
         load = lambda name: driver.yaml.safe_load((ROOT / "tests/e2e/tui_relay/scenarios" / f"{name}.yaml").read_text())
-        baseline = ["tui_o:released:41", "tui_o:too_many_readers:42", "relay_verdict_unknown_codex_43"]
-        environment = {"AGENTDESK_E2E_RELAY_POLICY": json.dumps({"allowed_degraded_reasons": baseline})}
         for name in ("E-9-restart-mid-stream", "E-19-session-continuity-after-restart",
                      "E-53-claude-autonomous-background-turn", "E-54-discord-stop-active-and-idle",
                      "E-63-input-order-across-restart"):
             data = load(name)
             driver.validate_scenario_schema(data)
             steps = [step for step in data["steps"] if {"restart_dcserver", "assert_health"} & step.keys()]
-            steady = {**self.degraded(baseline), "global_active": 0, "global_finalizing": 0}
-            lead = [steady] * (len(steps) - 1)
-            for last, missing in ((steady, None), ({**steady, "degraded_reasons": baseline + ["tui_o:released:44"]},
-                                                   "tui_o:released:44"),
-                                  ({**steady, "fully_recovered": False}, "fully_recovered=false")):
-                with self.subTest(name=name, missing=missing), patch.dict("os.environ", environment), \
-                        patch.object(driver, "SUPPORTED_CELLS", (*driver.SUPPORTED_CELLS, self.args.cell)):
-                    row = self.health_steps_result(data["id"], steps, lead + [last])
-                    self.assertEqual(row["status"], "fail" if missing else "pass", row.get("reason"))
-                    if missing:
-                        self.assertIn(missing, row["reason"])
-
-    def test_invalid_operator_policy_fails_before_discord(self):
-        baseline = self.scenario(steps=[{"assert_health": {"allowed_degraded_reasons": "operator_baseline"}}])
-        cases = (
-            (baseline, "null", "AGENTDESK_E2E_RELAY_POLICY"),
-            (baseline, '{"allowed_degraded_reasons":["tui_o:released:*"]}', "allowed_degraded_reasons"),
-            (baseline, '{"allowed_degraded_reasons":["target_mailbox:claude:pending_queue_depth<=2"]}',
-             "allowed_degraded_reasons"),
-        )
-        for scenario, policy, error_field in cases:
-            with self.subTest(policy=policy), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": policy}):
-                rc, report, _ = self.main_result(scenario)
-                row, = report["scenarios"]
-                self.assertEqual((rc, row["status"], row["failure_attribution"]["source"]), (1, "fail", "config"))
-                self.assertIn(error_field, row["reason"])
-                self.client.send_control.assert_not_called()
+            with self.subTest(name=name), patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY":"invalid"}):
+                row = self.health_steps_result(data["id"], steps, [self.degraded(["new_reason"])])
+                self.assertEqual(row["status"], "pass", row.get("reason"))
 
     def test_safety_recheck_precedes_mode_gates_without_teardown(self):
         for source in ("harness", "safety"):
@@ -2992,17 +2643,17 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     ticks = iter([0, 0, 0.5, 2]) if sequence else iter([0, 2])
                     with patch.object(driver.time, "monotonic", side_effect=lambda: next(ticks)), patch.object(driver, "_read_api_json", side_effect=sequence), patch.object(driver, "_read_health_detail", side_effect=sequence):
                         with self.assertRaises(expected) as caught:
-                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0)
+                            if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-tui")
                             else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
                         self.assertEqual(isinstance(caught.exception, driver.HarnessEvidenceError), expected is driver.HarnessEvidenceError)
-        with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_assert_health_once", side_effect=bad) as attempt:
+        with patch.object(driver.time, "monotonic", return_value=0), patch.object(driver, "_target_health", side_effect=bad) as attempt:
             with self.assertRaises(assertions.AssertionError) as caught: driver.assert_health(self.args.base_url, {"timeout_s": 1, "poll_interval_s": 0})
             self.assertIsInstance(caught.exception, driver.HarnessEvidenceError)
             self.assertIs(caught.exception, bad)
             self.assertEqual(attempt.call_count, 12)
         for probe in ("health", "idle"):
-            with patch.object(driver, "_read_api_json", side_effect=[bad, (200, {"status": "healthy", "ok": True, "fully_recovered": True})]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
-                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0)
+            with patch.object(driver, "_read_api_json", side_effect=[bad, (200, _health_detail(_idle_mailbox("99","claude")))]), patch.object(driver, "_read_health_detail", side_effect=[bad, _health_detail(_idle_mailbox("99", "claude"))]):
+                if probe == "health": driver.wait_for_health(self.args.base_url, timeout_s=1, poll_interval_s=0, target_channel="99", cell="claude-tui")
                 else: self.real_idle(base_url=self.args.base_url, channel_id="99", cell="claude-tui", runtime_root=Path(self.args.queue_runtime_root), timeout_s=1, poll_interval_s=0)
 
 
@@ -3135,7 +2786,6 @@ class RestartTargetParameterized(_OutcomeFixture, unittest.TestCase):
                     with self.subTest(path=path.name):
                         self.assertNotIn("target", step["restart_dcserver"] or {})
 
-    @patch.dict("os.environ", {"AGENTDESK_E2E_RELAY_POLICY": '{"allowed_degraded_reasons":[]}'})
     def test_restart_scenarios_restart_the_server_under_test(self):
         restart = self.stub(driver, "restart_dcserver_for_e2e", return_value={"before": "a", "after": "b"})
         for base_url, override, expected in (("http://127.0.0.1:8791", None, "release"),

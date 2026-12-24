@@ -17,6 +17,8 @@ pub struct Place<'a> {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectEvent"))]
 pub struct Event {
     pub seq: i64,
     pub item_uid: Option<Uuid>,

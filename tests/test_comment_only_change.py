@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,56 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertIn("src/lib.rs: code differs after comment removal", result.stdout)
         self.assertIn(":4:", result.stdout)
         self.assertIn(":2:", result.stdout)
+
+    def rustfmt_comma_change(self, value: str = "first") -> str:
+        self.write("src/lib.rs", """\
+            fn call() {
+                target(
+                    first, // why
+                    second_argument_that_is_long_enough_to_keep_the_call_on_several_lines,
+                    third_argument_that_is_long_enough // tail
+                );
+            }
+            """)
+        base = self.commit("seed a call without a trailing comma")
+        self.write("src/lib.rs", f"""\
+            fn call() {{
+                target(
+                    {value},
+                    second_argument_that_is_long_enough_to_keep_the_call_on_several_lines,
+                    third_argument_that_is_long_enough,
+                );
+            }}
+            """)
+        self.commit("drop comments and run rustfmt")
+        return base
+
+    def test_trailing_comma_added_by_rustfmt_is_comment_only(self) -> None:
+        base = self.rustfmt_comma_change()
+        result = self.run_checker(base, "HEAD")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_code_change_beside_a_rustfmt_comma_fails(self) -> None:
+        for value in ("other", "1", "!first", "first + 1"):
+            with self.subTest(value=value):
+                base = self.rustfmt_comma_change(value)
+                result = self.run_checker(base, "HEAD")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("code differs after comment removal", result.stdout)
+
+    def test_missing_or_failing_rustfmt_keeps_the_failure(self) -> None:
+        base = self.rustfmt_comma_change()
+        tools = self.root / ".git" / "tools"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        for script in (None, "#!/bin/sh\nexit 1\n"):
+            with self.subTest(script=script):
+                if script:
+                    (tools / "rustfmt").write_text(script, encoding="utf-8")
+                    (tools / "rustfmt").chmod(0o755)
+                result = self.run_checker(base, "HEAD", env={"PATH": str(tools)})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("code differs after comment removal", result.stdout)
 
     def test_commit_comparison_batches_multiple_files(self) -> None:
         spaced_path = "src/space name.rs"

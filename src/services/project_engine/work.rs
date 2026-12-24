@@ -1,5 +1,6 @@
 use serde_json::{Map, Value, json};
 
+use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
     Artifact, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
@@ -146,6 +147,11 @@ fn verdicts(case: &Case, run: &Run) -> Vec<Value> {
     judged.collect()
 }
 
+pub(super) fn item_branch(item: &Item) -> String {
+    let tail = &item.uid.simple().to_string()[..8];
+    format!("project/{}-{tail}", item.id)
+}
+
 pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     let (case, item) = (&open.case, &open.item);
     let direct = |old: &&Run| old.worked() && (run.kind != Kind::Skip || old.agent().is_some());
@@ -163,6 +169,7 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
         "item": {
             "project": item.project_id, "id": item.id, "title": item.title, "repo": item.repo,
             "issue": item.issue_number, "priority": item.priority,
+            "branch": item_branch(item), "closes_issue": item.closes_issue,
         },
         "instance": {"key": run.instance_key, "element": run.input.element},
         "inputs": inputs(case, run, api),

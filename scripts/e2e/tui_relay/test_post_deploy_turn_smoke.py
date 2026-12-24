@@ -34,6 +34,7 @@ import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, clear_fresh_session  # noqa: E402
 from tui_relay.tests import clear_fresh_session_cases as sessions
+from tui_relay.tests.gateway_readiness_cases import GatewayReadyTest as GatewayReadyTest
 
 SCENARIOS = ROOT / "tests/e2e/tui_relay/scenarios"
 FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
@@ -329,7 +330,9 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
 class HerdrTurnSmoke(unittest.TestCase):
     def evidence(self):
         return {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-                "validated": True, "current_input_holds": 0, "herdr": {"input_holds": 2},
+                "validated": True, "http_status": 200, "current_input_holds": 0,
+                "herdr": {"admission": "open", "configured_channels": ["41"],
+                          "channel_endpoints": {"41": "local"}, "endpoints": {"local": {"local": True}}},
                 "row": dict(channel="41", provider="claude", state="bound", nonce="same",
                             pane="provider_running", pane_id="pane-1", launch_evidence="recorded", input_hold=None)}
 
@@ -390,7 +393,8 @@ class HerdrTurnSmoke(unittest.TestCase):
                  ("final row", lambda obs: [*obs[:-1], {**evidence, "row": {**evidence["row"], "provider": "codex"}}],
                   "not a verified running execution")]
         for key, value in (("surface", "GET /api/health"), ("validated", False), ("herdr", None), ("status_surface", "tmux"),
-                           ("current_input_holds", True), ("current_input_holds", 1)):
+                           ("current_input_holds", True), ("current_input_holds", 1),
+                           ("http_status", 503), ("http_status", None)):
             cases.append((key, lambda obs, k=key, v=value: [{**obs[0], k: v}, *obs[1:]], "evidence incomplete"))
         for name, change, reason in cases:
             with self.subTest(name):
@@ -399,6 +403,18 @@ class HerdrTurnSmoke(unittest.TestCase):
                 passed, detail = self.judge(result)
                 self.assertFalse(passed)
                 self.assertRegex(detail, f"Herdr observation unavailable: [^;]*{reason}")
+
+    def test_herdr_judge_requires_endpoint_proof_on_cold_final_and_lineage_observations(self):
+        for location in ("cold", "final", "lineage"):
+            for field, value in (("channel_endpoints", {}), ("endpoints", {"local": {"local": False}}),
+                                 ("configured_channels", ["999"])):
+                with self.subTest(location=location, field=field):
+                    result = self.collect()
+                    observed = (result["herdr_turn_lineage"]["T2"] if location == "lineage"
+                                else result["herdr_observations"][0 if location == "cold" else -1])
+                    observed["herdr"][field] = value
+                    passed, detail = self.judge(result)
+                    self.assertFalse(passed, detail)
 
     def test_herdr_judge_rejects_warm_relaunch_or_missing_nonce_despite_all_deliveries(self):
         for label, key, value, expected in (
@@ -607,172 +623,6 @@ class TransportEvidence(unittest.TestCase):
         self.assertIn("fetch transport timeout", detail)
 
 
-class GatewayReadyTest(unittest.TestCase):
-    def setUp(self):
-        self.details = []
-        self.now = self.read_duration = 0.0
-        self.calls = {"detail": 0, "read": 0}
-        self.writer_states = [[{"provider": "claude", "channel_id": "222", "accepts": True,
-                                "hold_reason": None}]]
-        self.server_errors = []
-        fixture = self
-
-        class Server(ThreadingHTTPServer):
-            daemon_threads = False
-
-            def handle_error(self, request, client_address):
-                fixture.server_errors.append(sys.exc_info()[1])
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def reply(self, payload):
-                body = json.dumps(payload).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_GET(self):
-                if self.path == "/api/health/detail":
-                    fixture.calls["detail"] += 1
-                    recovered, connected = (fixture.details.pop(0) if len(fixture.details) > 1
-                                            else fixture.details[0])
-                    payload = {"fully_recovered": recovered, "providers": [
-                        {"name": "claude", "runtime_role": "gateway", "connected": connected},
-                        {"name": "codex", "runtime_role": "gateway", "connected": True}]}
-                    writers = fixture.writer_states.pop(0) if len(fixture.writer_states) > 1 else fixture.writer_states[0]
-                    if writers is not None:
-                        payload["tui_o_writer_readiness"] = writers
-                    self.reply(payload)
-                elif self.path.startswith("/api/discord/channels/222/messages?"):
-                    fixture.calls["read"] += 1
-                    fixture.advance(fixture.read_duration)
-                    self.reply([])
-                else:
-                    self.send_error(404)
-
-        self.server = Server(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: self.assertEqual(self.server_errors, []))
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(thread.join)
-        self.addCleanup(self.server.shutdown)
-        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
-
-    def advance(self, seconds):
-        self.now += seconds
-
-    def wait(self, deadline_s):
-        with redirect_stdout(io.StringIO()):
-            return turn_smoke.wait_gateway_ready(base_url=self.base_url, cell="claude-herdr", channel_id="222",
-                                                 deadline_s=deadline_s, interval_s=1,
-                                                 clock=lambda: self.now, sleep=self.advance)
-
-    def test_ready_only_after_recovery_connection_and_a_channel_read(self):
-        self.details = [(False, False), (True, False), (True, True)]
-        ready, detail = self.wait(10)
-        self.assertTrue(ready, detail)
-        self.assertEqual(self.calls, {"detail": 3, "read": 1})
-
-    def test_a_gateway_that_never_connects_is_not_ready_at_the_deadline(self):
-        self.details = [(True, False)]
-        ready, detail = self.wait(3)
-        self.assertFalse(ready)
-        self.assertIn("gateway not connected: claude", detail)
-        self.assertEqual(self.calls["read"], 0)
-
-    def test_target_writer_must_accept_before_the_discord_probe(self):
-        self.details = [(True, True)]
-        ready = self.writer_states[0]
-        self.writer_states = [[dict(ready[0], accepts=False, hold_reason="writer boot replay")], [], ready]
-        accepted, detail = self.wait(10)
-        self.assertTrue(accepted, detail)
-        self.assertEqual(self.calls, {"detail": 3, "read": 1})
-
-    def test_missing_or_unready_or_foreign_writer_fails_at_the_existing_deadline(self):
-        self.details = [(True, True)]
-        own = self.writer_states[0][0]
-        for state, reason in [(None, "unavailable"), ([], "missing"),
-                              ([dict(own, channel_id="333")], "missing"),
-                              ([dict(own, provider="codex")], "missing"),
-                              ([dict(own, accepts=False, hold_reason="writer boot replay")], "writer boot replay"),
-                              ([dict(own, accepts="true")], "not accepting")]:
-            with self.subTest(state=state):
-                self.writer_states = [state]
-                accepted, detail = self.wait(3)
-                self.assertFalse(accepted, detail)
-                self.assertIn(reason, detail)
-        self.assertEqual(self.calls["read"], 0)
-
-    def test_a_channel_read_that_outlasts_the_deadline_is_not_ready(self):
-        self.details = [(True, True)]
-        self.read_duration = 15
-        ready, detail = self.wait(10)
-        self.assertEqual((ready, self.calls["read"]), (False, 1), detail)
-        self.assertIn("Discord read answered after the deadline", detail)
-
-    def test_ready_only_after_the_deadline_is_not_ready(self):
-        clock, timeouts = [0.0], []
-
-        def slow_detail(base_url, path, *, timeout):  # noqa: ARG001
-            timeouts.append(timeout)
-            clock[0] += 0.8
-            return 200, {"fully_recovered": True,
-                         "tui_o_writer_readiness": self.writer_states[0],
-                         "providers": [{"name": "claude", "runtime_role": "gateway", "connected": True}]}
-
-        class SlowClient:
-            def __init__(self, *, base_url, timeout_s):  # noqa: ARG002
-                timeouts.append(timeout_s)
-
-            def fetch_messages(self, channel_id, *, limit):  # noqa: ARG002
-                clock[0] += 0.8
-                return []
-
-        with patch.object(turn_smoke.cell_driver, "_read_api_json", slow_detail), \
-             patch.object(turn_smoke.cell_driver.discord, "DiscordClient", SlowClient), \
-             redirect_stdout(io.StringIO()):
-            ready, detail = turn_smoke.wait_gateway_ready(
-                base_url=self.base_url, cell="claude-herdr", channel_id="222", deadline_s=1.0,
-                clock=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-        self.assertFalse(ready, detail)
-        self.assertIn("not ready after 1.6s", detail)
-        self.assertEqual(timeouts[0], 1.0)
-        self.assertAlmostEqual(timeouts[1], 0.2, places=6)
-
-    def test_ready_health_after_the_deadline_cannot_start_the_discord_probe(self):
-        clock = [0.0]
-        def late_detail(*args, **kwargs):
-            clock[0] = 2.0
-            return 200, {"fully_recovered": True, "tui_o_writer_readiness": self.writer_states[0],
-                         "providers": [{"name": "claude", "runtime_role": "gateway", "connected": True}]}
-        with patch.object(driver, "_read_api_json", side_effect=late_detail), \
-             patch.object(driver.discord, "DiscordClient") as client, redirect_stdout(io.StringIO()):
-            ready, detail = turn_smoke.wait_gateway_ready(
-                base_url=self.base_url, cell="claude-herdr", channel_id="222", deadline_s=1.0,
-                clock=lambda: clock[0])
-        self.assertFalse(ready)
-        self.assertIn("health detail answered after the deadline", detail)
-        client.assert_not_called()
-
-    def test_cli_exits_1_with_one_fail_line_when_not_ready(self):
-        self.details = [(False, False)]
-        output = io.StringIO()
-        wait = turn_smoke.wait_gateway_ready
-        with redirect_stdout(output), patch.object(turn_smoke, "wait_gateway_ready",
-                side_effect=lambda **kwargs: wait(**kwargs, clock=lambda: self.now, sleep=self.advance)):
-            rc = turn_smoke.main(["gateway-ready", "--base-url", self.base_url, "--cell", "claude-herdr",
-                                  "--channel-id", "222", "--deadline-s", "3"])
-        self.assertEqual(rc, 1)
-        lines = output.getvalue().splitlines()
-        self.assertEqual([line for line in lines if line.startswith("gateway-ready FAIL")], [lines[-1]])
-        self.assertIn("startup recovery not finished", lines[-1])
-
-
 class CellResetTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -794,6 +644,8 @@ class CellResetTest(unittest.TestCase):
     channels: {codex: {id: '333'}}
 session_hosts: {herdr: {channels: {'222': local, '333': local}}}
 """, encoding="utf-8")
+        self.detail_status = 200
+        self.admission = "open"
         self.identities = {"claude": None, "codex": None}
         self.queue_holds_input = {"222": False, "333": False}
         self.mailbox_overrides = {}
@@ -810,7 +662,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.lock_observations = []
         self.clear_content = "세션을 초기화했어요. 대기 메시지 0건을 비웠어요."
         self.claude_writer = {"provider": "claude", "channel_id": "222", "accepts": True}
-        self.writers = [self.claude_writer]
+        self.codex_writer = {"provider": "codex", "channel_id": "333", "accepts": True}
+        self.writers = [self.claude_writer, self.codex_writer]
         self.writers_after_e1 = None
         fixture = self
 
@@ -833,7 +686,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                             and "E-1" in injected.read_text().splitlines()):
                         writers = fixture.writers_after_e1
                     reconnect = dict.fromkeys(("channels", "published", "withheld", "unknown", "pending"), 0)
-                    herdr = {"admission": "open", "restart_required": False, "endpoints": fixture.boot_endpoints,
+                    herdr = {"admission": fixture.admission, "restart_required": False, "endpoints": fixture.boot_endpoints,
                              "configured_channels": list(fixture.boot_channel_endpoints), "channel_endpoints": fixture.boot_channel_endpoints,
                              "input_holds": 0, "reconnect": reconnect}
                     self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
@@ -848,7 +701,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                          **fixture.mailbox_overrides.get(channel, {})}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
                         if channel not in fixture.absent_mailboxes
-                    ], "persisted_queues": fixture.persisted_queues})
+                    ], "persisted_queues": fixture.persisted_queues}, fixture.detail_status)
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
                 elif self.path == "/api/rate-limits?channel_id=333" and fixture.codex_exhausted:
@@ -911,6 +764,28 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.cleared, {"222", "333"})
         self.assertIn("COVERAGE=E-50=pass E-51=pass", result.stdout)
+
+    def test_non_200_detail_neither_resets_nor_passes_preflight(self):
+        self.detail_status = 202
+        with self.assertRaisesRegex(ValueError, "HTTP 202"):
+            self.reset()
+        self.assertEqual(self.preflight(), 2)
+        self.assertIn("HTTP 202", self.output.getvalue())
+        self.assertEqual(self.mutations(), [])
+
+    def test_closed_admission_does_not_allow_clear(self):
+        self.admission = "closed"
+        with self.assertRaisesRegex(ValueError, "admission closed"):
+            self.reset()
+        self.assertEqual(self.mutations(), [])
+
+    def test_foreign_same_workspace_session_does_not_trigger_clear(self):
+        self.sessions = [{"channel_id": "999", "status": "active", "provider": "claude",
+                          "agent_id": driver.cell_default_agent("claude-herdr"),
+                          "session_key": f"host:{driver.cell_workspace_substring('claude-herdr')}-t999"}]
+        self.reset()
+        self.assertEqual(self.mutations(), [])
+        self.assertEqual(self.preflight(), 0)
 
     def test_cell_reset_rejects_missing_boot_binding_before_clear(self):
         for binding in ({"333": "local"}, {"222": "unknown"}, {"222": "remote"}):
@@ -1023,12 +898,16 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertEqual(self.cleared, {"222"})
         self.assertEqual(self.sessions, [])
 
-    def test_session_busy_predicate_preserves_e1_target_matching(self):
+    def test_session_busy_predicate_prioritizes_explicit_channel_and_agent_identity(self):
         workspace = driver.cell_workspace_substring("claude-herdr")
         for payload, expected in (
             ([{"channel_id": "222", "status": "turn_active"}], True),
             ({"sessions": [{"channelId": "222", "status": "TURN_BUSY"}]}, True),
-            ([{"channel_id": "999", "session_key": f"claude/host:{workspace}-t999", "status": "active"}], True),
+            ([{"channel_id": "999", "session_key": f"claude/host:{workspace}-t999",
+               "agent_id": driver.cell_default_agent("claude-herdr"), "status": "active"}], False),
+            ([{"channel_id": "222", "provider": "codex", "status": "active"}], False),
+            ([{"agent_id": "other", "session_key": f"claude/host:{workspace}", "status": "active"}], False),
+            ([{"agent_id": driver.cell_default_agent("claude-herdr"), "status": "active"}], True),
             ([{"channel_id": "222", "status": "idle"}], False),
             ([{"channel_id": "999", "status": "turn_active"}, None], False),
         ):
@@ -1190,9 +1069,11 @@ exit "$rc"
                               capture_output=True, text=True, timeout=120)
 
     def test_quota_skips_report_the_limit_without_changing_the_idle_streak(self):
+        self.writers.remove(self.codex_writer)
         self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
         self.assertIn("consecutive=1", self.deploy_round_trip(run_all=True).stdout)
         held = self.writers.pop()
+        self.writers.append(self.codex_writer)
         self.codex_exhausted = True
         rounds = [self.deploy_round_trip(run_all=True) for _ in range(3)]
         self.assertEqual([r.returncode for r in rounds], [0, 0, 0], rounds[-1].stdout)
@@ -1201,6 +1082,7 @@ exit "$rc"
             self.assertIn("COVERAGE=E-50=pass E-51=skipped E-51: provider quota exhausted", result.stdout)
         self.assertNotIn("E-51", (self.root / "injected").read_text())
         self.codex_exhausted = False
+        self.writers.remove(self.codex_writer)
         self.writers.append(held)
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -1249,7 +1131,7 @@ exit "$rc"
     def test_e50_requires_fresh_writer_readiness_after_e1(self):
         other_writer = dict(self.claude_writer, channel_id="999")
         self.writers.append(other_writer)
-        self.writers_after_e1 = [other_writer]
+        self.writers_after_e1 = [other_writer, self.codex_writer]
         injected = self.root / "injected"
 
         result = self.deploy_round_trip(run_all=True)
@@ -1290,6 +1172,7 @@ exit "$rc"
 
     def test_unready_codex_writer_skips_e51_with_its_hold_reason(self):
         hold = "O channel 333 runs only on the gateway with its writer ready"
+        self.writers.remove(self.codex_writer)
         self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": hold})
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
@@ -1303,7 +1186,7 @@ exit "$rc"
                  f"셀 점검이 필요합니다. 마지막 사유: {reason}")
         for ready, alerts, streak in (
                 (False, [], 1), (False, [alert], 2), (False, [], 3), (True, [], None), (False, [], 1)):
-            self.writers = [self.claude_writer]
+            self.writers = [self.claude_writer, self.codex_writer] if ready else [self.claude_writer]
             if not ready:
                 self.writers.append({"provider": "codex", "channel_id": "333", "accepts": False, "hold_reason": "held"})
             result = self.deploy_round_trip(run_all=True)

@@ -612,7 +612,7 @@ class AutonomousDispatchTests(unittest.TestCase):
         self.assertIn("E-36", {scenario["id"] for scenario in loaded["claude-herdr"]})
 
     def test_health_and_autonomous_schema_still_reject_unknown_options(self):
-        for kind, action, params in (("steps", "assert_health", {"require_status": ["healthy"]}),
+        for kind, action, params in (("steps", "assert_health", {"timeout_s": 1}),
                                      ("assertions", "autonomous_background_turn", self.spec["autonomous_background_turn"])):
             driver.validate_scenario_schema({kind: [{action: params}]})
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, "unsupported"):

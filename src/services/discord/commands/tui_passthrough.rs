@@ -439,13 +439,6 @@ mod host_guard_tests {
             .on_thread_start(install)
             .build()
             .unwrap();
-        let border = "─".repeat(160);
-        let view = |body: &str| {
-            format!(
-                "\n{border}\n❯\u{a0}{body}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
-            )
-        };
-        let ready = view("");
         let retired_transport = ScriptedTmux::install();
         runtime.block_on(await_within(async {
             let (db, pool) = postgres().await;
@@ -547,13 +540,6 @@ mod host_guard_tests {
             ).unwrap();
             let set_title = |title: &str| rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work","terminal_title":title}}));
             set_title("work");
-            let screen_reply = |screen: &str| {
-                json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1",
-                    "source":"recent_unwrapped","format":"text",
-                    "text":screen,"revision":1,"truncated":false}})
-            };
-            let set_screen = |screen: &str| rig.answer("pane.read", screen_reply(screen));
-            set_screen(&ready);
 
             let mock = discord_mock::DiscordMockState::new();
             mock.add_thread(thread.get(), parent.get());
@@ -581,31 +567,24 @@ mod host_guard_tests {
                 assert!(rig.sends().is_empty());
                 assert!(retired_transport.take_calls().is_empty());
                 set_title("work");
-            } else {
-                rig.answer_after_send("pane.read", screen_reply(&view("/compact")));
-                rig.answer_after_key("enter", "pane.read", screen_reply(&ready));
             }
             let notice = compact::notice(&shared, &provider, thread, &logical).await;
             assert!(notice.contains("전달했습니다"), "{notice}");
             let sends = rig.sends();
-            assert_eq!(sends.len(), 2);
             assert!(sends.iter().all(|p| p["pane_id"] == PANE));
-            assert_eq!(
-                sends[0]["text"],
-                if codex { "\x1b[200~/compact\x1b[201~" } else { "/compact" }
-            );
-            assert_eq!(sends[1]["keys"], json!(["enter"]));
+            let (emptied, command) = sends.split_at(sends.len() - 2);
+            if codex {
+                assert!(emptied.is_empty());
+                assert_eq!(command[0]["text"], "\x1b[200~/compact\x1b[201~");
+            } else {
+                assert_eq!(emptied.len(), 1);
+                assert_eq!(emptied[0]["keys"], json!(["ctrl+s"]));
+                assert_eq!(command[0]["text"], "/compact");
+            }
+            assert_eq!(command[1]["keys"], json!(["enter"]));
             assert!(retired_transport.take_calls().is_empty());
             if !codex {
                 assert_compact_relay(&shared, thread, &logical, &mock).await;
-                rig.answer_after_send("pane.read", screen_reply(&view("/compact changed draft")));
-                let before = rig.sends().len();
-                let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
-                assert!(matches!(approved.send(&shared, thread).await, Outcome::Indeterminate(_)));
-                let sent = rig.sends();
-                assert_eq!(sent.len(), before + 1);
-                assert_eq!(sent[before]["text"], "/compact");
-                set_screen(&ready);
             }
 
             let sends = rig.sends();

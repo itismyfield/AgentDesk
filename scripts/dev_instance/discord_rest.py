@@ -101,7 +101,8 @@ class Client:
         result = self._request('command','POST',f'/channels/{snowflake(channel)}/messages',
                                {'content':text,'allowed_mentions':{'parse':[]}})
         if (type(result) is not dict or result.get('channel_id') != channel
-                or result.get('author',{}).get('id') != command):
+                or result.get('author',{}).get('id') != command or result['author'].get('bot') is not True
+                or result.get('webhook_id') is not None):
             raise InstanceError('input message identity mismatch')
         return snowflake(result.get('id'))
 

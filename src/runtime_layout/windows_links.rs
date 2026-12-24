@@ -7,14 +7,12 @@ pub(super) fn create_directory_junction(source: &Path, link: &Path) -> io::Resul
     let system_root = std::env::var_os("SystemRoot")
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not set"))?;
     let powershell = Path::new(&system_root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    // Paths are data in separate environment variables, never interpolated
-    // into shell source. Windows PowerShell is also used by our task installer.
     let output = Command::new(powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command",
             "$ErrorActionPreference='Stop'; $target=[System.Management.Automation.WildcardPattern]::Escape($env:AGENTDESK_RUNTIME_TARGET); Set-Location -LiteralPath ([IO.Path]::GetDirectoryName($env:AGENTDESK_RUNTIME_LINK)); New-Item -ItemType Junction -Path . -Name ([IO.Path]::GetFileName($env:AGENTDESK_RUNTIME_LINK)) -Target $target | Out-Null"])
         .env("AGENTDESK_RUNTIME_LINK", std::path::absolute(link)?)
         .env("AGENTDESK_RUNTIME_TARGET", std::path::absolute(source)?)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .creation_flags(0x08000000)
         .output()?;
     if output.status.success() {
         Ok(())

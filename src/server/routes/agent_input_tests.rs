@@ -681,7 +681,16 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
         Router::new().nest(
             "/api",
-            capture.router(state.clone(), driver).with_state(state),
+            capture
+                .router(state.clone(), driver)
+                .merge(crate::server::routes::protected_api_domain(
+                    Router::new().route(
+                        "/routines/{id}/runs",
+                        axum::routing::get(crate::server::routes::routines::list_routine_runs),
+                    ),
+                    state.clone(),
+                ))
+                .with_state(state),
         )
     }
 
@@ -821,6 +830,434 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             capture.clone(),
         );
         (app, pool, db, capture, (pane, runtime))
+    }
+
+    struct ScreenFixture {
+        app: Router,
+        pool: sqlx::PgPool,
+        db: TestPostgresDb,
+        store: crate::services::routines::RoutineStore,
+        loader: crate::services::routines::RoutineScriptLoader,
+        id: String,
+    }
+
+    impl ScreenFixture {
+        async fn new(root: &std::path::Path, rounds: u8) -> Self {
+            Self::scheduled(root, rounds, chrono::Utc::now()).await
+        }
+
+        async fn scheduled(
+            root: &std::path::Path,
+            rounds: u8,
+            due: chrono::DateTime<chrono::Utc>,
+        ) -> Self {
+            use crate::services::routines::{NewRoutine, RoutineScriptLoader, RoutineStore};
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                "handoff-agent",
+                Some("7896451"),
+                None,
+            )
+            .await;
+            let app = handoff_app(root, Some(pool.clone()), None, SERVING, Fake::default());
+            let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(pool.clone()),
+                "UTC",
+                4096,
+            );
+            let loader = RoutineScriptLoader::new().unwrap();
+            let path = root.join("gate.js");
+            std::fs::write(&path,r#"agentdesk.routines.register({
+                name: "Screen gate",
+                tick(ctx) {
+                    const cp = ctx.checkpoint;
+                    if (cp.round > 0 &&
+                        (cp.id !== ctx.run.id || ctx.trigger?.source !== "human_gate" ||
+                         ctx.trigger.type !== "screen" || ctx.trigger.outcome !== "done" ||
+                         ctx.trigger.generation !== cp.round)) throw Error("wrong screen continuation");
+                    if (cp.round === cp.rounds) return {action:"complete",result:{id:ctx.run.id, trigger:ctx.trigger, checkpoint:cp}};
+                    return {action:"pause",human_gate:{type:"screen"},checkpoint:{round:cp.round+1,rounds:cp.rounds,id:ctx.run.id}};
+                }
+            });"#).unwrap();
+            let script_ref = loader.load_script(root, &path).unwrap();
+            let routine = store
+                .attach_routine(NewRoutine {
+                    agent_id: Some("handoff-agent".into()),
+                    fallback_agent_id: None,
+                    max_retries: None,
+                    script_ref: Some(script_ref),
+                    name: "Screen gate".into(),
+                    status: None,
+                    execution_strategy: "fresh".into(),
+                    schedule: None,
+                    next_due_at: Some(due),
+                    checkpoint: Some(json!({"round":0,"rounds":rounds})),
+                    discord_thread_id: None,
+                    timeout_secs: None,
+                    post_prompt: None,
+                })
+                .await
+                .unwrap();
+            Self {
+                app,
+                pool,
+                db,
+                store,
+                loader,
+                id: routine.id,
+            }
+        }
+
+        async fn tick(&self) -> crate::services::routines::runtime::RoutineRunOutcome {
+            let (count, mut results) = crate::services::routines::run_due_tick(
+                &self.store,
+                &self.loader,
+                None,
+                None,
+                1,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!((count, results.len()), (1, 1));
+            results.pop().unwrap()
+        }
+
+        async fn reference(&self) -> crate::services::routines::store::ScreenWaitRef {
+            let response = send(
+                &self.app,
+                "GET",
+                &format!("/api/routines/{}/runs", self.id),
+                LOCAL,
+                &[("authorization", BEARER)],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = json_body(response).await;
+            let row = &body["runs"][0];
+            assert_eq!(row["status"], "paused", "{row}");
+            assert!(row["finished_at"].is_null() && row["lease_expires_at"].is_null());
+            serde_json::from_value(row["routine_wait"].clone()).unwrap()
+        }
+
+        async fn request(
+            &self,
+            agent: &str,
+            wait: &crate::services::routines::store::ScreenWaitRef,
+        ) -> axum::response::Response {
+            send(
+                &self.app,
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                &[("authorization", BEARER)],
+                json!({"agent_id":agent,"pid":41,"window_id":93,"routine_wait":wait}),
+            )
+            .await
+        }
+
+        async fn link(
+            &self,
+            wait: &crate::services::routines::store::ScreenWaitRef,
+        ) -> (String, String) {
+            let response = self.request("handoff-agent", wait).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let issued = json_body(response).await;
+            let id = issued["url"].as_str().unwrap().rsplit('/').next().unwrap();
+            let path = format!("/api/handoff/{id}");
+            let first = send(
+                &self.app,
+                "GET",
+                &format!("{path}/screen"),
+                TAILNET,
+                &[],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(first.status(), StatusCode::OK);
+            let viewer = first.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            (format!("{path}/done"), viewer)
+        }
+
+        async fn done(&self, path: &str, cookie: &str) -> axum::response::Response {
+            send(
+                &self.app,
+                "POST",
+                path,
+                TAILNET,
+                &[("cookie", cookie)],
+                json!({}),
+            )
+            .await
+        }
+
+        async fn dispose(self) {
+            self.pool.close().await;
+            self.db.drop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_early_expiry_preserves_booking_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let future = chrono::Utc::now() + chrono::Duration::hours(2);
+        let fx = ScreenFixture::scheduled(root.path(), 1, future).await;
+        let booked = fx
+            .store
+            .get_routine(&fx.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at
+            .unwrap();
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (done, cookie) = fx.link(&fx.reference().await).await;
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(future - chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        let screen = send(
+            &fx.app,
+            "GET",
+            &done.replace("/done", "/screen"),
+            TAILNET,
+            &[("cookie", &cookie)],
+            Value::Null,
+        )
+        .await;
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(
+            (screen.status(), routine.next_due_at),
+            (StatusCode::GONE, Some(booked))
+        );
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_manual_pause_releases_run_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let fx = ScreenFixture::new(root.path(), 1).await;
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        assert!(fx.store.pause_routine(&fx.id).await.unwrap());
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, true, None,
+        )
+        .await
+        .unwrap();
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(routine.pause_reason.as_deref(), Some("manual"));
+        assert!(fx.store.resume_routine(&fx.id, None).await.unwrap());
+        let next = fx
+            .store
+            .claim_run_now(&fx.id)
+            .await
+            .unwrap()
+            .expect("manual resume must allow immediate execution");
+        assert_ne!(next.run_id, outcome.unwrap().run_id);
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_resumes_same_run_once_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let fx = ScreenFixture::new(root.path(), 1).await;
+        let paused = fx.tick().await;
+        assert_eq!(paused.status, "paused");
+        let reference = fx.reference().await;
+        assert_eq!(
+            (&reference.run_id, reference.generation),
+            (&paused.run_id, 1)
+        );
+        assert_eq!(
+            fx.request("other-agent", &reference).await.status(),
+            StatusCode::GONE
+        );
+        for prompt in [Value::Null, json!("ordinary input")] {
+            let response = send(&fx.app, "POST", "/api/handoffs", LOCAL, &[("authorization", BEARER)],
+                json!({"agent_id":"handoff-agent","pid":41,"window_id":93,"routine_wait":reference,"resume_prompt":prompt})).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let (done, cookie) = fx.link(&reference).await;
+        assert_eq!(
+            fx.request("handoff-agent", &reference).await.status(),
+            StatusCode::GONE
+        );
+        assert_eq!(fx.done(&done, "").await.status(), StatusCode::GONE);
+        assert!(!fx.store.resume_routine(&fx.id, None).await.unwrap());
+        assert!(!fx.store.pause_routine(&fx.id).await.unwrap());
+        let (a, b) = tokio::join!(fx.done(&done, &cookie), fx.done(&done, &cookie));
+        let (ok, duplicate) = if a.status() == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(
+            (ok.status(), duplicate.status()),
+            (StatusCode::OK, StatusCode::GONE)
+        );
+        assert_eq!(json_body(ok).await["resume_status"], "delivered");
+        let restart =
+            crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+                Arc::new(fx.pool.clone()),
+                "UTC",
+                4096,
+            );
+        assert_eq!(
+            restart
+                .expire_screen_waits(Some(chrono::Utc::now() + chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            restart
+                .claim_placed_due_runs(1, async |_| Ok(false))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let (a, b) = tokio::join!(restart.claim_due_runs(1), fx.store.claim_due_runs(1));
+        let claims: Vec<_> = a.unwrap().into_iter().chain(b.unwrap()).collect();
+        assert_eq!(claims.len(), 1);
+        let (_, outcomes) = crate::services::routines::execute_due_runs(
+            &restart, &fx.loader, None, None, None, false, claims,
+        )
+        .await;
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            (&outcomes[0].run_id, outcomes[0].status.as_str()),
+            (&reference.run_id, "succeeded")
+        );
+        let result = outcomes[0].result_json.as_ref().unwrap();
+        assert_eq!(result["id"], reference.run_id.as_str());
+        assert_eq!(result["checkpoint"]["round"].as_f64(), Some(1.0));
+        let generation = &result["trigger"]["generation"];
+        assert_eq!(generation.as_f64(), Some(1.0));
+        assert_eq!(
+            result["trigger"],
+            json!({"source":"human_gate","type":"screen","outcome":"done","generation":generation})
+        );
+        assert!(restart.claim_due_runs(1).await.unwrap().is_empty());
+        assert_eq!(restart.list_runs(&fx.id, 10).await.unwrap().len(), 1);
+        let inputs: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM intake_outbox)+(SELECT count(*) FROM message_outbox)",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(inputs, 0);
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_restart_expires_and_rejects_stale_done_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let mut fx = ScreenFixture::new(root.path(), 2).await;
+        assert_eq!(fx.tick().await.status, "paused");
+        let lost = fx.reference().await;
+        let (done, cookie) = fx.link(&lost).await;
+        fx.app = handoff_app(
+            root.path(),
+            Some(fx.pool.clone()),
+            None,
+            SERVING,
+            Fake::default(),
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        assert_eq!(
+            fx.request("handoff-agent", &lost).await.status(),
+            StatusCode::GONE
+        );
+        let due: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT screen_expires_at FROM routine_runs WHERE id=$1")
+                .bind(&lost.run_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(due - chrono::Duration::microseconds(1)))
+                .await
+                .unwrap(),
+            0
+        );
+        let mut owner = fx.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM routines WHERE id=$1 FOR UPDATE")
+            .bind(&fx.id)
+            .fetch_one(&mut *owner)
+            .await
+            .unwrap();
+        let skipped = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fx.store.expire_screen_waits(Some(due)),
+        )
+        .await
+        .expect("expiry must skip a locked routine")
+        .unwrap();
+        assert_eq!(skipped, 0);
+        owner.rollback().await.unwrap();
+        assert_eq!(fx.store.expire_screen_waits(Some(due)).await.unwrap(), 1);
+        let closed = fx.store.list_runs(&fx.id, 1).await.unwrap().pop().unwrap();
+        assert_eq!(closed.status, "skipped");
+        assert_eq!(closed.result_json.unwrap()["reason"], "screen_expired");
+        assert!(closed.finished_at.is_some() && closed.routine_wait.is_none());
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert!(routine.in_flight_run_id.is_none() && routine.next_due_at.is_none());
+        assert_eq!(routine.checkpoint.unwrap()["round"], 0);
+        let new_run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        assert_ne!(new_run.run_id, lost.run_id);
+        let paused = crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, new_run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(paused.status, "paused");
+        let first = fx.reference().await;
+        assert_eq!(
+            fx.request("handoff-agent", &lost).await.status(),
+            StatusCode::GONE
+        );
+        let (done, cookie) = fx.link(&first).await;
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        let second_pause = fx.tick().await;
+        assert_eq!(second_pause.run_id, first.run_id);
+        let second = fx.reference().await;
+        assert_eq!((first.generation, second.generation), (1, 2));
+        assert_ne!(first.handoff_ref, second.handoff_ref);
+        let (done, cookie) = fx.link(&second).await;
+        assert!(!first.complete(&fx.pool, "handoff-agent").await.unwrap());
+        assert!(fx.store.claim_due_runs(1).await.unwrap().is_empty());
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        let outcome = fx.tick().await;
+        assert_eq!(
+            (outcome.run_id, outcome.status),
+            (second.run_id, "succeeded".to_owned())
+        );
+        assert_eq!(
+            outcome.result_json.unwrap()["trigger"]["generation"].as_f64(),
+            Some(2.0)
+        );
+        fx.dispose().await;
     }
 
     async fn create_link(app: &Router) -> axum::response::Response {
@@ -1492,6 +1929,23 @@ mod dashboard_response_types {
         bindings.response::<campaigns::CampaignDeleteResponse>();
         bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
         bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
+        bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
+        bindings.response::<super::super::projects::ProjectListResponse>();
+        bindings.response::<super::super::projects::ProjectResponse>();
+        bindings.response::<super::super::projects::ProjectStopResponse>();
+        bindings.response::<super::super::projects::ProjectEventsResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemListResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemMoveResponse>();
+        bindings.response::<super::super::projects::items::ProjectItemActionResponse>();
+        bindings.response::<super::super::projects::items::ProjectRunResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunsResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunDetailResponse>();
+        bindings.response::<super::super::projects::runs::ProjectNextRunsResponse>();
+        bindings.response::<super::super::projects::runs::ProjectRunSubmitResponse>();
+        bindings.response::<super::super::projects::runs::ProjectEvalBatchResponse>();
+        bindings.response::<super::super::projects::artifacts::ProjectArtifactResponse>();
+        bindings.response::<crate::db::projects::evals::ProjectEvalReportResponse>();
         bindings.response::<super::super::projects::PipelineResponse>();
         bindings.response::<super::super::projects::PipelineRevisionsResponse>();
         bindings.response::<crate::db::projects::pipelines::Saved>();

@@ -61,7 +61,6 @@ fn claude_login_presence_is_metadata_only_and_fails_closed() {
         command.get_args().collect::<Vec<_>>(),
         ["find-generic-password", "-s", "Claude Code-credentials"]
     );
-    // The host's own shell: Windows has no `/bin/sh` to report an exit status.
     let (shell, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {

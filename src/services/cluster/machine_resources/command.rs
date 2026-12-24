@@ -1,4 +1,3 @@
-//! Small, bounded host probes shared by GPU and network discovery.
 use std::process::Stdio;
 use std::time::Duration;
 
