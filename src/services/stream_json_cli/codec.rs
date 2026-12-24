@@ -188,7 +188,7 @@ impl StreamJsonCodec for AgyCodec {
                         stderr.trim().to_string()
                     }
                 }),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: stderr.to_string(),
                 exit_code,
             }]);
@@ -196,7 +196,7 @@ impl StreamJsonCodec for AgyCodec {
         if let Some(Err(message)) = terminal {
             return Ok(vec![StreamMessage::Error {
                 message,
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: stderr.to_string(),
                 exit_code,
             }]);
@@ -207,7 +207,7 @@ impl StreamJsonCodec for AgyCodec {
                     .last_step_error
                     .take()
                     .unwrap_or_else(|| "AGY stream ended without a terminal result".to_string()),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: stderr.to_string(),
                 exit_code,
             }]);
@@ -215,7 +215,7 @@ impl StreamJsonCodec for AgyCodec {
         if self.body.trim().is_empty() {
             return Ok(vec![StreamMessage::Error {
                 message: empty_success_message(self.last_step_error.as_deref(), stderr),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: stderr.to_string(),
                 exit_code,
             }]);
