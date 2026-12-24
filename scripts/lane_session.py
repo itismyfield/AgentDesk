@@ -1,3 +1,4 @@
+import ctypes
 import fcntl
 import json
 import math
@@ -7,8 +8,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,9 +19,15 @@ from lane_accounts import pick
 
 LIMIT = 4 * 1024 * 1024
 WAIT_S = 600
+GRACE_S = 2
+ADOPT_ORPHANS = 36
 
 
 class Unobserved(Exception):
+    pass
+
+
+class Stopped(Exception):
     pass
 
 
@@ -151,18 +159,65 @@ def owns_group(group, lock):
     return result.returncode == 0 and any(s.startswith(b"p") for s in result.stdout.splitlines())
 
 
+def interrupt(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Stopped()
+
+
+def descendants(groups):
+    command = ["/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat="]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, start_new_session=True) as ps:
+        listed = [line.split() for line in ps.stdout]
+    if ps.returncode:
+        raise OSError("process list unavailable")
+    rows = [tuple(map(int, row[:4])) for row in listed if row[4][0] != "Z" and int(row[0]) != ps.pid]
+    family = {os.getpid()}
+    while grown := {pid for pid, parent, *_ in rows if parent in family} - family:
+        family |= grown
+    groups &= {group for _, _, group, _ in rows}
+    groups |= {group for pid, _, group, _ in rows if pid in family}
+    return {pid for pid, _, group, uid in rows if group in groups and uid == os.getuid()} - {os.getpid()}
+
+
+def clear(groups):
+    deadline, asked = time.monotonic() + GRACE_S, set()
+    while left := descendants(groups):
+        force = time.monotonic() >= deadline
+        for pid in left if force else left - asked:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+        asked |= left
+        time.sleep(0.05)
+
+
+def attend(command, active, fds, groups):
+    adopts = sys.platform == "linux" and ctypes.CDLL(None).prctl(ADOPT_ORPHANS, 1, 0, 0, 0) == 0
+    try:
+        child = subprocess.Popen(command, cwd=active, pass_fds=fds)
+    except OSError:
+        return 126
+    while True:
+        pid, status = os.waitpid(-1, 0 if adopts else os.WNOHANG)
+        if pid == child.pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return child.returncode
+        if not pid:
+            with suppress(OSError):
+                descendants(groups)
+            time.sleep(1)
+
+
 def supervise(folder, number, fds, command):
     folder, number = Path(folder), int(number)
-    active = folder / f"turn-{number}"
-    save(active / "owner.json", {"pgid": os.getpgrp()})
-    if (folder / "cancel").exists():
-        rc = -signal.SIGTERM
-    else:
-        try:
-            rc = subprocess.run(command, cwd=active, pass_fds=fds, check=False).returncode
-        except OSError:
-            rc = 126
-    save(folder / "exit.json", {"turn": number, "code": rc, "at": timestamp(instant())})
+    active, groups = folder / f"turn-{number}", set()
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        save(active / "owner.json", {"pgid": os.getpgrp()})
+        rc = -signal.SIGTERM if (folder / "cancel").exists() else attend(command, active, fds, groups)
+        clear(groups)
+        save(folder / "exit.json", {"turn": number, "code": rc, "at": timestamp(instant())})
+    except Stopped:
+        clear(groups)
 
 
 def observation(command, request, cwd=None, env=None):
@@ -331,7 +386,11 @@ class Lane:
         group = owner.get("pgid")
         if owns_group(group, self.lock):
             try:
-                os.killpg(group, signal.SIGKILL if was else signal.SIGTERM)
+                supervised = os.getpgid(group) == group
+            except ProcessLookupError:
+                supervised = False
+            try:
+                os.killpg(group, signal.SIGKILL if was and not supervised else signal.SIGTERM)
             except ProcessLookupError:
                 pass
         return self.report("pending", check_after_s=5)
