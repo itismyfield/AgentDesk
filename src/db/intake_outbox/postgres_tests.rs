@@ -1754,10 +1754,10 @@ async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
     };
     let enforce = Some((5_u32, 300_u64));
     for (channel, attempt, age_secs, retry, expected) in [
+        ("7651014", 1, 0, None, 1),
         ("7651011", 1, 0, enforce, 0),
         ("7651012", 5, 0, enforce, 1),
         ("7651013", 1, 301, enforce, 1),
-        ("7651014", 1, 0, None, 1),
         ("7651015", 1, 90_000, enforce, 0),
     ] {
         let id = insert_pending(&pool, &payload(channel, channel), attempt, None)

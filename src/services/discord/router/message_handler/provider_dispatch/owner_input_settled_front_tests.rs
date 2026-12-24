@@ -427,24 +427,17 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     standby.settings.write().await.allowed_channel_ids = vec![CHANNEL];
     registry.register("claude".into(), standby.clone()).await;
-    let (source, reason, target, bot, content, key): (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-    ) = sqlx::query_as(
-        "SELECT source, reason_code, target, bot, content, session_key FROM message_outbox",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM message_outbox m")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let field = |name: &str| rows[0][name].as_str().unwrap();
     let (status, body) = crate::services::discord::outbound::recovery_notice::deliver(
         &*registry,
-        (&source, Some(&reason)),
-        (&target, &bot),
-        (&content, Some(&key)),
+        (field("source"), Some(field("reason_code"))),
+        (field("target"), field("bot")),
+        (field("content"), Some(field("session_key"))),
     )
     .await
     .expect("the reply route takes this notice");
@@ -453,7 +446,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|body| body["content"] == content.as_str())
+        .filter(|body| body["content"] == rows[0]["content"])
         .cloned()
         .collect();
     assert_eq!(replies.len(), 1);
