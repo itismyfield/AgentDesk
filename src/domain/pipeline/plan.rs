@@ -41,6 +41,8 @@ pub struct Waiting {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemStage"))]
 pub struct StageView {
     pub id: String,
     pub key: String,

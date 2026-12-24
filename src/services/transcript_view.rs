@@ -176,6 +176,7 @@ pub enum TranscriptEventsMode {
 pub struct TranscriptListOptions<'a> {
     pub limit: usize,
     pub channel_id: Option<&'a str>,
+    pub q: Option<&'a str>,
     pub before: Option<TranscriptCursor>,
     pub events: TranscriptEventsMode,
 }
@@ -240,6 +241,11 @@ async fn transcript_page(
         }
         if let Some(channel) = options.channel_id {
             q.push(" AND st.channel_id = ").push_bind(channel);
+        }
+        if let Some(term) = options.q.map(str::trim).filter(|term| !term.is_empty()) {
+            q.push(" AND POSITION(LOWER(")
+                .push_bind(term)
+                .push(") IN LOWER(COALESCE(st.user_message, '') || ' ' || COALESCE(st.assistant_message, ''))) > 0");
         }
         if let Some(key) = &options.before {
             if let Some(ts) = key.created_at {
@@ -357,12 +363,13 @@ pub async fn list_transcripts_page_pg(
     transcript_page(pool, agent_id, options, None).await
 }
 
-impl TranscriptListOptions<'_> {
-    fn full(limit: usize) -> Self {
+impl<'a> TranscriptListOptions<'a> {
+    fn full(limit: usize, q: Option<&'a str>) -> Self {
         Self {
             limit,
             before: None,
             channel_id: None,
+            q,
             events: TranscriptEventsMode::Full,
         }
     }
@@ -372,9 +379,10 @@ pub async fn list_transcripts_pg(
     pool: &PgPool,
     agent_id: &str,
     limit: usize,
+    q: Option<&str>,
 ) -> Result<Vec<TranscriptView>, sqlx::Error> {
     Ok(
-        list_transcripts_page_pg(pool, agent_id, TranscriptListOptions::full(limit))
+        list_transcripts_page_pg(pool, agent_id, TranscriptListOptions::full(limit, q))
             .await?
             .transcripts,
     )
@@ -388,7 +396,7 @@ pub async fn get_transcript_pg(
     Ok(transcript_page(
         pool,
         agent_id,
-        TranscriptListOptions::full(1),
+        TranscriptListOptions::full(1, None),
         Some(turn_id),
     )
     .await?

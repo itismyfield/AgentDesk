@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -239,12 +239,27 @@ pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str)
     Err(conflict("judge_not_evaluated", rule).with_context("stage", stage))
 }
 
-pub async fn report(pool: &PgPool, project: &str) -> Result<Value> {
-    let results = events::list(pool, project, Some(EVALUATED), 0).await?;
-    let overruled: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('stage', j.stage_id,
-             'accepted', COUNT(*) FILTER (WHERE j.outcome = 'failed' AND m.accepted_by IS NOT NULL),
-             'redone', COUNT(*) FILTER (WHERE j.outcome = 'passed' AND m.failures @> '[{\"from\": null}]'))
+#[derive(Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectEvalReportResponse {
+    evals: Vec<events::Event>,
+    overruled: Vec<ProjectEvalOverride>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+struct ProjectEvalOverride {
+    stage: String,
+    accepted: i64,
+    redone: i64,
+}
+
+pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
+    let evals = events::list(pool, project, Some(EVALUATED), 0).await?;
+    let overruled = sqlx::query_as(
+        "SELECT j.stage_id AS stage,
+             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND m.accepted_by IS NOT NULL) AS accepted,
+             COUNT(*) FILTER (WHERE j.outcome = 'passed' AND m.failures @> '[{\"from\": null}]') AS redone
          FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
          JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
          JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = j.stage_id
@@ -256,5 +271,5 @@ pub async fn report(pool: &PgPool, project: &str) -> Result<Value> {
     .bind(project)
     .fetch_all(pool)
     .await?;
-    Ok(json!({"evals": results, "overruled": overruled}))
+    Ok(ProjectEvalReportResponse { evals, overruled })
 }

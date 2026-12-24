@@ -21,6 +21,7 @@ pub struct TranscriptQuery {
     limit: Option<usize>,
     before: Option<String>,
     channel_id: Option<String>,
+    pub q: Option<String>,
     events: Option<String>,
 }
 
@@ -112,6 +113,7 @@ pub async fn agent_transcripts(
             limit: params.limit.unwrap_or(8),
             before,
             channel_id: params.channel_id.as_deref(),
+            q: params.q.as_deref(),
             events,
         },
     )
