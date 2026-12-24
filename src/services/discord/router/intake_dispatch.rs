@@ -34,6 +34,7 @@ pub(in crate::services::discord::router) mod boot_custody;
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
+mod custody_notice_delay;
 mod local_turn;
 mod notice;
 mod policy_channel;

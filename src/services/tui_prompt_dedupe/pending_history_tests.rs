@@ -7,6 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
 use crate::services::claude_tui::source_verify::SourceHistory;
+use crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker;
 use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, claude_history};
 use chrono::{DateTime, Utc};
 

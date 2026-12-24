@@ -143,7 +143,6 @@ pub use v2::decision::Held as DecisionHeld;
 pub use v2::origin::{Waiting, waiting_origin};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
-pub use v2::routine_settlement::Disposition as RoutineInputSettlement;
 pub use v2::source_admission::TurnBind;
 pub use v2::source_admission::restart_seed::{
     SOURCE as RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority,

@@ -16,7 +16,6 @@ use crate::services::discord::outbound::send_gate::{
 };
 use crate::services::provider::ProviderKind;
 
-mod js_handoff;
 mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

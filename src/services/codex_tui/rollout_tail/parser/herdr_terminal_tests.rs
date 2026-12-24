@@ -362,9 +362,6 @@ fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
     .unwrap();
     assert_eq!(replay.end, end);
     assert_eq!(replay.error.unwrap().code, "usage_limit_exceeded");
-    assert!(
-        RolloutRecordDecoder::closed_own_herdr_turn(&mut file.reopen().unwrap(), 0, end).is_none()
-    );
 }
 
 #[test]

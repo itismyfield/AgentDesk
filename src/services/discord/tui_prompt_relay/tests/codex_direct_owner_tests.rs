@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::admin_host_guard::tests::Recorder;
-use crate::services::tui_prompt_dedupe as dedupe;
 
 #[tokio::test(flavor = "current_thread")]
 async fn codex_notice_after_admission_creates_no_second_turn() {
@@ -40,10 +39,6 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
         crate::services::discord::mailbox_snapshot(&shared, channel)
             .await
             .cancel_token
-            .is_none()
-    );
-    assert!(
-        dedupe::external_input_relay_lease("codex", &prompt.tmux_session_name, channel.get())
             .is_none()
     );
 }

@@ -1,4 +1,6 @@
 # design-4712 — [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 분해 슬라이스 (릴레이 안정화 병목 해소)
+
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs -->
 <!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs -->
 

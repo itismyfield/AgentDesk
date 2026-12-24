@@ -173,32 +173,3 @@ fn a_source_reused_by_two_executions_does_not_choose_the_latest_nonce() {
     assert!(capture_hook("claude", LOGICAL, CHANNEL, &payload, None).is_none());
     assert_eq!(original.execution_nonce, N1);
 }
-
-#[test]
-fn a_parked_observation_retains_its_source_until_the_handoff_drains() {
-    let fx = Fixture::new();
-    let source = fx.source(N1, "native-one");
-    let payload =
-        serde_json::json!({"session_id": source.session_id, "transcript_path": source.path});
-    let reservation = dedupe::reserve_discord_handoff("claude", LOGICAL, "discord origin");
-    let mut observed = dedupe::subscribe_observed_prompts();
-    let answer = observe_hook_at(
-        "claude",
-        LOGICAL,
-        "parked input",
-        (None, None),
-        chrono::Utc::now(),
-        &payload,
-        None,
-    );
-    assert_eq!(answer, dedupe::PromptObservation::ParkedForHandoff);
-    assert!(observed.try_recv().is_err());
-    fx.source(N2, "native-two");
-    drop(reservation);
-    let prompt = observed
-        .try_recv()
-        .expect("the real handoff drained its parked input");
-    let pin = prompt.hosted_source.unwrap();
-    assert_eq!(pin.execution_nonce, N1);
-    assert_eq!(pin.source, source);
-}

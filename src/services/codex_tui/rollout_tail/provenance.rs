@@ -15,34 +15,6 @@ pub(crate) struct NativeTurnAnchor {
     pub start: u64,
 }
 
-/// The caller supplies the boot snapshot's EOF, not a later file length.
-pub(crate) fn scan_anchor(
-    source: &SourceId,
-    turn_start_offset: u64,
-    boot_eof: u64,
-) -> Result<Option<NativeTurnAnchor>, &'static str> {
-    let mut anchor = None;
-    for record in records(source, turn_start_offset, boot_eof)? {
-        match fact(&record, source)? {
-            Fact::Opened(None) => return Err("anonymous_native_opener"),
-            Fact::Opened(Some(id)) => {
-                if anchor.is_some() {
-                    return Err("multiple_native_openers");
-                }
-                anchor = Some(NativeTurnAnchor {
-                    native_turn_id: id,
-                    start: record.start,
-                });
-            }
-            Fact::TurnRecord(id) if anchor.as_ref().is_some_and(|a| a.native_turn_id != id) => {
-                return Err("foreign_native_record");
-            }
-            _ => {}
-        }
-    }
-    Ok(anchor)
-}
-
 /// Replay begins at the saved opener; only its own named native terminal closes it.
 pub(crate) fn terminal_end(
     source: &SourceId,

@@ -66,4 +66,7 @@ pub async fn save(pool: &PgPool, prompt: &SessionPrompt) -> Result<(), sqlx::Err
 }
 
 #[cfg(test)]
+#[path = "provider_session_prompts/store_pg_fixture_test_support.rs"]
+mod store_pg_fixture;
+#[cfg(test)]
 mod tests;

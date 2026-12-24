@@ -1222,7 +1222,6 @@ else:
         self.assertEqual(len({url.split("/")[-3] for url in requests}), 1)
         for template in (
             "prompts/review-rules.md",
-            "prompts/review-tuning.md",
             "prompts/lite-channel-rules.md",
             "prompts/shared-agent-rules.md",
             "prompts/channel-role-binding.md",

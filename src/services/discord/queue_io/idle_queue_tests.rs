@@ -11,32 +11,6 @@ impl Drop for EnvReset {
     }
 }
 
-fn pending_record(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> super::super::tui_direct_pending_start::TuiDirectPendingStart {
-    super::super::tui_direct_pending_start::TuiDirectPendingStart {
-        hosted_source: None,
-        hosted_source_checked: false,
-        provider: provider.as_str().to_string(),
-        channel_id: channel_id.get(),
-        tmux_session_name: format!("tmux-{}", channel_id.get()),
-        prompt_text: "/loop tick".to_string(),
-        anchor_message_id: 9_333_300,
-        lease_relay_owner: "bridge_adapter".to_string(),
-        lease_runtime_kind: Some("claude_tui".to_string()),
-        lease_turn_id: None,
-        lease_session_key: None,
-        generation: 0,
-        created_at_ms: 0,
-        observed_at_ms: 0,
-        state: super::super::tui_direct_pending_start::PendingStartState::Waiting,
-        attempt_count: super::super::tui_direct_pending_start::PENDING_START_MAX_CLAIM_ATTEMPTS,
-        captured_source: None,
-        native_turn_id: None,
-    }
-}
-
 fn user_intervention(id: u64, text: &str) -> Intervention {
     Intervention {
         author_id: UserId::new(id),
@@ -456,67 +430,6 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn deferred_kick_leaves_a_held_queue_until_release() {
     held_until_release(4_024_290, false).await;
-}
-
-// Sync test + explicit block_on: the std-mutex test-env guards live only in
-// this sync scope and never span an await, so no await_holding_lock allow is
-// needed (#3034 ratchet stays frozen at its baseline).
-#[test]
-fn abandoned_presence_auto_reconcile_releases_idle_queue_gate_but_keeps_durable_record() {
-    let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-    let _env = EnvReset(std::env::var_os("AGENTDESK_ROOT_DIR"));
-    let tmp = tempfile::tempdir().expect("temp runtime root");
-    unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", tmp.path()) };
-
-    super::super::tui_direct_pending_start::reset_present_for_tests();
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    rt.block_on(async {
-            let shared = make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(3_333_300);
-            shared
-                .mailbox(channel_id)
-                .replace_queue(
-                    vec![user_intervention(3_333_301, "queued after abandoned claim")],
-                    queue_persistence_context(&shared, &provider, channel_id),
-                )
-                .await;
-
-            let record = pending_record(&provider, channel_id);
-            super::super::tui_direct_pending_start::persist(&record).unwrap();
-            assert!(
-                super::super::tui_direct_pending_start::pending_synthetic_start_present(
-                    provider.as_str(),
-                    channel_id.get(),
-                ),
-                "the retained pending-start presence starts out blocking the idle queue"
-            );
-            let snapshot = mailbox_snapshot(&shared, channel_id).await;
-            assert!(
-                idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot),
-                "#3691: abandoned retry-exhausted presence must self-clear so the queued item is kickable"
-            );
-            assert!(
-                !super::super::tui_direct_pending_start::pending_synthetic_start_present(
-                    provider.as_str(),
-                    channel_id.get(),
-                ),
-                "#3691: only the in-memory presence is cleared"
-            );
-            assert!(
-                super::super::tui_direct_pending_start::pending_synthetic_start_abandoned(
-                    provider.as_str(),
-                    channel_id.get(),
-                ),
-                "the durable record remains retained for restart retry; only the in-memory gate is cleared"
-            );
-        });
-
-    super::super::tui_direct_pending_start::reset_present_for_tests();
 }
 
 /// #4270 — env-lock + temp runtime root held inside a struct so the guard

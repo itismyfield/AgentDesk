@@ -21,8 +21,7 @@ mod rehydration_ingress_tests;
 pub mod relay_receipts;
 pub use adoption_retry::retry_deferred_claude_adoptions;
 pub use observation_ingress::{
-    EndFailedTurn, FailedStop, boot_discovery_done, install_failed_stop,
-    mark_boot_discovery_complete, note_claude_pane_registration,
+    EndFailedTurn, FailedStop, install_failed_stop, mark_boot_discovery_complete,
 };
 use relay_receipts::{RelayReceiptBegin, RelayReceiptLedger, RelayReceiptPin, RelayReceiptTicket};
 

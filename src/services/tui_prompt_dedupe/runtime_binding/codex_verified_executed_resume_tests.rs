@@ -37,7 +37,7 @@ fn hook_with_source(
 }
 
 fn record(h: &Fixture, id: &str, path: &Path) -> io::Result<bool> {
-    codex_verified::record_executed_resume(&h.context, id, path, 0)
+    codex_verified::record_executed_resume(&h.context, id, path)
 }
 
 fn log_path(h: &Fixture) -> PathBuf {

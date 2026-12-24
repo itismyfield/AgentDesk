@@ -359,18 +359,6 @@ mod shared_prompt_profile_tests {
     }
 }
 
-pub fn load_review_tuning_guidance() -> Option<String> {
-    load_review_tuning_guidance_with_status().map(|prompt| prompt.text)
-}
-
-pub(in crate::services::discord) fn load_review_tuning_guidance_with_status() -> Option<LoadedPrompt>
-{
-    let root = runtime_store::agentdesk_root()?;
-    let path = root.join("runtime").join("review-tuning-guidance.txt");
-    let text = fs::read_to_string(&path).ok()?;
-    (!text.trim().is_empty()).then(|| cap_prompt(text, &path, 2_000))
-}
-
 /// Cache peer guidance by role and the installed config snapshot.
 fn peer_guidance_cache() -> &'static std::sync::Mutex<PeerGuidanceCacheState> {
     static CELL: std::sync::OnceLock<std::sync::Mutex<PeerGuidanceCacheState>> =
