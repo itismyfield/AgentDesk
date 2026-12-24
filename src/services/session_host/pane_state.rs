@@ -20,7 +20,7 @@ pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
     }
 }
 
-pub(super) fn stored_host_kind(session_name: &str) -> HostKindMarker {
+pub fn stored_host_kind(session_name: &str) -> HostKindMarker {
     let path = session_temp_path_read_only(session_name, HOST_KIND_TEMP_EXT);
     match std::fs::read_to_string(&path) {
         Ok(raw) => match HostKind::from_persisted(raw.trim()) {

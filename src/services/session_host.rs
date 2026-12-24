@@ -137,7 +137,7 @@ pub use model::{
     HostedRuntimeLocator, InterruptOutcome, LiveSetting, Osc7501Record, Osc7501State,
     Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck, TerminateOutcome,
 };
-pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
+pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker, stored_host_kind};
 pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, resolve_host_kind};
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{

@@ -11,13 +11,9 @@ enum_labels!(
 
 impl HostKind {
     pub fn from_persisted(value: &str) -> Option<Self> {
-        match value {
-            "process" => Some(Self::Process),
-            "herdr" => Some(Self::Herdr),
-            "herdr_core" => Some(Self::HerdrCore),
-            "rex" => Some(Self::Rex),
-            _ => None,
-        }
+        [Self::Process, Self::Herdr, Self::HerdrCore, Self::Rex]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
     }
 
     pub fn label(self) -> &'static str {

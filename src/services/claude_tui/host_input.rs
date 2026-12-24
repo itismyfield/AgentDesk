@@ -354,22 +354,12 @@ impl InputTarget {
         target: &ResolvedSessionTarget,
         stored: &HostedExecution,
     ) -> Self {
-        Self::from_host(&target.host, Some(stored))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn from_host(host: &TargetHost, stored: Option<&HostedExecution>) -> Self {
-        match host {
-            TargetHost::Known {
-                kind: HostKind::Herdr,
-                name,
-                ..
-            } => match stored.and_then(|record| herdr_endpoints().target(record)) {
+        match &target.host {
+            TargetHost::Known { kind, name, .. } => match herdr_endpoints().target(stored) {
                 Some(herdr) if herdr.pane_id() == name.as_str() => Self::Herdr(herdr),
                 Some(_) => Self::Refused(InputRefusal::Conflict),
-                None => Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
+                None => Self::Refused(InputRefusal::Unsupported(*kind)),
             },
-            TargetHost::Known { kind, .. } => Self::Refused(InputRefusal::Unsupported(*kind)),
             TargetHost::Unknown(_) => Self::Refused(InputRefusal::Unknown),
             TargetHost::Conflict { .. } => Self::Refused(InputRefusal::Conflict),
         }
