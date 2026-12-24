@@ -166,7 +166,7 @@ async fn input_9054_without_its_channel_owner_sends_no_key_and_ignores_the_share
         let mailbox = shared.mailbox(ChannelId::new(channel));
         let id = 8_000_000_000_000_000_000 + channel;
         let queue = (
-            root.join(format!("owner-{channel}.json")),
+            root.join(format!("runtime/owner-{channel}.json")),
             format!("{provider}/{}", shared.token_hash),
         );
         mailbox
