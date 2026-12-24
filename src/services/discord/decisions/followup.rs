@@ -14,8 +14,12 @@ use crate::services::message_outbox::{
 };
 
 const BODY_LIMIT: usize = 1_800;
+const UNANSWERED: (&str, &str) = ("notice", "unanswered-1");
+const UNANSWERED_BODY: &str = "아직 답이 없는 질문입니다 · 위 선택지에서 골라 주세요";
+const UNANSWERED_AFTER_MINUTES: i32 = 60;
+const UNANSWERED_WITHIN_MINUTES: i32 = 24 * 60;
 
-type FollowupRow = (Uuid, Uuid, Option<String>, bool);
+type FollowupRow = (Uuid, Uuid, Option<String>, bool, bool);
 
 #[derive(Debug)]
 pub(crate) enum Refused {
@@ -224,6 +228,49 @@ pub(super) async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error>
     Ok(())
 }
 
+async fn lock_unanswered(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("SELECT 1 FROM decision_requests WHERE request_id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM decision_requests r
+          WHERE r.request_id = $1 AND NOT r.record_only AND r.closed_at IS NULL
+            AND COALESCE(r.expires_at > clock_timestamp(), TRUE)
+            AND NOT EXISTS (SELECT 1 FROM decision_input_events e
+                             WHERE e.request_id = r.request_id))",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub(super) async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM decision_publications
+          WHERE request_id = $1 AND state = 'disabled'
+            AND started_at BETWEEN NOW() - make_interval(mins => $2)
+                               AND NOW() - make_interval(mins => $3))",
+    )
+    .bind(id)
+    .bind(UNANSWERED_WITHIN_MINUTES)
+    .bind(UNANSWERED_AFTER_MINUTES)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !due || !lock_unanswered(&mut tx, id).await? {
+        return Ok(false);
+    }
+    let created = queue(&mut tx, id, UNANSWERED, UNANSWERED_BODY, None)
+        .await
+        .map_err(|error| format!("decision reminder: {error:?}"))?;
+    tx.commit().await?;
+    Ok(created)
+}
+
 pub(super) async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.followup_id, f.outbox_id FROM decision_followups f
@@ -259,14 +306,17 @@ pub(crate) async fn send(
     body: &str,
 ) -> (String, String) {
     let found: Result<Option<FollowupRow>, _> = sqlx::query_as(
-        "SELECT request_id, followup_id, reference_message_id, kind <> 'notice'
+        "SELECT request_id, followup_id, reference_message_id, kind <> 'notice',
+                kind = $2 AND idempotency_key = $3
          FROM decision_followups WHERE outbox_id = $1",
     )
     .bind(outbox_id)
+    .bind(UNANSWERED.0)
+    .bind(UNANSWERED.1)
     .fetch_optional(pool)
     .await;
     let deferred = |error: String| ("409 Conflict".to_string(), error);
-    let (request, followup, reference, pings) = match found {
+    let (request, followup, reference, pings, reminds) = match found {
         Ok(Some(found)) => found,
         Ok(None) => {
             return (
@@ -284,7 +334,7 @@ pub(crate) async fn send(
         registry,
         pool,
         (request, followup),
-        (reference, pings),
+        (reference, pings, reminds),
         body,
     )
     .await;
@@ -299,7 +349,11 @@ pub(crate) async fn send(
         }
         Err(Post::Deleted) => ("404 Not Found".into(), "Discord 결정 글 삭제".into()),
         Err(Post::NotSent(error)) => deferred(error.to_string()),
-        Err(Post::Answered(error)) => match decision_forums::status(&error) {
+        Err(Post::Answered) => (
+            "422 Unprocessable Entity".into(),
+            "decision already answered".into(),
+        ),
+        Err(Post::Replied(error)) => match decision_forums::status(&error) {
             Some(400 | 401 | 403 | 404) => ("403 Forbidden".into(), error.to_string()),
             _ => ("502 Bad Gateway".into(), error.to_string()),
         },
@@ -309,7 +363,8 @@ pub(crate) async fn send(
 enum Post {
     Deleted,
     NotSent(Error),
-    Answered(discord::Error),
+    Answered,
+    Replied(discord::Error),
 }
 
 impl<E: Into<Error>> From<E> for Post {
@@ -322,7 +377,7 @@ async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
     (request, followup): (Uuid, Uuid),
-    (reference, pings): (Option<String>, bool),
+    (reference, pings, reminds): (Option<String>, bool, bool),
     body: &str,
 ) -> Result<discord::Message, Post> {
     let request = requests::load(pool, request)
@@ -341,10 +396,17 @@ async fn post(
     let recipient = (publication::Audience::of(&shared, &request).await)
         .ok_or("decision owner unavailable")?
         .recipient;
-    if request.lifecycle == requests::Lifecycle::Closed {
+    let current = publication::read_thread(&ctx.http, &request).await?;
+    let mut reservation;
+    if reminds {
+        reservation = pool.begin().await?;
+        if !lock_unanswered(&mut reservation, request.request_id).await? {
+            return Err(Post::Answered);
+        }
+    } else if request.lifecycle == requests::Lifecycle::Closed {
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
-    let thread = publication::open_thread(registry, &ctx.http, &request).await?;
+    let thread = publication::open_thread(registry, current).await?;
     let footer = footer(followup);
     let reply_to = match reference {
         Some(_) => Some(publication::parsed(&reference)?),
@@ -358,5 +420,5 @@ async fn post(
         &ctx.http, thread, &text, reply_to, pinged,
     )
     .await
-    .map_err(Post::Answered)
+    .map_err(Post::Replied)
 }

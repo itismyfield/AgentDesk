@@ -85,17 +85,23 @@ pub(super) fn resolve_channel(channel: &str) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DelegatedChannel {
+    pub id: u64,
+    pub own_thread: bool,
+}
+
 pub fn origin_channels(
     bindings: &AgentChannelBindings,
-    delegated: Option<u64>,
+    delegated: Option<DelegatedChannel>,
 ) -> Vec<OriginChannel> {
-    let mut ids: Vec<u64> = Vec::new();
-    let bound = bindings.all_channels();
-    for id in bound
-        .iter()
-        .filter_map(|c| resolve_channel(c))
-        .chain(delegated)
-    {
+    let mut ids = Vec::new();
+    let bound = match delegated {
+        Some(worker) if worker.own_thread => Vec::new(),
+        _ => bindings.all_channels(),
+    };
+    let bound = bound.iter().filter_map(|c| resolve_channel(c));
+    for id in bound.chain(delegated.map(|worker| worker.id)) {
         if !ids.contains(&id) {
             ids.push(id);
         }

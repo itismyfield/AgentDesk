@@ -4,7 +4,9 @@ use axum::{Json, http::StatusCode};
 use serde_json::json;
 
 use crate::domain::agent_handoff::InterruptPolicy;
-use crate::services::agents::delegation::{RequesterWake, RequesterWaker};
+use crate::services::agents::delegation::{
+    HandoffOrigin, RequesterWake, RequesterWaker, thread_worker::ThreadWorker,
+};
 use crate::services::provider::ProviderKind;
 
 mod thread;
@@ -18,6 +20,85 @@ pub(super) struct AgentTurnTarget {
     pub(super) primary_channel: String,
     pub(super) channel_id: u64,
     pub(super) thread: Option<ThreadTurnRuntime>,
+}
+
+type DelegationRequester = ((u64, bool), (u64, ProviderKind));
+
+pub(super) async fn delegation_requester(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    requester: &str,
+    delegates: bool,
+    channel: Option<&str>,
+) -> Result<Option<DelegationRequester>, (StatusCode, Json<serde_json::Value>)> {
+    let Some(raw) = channel.map(str::trim) else {
+        return Ok(None);
+    };
+    if !delegates {
+        let refused = json!({"ok": false, "error": "delegation_required"});
+        return Err((StatusCode::BAD_REQUEST, Json(refused)));
+    }
+    let agent = requester.trim();
+    let target = resolve_agent_turn_target(pool, Some(registry), agent, None, Some(raw)).await?;
+    Ok(Some((
+        (
+            target.logical_channel(),
+            target.thread.as_ref().is_some_and(|thread| thread.private),
+        ),
+        (target.channel_id, target.provider),
+    )))
+}
+
+async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    let channel = poise::serenity_prelude::ChannelId::new(channel);
+    let Some(handle) = ChannelMailboxRegistry::global_handle(channel) else {
+        return Ok(false);
+    };
+    let state = handle
+        .try_snapshot()
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?;
+    Ok(state.active_user_message_id.is_some()
+        || state.cancel_token.is_some()
+        || state.pending_user_dispatch.is_some())
+}
+
+pub(super) async fn delegation_worker(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    prepared: &mut HandoffOrigin,
+    own_thread: bool,
+) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
+    use crate::services::agents::delegation::thread_worker::{
+        is_thread_worker, reuse_thread_worker, worker_channels,
+    };
+    let Some(request) = &prepared.delegation else {
+        return Ok(None);
+    };
+    if own_thread
+        && let Some(tx) = &mut prepared.route
+        && let Some(worker) = reuse_thread_worker(tx, prepared.metadata.as_ref()).await?
+    {
+        return Ok(Some(worker));
+    }
+    let denied = (403, "delegation_worker_cannot_delegate");
+    let requester = request.origin.requester_channel;
+    if is_thread_worker(pool, requester)
+        .await
+        .map_err(|_| (503, "delegation_state_unavailable"))?
+    {
+        return Err(denied);
+    }
+    if turn_running(requester).await? {
+        return Ok(None);
+    }
+    for channel in worker_channels(pool, agent).await? {
+        if turn_running(channel).await? {
+            return Err(denied);
+        }
+    }
+    Ok(None)
 }
 
 pub(super) async fn handoff_parent_turn_id(

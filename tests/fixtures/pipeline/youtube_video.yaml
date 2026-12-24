@@ -61,10 +61,11 @@ stages:
     name: 정지 그림 평가
     judges: frame
     needs: [frame_check]
-    run: {agent: reviewer, brief: "장면 설명과 정지 그림을 비교해 기준마다 판정한다. 여기서 놓치면 값이 수십 배인 영상을 다시 만들게 된다."}
+    run: {agent: reviewer, brief: "장면 설명과 정지 그림을 비교해 기준마다 판정한다. 여기서 놓치면 값이 수십 배인 영상을 다시 만들게 된다. 콘티의 장면 설명을 고쳐야 하면 storyboard로 답한다."}
     criteria:
       - {id: picture, text: "콘티의 화면 설명과 같은 장면이다"}
       - {id: clean, text: "형태 오류나 읽을 수 없는 글자가 없다"}
+    on_fail: {default: frame, storyboard: storyboard}
     timeout_min: 30
   - id: clip
     name: 영상 생성
@@ -88,11 +89,11 @@ stages:
     name: 영상 평가
     judges: clip
     needs: [clip_check]
-    run: {agent: reviewer, brief: "장면 설명과 영상을 비교해 기준마다 판정한다. 바탕 그림이 잘못됐으면 frame으로 답한다."}
+    run: {agent: reviewer, brief: "장면 설명과 영상을 비교해 기준마다 판정한다. 바탕 그림이 잘못됐으면 frame으로, 콘티의 장면 설명을 고쳐야 하면 storyboard로 답한다."}
     criteria:
       - {id: picture, text: "콘티의 화면 설명과 같은 장면이다"}
       - {id: stable, text: "형태가 무너지거나 갑자기 바뀌는 구간이 없다"}
-    on_fail: {default: clip, frame: frame}
+    on_fail: {default: clip, frame: frame, storyboard: storyboard}
     timeout_min: 30
   - id: voice
     name: 음성 생성
