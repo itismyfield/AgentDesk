@@ -343,22 +343,22 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         "a sent row survives normal pool/worker restart without another post"
     );
     assert_eq!(designation(&reopened, id).await, Some(display));
-    let stall = message_outbox::enqueue_outbox_pg_returning_id(
+    let overflow = message_outbox::enqueue_outbox_pg_returning_id(
         &pool,
         OutboxMessage {
             target: TARGET,
-            content: "⚠️ 스톨 의심: 요청자 <@100000000000000021>",
+            content: "⚠️ queue overflow",
             bot: "notify",
-            source: "stall_watchdog",
-            reason_code: Some("stall_watchdog_suspected_stall"),
+            source: "queue_overflow_notice",
+            reason_code: Some("queue_overflow.evict"),
             session_key: Some(SESSION),
         },
     )
     .await
     .unwrap()
-    .expect("stall fixture must enqueue");
+    .expect("overflow fixture must enqueue");
     assert_eq!(
-        drain_message_outbox_once(&pool, &registry, "inline-stall-worker").await,
+        drain_message_outbox_once(&pool, &registry, "inline-overflow-worker").await,
         1
     );
     let posts = discord.posts();
@@ -366,23 +366,15 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     assert_eq!(posts[1].0, format!("Bot {PROVIDER}"));
     let content = posts[1].1["content"].as_str().unwrap();
     assert_inline(content);
-    assert!(
-        content.contains("<@100000000000000021>"),
-        "stall provider POST must preserve the requester user mention"
-    );
-    assert!(
-        !content.contains("‹@"),
-        "stall provider POST must not escape the requester user mention"
-    );
     let (visible, marked) =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(content);
     assert!(
         marked,
-        "stall provider POST must retain its non-turn origin"
+        "overflow provider POST must retain its non-turn origin"
     );
     assert_eq!(
         visible,
-        designation(&pool, stall).await.unwrap()["content"]
+        designation(&pool, overflow).await.unwrap()["content"]
             .as_str()
             .unwrap()
     );
@@ -601,7 +593,6 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         ("lifecycle_notifier", "codex_unsupported_control"),
         ("queue_overflow_notice", "queue_overflow.evict"),
         ("adopt_fence_forward_notice", "adopt.fence_forward"),
-        ("stall_watchdog", "stall_watchdog_suspected_stall"),
     ]
     .into_iter()
     .enumerate()
@@ -635,14 +626,9 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             content.contains("(+1줄)"),
             "matrix preview preserves omitted-line count: {source}/{reason}"
         );
-        assert_eq!(
-            content.contains("<@100000000000000021>"),
-            source == "stall_watchdog",
-            "only stall source may preserve strict requester mentions"
-        );
         assert!(
-            !content.contains("<@!") && !content.contains("<@&") && !content.contains("<@123>"),
-            "non-user and malformed mentions must stay escaped"
+            !content.contains("<@"),
+            "mentions must stay escaped: {source}/{reason}"
         );
     }
     sqlx::query(

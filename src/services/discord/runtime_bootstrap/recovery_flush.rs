@@ -16,6 +16,11 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     let provider_for_restore = provider_for_setup.clone();
     let reconcile = reconcile.clone();
     tokio::spawn(async move {
+        #[cfg(unix)]
+        crate::services::discord::outbound::o_writer_io::agy::recovery::adopt_restarted_turns(
+            &shared_for_tmux2,
+        )
+        .await;
         let is_utility_bot = shared_for_tmux2.settings.read().await.agent.is_some();
         if is_utility_bot {
             mark_reconcile_complete(&shared_for_tmux2);

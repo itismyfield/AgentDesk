@@ -88,13 +88,18 @@ fn enqueue_collector(c: &Case, key: &Value, frame: &str) {
     let (path, key, frame) = (c.path.clone(), key.clone(), frame.to_owned());
     let reader = std::thread::spawn(move || {
         let registry = history::v2::Registry::runtime().unwrap();
-        history::v2::with_attempt(&registry, NAMESPACE, &key, || {
-            crate::services::claude_tui::busy_inject::await_receipt(
-                (&path, 0, "notice-attempt", &frame),
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
-                std::time::Duration::from_millis(2),
-            )
-        })
+        history::v2::with_channel_attempt(
+            NAMESPACE,
+            &registry.scope_ticket(NAMESPACE, &key),
+            &frame,
+            || {
+                crate::services::claude_tui::busy_inject::await_receipt(
+                    (&path, 0, "notice-attempt", &frame),
+                    std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    std::time::Duration::from_millis(2),
+                )
+            },
+        )
         .unwrap()
     });
     assert!(
