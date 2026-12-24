@@ -30,7 +30,7 @@ const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!, $a
     closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { url state } }
     mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 20) { nodes {
       ... on CrossReferencedEvent { source { ... on PullRequest { url state } } } } }
-    comments(last: 1) { nodes { createdAt body } }
+    comments(last: 20) { nodes { createdAt body authorAssociation author { __typename login } } }
     timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: 1) { nodes { __typename
       ... on ClosedEvent { createdAt closer { __typename } } ... on ReopenedEvent { createdAt } } }
   } } } } }";
@@ -122,6 +122,30 @@ struct Event {
     #[serde(default)]
     body: String,
     closer: Option<Value>,
+    author_association: Option<String>,
+    author: Option<Value>,
+}
+
+impl Event {
+    fn trusted_author(&self) -> bool {
+        let Some(author) = &self.author else {
+            return false;
+        };
+        let Some(login) = author["login"].as_str().filter(|login| !login.is_empty()) else {
+            return false;
+        };
+        let kind = author["__typename"].as_str();
+        let associated = matches!(
+            self.author_association.as_deref(),
+            Some("OWNER" | "MEMBER" | "COLLABORATOR")
+        );
+        (kind == Some("Bot") && login == "github-actions")
+            || associated
+                && matches!(
+                    kind,
+                    Some("User" | "Bot" | "Organization" | "EnterpriseUserAccount" | "Mannequin")
+                )
+    }
 }
 
 impl Child {
@@ -454,12 +478,17 @@ async fn restart(
     let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
         return Ok(());
     };
-    let said = child.comments.nodes.last();
-    let said = said.filter(|by| by.created_at >= reopened.created_at - WITH_REOPENING);
+    let said =
+        child.comments.nodes.iter().rev().find(|by| {
+            by.created_at >= reopened.created_at - WITH_REOPENING && by.trusted_author()
+        });
     let redo = Action::Redo {
         stage: stage.to_owned(),
         key: String::new(),
-        reason: format!("{REOPENED} {}", said.map_or("", |by| &*by.body)),
+        reason: match said.filter(|by| !by.body.trim().is_empty()) {
+            Some(by) => format!("{REOPENED} {}", by.body),
+            None => REOPENED.to_owned(),
+        },
     };
     let at = (&*item.project_id, &*item.id);
     if own {

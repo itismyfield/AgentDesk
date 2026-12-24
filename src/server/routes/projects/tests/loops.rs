@@ -353,7 +353,25 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert!(world.quiet());
 
     world.body = "## DoD\n- [ ] 눌린다\n- [ ] 저장된다";
-    world.sync("OPEN", "ReopenedEvent", WHY).await;
+    let actor = |kind: &str, login: &str| json!({"__typename": kind, "login": login});
+    let comment = |association: &str, author: Value, body: &str| json!({"body": body, "authorAssociation": association, "author": author});
+    let mut untrusted = [
+        ("CONTRIBUTOR", actor("User", "outsider")),
+        ("NONE", actor("User", "github-actions")),
+        ("NONE", actor("Bot", "other-actions")),
+        ("OWNER", Value::Null),
+        ("MEMBER", json!({"__typename": "User"})),
+        ("COLLABORATOR", actor("Unknown", "unverified")),
+        ("UNKNOWN", actor("User", "outsider")),
+    ]
+    .map(|(association, author)| comment(association, author, "외부 사유"))
+    .to_vec();
+    untrusted.push(json!({"body": "외부 사유", "author": actor("User", "outsider")}));
+    let owner = comment("OWNER", actor("User", "owner"), "이전 사유");
+    let member = comment("MEMBER", actor("User", "member"), WHY);
+    let mut comments = vec![owner.clone(), member];
+    comments.extend(untrusted.iter().cycle().take(18).cloned());
+    world.sync_comments("OPEN", "ReopenedEvent", comments).await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
     assert_eq!(given["item"]["body"], world.body);
@@ -369,6 +387,34 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
         .iter()
         .map(|by| &by["runs"][0]["item"]["open_siblings"]);
     assert_eq!(left.collect::<Vec<_>>(), [1, 1]);
+    let mut stale = owner.clone();
+    stale["createdAt"] = json!(Utc::now() - chrono::Duration::minutes(2));
+    let bot = comment("NONE", actor("Bot", "github-actions"), "자동 검사");
+    let collaborator = comment("COLLABORATOR", actor("User", "collaborator"), "협업 사유");
+    for (round, (candidate, crowd, reason)) in [
+        (owner.clone(), 6, "GitHub 이슈가 다시 열렸습니다. 이전 사유"),
+        (collaborator, 6, "GitHub 이슈가 다시 열렸습니다. 협업 사유"),
+        (bot, 6, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
+        (stale, 6, "GitHub 이슈가 다시 열렸습니다."),
+        (owner, 20, "GitHub 이슈가 다시 열렸습니다."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut comments = vec![candidate];
+        comments.extend(untrusted.iter().cycle().take(crowd).cloned());
+        world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+        let turn = world.turn().await;
+        assert_eq!(reasons(&world.work(&turn).await), [reason]);
+        world
+            .report(
+                &turn,
+                json!({"status": "ok", "outputs": {
+            "doc": {"text": format!("초안 {round} {reason}")}}}),
+            )
+            .await;
+        world.steps("code", "issue-7").await;
+    }
     world.close(server).await;
 }
 
