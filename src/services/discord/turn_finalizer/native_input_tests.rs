@@ -2283,6 +2283,7 @@ mod native_redesign_red {
         }
         drop(right_owner);
         drop(a_owner);
+        crate::services::discord::turn_finalizer::active_supply::resume_at_boot(shared.clone(), b);
         drop(shared);
         let shared = r3_boot(&root, &singleton, &pool, 5);
         assert!(matches!(
