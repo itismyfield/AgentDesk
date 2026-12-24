@@ -741,11 +741,13 @@ pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwn
     for (delivery, id) in work {
         let channel = ChannelId::new(delivery.channel);
         let message = MessageId::new(id);
-        match shared
-            .turn_view_reconciler
-            .confirm_consumed(shared, channel, message)
-            .await
-        {
+        let view = &shared.turn_view_reconciler;
+        let marked = if delivery.stopped {
+            view.confirm_stopped(shared, channel, message).await
+        } else {
+            view.confirm_consumed(shared, channel, message).await
+        };
+        match marked {
             TurnViewDelivery::Failed => continue,
             TurnViewDelivery::FailedPermanent => {
                 tracing::warn!(

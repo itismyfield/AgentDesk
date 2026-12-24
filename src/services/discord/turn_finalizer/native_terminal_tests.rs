@@ -1876,6 +1876,7 @@ fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
 
 #[tokio::test]
 async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
+    use super::native_receipt_tests::{note_accepted, shows_stopped};
     use super::native_redesign_red::r3_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1883,6 +1884,9 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
         let channel = 9054400 + index as u64;
@@ -1899,11 +1903,13 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         )
         .await;
         b2b_active(&f, &shared).await;
+        note_accepted(&shared, channel, message).await;
         supply_rows(&f, true, true);
         let mut capture = SupplyCapture::new(&f, &root.join(format!("withdraw-{channel}")), true);
         capture.poll(&shared).await;
         capture.poll(&shared).await;
         assert_retired(&owner, &id, settlement::Disposition::Withdrawn).await;
+        shows_stopped(&shared, channel, message).await;
         let notices: Vec<String> = sqlx::query_scalar(
             "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
         )

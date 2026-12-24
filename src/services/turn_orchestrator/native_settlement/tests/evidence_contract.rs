@@ -1133,6 +1133,7 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
         execution: "current".into(),
         evidence: "confirmed".into(),
         messages: [101, 102].into(),
+        stopped: false,
     };
     store.delivery_event(Import(run.clone())).await.unwrap();
     assert!(store.pending_reactions().is_empty());
