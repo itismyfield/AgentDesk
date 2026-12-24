@@ -58,6 +58,7 @@ pub struct AttachRoutineBody {
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     post_prompt: Option<Option<bool>>,
     pub check_input: Option<Value>,
+    pub requester_channel_id: Option<String>,
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
