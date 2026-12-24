@@ -139,7 +139,7 @@ impl Producer {
                 producer.intent.clone(),
                 clock,
                 producer.wrap_channel(leaf, owner.clone()),
-                owner,
+                (owner, producer.shared.restart.grant_fence()),
             )
             .await
         }
