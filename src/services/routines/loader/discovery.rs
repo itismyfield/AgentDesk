@@ -24,10 +24,6 @@ pub(super) fn stable_absolute_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn root_config_identity(root: &Path) -> PathBuf {
-    stable_absolute_path(root)
-}
-
 pub(super) fn candidate_failure_key(path: &Path) -> PathBuf {
     path.canonicalize()
         .unwrap_or_else(|_| stable_absolute_path(path))
@@ -36,7 +32,7 @@ pub(super) fn candidate_failure_key(path: &Path) -> PathBuf {
 pub(super) fn routine_roots_identity(roots: &[PathBuf]) -> PathBuf {
     let identities = roots
         .iter()
-        .map(|root| root_config_identity(root).to_string_lossy().into_owned())
+        .map(|root| stable_absolute_path(root).to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("\0");
     PathBuf::from(full_source_version(&identities))
@@ -76,15 +72,6 @@ pub(super) fn add_cached_candidates_for_root(
 pub(super) type DiscoveryCache = HashMap<PathBuf, (std::time::SystemTime, u64, bool)>;
 pub(super) fn collect_routine_script_paths(
     root: &Path,
-    loaded: &HashMap<String, LoadedRoutineScript>,
-    out: &mut Vec<PathBuf>,
-    cache: &mut DiscoveryCache,
-) -> Result<()> {
-    collect_routine_script_paths_inner(root, root, loaded, out, cache)
-}
-
-fn collect_routine_script_paths_inner(
-    root: &Path,
     current_dir: &Path,
     loaded: &HashMap<String, LoadedRoutineScript>,
     out: &mut Vec<PathBuf>,
@@ -95,7 +82,7 @@ fn collect_routine_script_paths_inner(
         let file_type = entry.file_type()?;
         let path = entry.path();
         if file_type.is_dir() {
-            collect_routine_script_paths_inner(root, &path, loaded, out, cache)?;
+            collect_routine_script_paths(root, &path, loaded, out, cache)?;
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "js") {
             if is_routine_entry(root, &path, loaded, cache) {
                 out.push(path);
@@ -378,12 +365,8 @@ fn skip_regex(chars: &[char], mut i: usize) -> usize {
         match chars[i] {
             '\\' => i += 2,
             '\n' => return i,
-            '[' => {
-                in_class = true;
-                i += 1;
-            }
-            ']' => {
-                in_class = false;
+            bracket @ ('[' | ']') => {
+                in_class = bracket == '[';
                 i += 1;
             }
             '/' if !in_class => {
