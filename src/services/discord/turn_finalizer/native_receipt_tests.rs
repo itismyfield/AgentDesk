@@ -484,6 +484,35 @@ async fn native_completion_persists_confirmed_origins_without_a_projection_pg() 
 }
 
 #[tokio::test]
+async fn a_failed_claude_turn_is_stored_as_failed_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+
+    let channel = 940_000_000_008_651;
+    let origin = "dlg:8651:failed";
+    let (f, _, _owner) = registered_primary(&shared, &root, channel, origin).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    let error = json!({"type":"assistant", "uuid":"error", "sessionId":"native",
+        "isApiErrorMessage":true, "error":"authentication_failed",
+        "message":{"id":"error", "role":"assistant",
+            "content":[{"type":"text", "text":"Please run /login"}]}});
+    let mut transcript = File::create(&f.ticket.source.as_ref().unwrap().transcript).unwrap();
+    writeln!(transcript, "{}\n{error}\n{CLOSE}", user("own", FRAME)).unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    let saved = receipts(&pool, turn).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("failed"));
+    assert!(saved[0].0.contains(&origin.to_owned()));
+}
+
+#[tokio::test]
 async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg() {
     use super::native_redesign_red::r3_reserve_at;
     let runtime = crate::config::TestRuntimeRootGuard::new();

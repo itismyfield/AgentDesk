@@ -919,7 +919,9 @@ fn claude_stop_failure_closes_current_turn_once() {
     };
     let write = |mut row: Value| {
         row["sessionId"] = json!(session);
-        row["timestamp"] = json!(chrono::Utc::now());
+        if row["timestamp"].is_null() {
+            row["timestamp"] = json!(chrono::Utc::now());
+        }
         append(&path, format!("{row}\n").as_bytes());
     };
     let fail = |payload: &Value, id: &str, envelope: &HookBindingEnvelope| {
@@ -951,28 +953,39 @@ fn claude_stop_failure_closes_current_turn_once() {
     .enumerate()
     {
         payload["error"] = json!(error);
-        write(json!({"type": "user", "uuid": format!("prompt-{turn}"),
-            "message": {"role": "user", "content": "question"}}));
+        payload["prompt_id"] = json!(format!("id-{turn}"));
+        let (id, asked) = (uuid(), chrono::Utc::now());
+        if turn == 1 {
+            assert_eq!(fail(&payload, &id, &current), 425, "{error}: no input row");
+        }
+        write(
+            json!({"type": "user", "uuid": format!("prompt-{turn}"), "promptId": format!("id-{turn}"),
+            "timestamp": asked, "message": {"role": "user", "content": "question"}}),
+        );
+        let hook_first = turn < 2;
+        let refused = hook_first && fail(&payload, &id, &current) == 425;
+        assert_eq!(settle(), posted, "{error}: the turn still runs");
         let text = format!("API Error: {error}");
         write(json!({"type": "assistant", "uuid": format!("error-{turn}"),
             "isApiErrorMessage": true, "error": error, "message": {"id": format!("m-{turn}"),
             "role": "assistant", "content": [{"type": "text", "text": text}]}}));
         posted.push(text);
-        assert_eq!(
-            settle(),
-            posted,
-            "{error}: the error text is posted as it is"
-        );
-
-        fail(&payload, &uuid(), &previous);
-        assert_eq!(
-            settle(),
-            posted,
-            "{error}: a previous execution closes nothing"
-        );
-
-        let id = uuid();
-        assert_eq!(fail(&payload, &id, &current), 202, "{error}");
+        if !hook_first {
+            assert_eq!(
+                settle(),
+                posted,
+                "{error}: the error text is posted as it is"
+            );
+            fail(&payload, &uuid(), &previous);
+            assert_eq!(
+                settle(),
+                posted,
+                "{error}: a previous execution closes nothing"
+            );
+        }
+        if refused || !hook_first {
+            assert_eq!(fail(&payload, &id, &current), 202, "{error}");
+        }
         write(json!({"type": "last-prompt"}));
         let posts = settle();
         assert_eq!(posts.len(), posted.len() + 1, "{error}: {posts:?}");
@@ -1006,8 +1019,10 @@ fn claude_stop_failure_closes_current_turn_once() {
             202,
             "{error}: resent at once"
         );
-        write(json!({"type": "user", "uuid": format!("next-{turn}"),
-            "message": {"role": "user", "content": "next question"}}));
+        write(
+            json!({"type": "user", "uuid": format!("next-{turn}"), "promptId": format!("next-id-{turn}"),
+            "message": {"role": "user", "content": "next question"}}),
+        );
         let late = uuid();
         let mut pin = ingress.pins.borrow()[&id].clone();
         pin.2.insert(RELAY_REQUEST_ID_HEADER, late.parse().unwrap());

@@ -308,6 +308,50 @@ fn duplicate_stop_invalidates_proof_without_stranding_an_unsent_reservation() {
     assert!(r.ready());
 }
 
+#[test]
+fn a_failed_turn_admits_the_next_input_until_that_input_starts() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for hook_first in [false, true] {
+        let r = Rig::new();
+        let note = |kind: HookEventKind| {
+            note_hook(
+                "claude",
+                &kind,
+                &r.session,
+                &json!({"session_id":r.ctx.expected_native_session_id,"transcript_path":r.path,"error":"rate_limit"}),
+                Some(&r.ctx),
+                Some(Utc::now()),
+                false,
+            );
+        };
+        let error = || {
+            r.append(
+                json!({"type":"assistant","timestamp":Utc::now(),"isApiErrorMessage":true,
+                "error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence",
+                "content":[{"type":"text","text":"API Error: Rate limit reached"}]}}),
+            );
+        };
+        note(HookEventKind::UserPromptSubmit);
+        typed(&r);
+        if hook_first {
+            note(HookEventKind::StopFailure);
+            assert!(!r.ready(), "the error row is not written yet");
+            error();
+        } else {
+            error();
+            assert!(!r.ready(), "Claude has not reported the end yet");
+            note(HookEventKind::StopFailure);
+        }
+        r.append(json!({"type":"last-prompt"}));
+        assert!(r.ready(), "hook_first={hook_first}");
+        note(HookEventKind::UserPromptSubmit);
+        assert!(!r.ready(), "the next input was submitted");
+        typed(&r);
+        error();
+        assert!(!r.ready(), "the earlier hook ends no later turn");
+    }
+}
+
 #[cfg(unix)]
 #[path = "restored_reply_tests.rs"]
 mod restored_reply_tests;

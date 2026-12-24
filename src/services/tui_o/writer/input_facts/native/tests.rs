@@ -633,6 +633,56 @@ fn api_refusal() -> Value {
         "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}})
 }
 
+fn failed(code: &str) -> Value {
+    json!({"type":"assistant","isApiErrorMessage":true,"error":code,"uuid":"error","sessionId":"parent",
+        "message":{"id":"error","content":[{"type":"text","text":"API Error"}]}})
+}
+
+fn failed_end(opener: u64, cutoff: u64) -> (u64, u64) {
+    (opener, cutoff)
+}
+
+#[test]
+fn a_failure_recorded_before_its_error_row_closes_the_turn_on_that_row() {
+    use crate::services::tui_o::shadow::CapturedRecord;
+    let f = Fixture::new();
+    f.append(&[user("u1", "question")]);
+    let mut live = f.reopen();
+    let start = live.through();
+    let line = failed("rate_limit").to_string().into_bytes();
+    let end = start + line.len() as u64 + 1;
+    live.install_failed_ends(vec![failed_end(start, end)]);
+    assert!(!live.idle(), "the error row is not captured yet");
+    live.append(&CapturedRecord { start, end, line }).unwrap();
+    assert!(live.idle());
+}
+
+#[test]
+fn a_failed_turn_never_reads_as_executed() {
+    let f = Fixture::new();
+    let own = f.register_as("own", "first", true);
+    f.receipt(&own, "u1", "first");
+    f.append(&[user("u1", "first")]);
+    let start = f.reopen().through();
+    f.append(&[failed("authentication_failed")]);
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let hooked = Projection::reopen_with_ends(
+        f.binding.clone(),
+        bytes.len() as u64,
+        &hex::encode(sha2::Sha256::digest(&bytes)),
+        vec![failed_end(start, bytes.len() as u64)],
+    );
+    let hooked = hooked.unwrap().1.unwrap().evidence(&registrations).unwrap();
+    f.append(&[close()]);
+    let native = f.read();
+    for (case, proof) in [("hook", hooked), ("native closer", native)] {
+        assert_eq!(proof.len(), 1, "{case}");
+        assert_ne!(proof[0].disposition, Disposition::Executed, "{case}");
+        assert_ne!(proof[0].disposition, Disposition::Cancelled, "{case}");
+    }
+}
+
 fn posted(f: &Fixture, rows: &[Value], version: u32) -> Vec<String> {
     use crate::services::tui_o::shadow::CapturedRecord;
     use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
