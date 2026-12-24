@@ -6,7 +6,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
-use crate::domain::agent_handoff::{AgentHandoffChannelKind, InterruptPolicy};
+use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::services::agents::delegation::DelegationTerms;
@@ -214,14 +214,17 @@ pub(crate) fn build_agent_handoff_content(
     from_agent_id: &str,
     to_agent_id: &str,
     message: &str,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     reply_route: ReplyRoute,
 ) -> String {
-    let mut content = if prefix {
-        format!("[{from_agent_id} → {to_agent_id} 핸드오프]\n\n{message}")
-    } else {
-        message.to_string()
+    let mut content = match header {
+        Some(kind) => format!(
+            "↪ {from_agent_id} → {to_agent_id} · {}\n\n> {}",
+            kind.label(),
+            message.replace('\n', "\n> ")
+        ),
+        None => message.to_string(),
     };
     if let Some(expect_reply) = expect_reply {
         content.push_str("\n\n");
@@ -237,7 +240,7 @@ pub(crate) fn build_agent_handoff_content(
 pub(crate) struct ThreadWorkerHandoff<'a> {
     pub(crate) agent_id: &'a str,
     pub(crate) prompt: &'a str,
-    pub(crate) prefix: bool,
+    pub(crate) header: Option<HandoffMessageKind>,
     pub(crate) expect_reply: Option<bool>,
     pub(crate) source: Option<String>,
     pub(crate) metadata: Option<Value>,
@@ -306,7 +309,7 @@ fn resolve_agent_handoff_turn_target(
     to_agent_id: &str,
     prompt: &str,
     channel_kind: AgentHandoffChannelKind,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     reply_route: ReplyRoute,
 ) -> Result<AgentHandoffTurnTarget, AgentHandoffError> {
@@ -357,7 +360,7 @@ fn resolve_agent_handoff_turn_target(
         from_agent_id,
         to_agent_id,
         prompt,
-        prefix,
+        header,
         expect_reply,
         reply_route,
     );
@@ -437,7 +440,7 @@ pub(crate) async fn start_agent_handoff_turn(
     to_agent_id: &str,
     prompt: &str,
     channel_kind: AgentHandoffChannelKind,
-    prefix: bool,
+    header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
@@ -466,7 +469,7 @@ pub(crate) async fn start_agent_handoff_turn(
         to_agent_id,
         prompt,
         channel_kind,
-        prefix,
+        header,
         expect_reply,
         reply_route,
     )?;
@@ -556,7 +559,7 @@ pub(crate) async fn send_agent_handoff(
         from_agent_id,
         to_agent_id,
         message,
-        prefix,
+        prefix.then_some(HandoffMessageKind::Request),
         expect_reply,
         reply_route,
     );
@@ -705,27 +708,36 @@ mod tests {
 
     #[test]
     fn handoff_prefix_can_be_enabled_or_disabled() {
+        assert_eq!(HandoffMessageKind::default(), HandoffMessageKind::Request);
+        for (wire, label) in [
+            ("request", "요청"),
+            ("proposal", "제안"),
+            ("user_decision", "사용자 결정"),
+            ("reply", "회신"),
+        ] {
+            let kind: HandoffMessageKind = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(
+                build_agent_handoff_content(
+                    "sender",
+                    "recipient",
+                    "one\n\ntwo",
+                    Some(kind),
+                    None,
+                    ReplyRoute::Mailbox
+                ),
+                format!("↪ sender → recipient · {label}\n\n> one\n> \n> two"),
+            );
+        }
         assert_eq!(
             build_agent_handoff_content(
-                "project-agentdesk",
-                "adk-dashboard",
-                "hello",
-                true,
+                "sender",
+                "recipient",
+                "one\n\ntwo",
+                None,
                 None,
                 ReplyRoute::Mailbox
             ),
-            "[project-agentdesk → adk-dashboard 핸드오프]\n\nhello"
-        );
-        assert_eq!(
-            build_agent_handoff_content(
-                "project-agentdesk",
-                "adk-dashboard",
-                "hello",
-                false,
-                None,
-                ReplyRoute::Mailbox
-            ),
-            "hello"
+            "one\n\ntwo"
         );
     }
 
@@ -733,24 +745,30 @@ mod tests {
     fn handoff_reply_expectation_appends_contract() {
         // None → no contract (backward compatible).
         assert_eq!(
-            build_agent_handoff_content("a", "b", "hi", false, None, ReplyRoute::Mailbox),
+            build_agent_handoff_content("a", "b", "hi", None, None, ReplyRoute::Mailbox),
             "hi"
         );
         // Some(true) → 회신 필수 contract referencing the requester.
         let required =
-            build_agent_handoff_content("a", "b", "hi", false, Some(true), ReplyRoute::Mailbox);
+            build_agent_handoff_content("a", "b", "hi", None, Some(true), ReplyRoute::Mailbox);
         assert!(required.starts_with("hi\n\n"));
         assert!(required.contains("회신 필수 계약"));
         assert!(required.contains("`a`"));
         // Some(false) → 회신 불필요 contract.
         let not_required =
-            build_agent_handoff_content("a", "b", "hi", false, Some(false), ReplyRoute::Mailbox);
+            build_agent_handoff_content("a", "b", "hi", None, Some(false), ReplyRoute::Mailbox);
         assert!(not_required.starts_with("hi\n\n"));
         assert!(not_required.contains("회신 불필요 계약"));
         // Contract appends after the prefix envelope too.
-        let prefixed =
-            build_agent_handoff_content("a", "b", "hi", true, Some(true), ReplyRoute::Mailbox);
-        assert!(prefixed.starts_with("[a → b 핸드오프]\n\nhi\n\n"));
+        let prefixed = build_agent_handoff_content(
+            "a",
+            "b",
+            "hi",
+            Some(HandoffMessageKind::Request),
+            Some(true),
+            ReplyRoute::Mailbox,
+        );
+        assert!(prefixed.starts_with("↪ a → b · 요청\n\n> hi\n\n"));
         assert!(prefixed.contains("회신 필수 계약"));
     }
 
@@ -763,7 +781,7 @@ mod tests {
             "system",
             "project-agentdesk",
             "check the relay",
-            false,
+            None,
             Some(true),
             ReplyRoute::ChannelOnly,
         );
@@ -783,7 +801,7 @@ mod tests {
             "project-agentdesk",
             "adk-dashboard",
             "review this",
-            false,
+            None,
             Some(true),
             ReplyRoute::Mailbox,
         );
@@ -903,7 +921,7 @@ mod tests {
             "adk-dashboard",
             "리뷰 반영해줘",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Proposal),
             None,
             ReplyRoute::Mailbox,
         )
@@ -915,7 +933,7 @@ mod tests {
         assert_eq!(target.provider, ProviderKind::Codex);
         assert_eq!(
             target.content,
-            "[project-agentdesk → adk-dashboard 핸드오프]\n\n리뷰 반영해줘"
+            "↪ project-agentdesk → adk-dashboard · 제안\n\n> 리뷰 반영해줘"
         );
     }
 
@@ -927,7 +945,7 @@ mod tests {
             "to",
             "raw prompt",
             AgentHandoffChannelKind::Cc,
-            false,
+            None,
             None,
             ReplyRoute::Mailbox,
         )
@@ -946,7 +964,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -973,7 +991,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -998,7 +1016,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -1023,7 +1041,7 @@ mod tests {
             "monitoring",
             "prompt",
             AgentHandoffChannelKind::Cdx,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -1041,7 +1059,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -1057,7 +1075,7 @@ mod tests {
             "to",
             "   ",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -1074,7 +1092,7 @@ mod tests {
             "to",
             "prompt",
             AgentHandoffChannelKind::Cc,
-            true,
+            Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
         )
@@ -1153,7 +1171,17 @@ mod tests {
         let cdx = AgentHandoffChannelKind::Cdx;
         let terms = DelegationTerms::default().with_parent(Some("discord:7100001:31"));
         let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, &terms,
+            &registry,
+            &pool,
+            "sec",
+            "worker",
+            "prompt",
+            cdx,
+            Some(HandoffMessageKind::Request),
+            None,
+            None,
+            metadata,
+            &terms,
             None,
         );
         let _ = start.await;

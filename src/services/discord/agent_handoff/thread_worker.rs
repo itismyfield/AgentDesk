@@ -41,7 +41,7 @@ impl ThreadWorkerHandoff<'_> {
             agent,
             agent,
             self.prompt,
-            self.prefix,
+            self.header,
             input.expect_reply,
             ReplyRoute::Requester(origin.requester_channel),
         );
