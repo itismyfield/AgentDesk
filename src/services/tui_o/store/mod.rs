@@ -8,7 +8,6 @@ pub mod cleanup_witness;
 pub mod clear_end;
 #[cfg(unix)]
 pub mod codex_end;
-pub mod codex_provenance;
 mod durable;
 pub(crate) use durable::unlink_synced;
 #[cfg(unix)]

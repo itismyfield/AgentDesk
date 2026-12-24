@@ -282,43 +282,23 @@ fn verify_rollout(
 pub enum CodexSourceMode {
     Legacy,
     Shadow,
-    Verified,
     Invalid,
 }
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum SourceLaunchPolicy {
-        Legacy => "legacy",
-        Shadow => "shadow",
-        Verified => "verified",
-    }
-    pub(crate) fn as_str(self) -> &'static str
-);
 
 impl CodexSourceMode {
     pub(crate) fn parse(value: Option<&str>) -> Self {
         match value {
             None | Some("legacy") => Self::Legacy,
             Some("shadow") => Self::Shadow,
-            Some("verified") => Self::Verified,
             _ => Self::Invalid,
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn launch_policy_for_test(self) -> Result<&'static str, &'static str> {
-        self.launch_policy()
-    }
 
-    pub(crate) fn launch_policy(self) -> Result<&'static str, &'static str> {
-        self.launch_decision().map(SourceLaunchPolicy::as_str)
-    }
-
-    pub(crate) fn launch_decision(self) -> Result<SourceLaunchPolicy, &'static str> {
+    #[cfg(unix)]
+    pub(crate) fn herdr_launch_policy(self) -> Result<&'static str, &'static str> {
         match self {
-            Self::Legacy => Ok(SourceLaunchPolicy::Legacy),
-            Self::Shadow => Ok(SourceLaunchPolicy::Shadow),
-            Self::Verified => Err("SourceModeVerifiedNotLanded"),
+            Self::Legacy => Ok("legacy"),
+            Self::Shadow => Ok("shadow"),
             Self::Invalid => Err("SourceModeInvalid"),
         }
     }
@@ -336,7 +316,7 @@ pub fn codex_source_mode_snapshot() -> CodexSourceMode {
         let mode = CodexSourceMode::parse(value.as_ref().map(|v| v.to_str().unwrap_or("invalid")));
         tracing::info!(
             ?mode,
-            eligible = mode.launch_policy().is_ok(),
+            eligible = matches!(mode, CodexSourceMode::Legacy | CodexSourceMode::Shadow),
             "Codex source-mode startup snapshot"
         );
         mode
@@ -403,10 +383,7 @@ pub(crate) fn codex_first_proof_candidate(
         || !launch.no_prior_claim_or_transition
         || launch.prepared.launch_mode != "fresh"
         || launch.prepared.expected_native_session_id.is_some()
-        || !matches!(
-            launch.prepared.source_policy.as_deref(),
-            Some("shadow" | "verified")
-        )
+        || !matches!(launch.prepared.source_policy.as_deref(), Some("shadow"))
         || claim.expected_source != CodexRolloutSource::Cli
         || !match launch.event {
             "SessionStart" => launch.source == Some("startup"),

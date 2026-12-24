@@ -46,7 +46,6 @@ impl CodexHerdrLaunchable {
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl CodexHerdrLaunchable {
-    /// A verified launchable that runs `bin`, for tests that render a pane command.
     pub fn for_tests(bin: &str) -> Self {
         Self {
             codex_bin: bin.into(),
@@ -59,7 +58,7 @@ impl CodexHerdrLaunchable {
                 failure_kind: None,
                 exec_path: None,
             },
-            policy: "verified",
+            policy: "legacy",
         }
     }
 }
@@ -67,8 +66,8 @@ impl CodexHerdrLaunchable {
 #[cfg(unix)]
 pub(super) fn codex_herdr_launch_admissible()
 -> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
-    // Herdr launches are outside the tmux canary.
-    let policy = crate::services::codex_tui::canary::launch_policy("", None)
+    let policy = codex_source_mode_snapshot()
+        .herdr_launch_policy()
         .map_err(CodexHerdrLaunchRefused::SourceModeInvalid)?;
     let resolution = resolve_codex_binary();
     let codex_bin = resolution.resolved_path.clone();
@@ -337,45 +336,6 @@ mod tests {
             ));
             assert!(!root.path().join("runtime/binding_contexts").exists());
         }
-    }
-
-    #[test]
-    fn verified_launch_archives_the_exact_context_without_prompt_or_binding_authority() {
-        use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
-        use std::os::unix::fs::MetadataExt;
-
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) = binding_context::tests::fixture_after_shared_test_env_lock();
-        let prepared = PreparedIncarnation::prepare_pinned(
-            "codex",
-            "test-archived-launch",
-            Some(1),
-            None,
-            false,
-            Some(root.path().join("sessions")),
-            (None, Some("verified".into())),
-        )
-        .unwrap();
-        let archive = root
-            .path()
-            .join("runtime/binding_evidence/codex")
-            .join(format!("{}.json", prepared.context.execution_nonce));
-        let canonical_meta = std::fs::metadata(&prepared.path).unwrap();
-        let archive_meta = std::fs::metadata(&archive).unwrap();
-        assert_eq!(
-            (canonical_meta.dev(), canonical_meta.ino()),
-            (archive_meta.dev(), archive_meta.ino())
-        );
-        let bytes = std::fs::read(&archive).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<BindingContext>(&bytes).unwrap(),
-            prepared.context
-        );
-        assert!(prepared.context.first_prompt_digest.is_none());
-        std::fs::remove_file(&prepared.path).unwrap();
-        assert_eq!(std::fs::read(archive).unwrap(), bytes);
-        let nonce = &prepared.context.execution_nonce;
-        assert!(binding_context::execution_context("codex", nonce).is_err());
     }
 
     #[test]
