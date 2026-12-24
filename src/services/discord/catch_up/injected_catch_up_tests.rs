@@ -161,6 +161,44 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     );
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) async fn assert_steer_not_recovered(message: &serenity::Message) {
+    use inject_disposition::test_support::{age, hits};
+    let (channel, id) = (message.channel_id, message.id);
+    let provider = ProviderKind::Antigravity;
+    let root = crate::config::runtime_root().unwrap();
+    let clock = SweepAt {
+        wall: *id.created_at() + chrono::Duration::seconds(30),
+        instant: Instant::now(),
+        samples: AtomicUsize::new(0),
+    };
+    for restarted in [false, true] {
+        if restarted {
+            age(&provider, id.get(), inject_disposition::MEMORY_TTL);
+        }
+        assert_eq!(
+            inject_disposition::terminal(Some(&provider), id, Instant::now()),
+            (!restarted).then_some(InjectionOutcome::Observed)
+        );
+        let mut shared = discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        authorize(&shared).await;
+        shared
+            .settings
+            .write()
+            .await
+            .allowed_bot_ids
+            .push(message.author.id.get());
+        write_checkpoint(&root, &provider, channel, id.get() - 1);
+        let before = hits(channel);
+        let api = TestCatchUpApi::new(vec![message.clone()]);
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
+        assert!(hits(channel).0 > before.0, "restarted={restarted}");
+        assert!(queued_sources(&shared, channel).await.is_empty());
+        assert_eq!(checkpoint(&shared, channel), Some(id.get()));
+    }
+}
+
 /// One unanswered human message after the checkpoint, swept through the tenure gate.
 pub(in crate::services::discord) async fn history_sweep_for_tests(
     root: &std::path::Path,
