@@ -827,8 +827,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         match classify_phase2_enqueue_commit(&enqueue) {
             Phase2EnqueueCommit::Accepted => {
                 stats.record(CatchUpClassification::Recover);
-                api.cleanup_recovered_catch_up_hourglass(shared, channel_id, msg.id)
-                    .await;
+                api.cleanup_recovered_catch_up_hourglass(shared, msg);
                 frontier.settle(mid);
             }
             // Only the active-turn refusal is dispatch evidence (#6035); the rest seal.
