@@ -6,6 +6,12 @@ pub mod wait;
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub fn synthetic_channel_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(941_000_000_000_000);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A comment or literal that never closes; the guard must fail, not match nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
