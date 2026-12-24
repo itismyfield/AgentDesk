@@ -1762,32 +1762,26 @@ def collect_workers() -> list[WorkerEntry]:
     workers: list[WorkerEntry] = []
 
     array_match = re.search(
-        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:[^=]*=\s*\[(?P<body>.*?)\n\];",
+        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:\s*\[WorkerSpec;\s*(?P<count>\d+)\]\s*=\s*\[(?P<body>.*?)\n\];",
         text,
         re.DOTALL,
     )
     if array_match is None:
         raise ParseError("could not locate WORKER_SPECS definition")
 
-    spec_re = re.compile(r"WorkerSpec\s*\{(?P<body>.*?)\n\s*\}", re.DOTALL)
+    defaults = re.search(r"const DEFAULT_WORKER_SPEC:\s*WorkerSpec\s*=\s*WorkerSpec\s*\{(.*?)\n\};", text, re.DOTALL)
     kind_labels = {
         "TokioTask": "tokio::spawn",
         "DedicatedThread": "std::thread::spawn",
         "SpawnHelper": "spawn helper",
     }
-    stage_labels = {
-        "AfterBootReconcile": "after_boot_reconcile",
-        "AfterWebsocketBroadcast": "after_websocket_broadcast",
-    }
+    stage_labels = {"AfterBootReconcile": "after_boot_reconcile", "AfterWebsocketBroadcast": "after_websocket_broadcast"}
     restart_labels = {
         "SkipWhenDisabled": "skip_when_disabled",
         "LoopOwned": "loop_owned",
         "ManualProcessRestart": "manual_process_restart",
     }
-    shutdown_labels = {
-        "RuntimeShutdown": "runtime_shutdown",
-        "ProcessExit": "process_exit",
-    }
+    shutdown_labels = {"RuntimeShutdown": "runtime_shutdown", "ProcessExit": "process_exit"}
 
     def capture(body: str, pattern: str, field: str) -> str:
         match = re.search(pattern, body)
@@ -1796,8 +1790,15 @@ def collect_workers() -> list[WorkerEntry]:
         return match.group(1)
 
     array_body = array_match.group("body")
-    for match in spec_re.finditer(array_body):
-        body = match.group("body")
+    for match in re.finditer(r"(?m)^ *worker_spec!\(", array_body):
+        sections = split_top_level(scan_balanced(array_body, match.end() - 1)[0], ";", maxsplit=4)
+        header = split_top_level(sections[0], ",", maxsplit=2)
+        if defaults is None or len(sections) not in (4, 5) or len(header) != 3 or "=>" not in header[0]:
+            raise ParseError(f"malformed worker_spec! registration: {sections!r}")
+        fields = ("name", "target", "start_order", "responsibility", "health_owner", "notes")
+        values = (header[0].split("=>", 1)[1], *header[1:], *sections[1:4])
+        body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
+        body += "\n" + "".join(sections[4:]) + defaults.group(1)
         full_offset = array_match.start("body") + match.start()
         line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
@@ -1820,7 +1821,7 @@ def collect_workers() -> list[WorkerEntry]:
             )
         ]
         responsibility = capture(body, r'responsibility:\s*"([^"]+)"', "responsibility")
-        owner = capture(body, r'owner:\s*"([^"]+)"', "owner")
+        owner = capture(body, r'\bowner:\s*"([^"]+)"', "owner")
         health_owner = capture(body, r'health_owner:\s*"([^"]+)"', "health_owner")
         notes = capture(body, r'notes:\s*"([^"]*)"', "notes")
         workers.append(
@@ -1836,6 +1837,8 @@ def collect_workers() -> list[WorkerEntry]:
             )
         )
 
+    if len(workers) != int(array_match.group("count")):
+        raise ParseError("worker inventory does not cover every registered spec")
     workers.sort(key=lambda item: int(item.source.rsplit(":", 1)[-1].rstrip("`")))
     return workers
 

@@ -62,6 +62,7 @@ enum ServerWorkerId {
     MaintenanceScheduler,
     MessageOutbox,
     RemoteAgentMailbox,
+    Reminders,
     DelegationResultCards,
     WsBatchFlusher,
     RoutineRuntime,
@@ -209,7 +210,7 @@ macro_rules! worker_spec {
     };
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
     worker_spec!(
         GithubSync => "github_sync_loop", "github_sync_loop", 10;
         "Periodically sync enabled GitHub repos into the local tracker";
@@ -284,6 +285,13 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         "Consume reserved project runs on this node and call their registered tools and lanes";
         "stage_runs row state and tracing logs";
         "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback";
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+    ),
+    worker_spec!(
+        Reminders => "reminders-sync", "services::reminders::worker::run", 59;
+        "Synchronize private dashboard tasks on the designated Mac with Reminders access";
+        "my_task_sync availability and durable command state";
+        "Requires a designated worker, screen session, and Reminders Full Access; wakes on changes with a 300-second reconciliation fallback";
         execution_scope: WorkerExecutionScope::WorkerLocal,
     ),
     worker_spec!(
@@ -811,6 +819,34 @@ mod leader_takeover_tests {
     }
 
     #[test]
+    fn reminders_worker_requires_matching_owner_node_and_capability() {
+        use crate::config::RemindersConfig;
+        use crate::services::reminders::worker_config;
+
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.discord.owner_id = Some(42);
+        config.integrations.reminders = Some(RemindersConfig {
+            owner_id: "42".to_owned(),
+            worker_instance_id: "fixture-mac".to_owned(),
+            bridge_path: "/fixture/RemindersBridge".into(),
+            command_marker_verified: false,
+        });
+        assert!(worker_config(&config, "fixture-mac").is_none());
+        config
+            .cluster
+            .capabilities
+            .insert("reminders".to_owned(), serde_json::json!(true));
+        assert_eq!(
+            worker_config(&config, "fixture-mac").is_some(),
+            cfg!(target_os = "macos")
+        );
+        assert!(worker_config(&config, "other-node").is_none());
+        config.discord.owner_id = Some(43);
+        assert!(worker_config(&config, "fixture-mac").is_none());
+    }
+
+    #[test]
     fn worker_specs_preserve_exact_order_and_metadata() {
         use super::{
             ServerWorkerId, WorkerKind, WorkerRestartPolicy, WorkerShutdownPolicy, WorkerStartStage,
@@ -950,6 +986,17 @@ mod leader_takeover_tests {
                 "project-runner",
                 "services::project_engine::planner::runner_loop",
                 58,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::Reminders,
+                "reminders-sync",
+                "services::reminders::worker::run",
+                59,
                 WorkerStartStage::AfterBootReconcile,
                 WorkerKind::TokioTask,
                 WorkerRestartPolicy::LoopOwned,

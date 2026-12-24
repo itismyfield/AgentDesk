@@ -1,0 +1,15 @@
+# Personal calendar and Reminders integrations
+
+The calendar keeps manual entries and release-note summaries locally. Google Calendar and Apple Reminders are optional and off by default. The protected dashboard API accepts an integration owner's existing device session; a server token or agent ID does not grant access to the two private sources. Manual changes follow the existing dashboard actor and same-origin rules.
+
+## Enable a source
+
+- For Google Calendar, configure `integrations.google_calendar` with `owner_id` (the configured Discord owner's ID as text), `calendar_id`, and `credentials_file` (an operator-managed private file). Its JSON fields are `client_id`, `client_secret` and `refresh_token`. Obtain read-only calendar event access outside the dashboard. The refresh response must confirm read-only calendar scope(s); extra or unconfirmed scopes are refused. Mount the file with permissions limited to the service account. Do not store credentials in the repository, database, request body or diagnostic output. Credentials and Google page/sync tokens are not dashboard fields.
+- For Apple Reminders, set `integrations.reminders` with the same owner, one pinned `worker_instance_id`, and an absolute `bridge_path` to the signed local helper. That Mac must advertise the `reminders` capability, have a logged-in console session and have been granted Reminders Full Access. [Installation and crash-recovery proof](../sidecars/reminders-bridge/README.md) covers the human permission step. Both integration definitions are boot configuration.
+- Keep `command_marker_verified` false until a disposable device account has demonstrated preservation and unique recovery of the exact marker across save, termination, new store and sync. A recovered ambiguous operation does not write to EventKit again. It reports `unconfirmed_device_change`. Do not infer absence of a side effect from a missing marker.
+
+## What the dashboard will see
+
+`GET /api/calendar/entries` always reads the local cache. The first eligible owner read after 60 seconds requests one refresh for that owner's calendar. No scheduled Google polling is started. Rebuilding after a 410 keeps the last snapshot visible; interruption does not publish partial pages. Timed entries overlap a half-open date range in Asia/Seoul; release notes are all-day entries at their period end. An unauthorized view has a restricted Google source and no private events.
+
+`GET /api/my-tasks` requires the owner's session. Create/update/delete durably enqueue the command and return 202 independently of the Mac's availability. A list must have been observed on that account. Reuse the same idempotency key for a retried create. Pending commands keep their original baseline; a second mutation cannot overwrite a pending command. An edit made first on the Mac wins over a queued edit or deletion. A returned device due time reflects EventKit's second precision. A successful delete removes the task from the list. EventKit change notifications trigger reconciliation; a five-minute comparison covers missed notifications. Neither comparable rows nor lists are rewritten on an unchanged snapshot.

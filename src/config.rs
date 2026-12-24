@@ -57,7 +57,9 @@ pub use config_path::resolved_config_path;
 pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
+mod integrations;
 pub use github_settings::GitHubConfig;
+pub use integrations::{GoogleCalendarConfig, IntegrationsConfig, RemindersConfig};
 pub use kanban_review::KanbanConfig;
 pub use mcp_values::{McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use onboarding::OnboardingConfig;
@@ -121,6 +123,8 @@ pub struct Config {
     pub agents: Vec<AgentDef>,
     #[serde(default)]
     pub github: GitHubConfig,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub integrations: IntegrationsConfig,
     #[serde(default)]
     pub data: DataConfig,
     #[serde(default)]
@@ -683,6 +687,7 @@ impl Default for Config {
             review_mcp_allowlist: Vec::new(),
             agents: Vec::new(),
             github: GitHubConfig::default(),
+            integrations: IntegrationsConfig::default(),
             data: DataConfig::default(),
             database: DatabaseConfig::default(),
             cluster: ClusterConfig::default(),

@@ -84,6 +84,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("agents.*", fields_of::<AgentDef>()),
         ("agents.*.claude", fields_of::<AgentClaudeConfig>()),
         ("agents.*.channels.*", fields_of::<AgentChannelConfig>()),
+        ("integrations", fields_of::<IntegrationsConfig>()),
         ("github", fields_of::<GitHubConfig>()),
         ("data", fields_of::<DataConfig>()),
         ("database", fields_of::<DatabaseConfig>()),
