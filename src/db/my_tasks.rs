@@ -55,6 +55,14 @@ pub struct DeviceSnapshot {
     pub tasks: Vec<DeviceTask>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum SyncFailure {
+    ChangedOnDevice,
+    UnconfirmedDeviceChange,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Task {
     pub id: Uuid,
@@ -63,7 +71,7 @@ pub struct Task {
     pub completed_at: Option<DateTime<Utc>>,
     pub revision: i64,
     pub sync_state: String,
-    pub sync_error: Option<String>,
+    pub sync_error: Option<SyncFailure>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -75,7 +83,7 @@ struct SavedTask {
     completed_at: Option<DateTime<Utc>>,
     revision: i64,
     sync_state: String,
-    sync_error: Option<String>,
+    sync_error: Option<SyncFailure>,
     updated_at: DateTime<Utc>,
     deleted: bool,
 }
@@ -88,7 +96,7 @@ impl SavedTask {
             completed_at: self.completed_at,
             revision: self.revision,
             sync_state: self.sync_state.clone(),
-            sync_error: self.sync_error.clone(),
+            sync_error: self.sync_error,
             updated_at: self.updated_at,
         }
     }
@@ -448,8 +456,18 @@ pub async fn settle_command(
         Outcome::Applied(None) if command.op == "delete" && !command.recovering => {
             (None, "synced", None, true)
         }
-        Outcome::ChangedOnDevice(task) => (Some(task), "failed", Some("changed_on_device"), false),
-        _ => (None, "failed", Some("unconfirmed_device_change"), false),
+        Outcome::ChangedOnDevice(task) => (
+            Some(task),
+            "failed",
+            Some(SyncFailure::ChangedOnDevice),
+            false,
+        ),
+        _ => (
+            None,
+            "failed",
+            Some(SyncFailure::UnconfirmedDeviceChange),
+            false,
+        ),
     };
     let fields = device.as_ref().map(DeviceTask::fields);
     let previous = task(&mut tx, owner, command.task_id)
@@ -457,7 +475,7 @@ pub async fn settle_command(
         .ok_or(sqlx::Error::RowNotFound)?;
     let completed_at = device.as_ref().and_then(|x| x.completed_at);
     let confirmed_device = device.map(Json);
-    let retain_device = error == Some("unconfirmed_device_change");
+    let retain_device = error == Some(SyncFailure::UnconfirmedDeviceChange);
     let (fields, device, completed_at) = if retain_device {
         (
             Some(previous.fields),
@@ -581,7 +599,7 @@ pub async fn ingest_snapshot(
                 if let Some(row) = rows.iter().find(|r| {
                     r.id == *task_id
                         && r.device.is_none()
-                        && r.sync_error.as_deref() == Some("unconfirmed_device_change")
+                        && r.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
                 }) {
                     sqlx::query("UPDATE my_tasks SET fields=$3,device=$4,completed_at=$5,revision=revision+1,updated_at=NOW(),actor=$6 WHERE owner_id=$1 AND id=$2")
                         .bind(owner).bind(row.id).bind(Json(remote.fields())).bind(Json(&remote)).bind(remote.completed_at)
@@ -600,7 +618,7 @@ pub async fn ingest_snapshot(
     }
     for row in rows {
         if row.sync_state == "pending"
-            || row.sync_error.as_deref() == Some("unconfirmed_device_change")
+            || row.sync_error == Some(SyncFailure::UnconfirmedDeviceChange)
             || row.device.as_ref().is_none_or(|d| seen.contains(&d.0.id))
         {
             continue;

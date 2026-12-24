@@ -3,9 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 
-use crate::error::{AppError, AppResult, ErrorCode};
-use axum::http::StatusCode;
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, sqlx::FromRow)]
 pub struct Fields {
     pub title: String,
@@ -153,50 +150,36 @@ pub struct Actor {
     pub verified: bool,
 }
 
-pub fn storage(_: sqlx::Error) -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Database,
-        "database unavailable",
-    )
-    .with_context("reason", "database_unavailable")
+#[derive(Debug)]
+pub enum Failure {
+    Storage(sqlx::Error),
+    Encoding,
+    Missing,
+    Conflict { expected: i64, current: Option<i64> },
+    Idempotency,
+    Invalid(&'static str),
 }
 
-pub fn invalid(reason: &'static str) -> AppError {
-    AppError::new(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::Validation,
-        reason,
-    )
-    .with_context("reason", reason)
+impl From<sqlx::Error> for Failure {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Storage(error)
+    }
 }
 
-fn missing() -> AppError {
-    AppError::not_found("calendar entry not found").with_context("reason", "entry_not_found")
-}
-
-fn conflict(expected: i64, actual: i64) -> AppError {
-    AppError::conflict("calendar entry revision changed; reload before retrying")
-        .with_context("reason", "entry_revision_conflict")
-        .with_context("expected_revision", expected)
-        .with_context("current_revision", actual)
-}
-
-async fn resolve_project(conn: &mut PgConnection, fields: &mut Fields) -> AppResult<()> {
+async fn resolve_project(conn: &mut PgConnection, fields: &mut Fields) -> Result<(), Failure> {
     if let Some(project) = &fields.project_id {
         let workspace: String =
             sqlx::query_scalar("SELECT workspace_id FROM projects WHERE id = $1 FOR SHARE")
                 .bind(project)
                 .fetch_optional(conn)
-                .await
-                .map_err(storage)?
-                .ok_or_else(|| invalid("invalid_project"))?;
+                .await?
+                .ok_or(Failure::Invalid("invalid_project"))?;
         if fields
             .workspace_id
             .as_ref()
             .is_some_and(|given| given != &workspace)
         {
-            return Err(invalid("invalid_workspace"));
+            return Err(Failure::Invalid("invalid_workspace"));
         }
         fields.workspace_id = Some(workspace);
     }
@@ -216,14 +199,11 @@ pub async fn create(
     mut fields: Fields,
     key: &str,
     actor: &Actor,
-) -> AppResult<Entry> {
-    let digest = blake3::hash(
-        &serde_json::to_vec(&fields)
-            .map_err(|_| AppError::internal("calendar entry encoding failed"))?,
-    )
-    .to_hex()
-    .to_string();
-    let mut tx = pool.begin().await.map_err(storage)?;
+) -> Result<Entry, Failure> {
+    let digest = blake3::hash(&serde_json::to_vec(&fields).map_err(|_| Failure::Encoding)?)
+        .to_hex()
+        .to_string();
+    let mut tx = pool.begin().await?;
     resolve_project(&mut tx, &mut fields).await?;
     let inserted = sqlx::query_as::<_, Entry>(concat!(
         "INSERT INTO calendar_manual_entries (
@@ -251,8 +231,7 @@ pub async fn create(
     .bind(&digest)
     .bind(json!(actor))
     .fetch_optional(&mut *tx)
-    .await
-    .map_err(storage)?;
+    .await?;
     let entry = if let Some(entry) = inserted {
         entry
     } else {
@@ -266,19 +245,17 @@ pub async fn create(
         .bind(&actor.id)
         .bind(key)
         .fetch_one(&mut *tx)
-        .await
-        .map_err(storage)?;
+        .await?;
         if existing.create_digest != digest || existing.deleted_at.is_some() {
-            return Err(AppError::conflict("idempotency key already used")
-                .with_context("reason", "idempotency_conflict"));
+            return Err(Failure::Idempotency);
         }
         existing.entry
     };
-    tx.commit().await.map_err(storage)?;
+    tx.commit().await?;
     Ok(entry)
 }
 
-async fn locked(tx: &mut PgConnection, id: i64, expected: i64) -> AppResult<Entry> {
+async fn locked(tx: &mut PgConnection, id: i64, expected: i64) -> Result<Entry, Failure> {
     let entry = sqlx::query_as::<_, Entry>(concat!(
         "SELECT ",
         manual_columns!(),
@@ -286,30 +263,34 @@ async fn locked(tx: &mut PgConnection, id: i64, expected: i64) -> AppResult<Entr
     ))
     .bind(id)
     .fetch_optional(tx)
-    .await
-    .map_err(storage)?
-    .ok_or_else(missing)?;
-    let revision = entry.revision.expect("manual entry revision");
-    if expected != revision {
-        return Err(conflict(expected, revision));
+    .await?
+    .ok_or(Failure::Missing)?;
+    if entry.revision != Some(expected) {
+        return Err(Failure::Conflict {
+            expected,
+            current: entry.revision,
+        });
     }
     Ok(entry)
 }
 
-pub async fn patch(
+pub async fn patch<E>(
     pool: &PgPool,
     id: i64,
     expected: i64,
     actor: &Actor,
-    change: impl FnOnce(Fields) -> AppResult<Fields>,
-) -> AppResult<Entry> {
-    let mut tx = pool.begin().await.map_err(storage)?;
+    change: impl FnOnce(Fields) -> Result<Fields, E>,
+) -> Result<Result<Entry, E>, Failure> {
+    let mut tx = pool.begin().await?;
     let entry = locked(&mut tx, id, expected).await?;
-    let mut fields = change(entry.fields.clone())?;
+    let mut fields = match change(entry.fields.clone()) {
+        Ok(fields) => fields,
+        Err(refused) => return Ok(Err(refused)),
+    };
     resolve_project(&mut tx, &mut fields).await?;
     if entry.fields == fields {
-        tx.commit().await.map_err(storage)?;
-        return Ok(entry);
+        tx.commit().await?;
+        return Ok(Ok(entry));
     }
     let entry = sqlx::query_as::<_, Entry>(concat!(
         "UPDATE calendar_manual_entries SET
@@ -332,15 +313,19 @@ pub async fn patch(
     .bind(&fields.url)
     .bind(json!(actor))
     .fetch_one(&mut *tx)
-    .await
-    .map_err(storage)?;
+    .await?;
 
-    tx.commit().await.map_err(storage)?;
-    Ok(entry)
+    tx.commit().await?;
+    Ok(Ok(entry))
 }
 
-pub async fn delete(pool: &PgPool, id: i64, expected: i64, actor: &Actor) -> AppResult<String> {
-    let mut tx = pool.begin().await.map_err(storage)?;
+pub async fn delete(
+    pool: &PgPool,
+    id: i64,
+    expected: i64,
+    actor: &Actor,
+) -> Result<String, Failure> {
+    let mut tx = pool.begin().await?;
     locked(&mut tx, id, expected).await?;
     let entry = sqlx::query_as::<_, Entry>(concat!(
         "UPDATE calendar_manual_entries SET deleted_at=NOW(), updated_at=NOW(),
@@ -350,9 +335,8 @@ pub async fn delete(pool: &PgPool, id: i64, expected: i64, actor: &Actor) -> App
     .bind(id)
     .bind(json!(actor))
     .fetch_one(&mut *tx)
-    .await
-    .map_err(storage)?;
+    .await?;
 
-    tx.commit().await.map_err(storage)?;
+    tx.commit().await?;
     Ok(entry.id)
 }

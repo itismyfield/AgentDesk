@@ -38,6 +38,7 @@ pub mod memory_api;
 pub mod monitoring;
 mod my_tasks;
 pub mod onboarding;
+mod personal_site;
 mod projects;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
@@ -300,7 +301,6 @@ fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
         .merge(domains::runtime::router(state.clone()))
-        .merge(domains::personal::router(state.clone()))
         .merge(domains::analytics::router(state.clone()));
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return runtime;

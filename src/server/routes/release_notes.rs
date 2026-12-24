@@ -240,6 +240,8 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
     const TOKEN: &str = "release-notes-test-token";
 
     fn app(pool: Option<sqlx::PgPool>) -> Router {
@@ -259,7 +261,7 @@ mod tests {
             cluster_instance_id: None,
         };
         super::super::domains::admin::router(state.clone())
-            .merge(super::super::domains::personal::router(state.clone()))
+            .merge(super::super::domains::runtime::personal(state.clone()))
             .layer(axum::Extension(
                 super::super::request_actor::OriginRule::new(|headers| {
                     (headers.get("origin")?.to_str().ok()? == "https://dashboard.test")
@@ -952,8 +954,13 @@ mod tests {
         run_claimed(&pool, "owner", "calendar", &lease, &script)
             .await
             .unwrap();
-        let changed: Value =
-            serde_json::from_str(listener.recv().await.unwrap().payload()).unwrap();
+        let changed: Value = serde_json::from_str(
+            await_within(listener.recv(), WAIT_CAP)
+                .await
+                .unwrap()
+                .payload(),
+        )
+        .unwrap();
         assert_eq!(changed["topic"], "calendar");
         assert!(changed.get("title").is_none() && changed.get("description").is_none());
         assert!(script.steps.lock().unwrap().is_empty());
@@ -1152,7 +1159,8 @@ mod tests {
     #[tokio::test]
     async fn reminders_command_is_durable_and_conflicts_preserve_device_pg() {
         use crate::db::my_tasks::{
-            self, DeviceList, DeviceSnapshot, DeviceTask, Failure, Outcome, Patch, TaskFields,
+            self, DeviceList, DeviceSnapshot, DeviceTask, Failure, Outcome, Patch, SyncFailure,
+            TaskFields,
         };
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
@@ -1414,7 +1422,7 @@ mod tests {
         assert_eq!(conflict.fields.title, on_device.title);
         assert!(!conflict.fields.completed);
         assert_eq!(conflict.sync_state, "failed");
-        assert_eq!(conflict.sync_error.as_deref(), Some("changed_on_device"));
+        assert_eq!(conflict.sync_error, Some(SyncFailure::ChangedOnDevice));
         assert!(
             my_tasks::pending_claim(&pool, owner)
                 .await
@@ -1459,8 +1467,8 @@ mod tests {
             .remove(0);
         assert_eq!(observed.fields.title, on_device.title);
         assert_eq!(
-            observed.sync_error.as_deref(),
-            Some("unconfirmed_device_change")
+            observed.sync_error,
+            Some(SyncFailure::UnconfirmedDeviceChange)
         );
         assert!(
             my_tasks::pending_claim(&pool, owner)
@@ -1512,8 +1520,8 @@ mod tests {
         assert_eq!(visible.len(), 2);
         let failed = visible.iter().find(|row| row.id == deleting.id).unwrap();
         assert_eq!(
-            failed.sync_error.as_deref(),
-            Some("unconfirmed_device_change")
+            failed.sync_error,
+            Some(SyncFailure::UnconfirmedDeviceChange)
         );
         assert!(
             my_tasks::pending_claim(&pool, owner)
@@ -1586,8 +1594,8 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, uncertain.id);
         assert_eq!(
-            rows[0].sync_error.as_deref(),
-            Some("unconfirmed_device_change")
+            rows[0].sync_error,
+            Some(SyncFailure::UnconfirmedDeviceChange)
         );
         assert!(
             my_tasks::pending_claim(&pool, owner)

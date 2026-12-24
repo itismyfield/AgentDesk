@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::domains::personal::{Site, revalidated};
+use super::personal_site::{Site, revalidated};
 use super::request_actor::{
     OriginRule, RequestActor, SignedIn, Unresolved, resolve, same_origin, signed_in,
 };

@@ -176,7 +176,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots) |
-| `integrations.google_calendar` | restart | `src/server/routes/domains/personal.rs` Site (owner, calendar and OAuth credential file captured at boot) |
+| `integrations.google_calendar` | restart | `src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot) |
 | `integrations.reminders` | restart | `src/services/reminders/worker.rs` (owner, worker, bridge and command marker policy captured at boot) |
 | `projects` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
 | `workspaces` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |

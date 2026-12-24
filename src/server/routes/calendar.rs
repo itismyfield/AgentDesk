@@ -11,13 +11,14 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use super::domains::personal::{Site, revalidated};
+use super::personal_site::{Site, revalidated};
 use super::request_actor::{OriginRule, RequestActor, SignedIn, resolve, same_origin, signed_in};
 use super::respond::{
-    cursor_position, default_limit, next_cursor, page_limit, strict_body, strict_query,
+    cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
+    strict_body, strict_query,
 };
-use crate::db::calendar::{self, Actor, Fields, Position, Range, Selection, invalid, storage};
-use crate::error::{AppError, AppResult};
+use crate::db::calendar::{self, Actor, Failure, Fields, Position, Range, Selection};
+use crate::error::{AppError, AppResult, ErrorCode};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,20 +114,20 @@ pub(super) async fn list(
     let mut tx = pool
         .begin_with(crate::db::decisions::inbox::SNAPSHOT)
         .await
-        .map_err(storage)?;
+        .map_err(database_unavailable)?;
     let mut rows = Vec::new();
     if includes("manual") {
         rows.extend(
             calendar::entries(&mut tx, Selection::Manual, &range)
                 .await
-                .map_err(storage)?,
+                .map_err(database_unavailable)?,
         );
     }
     if includes("release_note") {
         rows.extend(
             calendar::entries(&mut tx, Selection::ReleaseNote, &range)
                 .await
-                .map_err(storage)?,
+                .map_err(database_unavailable)?,
         );
     }
     let read_google = includes("google") && range.workspace.is_none();
@@ -141,7 +142,7 @@ pub(super) async fn list(
                 &range,
             )
             .await
-            .map_err(storage)?,
+            .map_err(database_unavailable)?,
         );
     }
     let (google_status, needs_sync) = if !is_owner
@@ -151,11 +152,11 @@ pub(super) async fn list(
     } else if let Some(google) = google {
         crate::db::integration_sync::inspect_source(&mut *tx, &google.owner_id, &google.calendar_id)
             .await
-            .map_err(storage)?
+            .map_err(database_unavailable)?
     } else {
         (source_status("disabled"), false)
     };
-    tx.commit().await.map_err(storage)?;
+    tx.commit().await.map_err(database_unavailable)?;
     if let Some(google) = google.filter(|_| read_google && needs_sync)
         && let Some(token) = super::request_actor::session_token(&headers)
     {
@@ -221,6 +222,36 @@ pub(super) struct Change {
     project_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "provided")]
     url: Option<Option<String>>,
+}
+
+fn invalid(reason: &'static str) -> AppError {
+    refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::Validation,
+        reason,
+        reason,
+    )
+}
+
+fn missing() -> AppError {
+    AppError::not_found("calendar entry not found").with_context("reason", "entry_not_found")
+}
+
+fn refused(failure: Failure) -> AppError {
+    match failure {
+        Failure::Storage(error) => database_unavailable(error),
+        Failure::Encoding => AppError::internal("calendar entry encoding failed"),
+        Failure::Missing => missing(),
+        Failure::Conflict { expected, current } => {
+            AppError::conflict("calendar entry revision changed; reload before retrying")
+                .with_context("reason", "entry_revision_conflict")
+                .with_context("expected_revision", expected)
+                .with_context("current_revision", current)
+        }
+        Failure::Idempotency => AppError::conflict("idempotency key already used")
+            .with_context("reason", "idempotency_conflict"),
+        Failure::Invalid(reason) => invalid(reason),
+    }
 }
 
 fn invalid_body() -> AppError {
@@ -373,10 +404,7 @@ fn id(raw: &str) -> AppResult<i64> {
                 .ok()
                 .filter(|id| *id > 0 && id.to_string() == value)
         })
-        .ok_or_else(|| {
-            AppError::not_found("calendar entry not found")
-                .with_context("reason", "entry_not_found")
-        })
+        .ok_or_else(missing)
 }
 
 fn response(status: StatusCode, value: Value, user: Option<Box<SignedIn>>) -> Response {
@@ -411,7 +439,9 @@ pub(super) async fn create(
         },
         &config,
     )?;
-    let entry = calendar::create(site.dashboard.pool()?, fields, &key, &actor).await?;
+    let entry = calendar::create(site.dashboard.pool()?, fields, &key, &actor)
+        .await
+        .map_err(refused)?;
     Ok(response(StatusCode::CREATED, json!({"entry":entry}), user))
 }
 
@@ -440,7 +470,8 @@ pub(super) async fn patch(
         &actor,
         |fields| change.apply(fields, &config),
     )
-    .await?;
+    .await
+    .map_err(refused)??;
     Ok(response(StatusCode::OK, json!({"entry":entry}), user))
 }
 
@@ -462,6 +493,8 @@ pub(super) async fn delete(
     if expected <= 0 {
         return Err(invalid_body());
     }
-    let deleted = calendar::delete(site.dashboard.pool()?, id(&raw)?, expected, &actor).await?;
+    let deleted = calendar::delete(site.dashboard.pool()?, id(&raw)?, expected, &actor)
+        .await
+        .map_err(refused)?;
     Ok(response(StatusCode::OK, json!({"deleted":deleted}), user))
 }

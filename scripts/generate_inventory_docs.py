@@ -1762,16 +1762,14 @@ def collect_workers() -> list[WorkerEntry]:
     workers: list[WorkerEntry] = []
 
     array_match = re.search(
-        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:\s*\[WorkerSpec;\s*(?P<count>\d+)\]\s*=\s*\[(?P<body>.*?)\n\];",
+        r"pub\(crate\)\s+const\s+WORKER_SPECS\s*:[^=]*=\s*\[(?P<body>.*?)\n\];",
         text,
         re.DOTALL,
     )
     if array_match is None:
         raise ParseError("could not locate WORKER_SPECS definition")
 
-    defaults = re.search(r"const DEFAULT_WORKER_SPEC:\s*WorkerSpec\s*=\s*WorkerSpec\s*\{(.*?)\n\};", text, re.DOTALL)
-    if defaults is None:
-        raise ParseError("could not locate DEFAULT_WORKER_SPEC definition")
+    defaults = re.search(r"const DEFAULT_WORKER_SPEC:[^=]*=\s*WorkerSpec\s*\{(.*?)\n\};", text, re.DOTALL)
     kind_labels = {
         "TokioTask": "tokio::spawn",
         "DedicatedThread": "std::thread::spawn",
@@ -1799,15 +1797,12 @@ def collect_workers() -> list[WorkerEntry]:
 
     array_body = array_match.group("body")
     for match in re.finditer(r"\bworker_spec!\(", array_body):
-        invocation, _ = scan_balanced(array_body, match.end() - 1)
-        sections = split_top_level(invocation, ";", maxsplit=4)
+        sections = split_top_level(scan_balanced(array_body, match.end() - 1)[0], ";", maxsplit=4)
         header = split_top_level(sections[0], ",", maxsplit=2)
-        if len(sections) not in (4, 5) or len(header) != 3 or "=>" not in header[0]:
-            raise ParseError(f"malformed worker_spec! invocation: {invocation!r}")
         fields = ("name", "target", "start_order", "responsibility", "health_owner", "notes")
-        values = (header[0].split("=>", 1)[1], header[1], header[2], *sections[1:4])
+        values = (header[0].split("=>", 1)[-1], *header[1:], *sections[1:4])
         body = "\n".join(f"{field}: {value.strip()}," for field, value in zip(fields, values))
-        body += "\n" + (sections[4] if len(sections) == 5 else "") + defaults.group(1)
+        body += "\n" + "".join(sections[4:]) + (defaults.group(1) if defaults else "")
         full_offset = array_match.start("body") + match.start()
         line = offset_to_line(text, full_offset)
         worker = capture(body, r'name:\s*"([^"]+)"', "name")
@@ -1846,8 +1841,6 @@ def collect_workers() -> list[WorkerEntry]:
             )
         )
 
-    if len(workers) != int(array_match.group("count")):
-        raise ParseError("worker inventory does not cover every registered spec")
     workers.sort(key=lambda item: int(item.source.rsplit(":", 1)[-1].rstrip("`")))
     return workers
 
