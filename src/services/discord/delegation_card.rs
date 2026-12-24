@@ -41,7 +41,10 @@ pub(crate) async fn post_accept_card(
         super::session_notice::provider_http(registry, &delegation.requester_provider, channel)
             .await?;
     let (worker, id) = (&origin.worker_agent, origin.card_id_text());
-    let content = format!("📨 **위임 접수** · `{worker}` → <#{worker_channel}>\n-# origin `{id}`");
+    let content = format!(
+        "📤 **보냄** · <#{}> → `{worker}`\n📨 **위임 접수** · <#{worker_channel}>\n-# origin `{id}`",
+        origin.requester_channel
+    );
     let buttons = vec![
         serenity::CreateButton::new(Click::Status.custom_id(origin))
             .label("상태")

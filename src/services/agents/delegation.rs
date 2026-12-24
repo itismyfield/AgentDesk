@@ -784,25 +784,27 @@ pub async fn click_reply(
 
 const RETAINED_LABEL: &str = "📥 실행하지 않고 보관";
 
-fn outcome_label(outcome: &str) -> &str {
-    match outcome {
-        "completed" => "✅ 완료",
-        "cancelled" => "⏹ 중단됨",
-        "failed" => "❌ 실패",
-        "empty" => "∅ 빈 응답",
-        other => other,
-    }
+fn terminal_result_label(terminal: &Value) -> &'static str {
+    let present = |key: &str| terminal[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    let has_answer = present("final_answer_text");
+    let has_body = has_answer || present("summary");
+    let status = match (terminal["outcome"].as_str(), terminal["status"].as_str()) {
+        (Some("completed"), Some("success")) if !has_answer => "partial",
+        (Some("completed"), status) => status.unwrap_or("partial"),
+        (Some(outcome @ ("failed" | "cancelled" | "empty")), _) => outcome,
+        _ => return "결과 미확인",
+    };
+    stage_label(status, has_body)
 }
 
 fn status_line(state: &Value) -> String {
     let channel = state["channel_id"].as_str().unwrap_or("?");
     match (state["consumption"].as_str(), &state["terminal"]) {
-        (Some("accepted"), _) => format!("⏳ 대기 중 — 아직 시작 전입니다 · <#{channel}>"),
-        (Some("consumed"), Value::Null) => format!("▶️ 실행 중 · <#{channel}>"),
+        (Some("accepted"), _) => format!("⏳ 접수 · 대기 중 — 아직 시작 전입니다 · <#{channel}>"),
+        (Some("consumed"), Value::Null) => format!("▶️ 착수 · 실행 중 · <#{channel}>"),
         (Some("consumed"), terminal) => {
-            let outcome = terminal["outcome"].as_str().unwrap_or("?");
             let at = terminal["confirmed_at"].as_str().unwrap_or("?");
-            format!("{} · {at} · <#{channel}>", outcome_label(outcome))
+            format!("{} · {at} · <#{channel}>", terminal_result_label(terminal))
         }
         (Some("retained"), _) => {
             let reason = short_text(state["retained_reason"].as_str().unwrap_or("?"));
@@ -826,12 +828,19 @@ fn absence_text(reason: AnswerAbsenceReason) -> &'static str {
 }
 
 fn result_label(details: &TerminalDetails) -> &'static str {
-    match details.status {
+    stage_label(
+        details.status,
+        details.answer.is_some() || details.summary.is_some(),
+    )
+}
+
+fn stage_label(status: &str, has_body: bool) -> &'static str {
+    match status {
         "success" => "✅ 완료",
         "failed" => "❌ 실패",
         "cancelled" => "⏹ 중단됨",
         "retained" => RETAINED_LABEL,
-        _ if details.answer.is_none() && details.summary.is_none() => "∅ 빈 응답",
+        _ if !has_body => "∅ 빈 응답",
         _ => "⚠️ 부분 결과",
     }
 }
