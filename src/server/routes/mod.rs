@@ -11,6 +11,7 @@ pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
 pub mod auth;
+mod calendar;
 pub mod campaigns;
 mod channel_clear_api;
 pub mod claude_accounts_api;
@@ -35,6 +36,7 @@ mod imessage_input_notice;
 mod imessage_input_notice_tests;
 pub mod memory_api;
 pub mod monitoring;
+mod my_tasks;
 pub mod onboarding;
 mod projects;
 mod prompt_audit;
@@ -298,6 +300,7 @@ fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
         .merge(domains::runtime::router(state.clone()))
+        .merge(domains::personal::router(state.clone()))
         .merge(domains::analytics::router(state.clone()));
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return runtime;

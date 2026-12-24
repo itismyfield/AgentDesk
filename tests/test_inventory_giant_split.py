@@ -43,6 +43,22 @@ def _write(root: Path, rel: str, body: str) -> None:
     target.write_text(body, encoding="utf-8")
 
 
+class WorkerInventoryTest(unittest.TestCase):
+    def test_worker_inventory_reads_registered_macro_specs_and_overrides(self) -> None:
+        source = (REPO_ROOT / "src/server/worker_registry.rs").read_text()
+        expected = int(re.search(r"WORKER_SPECS: \[WorkerSpec; (\d+)\]", source).group(1))
+        workers = GEN.collect_workers()
+        self.assertEqual(len(workers), expected)
+        by_name = {entry.worker: entry for entry in workers}
+        self.assertEqual(len(by_name), expected)
+        self.assertIn("order=59", by_name["reminders-sync"].notes)
+        self.assertTrue(all("owner=server::worker_registry;" in entry.notes for entry in workers))
+        self.assertIn("restart=loop_owned; shutdown=runtime_shutdown", by_name["reminders-sync"].notes)
+        self.assertEqual(by_name["policy-tick"].kind, "std::thread::spawn")
+        self.assertIn("restart=manual_process_restart; shutdown=process_exit", by_name["policy-tick"].notes)
+        self.assertIn("stage=after_websocket_broadcast", by_name["spawn_batch_flusher"].notes)
+
+
 class RoutineStoreSplitTest(unittest.TestCase):
     def test_run_discord_log_sql_lives_in_store_submodule(self) -> None:
         store = REPO_ROOT / "src/services/routines/store.rs"

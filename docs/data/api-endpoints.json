@@ -7925,5 +7925,389 @@
     },
     "path": "/api/sessions/{session_key}/idle-cleanup",
     "subcategory": "sessions"
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries",
+    "method": "GET",
+    "description": "Read overlapping manual, owner-scoped Google, and all-day release-note entries without waiting for external services. Returns entries, sources and next_cursor. Time bounds use Asia/Seoul. A valid owner session may request a single refresh after 60 seconds; other callers see restricted. ETag and private no-cache; matching If-None-Match returns 304.",
+    "params": {
+      "from": {
+        "location": "query",
+        "type": "string",
+        "required": true,
+        "description": "First Seoul date, YYYY-MM-DD (inclusive)."
+      },
+      "to": {
+        "location": "query",
+        "type": "string",
+        "required": true,
+        "description": "Exclusive Seoul date; at most 92 days from from."
+      },
+      "workspace_id": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "source": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "manual, google or release_note."
+      },
+      "limit": {
+        "location": "query",
+        "type": "integer",
+        "required": false,
+        "description": "Page size, 1 to 200, default 50."
+      },
+      "cursor": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Opaque next_cursor for this projection and set of filters."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries",
+    "method": "POST",
+    "description": "Create a manual entry. Returns 201 {entry}. A verified dashboard session or registered X-Agent-Id is required. Supply either starts_at/ends_at or start_date/end_date. Conflicting reuse of an idempotency key is 409.",
+    "params": {
+      "idempotency_key": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Client-generated key scoped to this actor."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Display title."
+      },
+      "description": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Entry description."
+      },
+      "all_day": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Use date fields instead of instants."
+      },
+      "starts_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "RFC 3339 instant for a timed entry."
+      },
+      "ends_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive RFC 3339 instant for a timed entry."
+      },
+      "start_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Inclusive all-day date."
+      },
+      "end_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive all-day date."
+      },
+      "time_zone": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "IANA time zone."
+      },
+      "workspace_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "project_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional project in this workspace."
+      },
+      "url": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional link."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries/{id}",
+    "method": "PATCH",
+    "description": "Update a manual entry and return 200 {entry}; 409 entry_revision_conflict for stale revisions; 422 source_read_only for Google or release-note IDs.",
+    "params": {
+      "id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Calendar entry ID (manual:<id> for writes)."
+      },
+      "expected_revision": {
+        "location": "body",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Display title."
+      },
+      "description": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Entry description."
+      },
+      "all_day": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Use date fields instead of instants."
+      },
+      "starts_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "RFC 3339 instant for a timed entry."
+      },
+      "ends_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive RFC 3339 instant for a timed entry."
+      },
+      "start_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Inclusive all-day date."
+      },
+      "end_date": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Exclusive all-day date."
+      },
+      "time_zone": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "IANA time zone."
+      },
+      "workspace_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Filter by workspace; personal global events do not belong to a workspace."
+      },
+      "project_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional project in this workspace."
+      },
+      "url": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Optional link."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/calendar/entries/{id}",
+    "method": "DELETE",
+    "description": "Delete a manual entry; 200 {deleted: id}. Revision mismatch is 409. Google events and release notes are read-only.",
+    "params": {
+      "id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Calendar entry ID (manual:<id> for writes)."
+      },
+      "expected_revision": {
+        "location": "query",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks",
+    "method": "GET",
+    "description": "Return tasks, lists, sources.reminders and next_cursor from storage. Only the configured owner device session is admitted. Disconnected devices keep cached data. 403 owner_required for other callers, including server-token holders. Supports private ETag revalidation.",
+    "params": {
+      "completed": {
+        "location": "query",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      },
+      "list_id": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Device list ID from GET /api/my-tasks."
+      },
+      "limit": {
+        "location": "query",
+        "type": "integer",
+        "required": false,
+        "description": "Page size, 1 to 200, default 50."
+      },
+      "cursor": {
+        "location": "query",
+        "type": "string",
+        "required": false,
+        "description": "Opaque next_cursor for this projection and set of filters."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks",
+    "method": "POST",
+    "description": "Atomically store a reminder and its pending command. Returns 202 {task}; this does not prove execution on the device.",
+    "params": {
+      "list_id": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Device list ID from GET /api/my-tasks."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Display title."
+      },
+      "idempotency_key": {
+        "location": "body",
+        "type": "string",
+        "required": true,
+        "description": "Client-generated key scoped to this actor."
+      },
+      "notes": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Plain text notes."
+      },
+      "due_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "UTC timestamp or null to clear."
+      },
+      "completed": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks/{task_id}",
+    "method": "PATCH",
+    "description": "Return 202 {task} for an accepted edit. The pinned, capable Mac applies the command. A later device conflict retains the Mac value with failed/changed_on_device. No automatic repeat on ambiguous writes.",
+    "params": {
+      "task_id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Opaque task ID."
+      },
+      "expected_revision": {
+        "location": "body",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      },
+      "title": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Display title."
+      },
+      "notes": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Plain text notes."
+      },
+      "due_at": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "UTC timestamp or null to clear."
+      },
+      "completed": {
+        "location": "body",
+        "type": "boolean",
+        "required": false,
+        "description": "Completion state."
+      },
+      "list_id": {
+        "location": "body",
+        "type": "string",
+        "required": false,
+        "description": "Device list ID from GET /api/my-tasks."
+      }
+    }
+  },
+  {
+    "category": "integrations",
+    "subcategory": "personal",
+    "path": "/api/my-tasks/{task_id}",
+    "method": "DELETE",
+    "description": "Accept a revision-guarded removal for execution by the configured Mac. Returns 202 {task}, including when the device is offline.",
+    "params": {
+      "task_id": {
+        "location": "path",
+        "type": "string",
+        "required": true,
+        "description": "Opaque task ID."
+      },
+      "expected_revision": {
+        "location": "query",
+        "type": "integer",
+        "required": true,
+        "description": "Revision previously read."
+      }
+    }
   }
 ]
