@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::queue_io::input_owner::admission::{
+    AdmissionTicket, admit, admit_with_context,
+};
 use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
@@ -491,7 +493,7 @@ async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
         let root = guard.path().canonicalize().unwrap();
         let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let channel = ChannelId::new(synthetic_channel_id());
-        let round = no_key_front(&root, &singleton, channel, 0).await;
+        let round = no_key_front(&root, &singleton, channel, 0, None).await;
         let (runtime, mailbox) = (round.shared.clone(), round.mailbox.clone());
         let leaf: effect::Leaf = Box::new(move |_| {
             let queue = mailbox.v2_request(|slot| {
@@ -521,8 +523,7 @@ async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
         successor.restart.legacy_sigterm();
         assert!(super::recover(&successor, channel).await);
         let mailbox = successor.mailbox(channel);
-        let queue = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
-        let queue = queue.await.unwrap();
+        let queue = queue_json(&mailbox).await;
         settled.push((
             shutdown,
             queue["items"][0]["text"].clone(),
@@ -532,6 +533,100 @@ async fn a_crash_before_the_queue_settles_an_unsent_input_keeps_it_queued() {
     }
     let queued = |shutdown| (shutdown, json!("our input"), serde_json::Value::Null, 0);
     assert_eq!(settled, [queued(true), queued(false)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_keeps_front_when_existing_transcript_shrank() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
+    let root = guard.path().canonicalize().unwrap();
+    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let channel = ChannelId::new(synthetic_channel_id());
+    let mut round = no_key_front(&root, &singleton, channel, 0, None).await;
+    let source = &mut round.prepared.attempt["source"];
+    let transcript = source["expected_transcript"].as_str().unwrap().to_owned();
+    let meta = std::fs::metadata(&transcript).unwrap();
+    let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
+    *source = json!({
+        "kind": "existing", "session_id": source["expected_session_id"],
+        "transcript": transcript, "file": [file.0, file.1], "offset": meta.len(),
+    });
+    std::fs::write(&transcript, "{}\n").unwrap();
+    round.shared.restart.legacy_sigterm();
+    let (mailbox, id) = (round.mailbox.clone(), round.id);
+    let leaf: effect::Leaf = Box::new(|_| panic!("a refused source reached the effect"));
+    let result = round.submit(leaf).await;
+    assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
+    let queue = queue_json(&mailbox).await;
+    assert_eq!(queue["items"][0]["message_id"], json!(id), "{queue}");
+    assert!(empty(&queue["retained_inputs"]), "{queue}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_before_routine_approval_allows_definite_withdrawal() {
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
+    let root = guard.path().canonicalize().unwrap();
+    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let channel = ChannelId::new(synthetic_channel_id());
+    let round = no_key_front(&root, &singleton, channel, 0, Some(routine_context())).await;
+    let (runtime, mailbox) = (round.shared.clone(), round.mailbox.clone());
+    let original = round.original.clone();
+    let (report, settled) = std::sync::mpsc::channel();
+    let leaf: effect::Leaf = Box::new(move |_| {
+        runtime.restart.legacy_sigterm();
+        assert!(scope::ready_payload().is_err());
+        let settle = settle_routine(&mailbox, original);
+        let settle = tokio::runtime::Handle::current().block_on(settle);
+        report.send(settle).unwrap();
+        Ok(Completion::NotSent(NoKey::new(
+            Cause::OwnerRefused,
+            "owner_refused",
+        )))
+    });
+    let _ = round.submit(leaf).await;
+    assert_eq!(settled.recv().unwrap(), "Withdrawn");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_does_not_requeue_a_closed_routine_before_ack() {
+    use crate::services::turn_orchestrator::queued_head::v2::Fault;
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
+    let root = guard.path().canonicalize().unwrap();
+    let singleton = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let channel = ChannelId::new(synthetic_channel_id());
+    let round = no_key_front(&root, &singleton, channel, 0, Some(routine_context())).await;
+    let (runtime, mailbox) = (round.shared.clone(), round.mailbox.clone());
+    let original = round.original.clone();
+    let (report, settled) = std::sync::mpsc::channel();
+    let leaf: effect::Leaf = Box::new(move |_| {
+        scope::ready_payload().map_err(|error| format!("{error:?}"))?;
+        let handle = tokio::runtime::Handle::current();
+        let settle = handle.block_on(settle_routine(&mailbox, original));
+        report.send(settle).unwrap();
+        runtime.restart.legacy_sigterm();
+        assert!(scope::start_payload().is_err());
+        handle.block_on(mailbox.v2_request(|slot| {
+            slot.as_mut().ok_or("no owner")?.fault = Fault::Before;
+            Ok(())
+        }))?;
+        Ok(Completion::NotSent(NoKey::new(
+            Cause::OwnerRefused,
+            "owner_refused",
+        )))
+    });
+    let crashed = round.submit(leaf).await;
+    assert!(crashed.is_err(), "{crashed:?}");
+    assert_eq!(settled.recv().unwrap(), "Unconfirmed");
+
+    let successor = no_key_runtime(&root, &singleton, 2);
+    successor.restart.legacy_sigterm();
+    assert!(super::recover(&successor, channel).await);
+    let queue = queue_json(&successor.mailbox(channel)).await;
+    assert!(empty(&queue["items"]), "{queue}");
+    assert!(empty(&queue["retained_inputs"]), "{queue}");
+    assert!(queue["head_injection"].is_null(), "{queue}");
 }
 
 async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Failure> {
@@ -554,7 +649,31 @@ struct NoKeyFront {
     token: Arc<CancelToken>,
     producer: Producer,
     prepared: PreparedPayload,
+    original: PendingQueueItem,
     id: u64,
+}
+
+const NO_KEY_TICKET: &str = "no-key-front";
+
+fn routine_context() -> serde_json::Value {
+    json!({"origin": "routine", "run_id": "no-key-run", "routine_delivery_deadline_ms": u64::MAX})
+}
+
+async fn settle_routine(mailbox: &ChannelMailboxHandle, original: PendingQueueItem) -> String {
+    let namespace =
+        mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.namespace.clone()));
+    let address = (namespace.await.unwrap().unwrap(), NO_KEY_TICKET.into());
+    let settled = mailbox.settle_routine_input(address, original, routine_context(), true);
+    format!("{:?}", settled.await.unwrap())
+}
+
+async fn queue_json(mailbox: &ChannelMailboxHandle) -> serde_json::Value {
+    let queue = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+    queue.await.unwrap()
+}
+
+fn empty(list: &serde_json::Value) -> bool {
+    list.as_array().is_none_or(Vec::is_empty)
 }
 
 impl NoKeyFront {
@@ -585,6 +704,7 @@ async fn no_key_front(
     singleton: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
     channel: ChannelId,
     front_offset: u64,
+    context: Option<serde_json::Value>,
 ) -> NoKeyFront {
     let root = base.join("runtime");
     std::fs::create_dir_all(&root).unwrap();
@@ -616,8 +736,12 @@ async fn no_key_front(
         .await
         .unwrap();
     let front = id + front_offset;
-    let item = serde_json::from_value(json!({"author_id":7,"message_id":front,"channel_id":channel.get(),"source_message_ids":[front],"queued_generation":1,"text":"our input"})).unwrap();
-    let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
+    let item: PendingQueueItem = serde_json::from_value(json!({"author_id":7,"message_id":front,"channel_id":channel.get(),"source_message_ids":[front],"queued_generation":1,"text":"our input"})).unwrap();
+    let ticket = AdmissionTicket::stored(NO_KEY_TICKET);
+    let _ = match context {
+        Some(context) => admit_with_context(&mailbox, &item, ticket, context).await,
+        None => admit(&mailbox, &item, ticket).await,
+    };
     let attempt = cold_attempt(&root, channel.get()).0;
     let producer = Producer::at(shared.clone(), key, Some(token.clone()));
     let prepared = PreparedPayload {
@@ -631,6 +755,7 @@ async fn no_key_front(
         token,
         producer,
         prepared,
+        original: item,
         id,
     }
 }
@@ -645,7 +770,7 @@ async fn no_key_round_with(
     let base = guard.path().canonicalize().unwrap();
     let singleton = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
     let channel = ChannelId::new(channel);
-    let round = no_key_front(&base, &singleton, channel, front_offset).await;
+    let round = no_key_front(&base, &singleton, channel, front_offset, None).await;
     let (shared, mailbox) = (round.shared.clone(), round.mailbox.clone());
     let (token, id) = (round.token.clone(), round.id);
     let leaf = leaf(&shared);
