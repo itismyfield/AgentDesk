@@ -4,6 +4,7 @@ A verdict is PASS only when every required piece of evidence was observed; a mis
 observation is a reason, never a silent success.
 """
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import re
 from typing import Optional, Union
 
@@ -30,6 +31,25 @@ def split_footer(content, footer_prefix):
     return "\n".join(lines), footer
 
 
+DISCORD_EPOCH = datetime(2015, 1, 1, tzinfo=timezone.utc)
+INVALID_REVISION = ()
+
+
+def discord_revision(row):
+    if "timestamp" not in row and "edited_timestamp" not in row:
+        return None
+    try:
+        created = datetime.fromisoformat(row["timestamp"])
+        edited = row["edited_timestamp"]
+        edited = created if edited is None else datetime.fromisoformat(edited)
+        creation = DISCORD_EPOCH + timedelta(milliseconds=int(row["id"]) >> 22)
+        if not creation <= created < creation + timedelta(milliseconds=1) or edited < created:
+            return INVALID_REVISION
+        return created, edited, row["edited_timestamp"] is not None
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return INVALID_REVISION
+
+
 @dataclass
 class Turn:
     kind: str
@@ -46,6 +66,7 @@ class Turn:
     guid: str = None
     acp: Optional[Union[dict, str]] = None
     after: str = None
+    footer_revisions: dict = field(default_factory=dict, init=False)
 
     def completion_prefixes(self):
         return self.footer_prefix, "-# ✅", "-# 완료"
@@ -54,15 +75,38 @@ class Turn:
         """Fold one provider-authored row; an edit of the same ID replaces its body."""
         prefixes = self.completion_prefixes() if self.guid is not None else self.footer_prefix
         body, footer = split_footer(row.get("content") or "", prefixes)
-        if footer and self.done_at is None:
-            self.done_at = now
-        if not body.strip():
-            return
+        revision = discord_revision(row) if self.kind == "long" else None
+        if footer:
+            if self.done_at is None:
+                self.done_at = now
+            if self.kind == "long":
+                self.footer_revisions.setdefault(row["id"], revision)
         current = self.bodies.get(row["id"])
         if current is None:
-            self.bodies[row["id"]] = {"content": body, "first_seen": now, "changed": now}
-        elif current["content"] != body:
-            current.update(content=body, changed=now)
+            if body.strip():
+                self.bodies[row["id"]] = {"content": body, "first_seen": now, "changed": now, "revision": revision}
+        elif body.strip() or self.kind == "long":
+            previous = current["revision"]
+            changed = current["content"] != body
+            if previous == INVALID_REVISION or (previous and (
+                    not revision or revision[0] != previous[0] or revision[1] < previous[1]
+                    or previous[2] and not revision[2] or changed and revision == previous)):
+                revision = INVALID_REVISION
+            if changed or previous != revision:
+                current.update(content=body, changed=now, revision=revision)
+
+    def early_fixed(self, body):
+        revision = body["revision"]
+        footers = list(self.footer_revisions.values())
+        if revision == INVALID_REVISION or INVALID_REVISION in footers or body["changed"] > self.done_at:
+            return False
+        known = [stamp for stamp in footers if stamp]
+        if revision and known:
+            if revision[1] >= min(stamp[1] for stamp in known):
+                return False
+            if None not in footers and revision[1] < min(stamp[0] for stamp in known):
+                return True
+        return body["first_seen"] < self.done_at and body["changed"] < self.done_at
 
     def terminal(self):
         return (self.done_at is not None and self.identity is not None and self.idle_at is not None
@@ -214,8 +258,7 @@ def judge_turn(turn, last):
         return reasons
     if len(bodies) < 3:
         reasons.append("not_split_into_three")
-    elif turn.done_at is None or any(body["first_seen"] >= turn.done_at or body["changed"] > turn.done_at
-                                     for body in bodies[:2]):
+    elif turn.done_at is None or not all(turn.early_fixed(body) for body in bodies[:2]):
         reasons.append("early_fragments_not_fixed")
     lines = [line for line in "\n".join(contents).split("\n") if line.strip()]
     if lines != turn.expected:

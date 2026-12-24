@@ -2074,6 +2074,15 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
     let recover = || recover_custody(root, 7, relay, &gate, &port, &Delivery, &effects);
     let finish = || finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects);
     let counts = || (port.posts(), effects.releases.get());
+    for (name, bytes) in [
+        ("recover_custody", std::mem::size_of_val(&recover())),
+        ("finish_recorded", std::mem::size_of_val(&finish())),
+    ] {
+        assert!(
+            bytes <= 2 * std::mem::size_of::<usize>(),
+            "{name}: {bytes} bytes in caller frame"
+        );
+    }
     assert!(!recover().await.unwrap());
     assert!(!finish().await.unwrap());
     assert_eq!(counts(), (0, 0));

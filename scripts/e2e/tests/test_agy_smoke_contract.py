@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -11,7 +12,7 @@ from unittest import mock
 from scripts.e2e.tests import test_agy_cell as fx
 from scripts.dev_instance import keeper, lease, manifest
 from scripts.dev_instance.driver_admission import Admission
-from scripts.e2e.agy_cell import driver, instance, scenario
+from scripts.e2e.agy_cell import driver, instance, judge, scenario
 from scripts.e2e.continuous import plan, release_host, runner
 from scripts.e2e.continuous.store import read_json, write_json
 
@@ -167,6 +168,51 @@ class AgySmokeContract(fx.CellFixture):
                 for interval in (None, 86401):
                     with self.subTest(interval=interval), self.assertRaises(ValueError):
                         runner.settings({**config, "cell": name, "rotation_interval_s": interval})
+
+    def test_same_poll_long_fragments_use_discord_creation_and_revision(self):
+        epoch = datetime(2015, 1, 1, tzinfo=timezone.utc)
+        start = 378691200000
+
+        def row(offset, part, edited=None):
+            return {"id": str((start + offset) << 22), "content": fx.FOOTER if part is None else fx.long_parts("r1")[part],
+                    "timestamp": (epoch + timedelta(milliseconds=start + offset)).isoformat(),
+                    "edited_timestamp": None if edited is None else (epoch + timedelta(milliseconds=start + edited)).isoformat()}
+
+        def judge_rows(rows, later=()):
+            turn = judge.Turn("long", judge.long_lines("r1"), "101", "-# ⏱️", idle_at=1.0,
+                              identity={"user_message_id": "101"}, observed_until=1.0)
+            for record in reversed(rows):
+                turn.observe(record, 1.0)
+            for record in later:
+                turn.observe(record, 2.0)
+            return judge.judge_turn(turn, last=False)
+
+        rows = (row(0, 0), row(381, 1), row(774, 2, 850))
+        separate = (row(0, 0), row(381, 1), {**row(774, 2), "content": fx.long_parts("r1")[2].removesuffix("\n" + fx.FOOTER)},
+                    row(900, None))
+        self.assertEqual(judge_rows(separate), [])
+        self.assertEqual(judge_rows(rows), [])
+        self.assertEqual(judge_rows((row(0, 0, 500), *rows[1:])), [])
+        self.assertEqual(judge_rows((row(0, 0, 850), *separate[1:], separate[0])), [])
+        self.assertIn("early_fragments_not_fixed", judge_rows((row(0, 0, 950), *separate[1:], separate[0])))
+        self.assertIn("early_fragments_not_fixed", judge_rows((row(0, 0, 900), *separate[1:])))
+        for case in ((row(0, 0, 800), *rows[1:]), (row(0, 0, 774), *rows[1:]),
+                     (row(0, 0, 900), *rows[1:]),
+                     ({**rows[0], "timestamp": rows[1]["timestamp"]}, *rows[1:]),
+                     ({**rows[0], "edited_timestamp": "not a timestamp"}, *rows[1:]),
+                     ({**rows[0], "edited_timestamp": epoch.isoformat()}, *rows[1:]),
+                     ({key: value for key, value in rows[0].items() if key != "edited_timestamp"}, *rows[1:]),
+                     ({"id": rows[0]["id"], "content": rows[0]["content"]}, *rows[1:]),
+                     (*rows[:2], {"id": rows[2]["id"], "content": rows[2]["content"]}),
+                     (*rows[:2], {key: value for key, value in rows[2].items() if key != "timestamp"})):
+            with self.subTest(case=case[0].get("edited_timestamp")):
+                self.assertIn("early_fragments_not_fixed", judge_rows(case))
+        self.assertIn("early_fragments_not_fixed", judge_rows(rows, [row(0, 0, 950)]))
+        self.assertIn("early_fragments_not_fixed", judge_rows(rows, [row(0, 0, 0)]))
+        self.assertIn("early_fragments_not_fixed", judge_rows((row(0, 0, 300), *rows[1:]), [rows[0]]))
+        self.assertEqual(judge_rows(rows, [row(774, 2, 1000)]), [])
+        self.assertIn("early_fragments_not_fixed", judge_rows(rows, [{**rows[0], "content": ""}]))
+        self.assertIn("early_fragments_not_fixed", judge_rows((row(0, 0, 800), *rows[1:]), [row(774, 2, 1000)]))
 
     def test_deploy_ledger_records_acp_replies_once_or_why_they_failed(self):
         config = json.loads(self.config.read_text())

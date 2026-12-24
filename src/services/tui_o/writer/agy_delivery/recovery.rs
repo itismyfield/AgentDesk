@@ -88,7 +88,26 @@ pub(super) fn execution_complete(
     found || unadmitted()
 }
 
-pub async fn recover_custody(
+pub fn recover_custody(
+    root: &Path,
+    channel: u64,
+    relay: (
+        &Path,
+        &Header,
+        Option<HostRecovery>,
+        Option<&Arc<CancelToken>>,
+    ),
+    gate: &OwnershipGate,
+    port: &impl LatePort,
+    delivery: &impl DeliveryLease,
+    projection: &impl Projection,
+) -> impl std::future::Future<Output = Result<bool, StoreError>> {
+    Box::pin(recover_custody_records(
+        root, channel, relay, gate, port, delivery, projection,
+    ))
+}
+
+async fn recover_custody_records(
     root: &Path,
     channel: u64,
     relay: (
@@ -544,7 +563,21 @@ pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
         .collect()
 }
 
-pub async fn finish_recorded(
+pub fn finish_recorded(
+    root: &Path,
+    gate: &OwnershipGate,
+    epoch: u64,
+    plan: &Plan,
+    port: &impl LatePort,
+    delivery: &impl DeliveryLease,
+    projection: &impl Projection,
+) -> impl std::future::Future<Output = Result<bool, StoreError>> {
+    Box::pin(finish_recorded_replay(
+        root, gate, epoch, plan, port, delivery, projection,
+    ))
+}
+
+async fn finish_recorded_replay(
     root: &Path,
     gate: &OwnershipGate,
     epoch: u64,
