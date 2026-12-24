@@ -192,8 +192,6 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
     load_hosted_row_pg(pool, session_id, None, None).await
 }
 
-/// The [`HostedLookupKey::Canonical`] verdict of every one of `channels`, from one statement that
-/// writes nothing: a legacy row the resolver would promote is answered as if promoted.
 pub async fn load_channel_hosted_executions_pg(
     pool: &PgPool,
     provider: &str,

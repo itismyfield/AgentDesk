@@ -1104,7 +1104,6 @@ pub async fn admitted_sessions(
     HashMap::new()
 }
 
-/// [`admitted_session`] of every one of `channels`, from one database read.
 #[cfg(unix)]
 pub async fn admitted_sessions(
     shared: &SharedData,

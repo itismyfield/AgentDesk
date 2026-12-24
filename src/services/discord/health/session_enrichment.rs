@@ -63,7 +63,6 @@ impl SessionEnrichment {
         Self::observe(shared, provider, channel, tmux_session).await
     }
 
-    /// [`Self::load`] of every one of `channels`, in order, from one database read.
     pub async fn load_all(
         shared: &SharedData,
         provider: Option<&ProviderKind>,

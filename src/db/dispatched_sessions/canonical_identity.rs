@@ -637,8 +637,6 @@ async fn load_canonical_for_update(
     Ok(Some(candidate))
 }
 
-/// A different host or, on the same host, a renamed tmux session is a distinct
-/// terminal; two spellings of one host:tmux pair are not.
 pub(super) fn moved_terminal(old_key: &str, live_key: &str) -> bool {
     let terminals = [old_key, live_key].map(|key| {
         crate::domain::session_identity::SessionIdentity::parse(key).map(|parsed| {
