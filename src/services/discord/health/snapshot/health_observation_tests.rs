@@ -150,7 +150,6 @@ fn health_mailbox_omits_retired_stall_shadow_verdict() {
         let entry = mailbox(&json, "claude", channel).expect("active mailbox in health detail");
         assert_eq!(entry["agent_turn_status"], "active");
         assert_eq!(entry["relay_stall_state"], "orphan_pending_token");
-        assert!(entry["reachability"]["verdict"].is_string());
         assert!(entry.get("stall_shadow_verdict").is_none());
     });
 }

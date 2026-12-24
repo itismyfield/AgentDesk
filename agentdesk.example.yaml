@@ -302,7 +302,6 @@ kanban:
   relay_alert_threshold: null
 
 runtime:
-  relay_verdict_source: structural
   intake_delivery_sweep_dispatched_cutoff_secs: null
   intake_delivery_sweep_spawned_cutoff_secs: null
   intake_delivery_sweep_batch_limit: null
