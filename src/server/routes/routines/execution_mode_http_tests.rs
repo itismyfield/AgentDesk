@@ -1093,10 +1093,12 @@ async fn wake_check_rejects_shell_text_and_manual_or_hook_activation_pg() {
 #[cfg(unix)]
 mod placement {
     use super::*;
+    use crate::server::routine_runtime::is_local_routine;
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
 
     #[tokio::test]
     async fn manual_placement_pg() {
@@ -1115,8 +1117,6 @@ mod placement {
 
     #[tokio::test]
     async fn routine_unavailable_node_records_disposition() {
-        use crate::server::routine_runtime::is_local_routine;
-        use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
@@ -1224,6 +1224,51 @@ mod placement {
             }
             assert!(
                 !line.contains("private-probe") && !line.contains(hook.rsplit('/').next().unwrap())
+            );
+        }
+        gateway.unlock().await.unwrap();
+        f.finish().await;
+    }
+
+    #[tokio::test]
+    async fn every_node_leaves_a_routine_waiting_off_its_channel_home_pg() {
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let f = Fixture::new("8484041").await;
+        let registry = Arc::new(HealthRegistry::new());
+        let bot = register_inject_runtime(&registry, &[8484041], None).await;
+        let mut config: crate::config::Config = serde_json::from_value(json!({
+            "server": {},
+            "cluster": {"enabled": true, "gateway_preferred_instance_id": "mac-b",
+                "intake_routing": {"enabled": true, "mode": "enforce"}},
+            "agents": [{"id": "custody-agent", "name": "fixture",
+                "channels": {"claude": {"id": f.channel, "runtime": "tui"}}}],
+        }))
+        .unwrap();
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=capabilities-'execution_capacity', effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
+            .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
+        sqlx::raw_sql("UPDATE agents SET discord_channel_cc=discord_channel_id WHERE id='custody-agent';
+             INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, status, next_due_at)
+             VALUES ('off-home', 'custody-agent', 'off-home', 'run.js', 'thread', 'enabled', '2000-01-01')")
+            .execute(&f.pool).await.unwrap();
+        let gateway =
+            crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+        let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+            Arc::new(f.pool.clone()),
+            "Asia/Seoul",
+            1024,
+        );
+        for node in ["mac-a", "mac-b"] {
+            config.cluster.instance_id = Some(node.into());
+            let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+            crate::config_live_reload::install(config.clone());
+            let cluster = ClusterRuntime::test_node(node, node == "mac-b");
+            let local = |candidate| is_local_routine(&store, &cluster, Some(&registry), candidate);
+            let claimed = store.claim_placed_due_runs(1, local).await.unwrap();
+            assert!(
+                claimed.is_empty(),
+                "{node} claimed a run its channel refuses"
             );
         }
         gateway.unlock().await.unwrap();
@@ -1364,12 +1409,7 @@ mod placement {
                 let cluster = ClusterRuntime::test_node(node, node == "mac-a");
                 let claimed = store
                     .claim_placed_due_runs(1, |candidate| {
-                        crate::server::routine_runtime::is_local_routine(
-                            &store,
-                            &cluster,
-                            Some(&registry),
-                            candidate,
-                        )
+                        is_local_routine(&store, &cluster, Some(&registry), candidate)
                     })
                     .await
                     .unwrap();
