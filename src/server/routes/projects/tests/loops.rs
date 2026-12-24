@@ -112,8 +112,9 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
     }
     let (first, then) = (refused("first").await, refused("then").await);
 
-    let after = json!({"expected_revision": 1, "depends_on": ["first"]});
     let path = "/projects/code/items/then";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let after = json!({"expected_revision": revision, "depends_on": ["first"]});
     world.site.done("PATCH", path, after).await;
     ended(&then, "cancelled").await;
 

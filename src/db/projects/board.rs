@@ -1,0 +1,443 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+use super::{Control, ProjectStatus, StopMode};
+use crate::db::session_status::{AWAITING_BG, TURN_ACTIVE};
+use crate::domain::lifecycle::STALE_TURN_GRACE;
+use crate::domain::pipeline::{ItemStatus, Owner};
+
+pub const TODO: &str = "$todo";
+pub const DONE: &str = "$done";
+const OVERDUE_CYCLES: i32 = 3;
+
+type Read<T> = Result<T, sqlx::Error>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectIssue"))]
+pub struct Issue {
+    repo: String,
+    number: i64,
+    url: String,
+    title: Option<String>,
+    state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    assignees: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectPerson"))]
+pub struct Person {
+    id: String,
+    name: String,
+    color: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectCounts"))]
+pub struct Counts {
+    total: i64,
+    todo: i64,
+    active: i64,
+    done: i64,
+    waiting: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectStageCount"))]
+pub struct StageCount {
+    board_stage: String,
+    count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectBoardStage"))]
+pub struct Column {
+    id: String,
+    name: String,
+    #[serde(default)]
+    kind: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectSourceError"))]
+pub struct SourceError {
+    reason: String,
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectSource"))]
+pub struct Source {
+    status: String,
+    as_of: Option<DateTime<Utc>>,
+    error: Option<SourceError>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectSources"))]
+pub struct Sources {
+    github: Source,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectCard {
+    pub id: String,
+    workspace_id: String,
+    name: String,
+    status: ProjectStatus,
+    control: Control,
+    stop_mode: Option<StopMode>,
+    control_epoch: i64,
+    stage_owners: BTreeMap<String, Owner>,
+    max_active_items: i32,
+    decision_agent: Option<String>,
+    paid_cap_usd: Option<f64>,
+    private: bool,
+    repo: Option<String>,
+    umbrella_issue: Option<Issue>,
+    owner: Person,
+    revision: i64,
+    pipeline_revision: i64,
+    #[serde(default)]
+    counts: Counts,
+    #[serde(default)]
+    stage_counts: Vec<StageCount>,
+    pub created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub sources: Sources,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    board: Option<Vec<Column>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemWaiting"))]
+pub struct Waiting {
+    reason: String,
+    text: String,
+    decision_request_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectPullRequest"))]
+pub struct PullRequest {
+    number: i64,
+    url: String,
+    state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemAgent"))]
+pub struct Agent {
+    id: String,
+    #[serde(default)]
+    working: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectItemCard {
+    id: String,
+    project_id: String,
+    revision: i64,
+    status: ItemStatus,
+    title: String,
+    issue: Option<Issue>,
+    board_stage: String,
+    stage_entered_at: DateTime<Utc>,
+    pinned_pipeline_revision: Option<i64>,
+    waiting: Option<Waiting>,
+    pull_request: Option<PullRequest>,
+    agent: Option<Agent>,
+    labels: Vec<String>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ProjectFilter<'a> {
+    pub id: Option<&'a str>,
+    pub workspace: Option<&'a str>,
+    pub status: Option<ProjectStatus>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ItemFilter<'a> {
+    pub id: Option<&'a str>,
+    pub board_stage: Option<&'a str>,
+    pub waiting: bool,
+}
+
+macro_rules! listed {
+    ($rest:expr) => {
+        concat!(
+            "WITH approvals AS (
+                 SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.title
+                 FROM decision_requests d JOIN stage_runs r ON r.id = d.stage_run_id
+                 WHERE d.closed_at IS NULL AND r.state <> 'settled'
+                   AND NOT EXISTS (SELECT 1 FROM decision_input_events s
+                                   WHERE s.request_id = d.request_id AND s.kind = 'selection')
+                 ORDER BY r.item_uid, d.created_at, d.request_id),
+             listed AS (
+                 SELECT i.*, CASE
+                     WHEN i.board_stage = '$done' THEN NULL
+                     WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
+                         'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
+                     WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
+                         'reason', i.hold_reason, 'text', i.hold_text) END AS waiting
+                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid
+                 WHERE i.eval IS NULL) ",
+            $rest
+        )
+    };
+}
+
+fn source(
+    umbrella: bool,
+    synced: Option<DateTime<Utc>>,
+    failed: Option<String>,
+    minutes: u64,
+) -> Source {
+    let late = TimeDelta::minutes(minutes as i64) * OVERDUE_CYCLES;
+    let overdue = synced.is_some_and(|at| minutes > 0 && Utc::now() - at > late);
+    let failed = failed.or(overdue.then(|| "github_sync_overdue".to_owned()));
+    let failed = failed.or(synced.is_none().then(|| "not_synced_yet".to_owned()));
+    let status = match (&failed, synced) {
+        _ if !umbrella => "disabled",
+        (None, _) => "ok",
+        (Some(_), Some(_)) => "stale",
+        (Some(_), None) => "unavailable",
+    };
+    let error = failed.filter(|_| umbrella).map(|reason| SourceError {
+        message: match &*reason {
+            "github_sync_overdue" => "GitHub 동기화가 오래 돌지 않았습니다.",
+            "not_synced_yet" => "GitHub을 아직 읽지 않았습니다.",
+            "issue_in_other_project" => "다른 프로젝트에 속한 서브이슈가 있습니다.",
+            _ => "GitHub을 읽지 못했습니다.",
+        }
+        .to_owned(),
+        reason,
+    });
+    Source {
+        status: status.to_owned(),
+        as_of: synced.filter(|_| status == "stale"),
+        error,
+    }
+}
+
+pub async fn projects(
+    conn: &mut PgConnection,
+    by: ProjectFilter<'_>,
+    before: Option<(DateTime<Utc>, String)>,
+    limit: i64,
+    sync_minutes: u64,
+) -> Read<Vec<ProjectCard>> {
+    let (at, last) = before.unzip();
+    let rows: Vec<(Json<ProjectCard>, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+        "SELECT to_jsonb(p) || jsonb_build_object(
+                    'owner', to_jsonb(u),
+                    'umbrella_issue', CASE WHEN p.umbrella_issue IS NOT NULL AND p.repo IS NOT NULL
+                        THEN jsonb_build_object(
+                            'repo', p.repo, 'number', p.umbrella_issue, 'title', p.umbrella_title,
+                            'url', 'https://github.com/' || p.repo || '/issues/' || p.umbrella_issue,
+                            'state', p.umbrella_state) END),
+                p.github_synced_at, p.github_error
+         FROM projects p JOIN dashboard_users u ON u.id = p.owner_user_id
+         WHERE ($1::TEXT IS NULL OR p.id = $1) AND ($2::TEXT IS NULL OR p.workspace_id = $2)
+           AND (p.status = $3 OR $3::TEXT IS NULL AND ($1 IS NOT NULL OR p.status <> 'archived'))
+           AND ($4::TIMESTAMPTZ IS NULL OR (p.created_at, p.id) < ($4, $5))
+         ORDER BY p.created_at DESC, p.id DESC LIMIT $6",
+    )
+    .bind(by.id)
+    .bind(by.workspace)
+    .bind(by.status.map(ProjectStatus::label))
+    .bind(at)
+    .bind(last)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
+    let counted: Vec<(String, String, i64, i64)> = sqlx::query_as(listed!(
+        "SELECT project_id, board_stage, COUNT(*), COUNT(waiting) FROM listed
+         WHERE project_id = ANY($1) GROUP BY project_id, board_stage ORDER BY board_stage"
+    ))
+    .bind(ids)
+    .fetch_all(conn)
+    .await?;
+    let mut stages: HashMap<String, Vec<_>> = HashMap::new();
+    for (project, board_stage, count, waiting) in counted {
+        let mine = stages.entry(project).or_default();
+        mine.push((StageCount { board_stage, count }, waiting));
+    }
+    let cards = rows.into_iter().map(|(Json(mut card), synced, failed)| {
+        card.description = None;
+        for (stage, waiting) in stages.remove(&card.id).unwrap_or_default() {
+            let counts = &mut card.counts;
+            counts.total += stage.count;
+            counts.waiting += waiting;
+            *match &*stage.board_stage {
+                TODO => &mut counts.todo,
+                DONE => &mut counts.done,
+                _ => &mut counts.active,
+            } += stage.count;
+            card.stage_counts.push(stage);
+        }
+        card.sources.github = source(card.umbrella_issue.is_some(), synced, failed, sync_minutes);
+        card
+    });
+    Ok(cards.collect())
+}
+
+pub async fn project(
+    conn: &mut PgConnection,
+    id: &str,
+    sync_minutes: u64,
+) -> Read<Option<ProjectCard>> {
+    let by = ProjectFilter {
+        id: Some(id),
+        ..ProjectFilter::default()
+    };
+    let Some(mut card) = projects(conn, by, None, 1, sync_minutes).await?.pop() else {
+        return Ok(None);
+    };
+    let (description, Json(stages)): (String, Json<Vec<Column>>) = sqlx::query_as(
+        "SELECT p.description, r.definition->'stages' FROM projects p
+         JOIN project_pipeline_revisions r ON r.project_id = p.id AND r.revision = p.pipeline_revision
+         WHERE p.id = $1",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?;
+    let column = |id: &str, name: &str, kind: &str| Column {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+    };
+    let mut board = vec![column(TODO, "시작 전", "todo")];
+    board.extend(stages.iter().map(|by| column(&by.id, &by.name, "active")));
+    board.push(column(DONE, "끝남", "done"));
+    for StageCount { board_stage, .. } in &card.stage_counts {
+        if !board.iter().any(|by| by.id == *board_stage) {
+            board.insert(board.len() - 1, column(board_stage, board_stage, "active"));
+        }
+    }
+    (card.description, card.board) = (Some(description), Some(board));
+    Ok(Some(card))
+}
+
+pub async fn sources(
+    conn: &mut PgConnection,
+    project: &str,
+    sync_minutes: u64,
+) -> Read<Option<Sources>> {
+    let row: Option<(bool, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+        "SELECT umbrella_issue IS NOT NULL, github_synced_at, github_error
+         FROM projects WHERE id = $1",
+    )
+    .bind(project)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|(umbrella, synced, failed)| Sources {
+        github: source(umbrella, synced, failed, sync_minutes),
+    }))
+}
+
+pub async fn items(
+    conn: &mut PgConnection,
+    project: &str,
+    by: ItemFilter<'_>,
+    before: Option<i64>,
+    limit: i64,
+) -> Read<Vec<(i64, ProjectItemCard)>> {
+    let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!(
+        "SELECT i.item_seq, jsonb_build_object(
+                    'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
+                    'status', i.status, 'title', i.title, 'board_stage', i.board_stage,
+                    'stage_entered_at', i.stage_entered_at, 'waiting', i.waiting,
+                    'labels', i.labels, 'updated_at', i.updated_at,
+                    'pinned_pipeline_revision', v.revision,
+                    'agent', CASE WHEN g.id IS NOT NULL THEN jsonb_build_object('id', g.id) END,
+                    'pull_request', CASE WHEN i.pr_state IS NOT NULL THEN jsonb_build_object(
+                        'number', i.pr_number, 'url', i.pr_url, 'state', i.pr_state) END,
+                    'issue', CASE WHEN i.issue_number IS NOT NULL AND i.repo IS NOT NULL
+                        THEN jsonb_build_object(
+                            'repo', i.repo, 'number', i.issue_number, 'title', i.issue_title,
+                            'url', 'https://github.com/' || i.repo || '/issues/' || i.issue_number,
+                            'state', i.issue_state, 'assignees', i.assignees) END)
+         FROM listed i
+         LEFT JOIN project_pipeline_revisions v ON v.id = i.pipeline_revision_id
+         LEFT JOIN LATERAL (
+             SELECT a.id FROM (
+                 SELECT 0 AS place, r.executor->>'agent' AS id, r.reserved_at::TEXT AS at
+                 FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                 UNION ALL
+                 SELECT 1, substr(label, 7), label FROM unnest(i.labels) label
+                 WHERE label LIKE 'agent:%') named
+             JOIN agents a USING (id) ORDER BY named.place, named.at LIMIT 1) g ON true
+         WHERE i.project_id = $1 AND ($2::TEXT IS NULL OR i.id = $2)
+           AND ($3::TEXT IS NULL OR i.board_stage = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
+           AND ($5::BIGINT IS NULL OR i.item_seq < $5)
+         ORDER BY i.item_seq DESC LIMIT $6"
+    ))
+    .bind(project)
+    .bind(by.id)
+    .bind(by.board_stage)
+    .bind(by.waiting)
+    .bind(before)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await?;
+    let working = working_agents(conn).await?;
+    let cards = rows.into_iter().map(|(seq, Json(mut card))| {
+        let active = ![TODO, DONE].contains(&&*card.board_stage);
+        if let Some(agent) = &mut card.agent {
+            agent.working = active && working.contains(&agent.id);
+        }
+        (seq, card)
+    });
+    Ok(cards.collect())
+}
+
+pub async fn working_agents(conn: &mut PgConnection) -> Read<BTreeSet<String>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT agent_id FROM sessions
+         WHERE closed_at IS NULL AND agent_id IS NOT NULL AND status IN ($1, $2)
+           AND last_heartbeat > NOW() - make_interval(secs => $3)",
+    )
+    .bind(TURN_ACTIVE)
+    .bind(AWAITING_BG)
+    .bind(STALE_TURN_GRACE.as_secs_f64())
+    .fetch_all(conn)
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
+pub async fn workspace_counts(pool: &PgPool) -> Read<BTreeMap<String, i64>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT workspace_id, COUNT(*) FILTER (WHERE status <> 'archived') FROM projects GROUP BY 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
