@@ -11,12 +11,13 @@ import subprocess
 import sys
 import time
 import tempfile
+import urllib.error
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tests import test_dev_instance as fixture
-from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper
+from tests import test_dev_instance as fixture, test_dev_instance_lifecycle as supervisor
+from scripts.dev_instance import __main__ as cli, identity, discord_rest, keeper, lifecycle
 from scripts.dev_instance.files import write_private_json
 
 
@@ -849,6 +850,138 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         child_pid = ready['resources'][0]['pid']
         self._acknowledge_and_down(process, parent)
         with self.assertRaises(ProcessLookupError): os.kill(child_pid,0)
+
+
+class FakeDiscord:
+    def __init__(self):
+        self.threads, self.messages, self.requests, self.limited = {}, {}, [], False
+
+    def __enter__(self): return self
+
+    def __exit__(self, *args): pass
+
+    def archived(self):
+        return [thread for thread, row in self.threads.items() if row['thread_metadata']['archived']]
+
+    def open(self, request, timeout):
+        method, path = request.get_method(), request.full_url.removeprefix('https://discord.com/api/v10/channels/')
+        self.requests.append((method, path))
+        if self.limited:
+            raise urllib.error.HTTPError(request.full_url, 429, 'limited', {}, io.BytesIO(b'{}'))
+        target, _, rest = path.partition('/')
+        if method == 'POST':
+            thread = str(910000 + len(self.threads))
+            result = self.threads[thread] = {'id':thread, 'type':11, 'parent_id':target, 'owner_id':'900003',
+                                            'thread_metadata':{'archived':False}}
+            self.messages[thread] = [{'id':'920000', 'channel_id':thread, 'author':{'id':'900003', 'bot':True}}]
+        elif method == 'PATCH':
+            assert json.loads(request.data) == {'archived':True}
+            result = self.threads[target]
+            result['thread_metadata']['archived'] = True
+        elif rest:
+            before = rest.partition('before=')[2]
+            result = [row for row in self.messages[target] if not before or int(row['id']) < int(before)][:100]
+        else:
+            result = self.threads[target]
+        response = io.BytesIO(json.dumps(result).encode())
+        response.status = 200
+        return response
+
+
+class CreatedThreadArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.supervisor = supervisor.InstanceSupervisorTests(methodName='runTest')
+        self.supervisor.setUp()
+        self.addCleanup(self.supervisor.doCleanups)
+        self.fixture, self.manifest, self.root = self.supervisor.fixture, self.supervisor.manifest, self.supervisor.root
+        self.ids = {'claude_bot_token':'900001', 'codex_bot_token':'900002',
+                    'command_bot_token':'900006', 'notify_bot_token':'900003'}
+        for name in self.ids:
+            path = self.root/'credential'/name
+            path.write_text('synthetic-'+name)
+            path.chmod(0o600)
+        self.observed = [{'name':name, 'application_id':value, **identity._credential(self.root, name)[0]}
+                         for name, value in self.ids.items()]
+        self.discord = FakeDiscord()
+        transport = patch.object(discord_rest, '_transport', return_value=self.discord)
+        transport.start()
+        self.addCleanup(transport.stop)
+
+    def create_threads(self, count):
+        admitted = SimpleNamespace(manifest=self.manifest, observed=self.observed)
+        client = discord_rest.Client(admitted, time.monotonic()+10)
+        return [client.create_thread('900004', 'adk-test-'+self.root.name) for _ in range(count)]
+
+    def record_run(self):
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait(timeout=5)
+        write_private_json(self.root, 'runtime/instance-run.json',
+            {'instance_id':self.root.name, 'pid':dead.pid, 'supervisor_pid':dead.pid, 'nonce':'fixture',
+             'identities':self.observed})
+        return dead.pid
+
+    down = InstanceDownTests.down
+
+    def test_down_archives_only_its_own_threads_without_human_messages(self):
+        own, human, foreign = self.create_threads(3)
+        self.discord.messages[human] = [
+            {'id':str(920200-index), 'channel_id':human, 'author':{'id':'900001', 'bot':True}} for index in range(100)
+        ] + [{'id':'920001', 'channel_id':human, 'author':{'id':'930000'}}]
+        self.discord.threads[foreign]['owner_id'] = '930000'
+        self.discord.threads['940000'] = {**self.discord.threads[own], 'id':'940000', 'thread_metadata':{'archived':False}}
+        self.record_run()
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertEqual(self.discord.archived(), [own])
+        self.assertEqual([row for row in self.discord.requests if row[0] not in ('GET', 'POST')], [('PATCH', own)])
+        self.assertEqual(result['threads'], {'archived':[own], 'kept':{human:'human_message', foreign:'not_owned'}})
+
+    def test_unconfirmed_shutdown_still_archives_the_threads(self):
+        own, = self.create_threads(1)
+        pid = self.record_run()
+        write_private_json(self.root, keeper.OWNER_FILE,
+            {'root':str(self.root), 'nonce':'fixture', 'keeper_pid':pid, 'sockets':{},
+             'known_resources_closed':True, 'gateway_exit_confirmed':False, 'resources':[]})
+        self.assertEqual(self.down()[0], 6)
+        self.assertEqual(self.discord.archived(), [own])
+
+    def test_failed_up_archives_the_threads(self):
+        digest = self.supervisor.binary_fixture()
+        frame = json.dumps({'kind':'admission', 'schema':1, 'identities':self.ids})+'\n'
+
+        def admission():
+            read, write = os.pipe()
+            os.write(write, frame.encode())
+            os.close(write)
+            stream = os.fdopen(read)
+            self.addCleanup(stream.close)
+            return stream
+
+        for outcome in ({'status':'TIMEOUT'}, lifecycle.CleanupPending(None)):
+            created = []
+
+            def failing(*args, **kwargs):
+                created.extend(self.create_threads(1))
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+
+            with self.subTest(outcome=outcome), patch.object(identity, 'probe', return_value=self.observed), \
+                    patch.object(lifecycle, '_supervise_resources', side_effect=failing), \
+                    contextlib.suppress(lifecycle.CleanupPending):
+                self.supervisor.supervise(digest, resources={}, control_stream=admission())
+            self.assertEqual(len(created), 1)
+            self.assertIn(created[0], self.discord.archived())
+
+    def test_rate_limit_stops_archiving_and_is_reported(self):
+        threads = self.create_threads(3)
+        self.record_run()
+        self.discord.limited = True
+        self.discord.requests.clear()
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertEqual(len(self.discord.requests), 1)
+        self.assertEqual(result['threads'], {'archived':[], 'kept':dict.fromkeys(threads, 'rate_limited')})
 
 
 class DiscordUserAgentTests(unittest.TestCase):

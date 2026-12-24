@@ -37,6 +37,7 @@ class CellHelpers(unittest.TestCase):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
+                (root / "outputs").mkdir(mode=0o700)
                 argv = [
                     "relay", "--cli-cell-smoke", "--cell", "claude-herdr", "--channel-id", parent,
                     "--handoff-from-agent", "codex", "--handoff-to-agent", "claude",
@@ -57,7 +58,7 @@ class CellHelpers(unittest.TestCase):
                     command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
-                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
+                    SimpleNamespace(manifest={"root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"

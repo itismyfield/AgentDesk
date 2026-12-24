@@ -1,15 +1,26 @@
 """Direct Discord REST for admitted instance targets."""
+from contextlib import suppress
 import http.client
 import json
+import os
 from pathlib import Path
+import sys
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.request
 
 from .discord_http import USER_AGENT
-from .files import InstanceError
+from .files import InstanceError, save_attempt_text
 from .identity import _credential, _transport, recheck_credentials
 from .profile import snowflake
+
+CREATED_THREAD = 'created-thread-'
+ARCHIVE_SECONDS = 10
+
+
+class RateLimited(InstanceError):
+    pass
 
 
 class Client:
@@ -39,7 +50,8 @@ class Client:
                 return result
         except urllib.error.HTTPError as error:
             error.close()
-            raise InstanceError('Discord REST request refused') from None
+            refusal = RateLimited if error.code == 429 else InstanceError
+            raise refusal('Discord REST request refused') from None
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             raise InstanceError('Discord REST request unavailable') from None
 
@@ -54,6 +66,8 @@ class Client:
         thread = snowflake(result.get('id'))
         if thread in self.admission.manifest['profile']['channels']:
             raise InstanceError('created thread identity mismatch')
+        with suppress(FileExistsError):
+            save_attempt_text(Path(self.admission.manifest['root']), f'outputs/{CREATED_THREAD}{thread}', thread+'\n')
         self.prompt_targets.add(thread)
         return thread
 
@@ -113,3 +127,55 @@ class Client:
         if type(result) is not list or any(type(row) is not dict or row.get('channel_id') != channel for row in result):
             raise InstanceError('observed message channel mismatch')
         return result
+
+
+def _archive_refusal(client, thread):
+    profile = client.admission.manifest['profile']
+    current = client._request('command', 'GET', f'/channels/{thread}')
+    if (current.get('id') != thread or current.get('type') != 11 or current.get('parent_id') not in profile['channels']
+            or current.get('owner_id') != profile['bots']['driver']):
+        return 'not_owned'
+    if current['thread_metadata']['archived'] is True:
+        return None
+    before = ''
+    while True:
+        rows = client._request('command', 'GET', f'/channels/{thread}/messages?limit=100{before}')
+        if any(row['channel_id'] != thread for row in rows):
+            raise InstanceError('observed message channel mismatch')
+        if any(row['author'].get('bot') is not True for row in rows):
+            return 'human_message'
+        if len(rows) < 100:
+            break
+        before = '&before='+snowflake(rows[-1]['id'])
+    result = client._request('notify', 'PATCH', f'/channels/{thread}', {'archived':True})
+    if result.get('id') != thread or result['thread_metadata']['archived'] is not True:
+        raise InstanceError('archived thread identity mismatch')
+    return None
+
+
+def archive_created_threads(manifest, observed):
+    report = {'archived':[], 'kept':{}}
+    try:
+        threads = sorted(snowflake(name.removeprefix(CREATED_THREAD))
+                         for name in os.listdir(Path(manifest['root'])/'outputs') if name.startswith(CREATED_THREAD))
+    except FileNotFoundError:
+        return report
+    except (OSError, InstanceError):
+        report['kept']['records'] = 'unreadable'
+        threads = []
+    client = Client(SimpleNamespace(manifest=manifest, observed=observed), time.monotonic()+ARCHIVE_SECONDS)
+    for index, thread in enumerate(threads):
+        try:
+            refusal = _archive_refusal(client, thread)
+        except RateLimited:
+            report['kept'].update(dict.fromkeys(threads[index:], 'rate_limited'))
+            break
+        except (InstanceError, KeyError, TypeError, AttributeError):
+            refusal = 'unconfirmed'
+        if refusal is None:
+            report['archived'].append(thread)
+        else:
+            report['kept'][thread] = refusal
+    if report['kept']:
+        print('test threads left open: '+json.dumps(report['kept'], sort_keys=True), file=sys.stderr)
+    return report
