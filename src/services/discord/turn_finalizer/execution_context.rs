@@ -129,7 +129,7 @@ impl ExecutionContext {
         episode: &Episode,
     ) -> Result<Self, String> {
         let mut turn = Self::named(provider, channel, episode);
-        let stored = (episode.extra.get("execution")).ok_or("missing native context")?;
+        let stored = &(episode.extra.get("execution")).ok_or("missing native context")?;
         turn.request_owner_user_id = field(stored, "request_owner_user_id")?;
         turn.user_text = field(stored, "user_text")?;
         turn.session_key = field(stored, "session_key")?;
