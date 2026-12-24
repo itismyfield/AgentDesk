@@ -34,8 +34,6 @@ pub fn keep_stoppable(handles: Vec<ManagedWriterHandle>) -> Vec<JoinHandle<()>> 
     detached
 }
 
-/// What thread_gc pins before its row delete: the child's lifecycle ticket and the writer
-/// generation hosting it. It grants nothing over a successor, the parent or a sibling.
 #[derive(Debug)]
 pub struct RetirementRequest {
     ticket: RetirementTicket,
@@ -87,8 +85,6 @@ impl Drop for Transition<'_> {
     }
 }
 
-/// After the row's exact delete: fresh zero debt, the pinned writer stopped and joined, no
-/// successor row, then the durable mark. Any doubt keeps the store active and is the `Err`.
 async fn retire_child(
     request: RetirementRequest,
     successor: impl Future<Output = Result<bool, String>> + Send,
@@ -122,7 +118,7 @@ async fn retire_child(
         .await
         .map_err(|_| "the child writer did not settle in time".to_owned())??;
     if successor.await? {
-        return Err("a successor session row exists for the thread".into());
+        return Err("the surviving session rows no longer authorize thread retirement".into());
     }
     transition.committed = true;
     match snapshot.commit_child_retirement(&ticket)? {

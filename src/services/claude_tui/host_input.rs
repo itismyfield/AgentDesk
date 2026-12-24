@@ -28,7 +28,6 @@ pub enum InputRefusal {
     Waits(super::readiness::WaitCause),
     Conflict,
     IdentityMismatch,
-    Composer(crate::services::tui_input::submission::Refusal),
     Herdr(HerdrGateRefusal),
 }
 
