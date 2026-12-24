@@ -27,6 +27,7 @@ pub(super) async fn route(
             return Some(IntakeRouterDecision::Blocked { reason });
         }
     };
+    let adopted = external.is_some();
     let (policy, pair, fixed) = match placements(
         pool,
         &id,
@@ -45,7 +46,7 @@ pub(super) async fn route(
             });
         }
     };
-    match switch(pool, ctx, &id, &policy, pair, fixed).await {
+    match switch(pool, ctx, &id, &policy, pair, (fixed, adopted)).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -227,7 +228,7 @@ async fn switch(
     id: &OwnerIdentity,
     policy: &str,
     pair: [String; 2],
-    fixed: bool,
+    (fixed, adopted): (bool, bool),
 ) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
     if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
         return Ok(fixed.then(|| required_block("O home session binding is unverified".into())));
@@ -253,7 +254,7 @@ async fn switch(
             ))));
         }
     };
-    if ctx.has_nonportable_uploads
+    if (adopted || ctx.has_nonportable_uploads)
         && target == ctx.leader_instance_id
         && shared
             .owner
@@ -280,6 +281,13 @@ async fn switch(
         .and_then(|agents| agents.iter().find(|a| a["id"] == payload.agent_id))
     {
         payload.execution_requirements = agent["requirements"].clone();
+    }
+    if adopted {
+        let Some(plan) = plan::build(&shared)? else {
+            return Ok(Some(required_block("adopted session has no route".into())));
+        };
+        let outcome = custody::forward_adopted(pool, &payload, &plan).await?;
+        return Ok(Some(adopted_decision(target, outcome)));
     }
     let pending = custody::stage(
         pool,
@@ -338,5 +346,29 @@ fn forwarded(target: String, pending: i64) -> IntakeRouterDecision {
         target_instance_id: target,
         outbox_id: pending,
         basis: IntakeRoutingBasis::NodeOverride,
+    }
+}
+
+fn adopted_decision(
+    target: String,
+    outcome: owner_record::AdmissionOutcome,
+) -> IntakeRouterDecision {
+    use owner_record::AdmissionOutcome::*;
+    let resolved_owner = ResolvedSessionOwner::LiveForeign;
+    match outcome {
+        Inserted { outbox_id } => forwarded(target, outbox_id),
+        IdempotentHit { .. } | SkippedDuplicate { .. } => {
+            IntakeRouterDecision::SkippedDuplicate { resolved_owner }
+        }
+        DeferredOpenRoute {
+            existing_outbox_id,
+            existing_target_instance_id,
+        } => IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id: existing_target_instance_id,
+            open_route_status: None,
+            open_route_id: Some(existing_outbox_id),
+            open_route_age_secs: None,
+            resolved_owner,
+        },
     }
 }
