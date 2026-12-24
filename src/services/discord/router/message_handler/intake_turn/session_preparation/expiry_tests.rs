@@ -325,8 +325,8 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
+#[test]
+fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     use super::StoredExpiry;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedState,
@@ -351,6 +351,16 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     let _bindings = BindingRoot::enter(&runtime);
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
+    let worker_root = runtime.clone();
+    let install = rig.thread_installer(NODE, KEY, SESSION);
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            p5::set_test_root(Some(&worker_root));
+        })
+        .build()
+        .unwrap();
     let cwd = homes.root.path().canonicalize().unwrap();
     let directory = runtime.join(p5::BINDING_EVENTS_DIR);
     fs::create_dir_all(&directory).unwrap();
@@ -493,14 +503,17 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
         }
-        let old = capture().await.unwrap();
+        let old = executor.block_on(capture()).unwrap();
         assert_eq!(old.0[0].1.as_ref().unwrap().path(), path.as_path());
-        assert!(!idle(&old, "different-execution").await);
-        assert!(idle(&old, &nonce).await, "expired idle {provider:?}");
+        assert!(!executor.block_on(idle(&old, "different-execution")));
+        assert!(
+            executor.block_on(idle(&old, &nonce)),
+            "expired idle {provider:?}"
+        );
         fs::write(&path, &rows).unwrap();
-        assert!(!idle(&old, &nonce).await);
+        assert!(!executor.block_on(idle(&old, &nonce)));
         fs::remove_file(&path).unwrap();
-        assert!(capture().await.is_none());
+        assert!(executor.block_on(capture()).is_none());
         assert!(!old.still_expired());
     }
 }
