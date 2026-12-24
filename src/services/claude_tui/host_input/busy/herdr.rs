@@ -3,8 +3,7 @@ mod observation;
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Veto};
-use crate::services::claude_tui::host_input::{HostedPane, InputRun, run_codex_herdr, run_herdr};
-use crate::services::claude_tui::input::TuiInputAction;
+use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::owner_input;
 use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
@@ -15,39 +14,6 @@ use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use crate::services::tui_prompt_dedupe::{self, binding_events};
 use std::sync::Arc;
-
-impl HostedPane for HerdrTarget {
-    fn host(&self) -> &'static str {
-        "herdr"
-    }
-
-    fn alive(&self) -> bool {
-        self.execution_alive()
-    }
-
-    fn present(&self) -> bool {
-        HerdrTarget::present(self)
-    }
-
-    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
-        let plan = [
-            TuiInputAction::PasteBuffer(frame.to_owned()),
-            TuiInputAction::Enter,
-        ];
-        match provider {
-            ProviderKind::Codex => run_codex_herdr(self, &plan, None).run,
-            _ => run_herdr(self, &plan, None),
-        }
-    }
-
-    fn empty_composer(&self) -> InputRun {
-        run_herdr(self, &[TuiInputAction::EmptyComposer], None)
-    }
-
-    fn after_busy(&self, session: &str) {
-        resolve_prior_hold(session.to_owned(), self.clone());
-    }
-}
 
 pub(super) struct Adapter {
     pub(super) target: Arc<dyn HostedPane>,
@@ -157,7 +123,7 @@ impl Adapter {
     }
 }
 
-fn resolve_prior_hold(session: String, target: HerdrTarget) {
+pub fn resolve_prior_hold(session: String, target: HerdrTarget) {
     let _ = std::thread::Builder::new()
         .name("claude-prior-hold".into())
         .spawn(move || {

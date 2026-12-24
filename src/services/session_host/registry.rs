@@ -386,6 +386,7 @@ pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
     recorded(record).kept_dir()
 }
 
+#[cfg(unix)]
 pub fn check_child_close(record: &HostedExecution) -> Result<(), String> {
     match execution_host(record).ok_or("missing child target")? {
         Execution::Core(_) => Ok(()),

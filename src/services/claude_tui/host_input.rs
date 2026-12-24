@@ -545,7 +545,40 @@ pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-#[cfg(unix)]
+impl HostedPane for HerdrTarget {
+    fn host(&self) -> &'static str {
+        "herdr"
+    }
+
+    fn alive(&self) -> bool {
+        self.execution_alive()
+    }
+
+    fn present(&self) -> bool {
+        HerdrTarget::present(self)
+    }
+
+    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
+        let plan = [
+            TuiInputAction::PasteBuffer(frame.to_owned()),
+            TuiInputAction::Enter,
+        ];
+        match provider {
+            ProviderKind::Codex => run_codex_herdr(self, &plan, None).run,
+            _ => run_herdr(self, &plan, None),
+        }
+    }
+
+    fn empty_composer(&self) -> InputRun {
+        run_herdr(self, &[TuiInputAction::EmptyComposer], None)
+    }
+
+    #[cfg(unix)]
+    fn after_busy(&self, session: &str) {
+        busy::resolve_prior_hold(session.to_owned(), self.clone());
+    }
+}
+
 pub(crate) fn run_codex_herdr(
     target: &HerdrTarget,
     actions: &[TuiInputAction],
