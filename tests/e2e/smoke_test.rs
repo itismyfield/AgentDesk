@@ -1155,7 +1155,7 @@ mod fake_discord {
                 test.assert_inputs(&[first]);
                 test.drain_releasing_held_input().await;
                 test.assert_inputs(&[first]);
-                assert!(test.reactions(&queued).contains("⏳"));
+                assert!(test.reactions(&queued).contains("📬"));
 
                 let restarted = chrono::Utc::now();
                 test.restart().await;
