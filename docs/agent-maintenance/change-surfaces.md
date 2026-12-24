@@ -639,7 +639,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
-- `src/services/platform/binary_resolver.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tui_o/store/spool.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
