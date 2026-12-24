@@ -366,7 +366,7 @@ mod projection {
         },
         Closed {
             range: (u64, u64),
-            aborted: bool,
+            disposition: Disposition,
             partial_refusal: Option<String>,
         },
     }
@@ -382,6 +382,26 @@ mod projection {
         notice_absorption: Option<Box<notice_absorption::Removal>>,
         interrupt: Option<Vec<String>>,
     }
+    impl Fact {
+        fn closing(range: (u64, u64), disposition: Disposition) -> Self {
+            Self {
+                range,
+                row: None,
+                meta: false,
+                typed: false,
+                notification: false,
+                event: None,
+                boundaries: vec![Edge::Closed {
+                    range,
+                    disposition,
+                    partial_refusal: None,
+                }],
+                receipt: None,
+                notice_absorption: None,
+                interrupt: None,
+            }
+        }
+    }
     /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
         rollout: codex::Rollout,
@@ -394,6 +414,9 @@ mod projection {
         state: super::super::TurnState,
         through: u64,
         closed_through: u64,
+        open_after: u64,
+        failure: Option<(u64, u64)>,
+        failed_openers: Vec<u64>,
     }
     struct Decoder {
         projection: Projection,
@@ -417,6 +440,14 @@ mod projection {
             through: u64,
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
+            Self::reopen_with_failures(binding, through, hash, Vec::new())
+        }
+        pub(crate) fn reopen_with_failures(
+            binding: SourceBinding,
+            through: u64,
+            hash: &str,
+            failed_openers: Vec<u64>,
+        ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
                 projection: Self {
                     binding: binding.clone(),
@@ -429,6 +460,9 @@ mod projection {
                     state: super::super::TurnState::Unknown,
                     through: 0,
                     closed_through: 0,
+                    open_after: 0,
+                    failure: None,
+                    failed_openers,
                 },
                 partial: Vec::new(),
                 error: None,
@@ -471,7 +505,7 @@ mod projection {
             };
             analysis.evidence.retain(|e| match &e.membership_row {
                 Some(row) => confirmed(&e.namespace, &e.ticket, row),
-                None => e.disposition != Disposition::Executed,
+                None => !e.disposition.ran(),
             });
             analysis
                 .barriers
@@ -505,22 +539,7 @@ mod projection {
                 return Ok(self.rollout.analyze(&self.binding, registrations));
             }
             let raw = self.raw_closer(raw);
-            let closer = raw.map(|raw| Fact {
-                range: raw.range(),
-                row: None,
-                meta: false,
-                typed: false,
-                notification: false,
-                event: None,
-                boundaries: vec![Edge::Closed {
-                    range: raw.range(),
-                    aborted: raw.aborted,
-                    partial_refusal: None,
-                }],
-                receipt: None,
-                notice_absorption: None,
-                interrupt: None,
-            });
+            let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
             let facts = (self.facts.as_slice(), closer.as_ref());
             let mut analysis = reduce(
                 &self.binding,
@@ -635,6 +654,33 @@ mod projection {
             }
             self.read(&record.line)
         }
+        fn closed_as(&self, aborted: bool) -> Disposition {
+            match (aborted, self.failure) {
+                (true, _) => Disposition::Cancelled,
+                (false, Some(_)) => Disposition::Failed,
+                (false, None) => Disposition::Executed,
+            }
+        }
+        pub(crate) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+            self.failed_openers = openers;
+            self.close_failed(false)
+        }
+        fn close_failed(&mut self, superseded: bool) -> bool {
+            let open = matches!(self.state, super::super::TurnState::Open { .. })
+                && (superseded || self.failed_openers.contains(&self.open_after));
+            let Some(range) = self.failure.filter(|_| open) else {
+                return false;
+            };
+            let at = self.facts.partition_point(|fact| fact.range.1 <= range.1);
+            self.facts
+                .insert(at, Fact::closing(range, Disposition::Failed));
+            self.state = super::super::TurnState::Idle;
+            self.tracker = TurnTracker::starting_at(0);
+            self.prompts = OpenPrompts::default();
+            self.awaiting_first_reply = None;
+            self.closed_through = range.1;
+            true
+        }
         pub(crate) fn closed_through(&self) -> u64 {
             self.closed_through.max(self.rollout.closed_through)
         }
@@ -658,6 +704,9 @@ mod projection {
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
+            if ClaudeRecord::new(&value).root_prompt() {
+                self.close_failed(true);
+            }
             let (facts, partial) = super::super::scoped_facts(
                 &self.binding,
                 &self.state,
@@ -666,7 +715,9 @@ mod projection {
                 &mut self.prompts,
                 range.0 == 0,
             );
-            self.read_value(range, &value, line, facts, partial)
+            self.read_value(range, &value, line, facts, partial)?;
+            self.close_failed(false);
+            Ok(())
         }
         fn read_value(
             &mut self,
@@ -679,6 +730,11 @@ mod projection {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
+            let closed_as = self.closed_as(super::super::aborted(self.binding.provider, value));
+            if !facts.is_empty() {
+                let session = &self.binding.source.session_id;
+                self.failure = (ClaudeRecord::new(value).failed_reply(session)).then_some(range);
+            }
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
@@ -719,10 +775,11 @@ mod projection {
                     match &next {
                         _ if partial.is_some() => boundaries.push(Edge::Closed {
                             range,
-                            aborted: true,
+                            disposition: Disposition::Cancelled,
                             partial_refusal: partial.clone(),
                         }),
                         super::super::TurnState::Open { native_turn_id } => {
+                            self.open_after = range.1;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),
@@ -732,7 +789,7 @@ mod projection {
                             self.closed_through = range.1;
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: super::super::aborted(self.binding.provider, value),
+                                disposition: closed_as.clone(),
                                 partial_refusal: None,
                             })
                         }

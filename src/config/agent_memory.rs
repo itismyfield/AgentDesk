@@ -1,11 +1,25 @@
 use serde::de::Deserializer;
 
-use super::agent_channels::is_true;
+use super::agent_channels::{is_true, normalized_channel_value};
 use super::*;
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Secretary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretaryScope {
+    Agent,
+    LegacyChannel,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AgentDef {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AgentKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub o_home: Option<String>,
     /// Shared Memento workspace; absent or blank retains the legacy cwd scope.
@@ -16,7 +30,6 @@ pub struct AgentDef {
     )]
     pub memory_group: Option<String>,
     pub name: String,
-    #[serde(default)]
     pub name_ko: Option<String>,
     #[serde(default = "default_provider")]
     pub provider: String,
@@ -31,7 +44,6 @@ pub struct AgentDef {
     pub peer_directory: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub link_previews: bool,
-    #[serde(default)]
     pub avatar_emoji: Option<String>,
     /// Cluster intake node-affinity labels (#3667). When set and non-empty,
     /// intake for this agent's channels is routed to an online worker node whose
@@ -74,20 +86,17 @@ pub struct MemoryConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct FileMemoryConfig {
-    #[serde(default = "default_sak_path")]
     pub sak_path: String,
-    #[serde(default = "default_sam_path")]
     pub sam_path: String,
-    #[serde(default = "default_ltm_root")]
     pub ltm_root: String,
 }
 
 impl Default for FileMemoryConfig {
     fn default() -> Self {
         Self {
-            sak_path: default_sak_path(),
-            sam_path: default_sam_path(),
-            ltm_root: default_ltm_root(),
+            sak_path: "memories/shared-agent-knowledge/shared_knowledge.md".into(),
+            sam_path: "memories/shared-agent-memory".into(),
+            ltm_root: "memories/long-term".into(),
         }
     }
 }
@@ -102,17 +111,32 @@ pub struct McpMemoryConfig {
 fn default_memory_backend() -> String {
     "auto".into()
 }
-fn default_sak_path() -> String {
-    "memories/shared-agent-knowledge/shared_knowledge.md".into()
-}
-fn default_sam_path() -> String {
-    "memories/shared-agent-memory".into()
-}
-fn default_ltm_root() -> String {
-    "memories/long-term".into()
-}
 
 impl Config {
+    pub fn secretary_scope(
+        &self,
+        channel_id: u64,
+        bound_agent: Option<&str>,
+    ) -> Option<SecretaryScope> {
+        let mut roles = self
+            .agents
+            .iter()
+            .filter(|agent| Some(agent.id.as_str()) == bound_agent);
+        if roles
+            .next()
+            .is_some_and(|agent| agent.kind == Some(AgentKind::Secretary))
+            && roles.next().is_none()
+        {
+            Some(SecretaryScope::Agent)
+        } else {
+            self.discord
+                .secretary_channels
+                .iter()
+                .any(|id| id.trim().parse::<u64>().ok() == Some(channel_id))
+                .then_some(SecretaryScope::LegacyChannel)
+        }
+    }
+
     /// Memento is available when the MCP catalog handed to agents (yaml, or the
     /// default server added when `MEMENTO_ACCESS_KEY` is set) names `memento` with a URL.
     pub(crate) fn memento_available(&self) -> bool {
@@ -135,9 +159,7 @@ fn deserialize_memory_group<'de, D>(deserializer: D) -> Result<Option<String>, D
 where
     D: Deserializer<'de>,
 {
-    Ok(Option::<String>::deserialize(deserializer)?
-        .map(|group| group.trim().to_owned())
-        .filter(|group| !group.is_empty()))
+    Option::<String>::deserialize(deserializer).map(normalized_channel_value)
 }
 
 #[cfg(test)]

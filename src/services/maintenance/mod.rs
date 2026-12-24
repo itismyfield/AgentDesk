@@ -1,5 +1,3 @@
-//! Storage and memory maintenance jobs, scheduled by `server::maintenance`.
-
 pub mod checkpoint_retention;
 #[path = "jobs/local_retention.rs"]
 pub mod jobs;

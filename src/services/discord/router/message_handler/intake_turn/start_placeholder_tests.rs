@@ -216,6 +216,7 @@ impl Host {
             has_reply_boundary: false,
             dm_hint: Some(false),
             turn_kind: TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: false,
         };
         let entry =
@@ -467,6 +468,7 @@ async fn race_lost_input_keeps_its_queue_marker_without_a_queue_card() {
         false,
         false,
         &[],
+        false,
         false,
         false,
         QueuedIntakeCause::RaceLoss,

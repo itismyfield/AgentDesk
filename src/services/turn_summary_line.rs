@@ -1,6 +1,6 @@
 //! The same bounded terminal summary is shared by O and Legacy delivery.
 
-use crate::domain::provider_error::FailureEvidence;
+use crate::domain::provider_error::{FailureCause, FailureEvidence};
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
@@ -18,14 +18,17 @@ pub enum Outcome {
     Cancelled,
     Failed,
     AccountLimited,
+    ModelUnavailable,
+    AuthenticationFailed,
 }
 
 impl From<FailureEvidence> for Outcome {
     fn from(failure: FailureEvidence) -> Self {
-        if failure.limit() == Some(true) {
-            Self::AccountLimited
-        } else {
-            Self::Failed
+        match failure {
+            FailureEvidence::Recorded(FailureCause::Model) => Self::ModelUnavailable,
+            FailureEvidence::Recorded(FailureCause::Authentication) => Self::AuthenticationFailed,
+            _ if failure.limit() == Some(true) => Self::AccountLimited,
+            _ => Self::Failed,
         }
     }
 }
@@ -60,6 +63,24 @@ fn model_name(raw: &str) -> Option<&str> {
     .then_some(name)
 }
 
+fn cause_and_action(outcome: Outcome) -> Option<(&'static str, &'static str)> {
+    match outcome {
+        Outcome::AccountLimited => Some((
+            "계정 사용량 한도에 도달했어요.",
+            provider_error_presentation::ACCOUNT_LIMIT_ACTION,
+        )),
+        Outcome::ModelUnavailable => Some((
+            "잠시 모델을 부르지 못했어요.",
+            "같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.",
+        )),
+        Outcome::AuthenticationFailed => Some((
+            "계정 인증에 실패했어요.",
+            "계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.",
+        )),
+        Outcome::Completed | Outcome::Cancelled | Outcome::Failed => None,
+    }
+}
+
 pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     let name = footer.model.name.and_then(model_name);
     let effort = footer.model.effort.map(str::trim).filter(|effort| {
@@ -83,7 +104,10 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
         Outcome::Completed => "-# ✅",
         Outcome::Cancelled => "-# ⏹ 중단",
-        Outcome::Failed | Outcome::AccountLimited => "-# ⚠️ 오류",
+        Outcome::Failed
+        | Outcome::AccountLimited
+        | Outcome::ModelUnavailable
+        | Outcome::AuthenticationFailed => "-# ⚠️ 오류",
     }
     .to_string();
 
@@ -122,9 +146,8 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
     {
         quota.append(&mut line);
     }
-    if outcome == Outcome::AccountLimited {
-        line.push_str("\n계정 사용량 한도에 도달했어요. ");
-        line.push_str(provider_error_presentation::ACCOUNT_LIMIT_ACTION);
+    if let Some((cause, action)) = cause_and_action(outcome) {
+        line.push_str(&format!("\n{cause} {action}"));
     }
     line
 }

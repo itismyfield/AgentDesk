@@ -1,7 +1,6 @@
 use sqlx::PgPool;
 
 const SOURCE: &str = "routine-runtime";
-/// A `posting` row whose worker is gone after this long is closed as `unknown`.
 const ABANDONED_POSTING_SECS: i64 = 10 * 60;
 
 pub const DECISION_FOLLOWUP: &str = "decision_followup";
@@ -15,7 +14,6 @@ pub fn is_fenced(source: &str, reason_code: Option<&str>) -> bool {
     reason_code.is_some_and(|reason| FENCED.contains(&(source, reason)))
 }
 
-/// One claimed row's lease; every transition is a CAS on it.
 #[derive(Clone, Copy)]
 pub struct Lease<'a> {
     pub id: i64,
@@ -37,8 +35,6 @@ pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx
     Ok(changed.rows_affected() == 1)
 }
 
-/// Records the Discord message id on the same row and lease; a slow post the sweep already closed
-/// as `unknown` may still be confirmed by the worker that holds its lease.
 pub async fn ack(pool: &PgPool, lease: Lease<'_>, message_id: &str) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
         "UPDATE message_outbox
@@ -70,7 +66,6 @@ pub async fn confirm(pool: &PgPool, id: i64, message_id: &str) -> Result<(), sql
     .map(drop)
 }
 
-/// The post may have reached Discord: keep the held fence and never post again.
 pub async fn mark_unknown(
     pool: &PgPool,
     lease: Lease<'_>,
@@ -89,7 +84,6 @@ pub async fn mark_unknown(
     Ok(changed.rows_affected() == 1)
 }
 
-/// The send refused before posting: return the row to the ordinary retry or failure settle.
 pub async fn release_not_sent(
     pool: &PgPool,
     lease: Lease<'_>,
@@ -121,7 +115,6 @@ pub async fn release_not_sent(
     Ok(changed.rows_affected() == 1)
 }
 
-/// A post whose outcome was lost to a restart or an unsaved ack terminates as `unknown`.
 pub async fn close_abandoned_posting(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(sqlx::query(
         "UPDATE message_outbox

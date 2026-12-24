@@ -2,14 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
 pub struct GitHubConfig {
-    #[serde(default)]
     pub repos: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) repo_dirs: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     repo_aliases: BTreeMap<String, String>,
-    #[serde(default = "default_sync_interval")]
     pub sync_interval_minutes: u64,
 }
 
@@ -19,13 +18,9 @@ impl Default for GitHubConfig {
             repos: Vec::new(),
             repo_dirs: BTreeMap::new(),
             repo_aliases: BTreeMap::new(),
-            sync_interval_minutes: default_sync_interval(),
+            sync_interval_minutes: 5,
         }
     }
-}
-
-fn default_sync_interval() -> u64 {
-    5
 }
 
 impl GitHubConfig {

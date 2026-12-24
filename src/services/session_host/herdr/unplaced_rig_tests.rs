@@ -337,7 +337,8 @@ impl Herdr {
                     self.run(&pane, Path::new(context));
                 } else if let Some(script) = text
                     .strip_prefix("bash '")
-                    .and_then(|s| s.strip_suffix('\''))
+                    .and_then(|s| s.split_once("'; (adk_rc=$?;"))
+                    .map(|(script, _)| script)
                 {
                     let script = std::fs::read_to_string(script.replace("'\\''", "'")).unwrap();
                     let context = script

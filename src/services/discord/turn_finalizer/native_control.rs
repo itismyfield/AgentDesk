@@ -1,5 +1,6 @@
 use super::SharedData;
 use crate::domain::human_input::native_source::Execution;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, OriginalGroup,
@@ -29,6 +30,48 @@ pub async fn cancel_owned<'a>(
     row: impl Into<Option<&'a InflightTurnState>>,
 ) -> Result<(), String> {
     settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
+}
+
+pub(super) async fn cancel_ended(
+    store: &mut ChannelStore,
+    provider: &ProviderKind,
+    channel: u64,
+    id: &AttemptId,
+) -> Result<(), String> {
+    let ticket = store
+        .native_ticket(id)
+        .ok_or("native control ticket missing")?;
+    let row = if let Some(episode) = ticket
+        .owning_episode
+        .as_ref()
+        .filter(|e| !e.extra.contains_key("execution"))
+    {
+        let source = ticket.source.as_ref();
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel,
+            None,
+            0,
+            episode.user_message_id,
+            0,
+            String::new(),
+            source.map(|s| s.session_id.clone()),
+            ticket.key.owner().map(str::to_owned),
+            source.map(|s| s.transcript.display().to_string()),
+            None,
+            0,
+        );
+        row.born_generation = episode.generation;
+        row.turn_nonce = Some(episode.turn_nonce.clone());
+        match ticket.key.execution().ok_or("native execution unknown")? {
+            Execution::Hosted(nonce) => row.hosted_execution_nonce = Some(nonce.to_owned()),
+            Execution::Tmux { nonce, .. } => row.tmux_execution_nonce = Some(nonce.to_owned()),
+        }
+        Some(row)
+    } else {
+        None
+    };
+    settle_owned(store, id, row.as_ref(), Settle::Cancelled).await
 }
 
 enum Settle {

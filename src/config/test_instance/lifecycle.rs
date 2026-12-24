@@ -109,16 +109,7 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
     {
         return Err(rejected());
     }
-    if unsafe {
-        libc::fcntl(
-            inherited.as_raw_fd(),
-            libc::F_SETFD,
-            flags | libc::FD_CLOEXEC,
-        )
-    } < 0
-    {
-        return Err(rejected());
-    }
+    set_cloexec(&inherited, flags)?;
     // Admission runs before worker threads; auxiliary execs receive neither FD nor witness.
     unsafe { std::env::remove_var("AGENTDESK_TEST_LEASE") };
     let run = admit_run(instance, &witness)?;
@@ -201,12 +192,7 @@ fn admit_run(instance: &super::TestInstance, lease: &Witness) -> Result<bool, St
         || input.worktree != instance.worktree
         || input.binary.fd < 3
         || input.binary.fd == lease.fd
-        || input.binary.sha256.len() != 64
-        || !input
-            .binary
-            .sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !super::lower_hex(&input.binary.sha256, 64)
     {
         return Err(rejected());
     }
@@ -228,16 +214,7 @@ fn admit_run(instance: &super::TestInstance, lease: &Witness) -> Result<bool, St
         bound: None,
     };
     snapshot.verify(instance)?;
-    if unsafe {
-        libc::fcntl(
-            snapshot.binary.as_raw_fd(),
-            libc::F_SETFD,
-            flags | libc::FD_CLOEXEC,
-        )
-    } < 0
-    {
-        return Err(rejected());
-    }
+    set_cloexec(&snapshot.binary, flags)?;
     let mut run = RUN.lock().map_err(|_| rejected())?;
     if run.is_some() {
         return Err(rejected());
@@ -257,10 +234,7 @@ impl RunSnapshot {
             || (metadata.dev(), metadata.ino())
                 != (self.input.binary.device, self.input.binary.inode)
             || self.image.dev_ino() != (metadata.dev(), metadata.ino())
-            || format!(
-                "{:x}",
-                sha2::digest::Output::<sha2::Sha256>::from(self.image.digest())
-            ) != self.input.binary.sha256
+            || hex_digest(self.image.digest()) != self.input.binary.sha256
         {
             return Err(rejected());
         }
@@ -311,22 +285,56 @@ impl RunSnapshot {
             let path = instance.root.join("credential").join(&identity.name);
             super::checked_path(&path)?;
             let metadata = std::fs::symlink_metadata(path).map_err(|_| rejected())?;
-            if !metadata.is_file()
-                || metadata.mode() & 0o7777 != 0o600
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.nlink() != 1
-                || (metadata.dev(), metadata.ino(), metadata.len())
-                    != (identity.device, identity.inode, identity.size)
-                || metadata.len() == 0
-                || metadata.len() > 4096
-                || nanoseconds(metadata.mtime(), metadata.mtime_nsec()) != Some(identity.mtime_ns)
-                || nanoseconds(metadata.ctime(), metadata.ctime_nsec()) != Some(identity.ctime_ns)
-            {
+            if !identity.matches(&metadata) || !(1..=4096).contains(&metadata.len()) {
                 return Err(rejected());
             }
         }
         Ok(())
     }
+
+    fn witness(&self, instance: &super::TestInstance) -> Result<serde_json::Value, String> {
+        let bound = self.bound.ok_or_else(rejected)?;
+        Ok(
+            serde_json::json!({"schema":1,"instance_id":instance.instance_id,"head":self.input.head,
+            "pid":std::process::id(),"binary_sha256":self.input.binary.sha256,"nonce":self.nonce,
+            "port":bound.port(),"identities":self.input.identities,"live_ready":false}),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl AppIdentity {
+    fn matches(&self, metadata: &std::fs::Metadata) -> bool {
+        super::private_file(metadata)
+            && (metadata.dev(), metadata.ino(), metadata.len())
+                == (self.device, self.inode, self.size)
+            && nanoseconds(metadata.mtime(), metadata.mtime_nsec()) == Some(self.mtime_ns)
+            && nanoseconds(metadata.ctime(), metadata.ctime_nsec()) == Some(self.ctime_ns)
+    }
+}
+
+#[cfg(unix)]
+fn set_cloexec(file: &std::fs::File, flags: i32) -> Result<(), String> {
+    let flags = flags | libc::FD_CLOEXEC;
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, flags) } < 0 {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_at(
+    directory: &std::fs::File,
+    name: &std::ffi::CStr,
+    flags: i32,
+) -> Result<std::fs::File, String> {
+    use std::os::fd::FromRawFd;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, 0o600) };
+    if fd < 0 {
+        return Err(rejected());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 #[cfg(unix)]
@@ -407,12 +415,7 @@ pub fn health_witness() -> Result<Option<serde_json::Value>, String> {
             };
         };
         snapshot.verify(instance)?;
-        let bound = snapshot.bound.ok_or_else(rejected)?;
-        Ok(Some(
-            serde_json::json!({"schema":1,"instance_id":instance.instance_id,"head":snapshot.input.head,
-            "pid":std::process::id(),"binary_sha256":snapshot.input.binary.sha256,"nonce":snapshot.nonce,
-            "port":bound.port(),"identities":snapshot.input.identities,"live_ready":false}),
-        ))
+        snapshot.witness(instance).map(Some)
     }
     #[cfg(not(unix))]
     {
@@ -509,19 +512,12 @@ pub fn prepare_control(
         .ok_or_else(rejected)?
         .remove("proof");
     let expected = signed_control(&key, b"agentdesk-test-control-v1/request\0", &encoded)?;
-    if request.proof.len() != 64
-        || !request
-            .proof
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if !super::lower_hex(&request.proof, 64)
         || !crate::utils::auth::constant_time_token_eq(&expected, &request.proof)
     {
         return Err(rejected());
     }
-    let bound = snapshot.bound.ok_or_else(rejected)?;
-    let witness = serde_json::json!({"schema":1,"instance_id":instance.instance_id,"head":snapshot.input.head,
-        "pid":std::process::id(),"binary_sha256":snapshot.input.binary.sha256,"nonce":snapshot.nonce,
-        "port":bound.port(),"identities":snapshot.input.identities,"live_ready":false});
+    let witness = snapshot.witness(instance)?;
     let mut response = serde_json::json!({"schema":1,"action":request.action,"challenge":request.challenge,
         "witness":witness,"accepted":true});
     response["proof"] =
@@ -556,19 +552,7 @@ impl RunSnapshot {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
                 .open(&path)
                 .map_err(|_| rejected())?;
-            let matches = |metadata: &std::fs::Metadata| {
-                metadata.is_file()
-                    && metadata.mode() & 0o7777 == 0o600
-                    && metadata.uid() == unsafe { libc::geteuid() }
-                    && metadata.nlink() == 1
-                    && (metadata.dev(), metadata.ino(), metadata.len())
-                        == (identity.device, identity.inode, identity.size)
-                    && nanoseconds(metadata.mtime(), metadata.mtime_nsec())
-                        == Some(identity.mtime_ns)
-                    && nanoseconds(metadata.ctime(), metadata.ctime_nsec())
-                        == Some(identity.ctime_ns)
-            };
-            if !matches(&file.metadata().map_err(|_| rejected())?) {
+            if !identity.matches(&file.metadata().map_err(|_| rejected())?) {
                 return Err(rejected());
             }
             let mut bytes = Vec::new();
@@ -578,8 +562,8 @@ impl RunSnapshot {
                 .map_err(|_| rejected())?;
             if bytes.is_empty()
                 || bytes.len() > 4096
-                || !matches(&file.metadata().map_err(|_| rejected())?)
-                || !matches(&std::fs::symlink_metadata(&path).map_err(|_| rejected())?)
+                || !identity.matches(&file.metadata().map_err(|_| rejected())?)
+                || !identity.matches(&std::fs::symlink_metadata(&path).map_err(|_| rejected())?)
             {
                 return Err(rejected());
             }
@@ -649,7 +633,7 @@ fn write_control_ack(
     instance: &super::TestInstance,
     response: &serde_json::Value,
 ) -> Result<(), String> {
-    use std::{io::Write, os::fd::FromRawFd, os::unix::fs::OpenOptionsExt};
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let path = instance.root.join("runtime");
     super::checked_path(&path)?;
     let directory = std::fs::OpenOptions::new()
@@ -661,23 +645,10 @@ fn write_control_ack(
     if metadata.mode() & 0o7777 != 0o700 || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(rejected());
     }
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            c"instance-control-ack.json".as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(rejected());
-    }
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    let mut file = open_at(&directory, c"instance-control-ack.json", create)?;
     let original = file.metadata().map_err(|_| rejected())?;
-    if original.mode() & 0o7777 != 0o600
-        || original.uid() != unsafe { libc::geteuid() }
-        || original.nlink() != 1
-    {
+    if !super::private_file(&original) {
         return Err(rejected());
     }
     file.write_all(&serde_json::to_vec(response).map_err(|_| rejected())?)
@@ -685,11 +656,8 @@ fn write_control_ack(
     let current =
         std::fs::symlink_metadata(instance.root.join("runtime/instance-control-ack.json"))
             .map_err(|_| rejected())?;
-    if !current.is_file()
+    if !super::private_file(&current)
         || (current.dev(), current.ino()) != (original.dev(), original.ino())
-        || current.mode() & 0o7777 != 0o600
-        || current.uid() != unsafe { libc::geteuid() }
-        || current.nlink() != 1
     {
         return Err(rejected());
     }
@@ -698,13 +666,8 @@ fn write_control_ack(
 
 #[cfg(unix)]
 fn check_file(metadata: &std::fs::Metadata, witness: &Witness) -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    if !metadata.is_file()
-        || metadata.permissions().mode() & 0o7777 != 0o600
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-        || metadata.dev() != witness.device
-        || metadata.ino() != witness.inode
+    if !super::private_file(metadata)
+        || (metadata.dev(), metadata.ino()) != (witness.device, witness.inode)
     {
         return Err(rejected());
     }
@@ -713,8 +676,7 @@ fn check_file(metadata: &std::fs::Metadata, witness: &Witness) -> Result<(), Str
 
 #[cfg(unix)]
 fn open_control(root: &std::path::Path) -> Result<std::fs::File, String> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    use std::os::unix::ffi::OsStrExt;
 
     let parent = root.parent().ok_or_else(rejected)?;
     let mut directory = std::fs::File::open("/").map_err(|_| rejected())?;
@@ -723,74 +685,12 @@ fn open_control(root: &std::path::Path) -> Result<std::fs::File, String> {
             return Err(rejected());
         };
         let part = std::ffi::CString::new(part.as_bytes()).map_err(|_| rejected())?;
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                part.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(rejected());
-        }
-        directory = unsafe { std::fs::File::from_raw_fd(fd) };
+        directory = open_at(&directory, &part, libc::O_RDONLY | libc::O_DIRECTORY)?;
     }
     let metadata = directory.metadata().map_err(|_| rejected())?;
     if metadata.mode() & 0o7777 != 0o700 || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(rejected());
     }
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            c".gateway.lease".as_ptr(),
-            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-        )
-    };
-    if fd < 0 {
-        return Err(rejected());
-    }
-    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
-}
-
-// Test seams over the private control-channel helpers, for the lifecycle tests in the root test host.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn nanoseconds_for_test(seconds: i64, nanos: i64) -> Option<u64> {
-    nanoseconds(seconds, nanos)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn dispatch_control_for_test(
-    peer: std::net::SocketAddr,
-    body: &[u8],
-) -> Result<serde_json::Value, String> {
-    dispatch_control(peer, body)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn prepare_control_for_test(
-    peer: std::net::SocketAddr,
-    body: &[u8],
-) -> Result<serde_json::Value, String> {
-    prepare_control(peer, body)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn derive_control_key_for_test<'a>(
-    credentials: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-) -> [u8; 32] {
-    derive_control_key(credentials)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn hex_digest_for_test(digest: [u8; 32]) -> String {
-    hex_digest(digest)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn signed_control_for_test(
-    key: &[u8; 32],
-    domain: &[u8],
-    value: &serde_json::Value,
-) -> Result<String, String> {
-    signed_control(key, domain, value)
+    let access = libc::O_RDWR | libc::O_NONBLOCK;
+    open_at(&directory, c".gateway.lease", access)
 }

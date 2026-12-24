@@ -124,6 +124,7 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }

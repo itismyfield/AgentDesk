@@ -348,7 +348,7 @@ pub(super) async fn registered_lanes() -> World {
     for (mode, expected) in [
         ("adapter-contract", "3\n"),
         ("account-contract", "12\n"),
-        ("quota-contract", "7\n"),
+        ("quota-contract", "15\n"),
     ] {
         let contract = std::process::Command::new(world.tools.path().join("worker.py"))
             .arg(mode)
