@@ -304,6 +304,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["discord"]["bots"]["provider"]["auth"] =
                     json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
+            if kind == "codex" && matches!(name, "dialog" | "duplicate" | "restart") {
+                config["discord"]["bots"]["provider_2"]["auth"] =
+                    json!({"allowed_tools":["Read","Grep","Glob"]});
+            }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
             }
