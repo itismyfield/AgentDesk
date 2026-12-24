@@ -47,6 +47,50 @@ pub(super) async fn delegation_requester(
     )))
 }
 
+pub(super) async fn delegation_worker(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    request: Option<&crate::services::agents::delegation::Delegation>,
+    metadata: Option<&serde_json::Value>,
+    route: Option<&mut sqlx::Transaction<'_, sqlx::Postgres>>,
+) -> Result<
+    Option<crate::services::agents::delegation::thread_worker::ThreadWorker>,
+    (u16, &'static str),
+> {
+    use crate::services::agents::delegation::thread_worker::{
+        reuse_thread_worker, worker_channels,
+    };
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+    let Some(request) = request else {
+        return Ok(None);
+    };
+    if let Some(tx) = route
+        && let Some(worker) = reuse_thread_worker(tx, metadata).await?
+    {
+        return Ok(Some(worker));
+    }
+    let denied = (403, "delegation_worker_cannot_delegate");
+    for channel in worker_channels(pool, agent).await? {
+        if channel == request.origin.requester_channel {
+            return Err(denied);
+        }
+        if let Some(handle) = ChannelMailboxRegistry::global_handle(ChannelId::new(channel)) {
+            let state = handle
+                .try_snapshot()
+                .await
+                .map_err(|_| (503, "delegation_state_unavailable"))?;
+            if state.active_user_message_id.is_some()
+                || state.cancel_token.is_some()
+                || state.pending_user_dispatch.is_some()
+            {
+                return Err(denied);
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(super) async fn handoff_parent_turn_id(
     pool: &sqlx::PgPool,
     registry: &HealthRegistry,

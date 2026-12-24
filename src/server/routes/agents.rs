@@ -784,9 +784,8 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
-        require_superseded_stopped,
-        thread_worker::{reuse_thread_worker, runs_in_own_thread, worker_channels},
+        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
+        require_superseded_stopped, thread_worker::runs_in_own_thread,
     };
     use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
@@ -817,7 +816,7 @@ pub async fn agent_handoff(
         Ok(terms) => terms,
         Err(refusal) => return refuse(refusal),
     };
-    use super::agents_turn_target::delegation_requester;
+    use super::agents_turn_target::{delegation_requester, delegation_worker};
     let requested = body.requester_channel_id.as_deref();
     let (requester_parent, reply_to) =
         match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested).await
@@ -871,40 +870,18 @@ pub async fn agent_handoff(
         Err(refusal) => return refuse(refusal),
     };
 
-    let reused = match route.as_mut() {
-        Some(tx) if own_thread => match reuse_thread_worker(tx, metadata.as_ref()).await {
-            Ok(worker) => worker,
-            Err(reason) => return refuse(reason),
-        },
-        _ => None,
-    };
-    if let Some(request) = &delegation
-        && reused.is_none()
+    let reused = match delegation_worker(
+        pool,
+        &body.from_agent_id,
+        delegation.as_ref(),
+        metadata.as_ref(),
+        route.as_mut().filter(|_| own_thread),
+    )
+    .await
     {
-        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-        use poise::serenity_prelude::ChannelId;
-        let workers = match worker_channels(pool, &body.from_agent_id).await {
-            Ok(channels) => channels,
-            Err(reason) => return refuse(reason),
-        };
-        for channel in workers {
-            let denied = (403, "delegation_worker_cannot_delegate");
-            if channel == request.origin.requester_channel {
-                return refuse(denied);
-            }
-            if let Some(handle) = ChannelMailboxRegistry::global_handle(ChannelId::new(channel)) {
-                let Ok(state) = handle.try_snapshot().await else {
-                    return refuse((503, "delegation_state_unavailable"));
-                };
-                if state.active_user_message_id.is_some()
-                    || state.cancel_token.is_some()
-                    || state.pending_user_dispatch.is_some()
-                {
-                    return refuse(denied);
-                }
-            }
-        }
-    }
+        Ok(worker) => worker,
+        Err(reason) => return refuse(reason),
+    };
     let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
         pool,
         registry,
@@ -980,21 +957,15 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::post_accept_card;
-                let card = match accept_card_message_id {
-                    Some(message_id) => Ok(message_id),
-                    None => match post_accept_card(registry, &delegation, response.channel_id_num)
-                        .await
-                    {
-                        Ok(id) => {
-                            let id = id.to_string();
-                            keep_accept_card(pool, &delegation.origin, &id)
-                                .await
-                                .map(|()| id)
-                        }
-                        Err(error) => Err(error),
-                    },
-                };
+                use crate::services::discord::delegation_card::accept_card;
+                let card = accept_card(
+                    pool,
+                    registry,
+                    &delegation,
+                    response.channel_id_num,
+                    accept_card_message_id,
+                )
+                .await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id}),

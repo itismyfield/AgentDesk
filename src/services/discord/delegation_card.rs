@@ -13,8 +13,23 @@ use crate::services::agents::delegation::{
     requester_agent,
 };
 
-/// Posts the accept card into the requesting channel through the bot that runs that channel,
-/// whatever its provider, so the clicks come back to this server's handler.
+pub(crate) async fn accept_card(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    delegation: &Delegation,
+    worker_channel: u64,
+    existing: Option<String>,
+) -> Result<String, String> {
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id = post_accept_card(registry, delegation, worker_channel)
+        .await?
+        .to_string();
+    crate::services::agents::delegation::keep_accept_card(pool, &delegation.origin, &id).await?;
+    Ok(id)
+}
+
 pub(crate) async fn post_accept_card(
     registry: &HealthRegistry,
     delegation: &Delegation,

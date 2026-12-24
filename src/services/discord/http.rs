@@ -286,7 +286,7 @@ pub async fn send_channel_message_with_components(
     send_components_with_nonce(http, channel_id, content, components, None).await
 }
 
-pub(crate) async fn send_components_with_nonce(
+pub async fn send_components_with_nonce(
     http: &serenity::Http,
     channel_id: ChannelId,
     content: &str,
