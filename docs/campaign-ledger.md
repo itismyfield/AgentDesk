@@ -275,6 +275,10 @@ chosen by that owner, or a close without a choice, yields `wait_rejected`. An
 opinion, a choice by anyone else, a request without a binding, or a node without
 `phase` or `head_sha` yields neither. Ask first, then block the node with the returned request id;
 an approval neither changes the node's status nor launches anything.
+Saving the blocked node copies its `due_at` to the bound request's `expires_at`,
+and a later save with another `due_at` moves it. A request asked while its node
+is already blocked starts with that node's future `due_at`. An unanswered request
+past `expires_at` is closed as `기한 만료`, which yields `wait_rejected`.
 
 Each github-sync cycle also reads up to 1000 open issues per repo into
 `github_open_issues` and records the read time in `kv_meta` under

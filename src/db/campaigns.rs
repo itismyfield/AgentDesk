@@ -842,6 +842,7 @@ pub async fn create_with_warning(
     .bind(Json(campaign))
     .execute(&mut *tx)
     .await?;
+    stale::store_decision_deadlines(&mut tx, campaign).await?;
     tx.commit().await?;
     Ok(CampaignWrite {
         campaign: stored.campaign,
@@ -956,6 +957,7 @@ async fn store_revision(
     .execute(&mut **tx)
     .await?;
     prune_revisions(tx, id).await?;
+    stale::store_decision_deadlines(tx, campaign).await?;
     Ok(())
 }
 
