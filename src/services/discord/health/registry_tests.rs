@@ -601,7 +601,7 @@ mod subagent_card_regressions {
             "second-completion",
             "resumed",
             "2026-12-05T14:08:04Z",
-            "failed",
+            "killed",
         );
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         let calls = card_writes(mock.requests_for(channel));
@@ -610,7 +610,7 @@ mod subagent_card_regressions {
             panic!("expected one new card edit: {new_writes:?}");
         };
         assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
-        assert!(edit.contains("실패"));
+        assert!(edit.contains("멈춤"));
         assert!(subagent_cards(&token).is_empty());
     }
 
@@ -1649,7 +1649,7 @@ mod subagent_card_regressions {
         for (channel, outcome, status) in [
             (871_484, "completed", "완료"),
             (871_480, "failed", "실패"),
-            (871_470, "killed", "실패"),
+            (871_470, "killed", "멈춤"),
             (871_471, "completed", "완료"),
         ] {
             let boxed = channel == 871_471;

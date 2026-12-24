@@ -197,13 +197,14 @@ pub fn restore_queued(
     text: &str,
 ) -> Option<ClaimedInput> {
     let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
+    let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
     let input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,
         provider: provider.as_str(),
         channel_id: channel,
         author_id: author,
-        source: if row.origin_id.starts_with("a2ui:") && row.source == "external" {
+        source: if card.is_some() {
             "a2ui_card"
         } else {
             "imessage"
@@ -221,11 +222,7 @@ pub fn restore_queued(
     }
     Some(ClaimedInput {
         selection,
-        source: if input.source == "a2ui_card" {
-            ImessageSource::from_card(input.origin_id)?
-        } else {
-            ImessageSource::from_guid(input.origin_id)?
-        },
+        source: card.or_else(|| ImessageSource::from_guid(&row.origin_id))?,
         guid: row.origin_id.clone(),
         author,
         message,

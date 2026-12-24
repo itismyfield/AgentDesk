@@ -94,7 +94,7 @@ pub fn install(config: &crate::config::Config, has_work: bool, postgres: bool) {
 }
 
 pub fn candidate_message_id(message: &serenity::all::Message) -> Option<u64> {
-    (!message.author.bot && message.webhook_id.is_none() && message.message_reference.is_none())
+    (message.webhook_id.is_none() && message.message_reference.is_none())
         .then_some(message.id.get())
 }
 
