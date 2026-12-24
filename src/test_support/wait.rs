@@ -1,16 +1,11 @@
-//! Capped waits for tests: a join, recv or future that outlives its cap panics with the wait,
-//! the elapsed time and the caller, instead of holding the whole test worker until its timeout.
 use std::future::Future;
 use std::panic::Location;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Default cap, far below the CI worker limit so one stuck test fails alone; longer caps are explicit.
 pub const WAIT_CAP: Duration = Duration::from_secs(30);
 
-/// Joins `handle` within `cap`, re-raising the thread's own panic; past the cap the thread is left behind.
-/// The cap covers the thread body: thread-local destructors run after it and are not cut.
 #[track_caller]
 pub fn join_within<T>(handle: JoinHandle<T>, cap: Duration) -> T {
     let caller = Location::caller();
@@ -27,7 +22,6 @@ pub fn join_within<T>(handle: JoinHandle<T>, cap: Duration) -> T {
         .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
 }
 
-/// Receives one value within `cap`; a dropped sender is also a failure, not a hang.
 #[track_caller]
 pub fn recv_within<T>(rx: &Receiver<T>, cap: Duration) -> T {
     let caller = Location::caller();
@@ -41,8 +35,6 @@ pub fn recv_within<T>(rx: &Receiver<T>, cap: Duration) -> T {
     }
 }
 
-/// Awaits `fut` within `cap` on the current tokio runtime; the cap acts only when the future yields,
-/// so a blocking poll or Drop is not cut and runtime teardown stays the caller's.
 #[track_caller]
 pub fn await_within<F: Future>(fut: F, cap: Duration) -> impl Future<Output = F::Output> {
     let caller = Location::caller();
@@ -55,8 +47,6 @@ pub fn await_within<F: Future>(fut: F, cap: Duration) -> impl Future<Output = F:
     }
 }
 
-/// Polls until `sample` succeeds; each pending sample supplies the failure context.
-/// Wall time bounds cooperative samples even when tokio's clock auto-advances; blocking polls are not cut.
 #[track_caller]
 pub fn poll_within<T>(
     mut sample: impl AsyncFnMut() -> Result<T, String>,
@@ -197,8 +187,6 @@ mod tests {
         assert!(text.contains("cap of 20ms"), "{text}");
     }
 
-    /// A thread parked on a channel never finishes on its own; the capped join must end the wait,
-    /// not the test worker. The waiter sits on its own thread so a hang shows up as "not finished".
     #[test]
     fn join_within_cuts_a_never_finishing_thread_at_its_cap() {
         let (release_tx, release_rx) = mpsc::channel::<()>();
