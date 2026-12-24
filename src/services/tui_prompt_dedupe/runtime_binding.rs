@@ -13,7 +13,7 @@ pub use codex_policy::{
     codex_verified_channel_delivery_allowed, codex_verified_channel_requires_proof,
     codex_verified_events_allowed, codex_verified_input_blocked, codex_verified_o_source_allowed,
     codex_verified_requires_proof, codex_verified_requires_proof_under_source_authority,
-    codex_verified_source_allowed, codex_verified_source_allowed_under_source_authority,
+    codex_verified_source_allowed_under_source_authority,
 };
 mod codex_hook;
 #[cfg(unix)]
@@ -21,9 +21,9 @@ pub use binding_access::evict_tmux_mirror_if_current_under_source_authority;
 pub use binding_access::register_provider_session;
 use binding_access::same_runtime_source;
 pub use binding_access::{
-    RuntimeObservation, codex_verified_marker_metadata, codex_verified_publication_allowed,
-    runtime_binding_for_tmux_session, runtime_binding_for_tmux_session_under_source_authority,
-    runtime_bindings_for_kind, runtime_observation_under_source_authority,
+    RuntimeObservation, codex_verified_marker_metadata, runtime_binding_for_tmux_session,
+    runtime_binding_for_tmux_session_under_source_authority, runtime_bindings_for_kind,
+    runtime_observation_under_source_authority,
 };
 pub mod codex_verified;
 #[cfg(test)]
@@ -450,217 +450,6 @@ pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<
         .runtime_by_tmux
         .get(tmux_session_name)
         .map(|entry| entry.recorded_at)
-}
-
-/// Records an aged anchor using a forward-moving test clock, preserving other records' ages.
-#[cfg(any(test, feature = "test-support"))]
-pub fn record_prompt_anchor_aged_for_tests(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    message_id: u64,
-    age: Duration,
-) {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 || message_id == 0 {
-        return;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    let recorded_at = state.aged_stamp_for_tests(age);
-    state.prompt_anchor_by_tmux.insert(
-        PromptKey::new(&provider, tmux_session_name),
-        TimedValue {
-            value: TuiPromptAnchor {
-                channel_id,
-                message_id,
-            },
-            recorded_at,
-        },
-    );
-}
-
-pub fn record_prompt_anchor(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    message_id: u64,
-) {
-    if message_id == 0 {
-        return;
-    }
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        state.prompt_anchor_by_tmux.insert(
-            key,
-            TimedValue {
-                value: TuiPromptAnchor {
-                    channel_id,
-                    message_id,
-                },
-                recorded_at: Instant::now(),
-            },
-        );
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn take_prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> Option<TuiPromptAnchor> {
-    let anchor = prompt_anchor_for_response(provider, tmux_session_name, channel_id)?;
-    clear_prompt_anchor_for_response(provider, tmux_session_name, anchor);
-    Some(anchor)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> Option<TuiPromptAnchor> {
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        let anchor = state.prompt_anchor_by_tmux.get(&key)?.value;
-        if anchor.channel_id != channel_id {
-            return None;
-        }
-        Some(anchor)
-    })
-}
-
-pub fn clear_prompt_anchor_for_response(
-    provider: &str,
-    tmux_session_name: &str,
-    anchor: TuiPromptAnchor,
-) -> bool {
-    let removed = with_dedupe_key(provider, tmux_session_name, |state, key| {
-        if state
-            .prompt_anchor_by_tmux
-            .get(&key)
-            .is_none_or(|entry| entry.value != anchor)
-        {
-            return false;
-        }
-        state.prompt_anchor_by_tmux.remove(&key);
-        true
-    });
-    if removed {
-        clear_ssh_direct_observation_pending(provider, tmux_session_name);
-    }
-    removed
-}
-
-/// Refresh only a live matching-channel submit anchor, without creating an anchor or purging other maps.
-/// An expired matching anchor is removed; unrelated relay ledgers remain untouched on this hot path.
-pub fn touch_prompt_anchor_on_activity(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-) -> bool {
-    if channel_id == 0 {
-        return false;
-    }
-    let Some(key) = PromptKey::valid(provider, tmux_session_name) else {
-        return false;
-    };
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(entry) = state.prompt_anchor_by_tmux.get_mut(&key) else {
-        return false;
-    };
-    if entry.value.channel_id != channel_id {
-        return false;
-    }
-    if entry.recorded_at.elapsed() < PROMPT_ANCHOR_SUBMIT_TTL {
-        // Live turn: re-stamp this one entry so the stream's anchor stays fresh.
-        entry.recorded_at = Instant::now();
-        return true;
-    }
-    // The matching anchor is already past the 4h ceiling — a long-dead turn's
-    // anchor. Do NOT refresh it (no-resurrection guarantee); evict just this one
-    // entry so it cannot linger, without scanning or mutating any other map.
-    state.prompt_anchor_by_tmux.remove(&key);
-    false
-}
-
-/// Remember completion until the matching submitted anchor appears, scoped to the nonzero turn generation.
-/// A later turn cannot drain an older completion; recording the matching anchor drains it.
-pub fn record_deferred_anchor_completion(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    turn_lease_generation: u64,
-) {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return;
-    }
-    with_scoped_dedupe_key(provider, tmux_session_name, channel_id, |state, key| {
-        state.deferred_anchor_completion_by_tmux.insert(
-            key,
-            TimedValue {
-                value: turn_lease_generation,
-                recorded_at: Instant::now(),
-            },
-        );
-    })
-}
-
-/// #3174: peek (read, do NOT clear) whether a deferred ⏳-completion marker for
-/// `(provider, tmux)` matching `turn_lease_generation` is present. Returns `true`
-/// iff a non-expired marker stamped with EXACTLY this turn's generation exists.
-///
-/// #3174 codex P2 (HTTP fail-open): the relay peeks BEFORE attempting the
-/// ⏳ → ✅ delivery, so it can decide whether a swap is owed WITHOUT consuming the
-/// marker. The marker is only removed via [`take_deferred_anchor_completion`]
-/// once the swap can actually be delivered; if command_http is unavailable the
-/// marker is left in place (mirrors the #3164 ⏳-add fail-open: never strand
-/// worse than before).
-pub fn deferred_anchor_completion_present_for_turn(
-    provider: &str,
-    tmux_session_name: &str,
-    turn_lease_generation: u64,
-) -> bool {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        state
-            .deferred_anchor_completion_by_tmux
-            .get(&key)
-            .is_some_and(|entry| entry.value == turn_lease_generation)
-    })
-}
-
-/// #3174: drain (read-and-clear) a deferred ⏳-completion marker for
-/// `(provider, tmux)` IFF it is stamped with THIS turn's
-/// `turn_lease_generation`. Returns `true` iff such a marker was present and was
-/// removed.
-///
-/// Called by [`record_prompt_anchor`]'s site in the relay immediately after the
-/// anchor is recorded (and ⏳ added). Turn-identity safe by construction: the
-/// marker stores the `generation` of the lease the watcher completion was gated
-/// on, and the relay passes the `generation` of the lease THIS same invocation
-/// recorded. A marker set by a DIFFERENT turn (older or newer) on the same
-/// `(provider, tmux)` carries a different generation and is left untouched — it
-/// can never cross-complete the wrong turn's ⏳.
-pub fn take_deferred_anchor_completion(
-    provider: &str,
-    tmux_session_name: &str,
-    turn_lease_generation: u64,
-) -> bool {
-    if turn_lease_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        let matches = state
-            .deferred_anchor_completion_by_tmux
-            .get(&key)
-            .is_some_and(|entry| entry.value == turn_lease_generation);
-        if matches {
-            state.deferred_anchor_completion_by_tmux.remove(&key);
-        }
-        matches
-    })
 }
 
 /// Adopt the actual Claude session UUID reported inside a hook payload while

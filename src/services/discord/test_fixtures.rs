@@ -166,12 +166,6 @@ pub fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path
         .0
 }
 
-/// Moves a file's mtime into the past so any rewrite is visible as an mtime change.
-pub fn age_file(path: &std::path::Path, secs: i64) {
-    let at = chrono::Utc::now().timestamp() - secs;
-    filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(at, 0)).unwrap();
-}
-
 /// Bytes and mtime of a durable record; `None` when it does not exist.
 pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;

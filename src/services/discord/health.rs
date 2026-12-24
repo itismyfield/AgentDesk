@@ -209,12 +209,6 @@ pub struct HealthRegistry {
     registrations: AtomicU64,
     started_at: Instant,
     /// Wall-clock (Unix seconds) at which this dcserver process booted.
-    /// `started_at` is a monotonic `Instant` and cannot be compared against
-    /// the Unix timestamps parsed from inflight `updated_at` strings, so the
-    /// stall watchdog uses this field to grant a post-restart grace window:
-    /// an inflight row that went stale *before* the restart must not be
-    /// force-cleaned until the watcher has had a full staleness window after
-    /// boot to re-sync (#3041).
     started_at_unix: i64,
     /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,

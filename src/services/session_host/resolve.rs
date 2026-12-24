@@ -14,7 +14,6 @@ use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HostEvidence<'a> {
     pub session_name: Option<&'a str>,
-    /// Turn-bound `runtime_kind` (inflight row or cancel token).
     pub durable_runtime_kind: Option<RuntimeHandoffKind>,
     /// `tmux_common::resolve_tmux_runtime_kind_marker(name)` as read by the caller.
     pub runtime_kind_marker: Option<RuntimeHandoffKind>,

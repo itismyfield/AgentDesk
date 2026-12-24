@@ -349,6 +349,7 @@ pub struct TurnViewReconciler {
 }
 
 impl TurnViewReconciler {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn note_turn_started(
         &self,
         shared: &SharedData,

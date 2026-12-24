@@ -62,12 +62,6 @@ impl HerdrInterruptState {
         }
     }
 
-    /// A stop Escape confirmed delivered to this turn at `at`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn stop_sent_for_test(&self, at: std::time::Instant) {
-        let _ = self.stop_sent.set(at);
-    }
-
     /// Keeps `stop` until the reader first sees this turn's own start; `false`, dropping it, when
     /// that was already seen. Only the first armed stop is kept.
     pub fn arm_late_stop(&self, stop: LateStop) -> bool {

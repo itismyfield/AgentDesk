@@ -85,9 +85,6 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Lazy prune (mirrors `delivery_record::prune_recent_content_fingerprints`):
-/// drop entries older than the retention window, then cap to the newest
-/// [`LEDGER_ENTRY_CAP`] by dropping from the front (oldest).
 fn prune_entries(entries: &mut Vec<CompletedTurnEntry>, now_ms: u64) {
     entries
         .retain(|entry| now_ms.saturating_sub(entry.committed_at_epoch_ms) <= LEDGER_RETENTION_MS);

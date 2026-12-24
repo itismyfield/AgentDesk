@@ -396,19 +396,6 @@ pub fn emit_intake_latency_spans(
     );
 }
 
-/// #3607 durable delete observability: record a structured event at each wired
-/// relay-message *delete* decision so terminal-anchor protections and orphan /
-/// panel / replay-prefix cleanups are PG-queryable and attributable. Mirrors
-/// [`emit_relay_delivery`] (which covers the answer-delivery side) for the
-/// destructive side: `source` is the call site (`turn_bridge_watcher_orphan_…`,
-/// `full_terminal_replay_prefix`, `placeholder_sweeper`, …), `operation_kind`
-/// reuses the `PlaceholderCleanupOperation` vocab (`delete_terminal` /
-/// `delete_nonterminal` / `edit_terminal` / `edit_preserve`) or a site-specific
-/// descriptive verb, and `outcome` is one of `committed` | `already_gone` |
-/// `failed` | `skipped_committed_terminal` | `skipped_terminal_retry_pending`.
-/// The outcome doubles as the event
-/// `status` (correlation column) so a query can split committed deletes from
-/// guard-skips without parsing the payload.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_relay_delete(
     provider: &str,

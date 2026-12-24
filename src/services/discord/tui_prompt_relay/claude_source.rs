@@ -25,17 +25,6 @@ pub(in crate::services::discord) fn claude_tui_launch_context(
 
 /// #2843 multi-session fix: transcripts that authoritatively belong to OTHER
 /// live Claude TUI tmux sessions (so the freshest scan never steals them).
-/// Three sources, unioned:
-///   1. The live watcher's `output_path` for each other session — the ground
-///      truth of the transcript that session is *currently* tailing, including
-///      after Claude rotated its session_id mid-session (the launch script then
-///      holds a stale id, so this is the only source that captures the rotated
-///      file). This is what fixes concurrent adk-cc threads swapping each
-///      other's rotated transcripts.
-///   2. Each other session's launch-script transcript — source of truth for
-///      SSH-direct sessions that never register a runtime binding or spawn a
-///      relay watcher.
-///   3. Other sessions' registered runtime bindings — belt-and-suspenders.
 #[cfg(unix)]
 pub(in crate::services::discord) fn other_session_claimed_transcripts(
     _: &Arc<SharedData>,

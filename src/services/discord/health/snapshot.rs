@@ -39,12 +39,6 @@ pub use status::HealthStatus;
 
 /// #964 / #1133: per-channel watcher + relay state surfaced via
 /// `GET /api/channels/:id/watcher-state`.
-///
-/// #1133 enriched the read-only response with operational diagnostics:
-/// inflight timing/IDs (PII-free), `tmux_session_alive` (PID check),
-/// `has_pending_queue`, and `mailbox_active_user_msg_id`. All new fields
-/// are scalar (no message text, no user IDs, no transcripts) so the
-/// response remains safe for non-privileged operator dashboards.
 #[derive(Clone, Serialize)]
 pub struct WatcherStateSnapshot {
     pub provider: String,
@@ -224,19 +218,6 @@ fn authoritative_tmux_session(
 impl HealthRegistry {
     /// #964 / #1133: Snapshot per-channel watcher/relay state for
     /// observability.
-    ///
-    /// Scans every registered provider and returns the first entry that
-    /// knows about this `channel_id`. When no watcher, no relay-coord, no
-    /// inflight state, and no mailbox active-turn / queue entry exist,
-    /// returns `None` so the handler can emit 404. #1133 widens the
-    /// "knows about" criteria to include the mailbox so that a channel
-    /// with a queued intervention (but no live tmux yet) still surfaces.
-    ///
-    /// All new #1133 fields are derived from the same in-memory snapshot
-    /// or a single inflight-JSON read (no extra IO per provider). The
-    /// `tmux_session_alive` probe shells out to `tmux has-session`; the
-    /// call is wrapped in `spawn_blocking` so it never stalls the axum
-    /// runtime even if tmux is wedged.
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }
@@ -336,11 +317,6 @@ async fn watcher_state_snapshot_for_shared(
         .cancel_token
         .as_ref()
         .and_then(|token| token.tmux_session_name());
-    // Use one authority for both the probe target and the published identity.
-    // The cancel token is the earliest turn-owned tmux proof and can exist
-    // before inflight/watcher enrichment. Keeping only the probe fallback would
-    // publish `tmux_alive=None` with `tmux_session=None` on a transient probe
-    // error, allowing aged orphan cleanup to bypass AgentDesk-name protection.
     let authoritative_tmux_session = authoritative_tmux_session(
         session.tmux_session.as_deref(),
         mailbox_cancel_tmux_session.as_deref(),
@@ -1060,9 +1036,6 @@ mod tests {
         }
     }
 
-    /// #4408 phase-2 (I1) case 3 (neither): with no inflight row and no runtime
-    /// binding both fields are `None`, so `skip_serializing_if` omits them from
-    /// the `watcher-state` JSON and the watchdog reads B as absent (fail-closed).
     #[test]
     fn bound_selector_absent_when_no_source_and_omitted_from_json() {
         #[derive(serde::Serialize)]

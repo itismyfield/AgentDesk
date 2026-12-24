@@ -113,10 +113,6 @@ pub(crate) async fn run(
     } else {
         None
     };
-    if let Some(pool) = pg_pool.as_ref() {
-        // Persist cancel tombstones across restarts even for callers without a pool.
-        crate::db::cancel_tombstones::set_global_pool(pool.clone());
-    }
     crate::services::observability::init_observability(pg_pool.clone());
     let _claude_tui_hook_endpoint =
         if crate::services::provider_hosting::any_requested_tui_hosting_driver_available(&config) {

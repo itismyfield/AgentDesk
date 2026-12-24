@@ -465,9 +465,7 @@ mod leader_takeover_tests {
     #[tokio::test]
     async fn committed_delegation_wakes_idle_publisher_and_stages_one_card_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
-        use crate::db::turns::{
-            TerminalOutcome, TurnReceipt, carry_turn_origins, record_turn_receipt,
-        };
+        use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
         use crate::services::agents::delegation::{
             DelegationTerms, handoff_origin, publish_result_cards, record_target,
             result_card_loop_with_wakeup,
@@ -511,7 +509,6 @@ mod leader_takeover_tests {
             outcome: TerminalOutcome::Completed,
             confirmed_at: chrono::Utc::now(),
         };
-        carry_turn_origins(&pool, &receipt).await.unwrap();
         let mut wakeup = subscribe(&pool, Topic::DelegationResult);
         await_within(wakeup.changed(), WAIT_CAP).await;
         let (ready, idle) = tokio::sync::oneshot::channel();

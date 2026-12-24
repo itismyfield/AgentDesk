@@ -424,21 +424,6 @@ pub fn settled_input(
         }))
 }
 
-pub fn running_input(
-    root: &Path,
-    channel: u64,
-    origin: &str,
-) -> Result<Option<std::num::NonZeroU64>, StoreError> {
-    Ok(survey(root, channel)?
-        .iter()
-        .filter(|state| !state.is_terminal())
-        .find(|state| {
-            let mut inputs = state.live.iter().flat_map(|live| &live.inputs);
-            inputs.any(|input| input == origin)
-        })
-        .map(|state| state.lease().key.id))
-}
-
 pub fn has_clear_work(root: &Path, channel: u64) -> Result<bool, StoreError> {
     Ok(survey(root, channel)?
         .iter()

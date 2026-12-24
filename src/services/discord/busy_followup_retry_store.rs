@@ -67,7 +67,6 @@ thread_local! {
     static TEST_CLOCK_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     static RELEASE_FAULTS: std::cell::RefCell<std::collections::VecDeque<bool>> =
         const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    static SAVE_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Pins this thread's store clock; `None` returns it to the wall clock.
@@ -92,12 +91,6 @@ pub fn fail_release_steps_for_tests(steps: &[bool]) -> impl Drop + use<> {
         previous: RELEASE_FAULTS.replace(steps.iter().copied().collect()),
         thread_bound: std::marker::PhantomData,
     }
-}
-
-/// Fails every retry-record write on this thread while set.
-#[cfg(any(test, feature = "test-support"))]
-pub fn fail_saves_for_tests(fail: bool) {
-    SAVE_FAULT.with(|fault| fault.set(fail));
 }
 
 fn now_ms() -> u64 {
@@ -233,10 +226,6 @@ fn save_in_root(
     // A budget may exist without a card; only a bound card needs its real id.
     if channel_id == 0 || user_msg_id == 0 || (state.notice_bound && state.notice_message_id == 0) {
         return Err("busy follow-up retry ids must be non-zero".to_string());
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if SAVE_FAULT.with(std::cell::Cell::get) {
-        return Err("injected retry save failure".to_string());
     }
     let json = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
     runtime_store::atomic_write(

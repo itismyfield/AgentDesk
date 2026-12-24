@@ -72,10 +72,6 @@ impl TuiReadyState {
     }
 }
 
-/// Aligned with the proven `DEAD_WATCHER_PROVEN_DEAD_SECS = 600` reclaim floor
-/// (`inflight::rebind_reap`, #3879): both classify "the pane may still be
-/// alive, but runtime activity has gone quiescent past a long inter-activity
-/// ceiling".
 // #4353: a plain `i64`. `destructive_cancel_gate`, `manual_rebind_output_path`
 // and `dispatched_sessions` all read it unguarded, so `cfg(unix)` broke non-unix
 // builds without gating anything platform-specific.

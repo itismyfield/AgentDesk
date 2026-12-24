@@ -121,17 +121,6 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
 }
 
 impl TaskNotification {
-    /// #3393: classify a parsed notification into the `task_notification_kind`
-    /// vocabulary the live-panel status bridge consumes
-    /// (`status_events_from_task_notification_with_tool_use_id`). Live payloads
-    /// carry NO `kind=` attribute, so the kind is read from the `<summary>`
-    /// prefix Claude Code emits:
-    ///   - `Background command "…"`  → `background` (a background Bash → its
-    ///     terminal status flips a `BackgroundTaskEnd` slot, keyed by tool-use-id).
-    ///   - `Dynamic workflow "…"`    → `workflow`.
-    ///   - `Agent "…"` / `Background agent "…"` / anything else → `subagent`
-    ///     (a `SubagentEnd`; the default is the safe one — it only finalizes a
-    ///     slot whose tool-use-id matches, so an unknown prefix never mis-fires).
     pub fn kind(&self) -> &'static str {
         let summary = self.summary.as_deref().unwrap_or("").trim_start();
         if summary.starts_with("Background command") {

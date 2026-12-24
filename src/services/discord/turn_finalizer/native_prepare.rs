@@ -291,10 +291,7 @@ impl From<String> for LegacyCustodyError {
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures {
     use super::*;
-    use crate::services::turn_orchestrator::native_settlement::{AttemptId, boot::ActivationRoot};
-    use crate::services::turn_orchestrator::{
-        PendingQueueItem, queued_head::v2_types::PreparedPayload,
-    };
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
     use std::path::Path;
 
     pub fn activate(shared: &SharedData, base: &Path) {
@@ -309,78 +306,5 @@ pub mod fixtures {
                 .set(ChannelOwners::new(active).unwrap())
                 .is_ok()
         );
-    }
-
-    pub async fn keyed(shared: &SharedData, ticket: &Ticket, nonce: &str) -> AttemptId {
-        use crate::services::tui_input::human_frame::history::v2::native::Intent;
-        use sha2::{Digest, Sha256};
-        let source = ticket.source.as_ref().unwrap();
-        let channel = ChannelId::new(ticket.channel_id);
-        let episode = ticket.owning_episode.clone().unwrap();
-        let identity = serde_json::json!({
-            "author_id": 7, "message_id": episode.user_message_id, "channel_id": ticket.channel_id,
-            "queued_generation": 1, "text": "한국어 원본 입력"
-        });
-        let original: PendingQueueItem = serde_json::from_value(identity).unwrap();
-        let attempt = serde_json::from_value(serde_json::json!({
-            "nonce": nonce, "provider": "claude", "target": source.target,
-            "source": {"kind": "existing", "session_id": source.session_id,
-                "transcript": source.transcript, "file": source.file, "offset": source.offset}
-        }))
-        .unwrap();
-        let mailbox = shared.mailbox(channel);
-        let persistence = crate::services::discord::queue_dispatch::persistence_context(
-            shared,
-            &ProviderKind::Claude,
-            channel,
-        );
-        mailbox
-            .v2_ensure_channel(&persistence, channel)
-            .await
-            .unwrap();
-        let item = original.clone();
-        let key = mailbox
-            .v2_request(move |slot| {
-                let slot = slot.as_mut().unwrap();
-                assert!(slot.enqueue(&item)?);
-                let digest = hex::encode(Sha256::digest(item.text.as_bytes()));
-                slot.reserve(
-                    attempt,
-                    PreparedPayload {
-                        frame: item.text,
-                        digest,
-                        attribution: Intent::Primary(episode).attribution(&[]),
-                        followers: Vec::new(),
-                    },
-                )
-            })
-            .await
-            .unwrap();
-        let owners = shared.restart.native_channel_owners.get().unwrap();
-        let owner = owners.channel(channel.get()).await.unwrap();
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let (id, permit) = owner
-            .lock()
-            .await
-            .prepare_first_key(&mailbox, &key, &original, now)
-            .await
-            .unwrap();
-        drop(permit.consume(&key).unwrap());
-        owners
-            .bind_source_for_tests(channel.get(), &id, source.clone(), 1)
-            .await
-            .unwrap();
-        mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .unwrap()
-                    .approve_native_first_key(&key, &|| now)
-            })
-            .await
-            .unwrap();
-        let mut store = owner.lock().await;
-        store.authorize_first_key(&id).await.unwrap();
-        store.retain_native_custody(&mailbox, &id).await.unwrap();
-        id
     }
 }

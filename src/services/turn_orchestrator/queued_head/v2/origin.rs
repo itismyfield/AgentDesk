@@ -1,10 +1,8 @@
 //! The origins of inputs the owner removes unrun, and the terminal receipts it owes for them until
 //! the database holds them; a reader outside the actor finds an origin still in a queue file.
 use super::super::compat::{SnapshotRead, inspect};
-use super::super::v2_types::{
-    AdmissionBind, AttemptIdentity, BindAt, InputAttempt, OwedDrop, SnapshotV2,
-};
-use super::{HeadPhase, Owner};
+use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
+use super::Owner;
 use crate::db::turns::TerminalOutcome;
 #[cfg(unix)]
 use crate::domain::agent_handoff::InterruptPolicy;
@@ -99,14 +97,6 @@ impl SnapshotV2 {
             at_ms: at,
             retained_reason: retained_reason.map(str::to_owned),
         });
-    }
-
-    fn sent_message(&self, attempt: &AttemptIdentity) -> Option<u64> {
-        let head = (self.head_injection.iter()).filter(|head| head.phase != HeadPhase::Reserved);
-        let held = (self.retained_inputs.iter()).filter(|entry| entry.native_held());
-        head.chain(held.map(|entry| &entry.input))
-            .find(|input| input.attempt.as_ref() == Some(attempt))
-            .map(|input| input.original.message_id)
     }
 }
 

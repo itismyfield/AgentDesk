@@ -2,8 +2,6 @@
 //!
 //! A session-turn lock serializes full hosted turns, while the composer lock
 //! protects only the short snapshot → key mutation → confirmation interval.
-//! Keeping them distinct lets an auto `/compact` steer a busy pane without
-//! waiting behind a normal turn's readiness phase.
 
 #[cfg(unix)]
 static COMPOSER_MUTATION_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =

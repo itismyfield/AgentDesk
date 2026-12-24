@@ -101,7 +101,6 @@ impl<'a> StreamingTurn<'a> {
         }
     }
 }
-/// User and headless workers report panic failures through the same bridge message.
 pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -> StreamMessage {
     let message = if let Some(value) = info.downcast_ref::<String>() {
         value.clone()

@@ -29,11 +29,6 @@ pub struct TurnLifecycleStopResult {
     pub queue_preserved: Option<bool>,
     pub termination_recorded: bool,
     /// #1672: best-effort tmux session name resolved at cancel time.
-    /// Populated even when the caller passed an empty `tmux_name`, by
-    /// looking up the watcher binding / inflight state / channel session
-    /// before the cancel runs. Used by the cancel API response so
-    /// operators can no longer see `tmux_session: ""` while the runtime
-    /// knows perfectly well which session is being stopped.
     pub tmux_session_observed: Option<String>,
     /// #1672: in-memory mailbox queue depth captured *before* the cancel
     /// ran (`None` when the registry had no shared runtime for this
@@ -90,9 +85,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
         target,
         None,
         reason,
-        TmuxCleanupPolicy::PreserveSessionAndInflight {
-            restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-        },
+        TmuxCleanupPolicy::PreserveSessionForQueue,
         emit_cancel_observability,
     )
     .await
@@ -384,8 +377,9 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 TmuxCleanupPolicy::CleanupSession {
                     termination_reason_code,
                 } => termination_reason_code.unwrap_or("force_kill"),
-                TmuxCleanupPolicy::PreserveSession
-                | TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "force_kill",
+                TmuxCleanupPolicy::PreserveSession | TmuxCleanupPolicy::PreserveSessionForQueue => {
+                    "force_kill"
+                }
             };
             let policy = TmuxCleanupPolicy::CleanupSession {
                 termination_reason_code: Some(termination_reason_code),
@@ -531,14 +525,13 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
 pub fn cleanup_policy_observability_surface(cleanup_policy: TmuxCleanupPolicy) -> &'static str {
     match cleanup_policy {
         TmuxCleanupPolicy::PreserveSession => "preserve_session_cancel",
-        TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => "queue_cancel_preserve",
+        TmuxCleanupPolicy::PreserveSessionForQueue => "queue_cancel_preserve",
         TmuxCleanupPolicy::CleanupSession { .. } => "force_kill_cancel",
     }
 }
 
 #[cfg(test)]
 mod policy_observability_tests {
-    use crate::domain::lifecycle::InflightRestartMode;
     use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
     #[test]
@@ -548,11 +541,7 @@ mod policy_observability_tests {
             "preserve_session_cancel"
         );
         assert_eq!(
-            super::cleanup_policy_observability_surface(
-                TmuxCleanupPolicy::PreserveSessionAndInflight {
-                    restart_mode: InflightRestartMode::HotSwapHandoff,
-                },
-            ),
+            super::cleanup_policy_observability_surface(TmuxCleanupPolicy::PreserveSessionForQueue,),
             "queue_cancel_preserve"
         );
         assert_eq!(

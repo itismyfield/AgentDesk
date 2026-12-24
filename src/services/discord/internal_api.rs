@@ -277,16 +277,6 @@ pub async fn get_kv_value_async(
     .map_err(|err| format!("load pg kv_meta {key}: {err}"))
 }
 
-pub async fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
-    let pool = direct_pg_pool()?;
-    sqlx::query("DELETE FROM kv_meta WHERE key LIKE $1")
-        .bind(format!("{prefix}%"))
-        .execute(&pool)
-        .await
-        .map_err(|err| format!("delete pg kv_meta prefix {prefix}: {err}"))?;
-    Ok(())
-}
-
 pub async fn post_card_input(path: &str, body: &Value) -> Result<Value, String> {
     request_body(Method::POST, path, body).await
 }

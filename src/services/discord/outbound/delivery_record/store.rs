@@ -1,48 +1,18 @@
 use super::*;
 
-/// Sidecar subtree name — a sibling of `discord_inflight/` under `runtime/`.
-/// MUST NOT be `discord_inflight` (that dir is the old-binary reaper's scan
-/// target); the isolation proof test asserts this segment differs.
 pub(super) const DELIVERY_RECORDS_DIR: &str = "discord_delivery_records";
 pub(super) const DELIVERY_OWNER_CONTEXT_DIR: &str = "discord_delivery_owner_context";
 
-/// Durable per-turn delivery record (design §4.3). Two **independent** durable
-/// fields, deliberately not folded into one state machine: the lease is the
-/// transient in-flight claim (cleared on release), the frontier is the
-/// release-surviving delivered offset (only a `Delivered` outcome writes it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryRecord {
-    /// Live/in-flight claim. CLEARED on release (`clear_lease_at`); a leftover
-    /// value after restart is the in-flight state B3 reconciles.
     #[serde(default)]
     pub delivery_lease: Option<DurableLease>,
-    /// Durable mirror of `confirmed_end_offset`. SURVIVES release; only a
-    /// `Delivered` outcome writes it (I2). Hydrates `confirmed_end_offset` on
-    /// restart in B3 (no 0-reset).
     #[serde(default)]
     pub delivered_frontier: Option<DeliveredCommit>,
-    /// Exact confirmed-delivery proofs. Unlike the monotonic frontier, these
-    /// retain individual turn/range identity so a later turn advancing the
-    /// frontier cannot erase the proof needed by a stale restored watcher seed.
-    ///
-    /// `#[serde(default)]` is deliberately fail-safe for mixed binaries: a
-    /// legacy record has no receipts and therefore can never authorize seed
-    /// removal. Older binaries may drop this unknown field when rewriting the
-    /// sidecar; that loses dedup authority (and preserves the seed) rather than
-    /// creating false delivery authority.
     #[serde(default)]
     pub confirmed_deliveries: Vec<ConfirmedDeliveryReceipt>,
 }
 
-/// Immutable JSONL coordinates shared by confirmed terminal receipts and the
-/// restored-watcher seed adapter. Phase B can reuse this exact source identity
-/// for subordinate assistant-text segment receipts without inventing another
-/// turn/incarnation coordinate system.
-///
-/// Every field is serde-defaulted so partially populated newer records remain
-/// readable by mixed binaries. [`ExactJsonlSourceIdentity::is_authoritative`]
-/// rejects every default/missing component; compatibility must never become a
-/// false delivered proof.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExactJsonlSourceIdentity {
     #[serde(default)]
@@ -73,10 +43,6 @@ impl ExactJsonlSourceIdentity {
     }
 }
 
-/// A confirmed Discord delivery bound to an exact immutable JSONL source.
-/// `delivery_channel_id` and `message_id` identify what the user actually saw;
-/// the source's `offset_authority_channel_id` identifies the record key. Those
-/// channels intentionally differ for reused-watcher bridge handoffs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmedDeliveryReceipt {
     #[serde(default)]
@@ -106,27 +72,12 @@ pub struct WatcherOwnerContext {
     pub generation_mtime_ns: i64,
 }
 
-/// The release-surviving delivered frontier (design §4.3) — the durable mirror
-/// of `confirmed_end_offset`. Written only after a confirmed Discord POST and
-/// the identity-gated inline advance (I1), never the removed pre-sink Part(a)
-/// write. `generation_mtime_ns` guards the #1270 rotation-vs-respawn watermark.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveredCommit {
     pub range: (u64, u64),
     pub generation_mtime_ns: i64,
     pub attempts: u32,
-    /// #3610 (Phase B PR-1): the durable TERMINAL ANCHOR — the Discord message id
-    /// terminal-replace edited in place (the assistant response `current_msg_id`).
     pub panel_msg_id: Option<u64>,
-    /// #3610 (Phase B PR-1b): the channel `panel_msg_id` lives in. The frontier is
-    /// KEYED by the offset-authority channel (`watcher_owner_channel_id`), which the
-    /// bridge cutover can resolve DIFFERENTLY from the edit-target channel the anchor
-    /// message belongs to (a recovered/reused-watcher bridge edits its own dispatch
-    /// channel while leasing on the resolved owner channel — terminal_controller_cutover
-    /// `Channel split`). PR-2's re-post must therefore know WHICH channel to edit, not
-    /// just which message. `#[serde(default)]` keeps PR-1 records (no field) and any
-    /// pre-#3610 record forward/backward compatible. Same-channel callers (sink,
-    /// watcher) set this to their single channel; null = no anchor recorded.
     #[serde(default)]
     pub panel_channel_id: Option<u64>,
 }
@@ -135,8 +86,6 @@ pub struct DeliveredCommit {
 // Path resolution
 // ---------------------------------------------------------------------------
 
-/// `runtime/discord_delivery_records/` — the sidecar root, a sibling of
-/// `discord_inflight/`. `None` when the runtime root is unavailable.
 fn delivery_records_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_RECORDS_DIR))
 }

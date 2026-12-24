@@ -10,19 +10,6 @@ pub const PLAIN_MESSAGE_SPLIT_LIMIT: usize = DISCORD_MSG_LIMIT - 10;
 const FENCE_CLOSER: &str = "\n```";
 
 /// Conservative unit policy for Discord's documented 2000-character limit.
-///
-/// Discord does not document a Unicode counting model, and this repository has
-/// no observed-delivery evidence that establishes one. The production-call
-/// inventory is: `formatting::{split_message, needs_multiple_messages}`;
-/// the streaming split, snapshot, and status truncation helpers in this module;
-/// `single_message_panel::{compose_completion_footer_text,
-/// clamp_footer_status_block}`; `placeholder_live_events::status_panel`;
-/// `turn_end_wip_warning`'s bounded merge helpers;
-/// `tui_task_card::truncate_preview_at_boundary`; `tmux_placeholder_suppression`; and
-/// `http::discord_content_or_zwsp`. This is a caller index, not a claim about a
-/// Discord guarantee or a repository-wide invariant: `markdown_preview`
-/// uses scalar count while collecting candidate lines before its final
-/// unit-based clamp.
 pub fn discord_message_units(s: &str) -> usize {
     s.encode_utf16().count()
 }

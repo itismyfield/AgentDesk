@@ -10,7 +10,6 @@ use crate::services::tui_o::cutover::{CleanupReach, cleanup_reach};
 pub(in crate::services::discord) enum OwnerSource {
     PendingStart,
     QueuedCard,
-    ResponseAnchor,
     BoundNotice,
 }
 
@@ -21,17 +20,6 @@ pub(in crate::services::discord) enum DeleteOwnership {
     Unreadable(OwnerSource),
 }
 
-/// Which materials a check reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Extent {
-    Base,
-    /// Base, response anchor and bound notice, for the gate under the queue persist lock; the
-    /// queue mapping there is the gate's own, and the durable copy may lag a batch in progress.
-    LockedGate,
-    /// Base, both queue-card copies, response anchor and bound notice, outside that lock.
-    OReach,
-}
-
 #[derive(Clone, Copy)]
 pub struct DeleteTarget<'a> {
     pub provider: &'a ProviderKind,
@@ -40,31 +28,12 @@ pub struct DeleteTarget<'a> {
     pub message_id: u64,
 }
 
-/// `None` leaves a Legacy channel on its caller's existing path.
-pub(in crate::services::discord) fn extent_for(
-    reach: CleanupReach,
-    locked_gate: bool,
-) -> Option<Extent> {
-    match reach {
-        CleanupReach::Legacy => None,
-        CleanupReach::O | CleanupReach::Unknown if locked_gate => Some(Extent::LockedGate),
-        CleanupReach::O | CleanupReach::Unknown => Some(Extent::OReach),
-    }
-}
-
-/// The last check before an unlocked cleanup DELETE. O or unknown reach reads `OReach`; Legacy
-/// reads `legacy`, and `None` leaves the caller's own check final. A kept message is observed.
-pub fn delete_permitted(
-    shared: &SharedData,
-    target: DeleteTarget<'_>,
-    legacy: Option<Extent>,
-    source: &str,
-) -> bool {
+pub fn delete_permitted(shared: &SharedData, target: DeleteTarget<'_>, source: &str) -> bool {
     let reach = cleanup_reach(target.channel_id);
-    let Some(extent) = extent_for(reach, false).or(legacy) else {
+    if reach == CleanupReach::Legacy {
         return true;
-    };
-    let verdict = recheck(shared, target, extent);
+    }
+    let verdict = recheck(shared, target);
     if verdict == DeleteOwnership::ConfirmedAbsent {
         return true;
     }
@@ -75,7 +44,6 @@ pub fn delete_permitted(
 pub(in crate::services::discord) fn recheck(
     shared: &SharedData,
     target: DeleteTarget<'_>,
-    extent: Extent,
 ) -> DeleteOwnership {
     use DeleteOwnership::{ConfirmedAbsent, Owned, Unreadable};
     let DeleteTarget {
@@ -96,33 +64,24 @@ pub(in crate::services::discord) fn recheck(
         Some(message_id),
     );
     let verdict = judged(pending.map_err(drop), OwnerSource::PendingStart);
-    if verdict != ConfirmedAbsent || extent == Extent::Base {
+    if verdict != ConfirmedAbsent {
         return verdict;
     }
-    if extent == Extent::OReach {
-        let in_memory = shared
-            .queued
-            .queued_placeholders
-            .iter()
-            .any(|entry| entry.key().0 == channel && *entry.value() == message);
-        if in_memory {
-            return Owned(OwnerSource::QueuedCard);
-        }
-        let durable = super::queued_placeholders_store::load_channel_queued_placeholders_checked(
-            provider, token_hash, channel,
-        );
-        let durable = durable.map(|cards| cards.values().any(|card| *card == message));
-        let verdict = judged(durable.map_err(drop), OwnerSource::QueuedCard);
-        if verdict != ConfirmedAbsent {
-            return verdict;
-        }
+    let in_memory = shared
+        .queued
+        .queued_placeholders
+        .iter()
+        .any(|entry| entry.key().0 == channel && *entry.value() == message);
+    if in_memory {
+        return Owned(OwnerSource::QueuedCard);
     }
-    if crate::services::tui_prompt_dedupe::prompt_anchor_names(
-        provider.as_str(),
-        channel_id,
-        message_id,
-    ) {
-        return Owned(OwnerSource::ResponseAnchor);
+    let durable = super::queued_placeholders_store::load_channel_queued_placeholders_checked(
+        provider, token_hash, channel,
+    );
+    let durable = durable.map(|cards| cards.values().any(|card| *card == message));
+    let verdict = judged(durable.map_err(drop), OwnerSource::QueuedCard);
+    if verdict != ConfirmedAbsent {
+        return verdict;
     }
     let notice = super::busy_followup_retry_store::notice_bound_in_channel_checked(
         provider, channel_id, message_id,
@@ -140,10 +99,6 @@ impl OwnerSource {
             Self::QueuedCard => (
                 "skipped_owned:queued_card",
                 "skipped_unreadable:queued_card",
-            ),
-            Self::ResponseAnchor => (
-                "skipped_owned:response_anchor",
-                "skipped_unreadable:response_anchor",
             ),
             Self::BoundNotice => (
                 "skipped_owned:bound_notice",
@@ -237,9 +192,6 @@ mod tests {
             "queue disk card" => disk(INPUT, MSG),
             "queue disk key" => disk(MSG, INPUT),
             "queue disk zero id" => disk(0, MSG + 1),
-            "response anchor" => crate::services::tui_prompt_dedupe::record_prompt_anchor(
-                "claude", "recheck", CH, MSG,
-            ),
             "bound notice" => {
                 busy_followup_retry_store::bind_notice_if_absent(
                     &ProviderKind::Claude,
@@ -258,26 +210,20 @@ mod tests {
         }
     }
 
-    // Each material owns or fails only within the extent that reads it; a queue card is matched by
-    // its card id, never by the queued input id.
     #[test]
-    fn recheck_reads_each_material_only_within_its_extent_and_keeps_failed_reads() {
+    fn recheck_keeps_every_owned_or_unreadable_material() {
         let provider = ProviderKind::Claude;
         let cases = [
-            ("nothing", [A, A, A]),
-            ("pending start", [O(PendingStart); 3]),
-            ("pending start unreadable", [U(PendingStart); 3]),
-            ("queue memory card", [A, A, O(QueuedCard)]),
-            ("queue memory key", [A, A, A]),
-            ("queue disk card", [A, A, O(QueuedCard)]),
-            ("queue disk key", [A, A, A]),
-            ("queue disk zero id", [A, A, U(QueuedCard)]),
-            ("response anchor", [A, O(ResponseAnchor), O(ResponseAnchor)]),
-            ("bound notice", [A, O(BoundNotice), O(BoundNotice)]),
-            (
-                "bound notice unreadable",
-                [A, U(BoundNotice), U(BoundNotice)],
-            ),
+            ("nothing", A),
+            ("pending start", O(PendingStart)),
+            ("pending start unreadable", U(PendingStart)),
+            ("queue memory card", O(QueuedCard)),
+            ("queue memory key", A),
+            ("queue disk card", O(QueuedCard)),
+            ("queue disk key", A),
+            ("queue disk zero id", U(QueuedCard)),
+            ("bound notice", O(BoundNotice)),
+            ("bound notice unreadable", U(BoundNotice)),
         ];
         for (case, expected) in cases {
             let _root = crate::config::TestRuntimeRootGuard::new();
@@ -289,15 +235,7 @@ mod tests {
                 channel_id: CH,
                 message_id: MSG,
             };
-            let got = [Extent::Base, Extent::LockedGate, Extent::OReach]
-                .map(|e| recheck(&shared, target, e));
-            let anchor = crate::services::tui_prompt_dedupe::TuiPromptAnchor {
-                channel_id: CH,
-                message_id: MSG,
-            };
-            crate::services::tui_prompt_dedupe::clear_prompt_anchor_for_response(
-                "claude", "recheck", anchor,
-            );
+            let got = recheck(&shared, target);
             assert_eq!(got, expected, "{case}");
         }
     }

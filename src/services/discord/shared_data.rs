@@ -49,11 +49,6 @@ pub struct SharedData {
     /// on `shared_state::RestartLifecycle`; call sites access the members via
     /// `shared.restart.<original field name>`.
     pub restart: RestartLifecycle,
-    /// EPIC #3016 — single-authority turn finalizer. The only code path that
-    /// owns the four finalize side-effects (inflight clear, mailbox
-    /// cancel_token release, `global_active` decrement, trailing terminal
-    /// side-effects) as an atomic, exactly-once unit. Bridge/watcher terminals
-    /// submit terminal events here instead of finalizing inline.
     pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
     /// #3479 Item 3 — dispatch intake/routing state: the intake dedup cache, the
     /// parent→dispatch-thread map, and the per-thread role/model override map.

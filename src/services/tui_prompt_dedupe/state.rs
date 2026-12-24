@@ -45,21 +45,12 @@ impl TuiPromptDedupeState {
             #[rustfmt::skip]
             let _ = try_with_tmux_source_authority(&tmux, |authority| { authority.invalidate(); self.runtime_by_tmux.remove(&tmux) });
         }
-        // #3885 follow-up: anchors live `PROMPT_ANCHOR_SUBMIT_TTL` (4h) so a long
-        // streaming turn's anchor is not purged mid-stream (see the constant). The
-        // relayed-entry ledger below intentionally keeps the 30min
-        // `PROMPT_ANCHOR_TTL`.
-        self.prompt_anchor_by_tmux
-            .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
         self.native_turn_by_tmux
             .retain(|_, entry| now.duration_since(entry.recorded_at) <= PROMPT_ANCHOR_SUBMIT_TTL);
         self.ssh_direct_observation_by_tmux
             .retain(|_, entry| now.duration_since(entry.recorded_at) <= SSH_DIRECT_OBSERVATION_TTL);
         self.external_input_relay_lease_by_tmux.retain(|_, entry| {
             now.duration_since(entry.recorded_at) <= EXTERNAL_INPUT_RELAY_LEASE_TTL
-        });
-        self.deferred_anchor_completion_by_tmux.retain(|_, entry| {
-            now.duration_since(entry.recorded_at) <= DEFERRED_ANCHOR_COMPLETION_TTL
         });
         // #3540: relayed-entry-id ledger — purge ids older than PROMPT_ANCHOR_TTL
         // (30min), long enough to span a watermark-reset / jsonl-rotation +
@@ -102,18 +93,6 @@ impl TuiPromptDedupeState {
             .retain(|_, entry| entry.value != tmux_session_name);
         before != self.tmux_by_provider_session.len()
     }
-}
-
-/// Whether a live response-anchor slot of `provider` names this exact channel message.
-pub fn prompt_anchor_names(provider: &str, channel_id: u64, message_id: u64) -> bool {
-    let provider = normalize_provider(provider);
-    let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.prompt_anchor_by_tmux.iter().any(|(key, entry)| {
-        key.provider == provider
-            && entry.value.channel_id == channel_id
-            && entry.value.message_id == message_id
-            && entry.recorded_at.elapsed() <= PROMPT_ANCHOR_SUBMIT_TTL
-    })
 }
 
 #[cfg(test)]

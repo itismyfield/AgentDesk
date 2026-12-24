@@ -23,16 +23,9 @@ pub use store::{
     read_record_at,
 };
 
-/// The transient lease (design §4.3). `deadline_epoch_ms` is ABSOLUTE
-/// wall-clock (review r2 H): the in-memory `lease_now_ms()` is process-monotonic
-/// and meaningless after a restart. `holder_generation` distinguishes a
-/// pre-restart holder (reclaim immediately) from a live one.
 #[allow(dead_code)] // #3089 B0: constructed by B1's lease writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurableLease {
-    /// Stable serialized holder id. The in-memory `LeaseHolder` enum
-    /// (Watcher/Sink/Bridge) maps to this in B1's writer — kept a plain `u64`
-    /// here so the durable record carries no cross-module / serde-fragile dep.
     pub holder_id: u64,
     pub attempt_id: u64,
     pub range: (u64, u64),

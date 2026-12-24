@@ -220,14 +220,6 @@ pub(in crate::services::discord) fn is_task_notification_prompt(prompt: &str) ->
     is_start_anchored_task_notification(prompt)
 }
 
-/// #3393 finding 2: START-ANCHORED gate for the live-panel terminal BRIDGE only.
-/// A REAL machine `<task-notification>` user-record begins with the tag after the
-/// shared normalization pipeline (strip_terminal_controls → trim →
-/// strip_leading_injection_wrapper → trim, mirroring #3100/#3388). A human direct
-/// prompt that merely QUOTES a notification mid-message must NOT push terminal
-/// StatusEvents — combined with finding 1's id requirement this closes the
-/// false-close attack where a quoted live tool-use-id would otherwise finalize a
-/// real running slot.
 pub fn is_start_anchored_task_notification(prompt: &str) -> bool {
     let normalized = normalized_start_anchored_injection(prompt);
     starts_with_xmlish_tag(&normalized, "task-notification")

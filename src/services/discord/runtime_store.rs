@@ -273,22 +273,6 @@ impl CounterRead {
     }
 }
 
-impl GenerationAllocationRoute {
-    fn advanced(self) -> bool {
-        matches!(self, Self::AdvancedWithSyncedRename)
-    }
-}
-
-impl ProcessGenerationAllocation {
-    pub fn epoch_advanced(self) -> bool {
-        self.route.advanced()
-    }
-
-    pub fn epoch_route(self) -> &'static str {
-        self.route.as_str()
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 mod test_generation_publication {
     use super::*;
@@ -319,21 +303,8 @@ mod test_generation_publication {
         GenerationAllocationRoute::AdvancedWithUnflushedRename
     };
 
-    pub fn allocation(
-        generation: u64,
-        route: GenerationAllocationRoute,
-    ) -> ProcessGenerationAllocation {
-        ProcessGenerationAllocation { generation, route }
-    }
-
     fn parent_sync_failure(_: &Path) -> std::io::Result<()> {
         Err(std::io::Error::other("injected parent sync failure"))
-    }
-
-    pub fn publish(allocated: ProcessGenerationAllocation) -> Publication {
-        Publication {
-            previous_binding: BINDING.replace(Some(allocated)),
-        }
     }
 
     pub fn allocate_and_publish(parent_sync_succeeds: bool) -> Publication {
@@ -359,8 +330,6 @@ mod test_generation_publication {
 pub use test_generation_publication::{
     ADVANCED as ADVANCED_ROUTE_FOR_TESTS,
     allocate_and_publish as allocate_and_publish_process_generation_for_tests,
-    allocation as process_generation_allocation_for_tests,
-    publish as publish_process_generation_allocation_for_tests,
 };
 
 // </epoch-provenance-surface>
@@ -959,11 +928,6 @@ mod generation_allocation_tests {
         route: GenerationAllocationRoute,
     ) {
         assert_eq!(binding, ProcessGenerationAllocation { generation, route });
-        assert_eq!(binding.epoch_route(), route.as_str());
-        assert_eq!(
-            binding.epoch_advanced(),
-            matches!(route, GenerationAllocationRoute::AdvancedWithSyncedRename)
-        );
     }
 
     fn fail_lock(_: &Path) -> Result<GenerationFileLock, String> {
@@ -1159,7 +1123,6 @@ mod generation_allocation_tests {
             route: GenerationAllocationRoute::AdvancedWithSyncedRename,
         });
         expect(repeated, 42, GenerationAllocationRoute::ParentSyncFailed);
-        assert!(!repeated.epoch_advanced());
         assert_eq!(cell.get().copied(), Some(first));
     }
 

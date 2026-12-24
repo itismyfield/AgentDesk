@@ -28,17 +28,6 @@ fn resolve_claude_binary() -> Result<ClaudeResolution, String> {
     crate::services::claude_command::ClaudeBinary::resolve()
 }
 
-/// Global runtime debug flag — set by COKACDIR_DEBUG=1 at startup.
-static DEBUG_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Initialize debug flag from environment variable (call once at startup).
-pub fn init_debug_from_env() {
-    let enabled = crate::utils::env_flag("COKACDIR_DEBUG", false);
-    if enabled {
-        DEBUG_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 /// Execute a simple Claude CLI call with `--print` flag (no tools, text-only response).
 /// This is a blocking function — call from tokio::task::spawn_blocking.
 pub fn execute_command_simple_cancellable(

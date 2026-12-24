@@ -1,6 +1,5 @@
 use crate::services::maintenance::runtime_retention;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_prompt_dedupe::{TuiPromptAnchor, clear_prompt_anchor_for_response};
 use std::{fs, io, path::Path};
 
 mod state;
@@ -55,17 +54,6 @@ pub fn holds_for_retention(
         }
     }
     Ok(false)
-}
-
-fn release_prompt_anchor_slot(record: &TuiDirectPendingStart) -> bool {
-    clear_prompt_anchor_for_response(
-        &record.provider,
-        &record.tmux_session_name,
-        TuiPromptAnchor {
-            channel_id: record.channel_id,
-            message_id: record.anchor_message_id,
-        },
-    )
 }
 
 #[cfg(test)]

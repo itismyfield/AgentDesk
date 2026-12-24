@@ -130,7 +130,6 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
 
     assert!(!harness.relay_lease_present(tmux));
     assert!(!harness.ssh_direct_observation_pending(tmux));
-    assert_eq!(harness.prompt_anchor(tmux), None);
     while let Ok(event) = completions.try_recv() {
         assert_eq!(
             event.turn_id,

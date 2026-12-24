@@ -91,13 +91,11 @@ pub(super) async fn post_passive_prompt_notice(
             prompt.external_input_lease_generation,
         );
     }
-    let lease = ExternalInputRelayLease::unassigned(Some(channel.get()));
     let Some(notify_http) = task_notification_prompt::resolve_gate(
         shared,
         prompt,
         channel,
         decision.injected_class,
-        &lease,
         event,
     )
     .await

@@ -8,19 +8,6 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::OStore;
 
-impl Candidate {
-    pub fn awaiting_answer(channel: u64) -> Option<Self> {
-        let candidate =
-            crate::services::tui_o::cutover::boot_snapshot()?.output_candidate(channel)?;
-        matches!(candidate.peek(), Adoption::Pending | Adoption::Deferred).then_some(candidate)
-    }
-
-    pub fn retain_answer<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
-        let adoption = self.lock();
-        matches!(*adoption, Adoption::Pending | Adoption::Deferred).then(save)
-    }
-}
-
 pub(super) struct Waiting<'a, I: HostIo> {
     pub(super) io: &'a I,
     pub(super) channel: u64,

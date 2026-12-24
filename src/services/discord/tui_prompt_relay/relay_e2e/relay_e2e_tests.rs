@@ -690,10 +690,6 @@ impl RelayE2eHarness {
     pub(super) fn ssh_direct_observation_pending(&self, tmux: &str) -> bool {
         dedupe::is_ssh_direct_observation_pending(PROVIDER_KEY, tmux)
     }
-
-    pub(super) fn prompt_anchor(&self, tmux: &str) -> Option<dedupe::TuiPromptAnchor> {
-        dedupe::prompt_anchor_for_response(PROVIDER_KEY, tmux, CHANNEL_ID)
-    }
 }
 
 mod headless_turn_provider_tests {

@@ -1,5 +1,3 @@
-//! Claude's explicit launch window and the conservative AgentDesk TUI trigger bound.
-
 use std::process::Command;
 
 const CLAUDE_AUTO_COMPACT_MIN_TOKENS: u64 = 100_000;

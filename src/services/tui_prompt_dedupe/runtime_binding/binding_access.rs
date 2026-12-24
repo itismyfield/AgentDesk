@@ -209,13 +209,6 @@ pub fn evict_tmux_mirror_if_current_under_source_authority(
     })
 }
 
-pub fn codex_verified_publication_allowed(
-    authority: &TmuxSourceAuthority<'_>,
-    binding: &TuiRuntimeBinding,
-) -> bool {
-    codex_verified::publication_allowed(authority, binding)
-}
-
 pub fn codex_verified_marker_metadata(
     authority: &TmuxSourceAuthority<'_>,
     path: &std::path::Path,

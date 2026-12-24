@@ -111,7 +111,6 @@ fn cancel_active_token_on(
     let cleanup_policy = target.map_or(cleanup_policy, |target| {
         target.effective_policy(cleanup_policy)
     });
-    token.set_restart_mode(cleanup_policy.preserves_inflight());
     let child_pid = token.child_pid_value();
     let has_tmux_session = target.map_or_else(
         || token.tmux_session_name().is_some(),
@@ -128,8 +127,7 @@ fn cancel_active_token_on(
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code,
         } => (TmuxCleanupIntent::CleanupSession, termination_reason_code),
-        TmuxCleanupPolicy::PreserveSession
-        | TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => {
+        TmuxCleanupPolicy::PreserveSession | TmuxCleanupPolicy::PreserveSessionForQueue => {
             (TmuxCleanupIntent::PreserveSession, None)
         }
     };

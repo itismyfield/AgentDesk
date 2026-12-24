@@ -276,7 +276,7 @@ async fn start_reserved_headless_turn_admitted(
         Err(busy) => return Err(busy.into()),
     };
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
-    let mut selector_generation = None;
+    let mut selector_generation;
     let (mut session_id, mut memento_context_loaded, mut current_path) = {
         let mut data = shared.core.lock().await;
         if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {

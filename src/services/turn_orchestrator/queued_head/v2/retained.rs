@@ -21,6 +21,14 @@ impl InputAttempt {
 }
 
 impl SnapshotV2 {
+    pub(super) fn sent_message(&self, attempt: &AttemptIdentity) -> Option<u64> {
+        let head = (self.head_injection.iter()).filter(|head| head.phase != HeadPhase::Reserved);
+        let held = (self.retained_inputs.iter()).filter(|entry| entry.native_held());
+        head.chain(held.map(|entry| &entry.input))
+            .find(|input| input.attempt.as_ref() == Some(attempt))
+            .map(|input| input.original.message_id)
+    }
+
     fn retain_unconfirmed(&mut self) -> Result<(), String> {
         let input = self
             .head_injection

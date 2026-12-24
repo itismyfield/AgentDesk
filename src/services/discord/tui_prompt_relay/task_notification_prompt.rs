@@ -41,11 +41,10 @@ pub(super) async fn resolve_gate(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
-    lease: &ExternalInputRelayLease,
     event: Option<&TaskCardEvent>,
 ) -> Option<Arc<serenity::Http>> {
     let Some(event) = event else {
-        return legacy_notify_gate(shared, prompt, channel_id, lease).await;
+        return legacy_notify_gate(shared, prompt, channel_id).await;
     };
 
     let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
@@ -152,16 +151,11 @@ async fn legacy_notify_gate(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
-    lease: &ExternalInputRelayLease,
 ) -> Option<Arc<serenity::Http>> {
     let Some(result) = channel_provider_http(shared, &prompt.provider, channel_id).await else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
-            turn_id = lease.turn_id.as_deref().unwrap_or(""),
-            session_key = lease.session_key.as_deref().unwrap_or(""),
-            relay_owner = lease.relay_owner.as_str(),
-            runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
             "skipping SSH-direct TUI prompt notify; health registry unavailable"
         );
         return None;

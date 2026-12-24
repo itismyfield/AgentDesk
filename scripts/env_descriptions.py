@@ -26,7 +26,6 @@ DESCRIPTIONS = {
     'CARGO_MANIFEST_DIR': 'Order matters: `CARGO_MANIFEST_DIR` is set by cargo during dev/test runs (resolving the actual checkout) but is UNSET in the deployed release binary, so it cle…',
     'CLAUDE_CONFIG_DIR': 'The Claude home this host reads rollout transcripts under, honouring the `CLAUDE_CONFIG_DIR` override.',
     'CODEX_HOME': 'The Codex home this host reads rollouts under, honouring the `CODEX_HOME` override.',
-    'COKACDIR_DEBUG': 'Global runtime debug flag — set by COKACDIR_DEBUG=1 at startup.',
     'GEMINI_API_KEY': '# Safety Call only before the binary starts threads or children.',
     'GEMINI_API_KEY_FALLBACK': '# Safety Call only before the binary starts threads or children.',
     'HERDR_CONFIG_PATH': 'The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv…',

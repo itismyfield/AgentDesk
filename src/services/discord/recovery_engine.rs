@@ -17,5 +17,3 @@ pub mod host_reconcile;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
 pub mod o_cut_recorder;
-#[path = "recovery_engine/relay_output_replacements.rs"]
-pub mod relay_output_replacements;

@@ -212,9 +212,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     // must not leave a detached, health-blind worker behind.
     super::internal_api::init(api_port, pg_pool.clone());
 
-    // Initialize debug logging from environment variable
-    claude::init_debug_from_env();
-
     let mut bot_settings = load_bot_settings(token);
     bot_settings.provider = provider.clone();
 

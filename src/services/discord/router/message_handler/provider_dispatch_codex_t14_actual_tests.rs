@@ -376,7 +376,6 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     }
     assert_eq!(announcement_count(&mock), 1);
     assert!(mock.unhandled.lock().unwrap().is_empty());
-    assert!(dedupe::prompt_anchor_for_response("codex", &logical, CHANNEL).is_none());
     assert!(!dedupe::external_input_relay_lease_present(
         "codex", &logical, CHANNEL
     ));

@@ -159,15 +159,11 @@ pub struct CancelToken {
     claude_interrupt_claim: AtomicU8,
     /// Monotonic Claude turn identity used for diagnostics and fence observability.
     claude_interrupt_generation: u64,
-    /// Durable episode identity shared with the Discord mailbox actor and inflight row.
-    /// `None` is reserved for explicitly restored legacy rows.
     turn_nonce: Option<String>,
     /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
     pub native_stop: native_stop::State,
-    /// Lifecycle-aware restart/handoff mode for inflight preservation.
-    pub restart_mode: AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
     /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub pid_kill_claim: AtomicU8,
@@ -220,7 +216,6 @@ impl CancelToken {
             turn_nonce,
             herdr_interrupt: Mutex::new(None),
             native_stop: Default::default(),
-            restart_mode: AtomicU8::new(0),
             pid_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
             codex_owed: std::sync::OnceLock::new(),
@@ -322,20 +317,6 @@ impl CancelToken {
             termination_reason: None,
             hard_stop_target: None,
         });
-    }
-
-    pub fn set_restart_mode(&self, mode: Option<crate::domain::lifecycle::InflightRestartMode>) {
-        self.restart_mode.store(
-            mode.map(crate::domain::lifecycle::InflightRestartMode::as_u8)
-                .unwrap_or(0),
-            Ordering::Relaxed,
-        );
-    }
-
-    pub fn restart_mode(&self) -> Option<crate::domain::lifecycle::InflightRestartMode> {
-        crate::domain::lifecycle::InflightRestartMode::from_u8(
-            self.restart_mode.load(Ordering::Relaxed),
-        )
     }
 
     fn set_cancel_source_if_absent_locked(&self, source: impl Into<String>) {

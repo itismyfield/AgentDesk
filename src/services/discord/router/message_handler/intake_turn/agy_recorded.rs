@@ -2239,8 +2239,9 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
+        use crate::services::tui_o::store::agy_delivery::running_input;
         use crate::services::tui_o::writer::agy_delivery::{
-            LiveReplay, close_for_clear, record_custody_scan, running_input,
+            LiveReplay, close_for_clear, record_custody_scan,
         };
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut shared = crate::services::discord::make_shared_data_for_tests();

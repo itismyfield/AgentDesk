@@ -200,7 +200,7 @@ fn recorded_input(
     channel: &OriginChannel,
     origin_id: &str,
 ) -> Result<Option<std::num::NonZeroU64>, String> {
-    use crate::services::tui_o::writer::agy_delivery::running_input;
+    use crate::services::tui_o::store::agy_delivery::running_input;
     if channel.provider != ProviderKind::Antigravity.as_str() {
         return Ok(None);
     }

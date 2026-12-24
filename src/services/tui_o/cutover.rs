@@ -412,40 +412,6 @@ mod test_override {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-
-    /// Keeps a tmux runtime binding registered until dropped, so a panicking test cannot leave it behind.
-    pub struct TuiSessionGuard(String);
-
-    pub fn bind_claude_tui_session(tmux_session: &str, output_path: &str) -> TuiSessionGuard {
-        bind_tui_session(tmux_session, RuntimeHandoffKind::ClaudeTui, output_path)
-    }
-
-    /// Binds a tmux session as a Claude or Codex TUI until dropped.
-    pub fn bind_tui_session(
-        tmux_session: &str,
-        runtime_kind: RuntimeHandoffKind,
-        output_path: &str,
-    ) -> TuiSessionGuard {
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            tmux_session,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind,
-                output_path: output_path.to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        TuiSessionGuard(tmux_session.to_string())
-    }
-
-    impl Drop for TuiSessionGuard {
-        fn drop(&mut self) {
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&self.0);
-        }
-    }
     use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels};
     use std::cell::RefCell;
 

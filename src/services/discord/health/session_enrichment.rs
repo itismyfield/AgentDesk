@@ -18,7 +18,6 @@ pub(in crate::services::discord) enum ExecutorWitness {
 }
 
 /// #5071 relay-tail S1 (I-4): one channel's relay coordinate, read once.
-
 pub(super) fn observe_coord_frontier(
     shared: &SharedData,
     channel: ChannelId,

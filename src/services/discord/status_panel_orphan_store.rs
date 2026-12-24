@@ -569,12 +569,8 @@ async fn drain_one(
         channel_id,
         message_id: panel_msg_id,
     };
-    if !super::delete_ownership::delete_permitted(
-        shared,
-        target,
-        None,
-        "status_panel_orphan_store_drain",
-    ) {
+    if !super::delete_ownership::delete_permitted(shared, target, "status_panel_orphan_store_drain")
+    {
         return false;
     }
     let delete_result = channel.delete_message(http, message).await;

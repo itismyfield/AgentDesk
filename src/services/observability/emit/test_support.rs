@@ -107,14 +107,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     assert_eq!(quality.payload["status"], "review_pass");
 }
 
-/// #5500: the persisted event must carry the severity. Before this, the
-/// analytics record was byte-for-byte identical across Error and Warn — the
-/// distinction existed only as a tracing log LEVEL — so the level a stored
-/// violation was logged at could not be read back off the record.
-/// `relay_signal_alert` counts these rows by column with a default threshold
-/// of 1 for `offset_invariant_violation`, so the collapse left an alerting
-/// operator with no in-record discriminator to start from.
-
 pub fn invariant_severity_routes_to_exact_log_level_and_suffix_4422() {
     let ((), logs) = super::invariant_log_test_capture::capture(|| {
         assert!(record_invariant_check_with_severity(

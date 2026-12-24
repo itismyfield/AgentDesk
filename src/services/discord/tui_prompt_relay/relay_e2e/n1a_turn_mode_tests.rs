@@ -56,7 +56,6 @@ fn n1a_confirmed_direct_prompt_posts_only_its_notice() {
                 .1
                 .contains("N1a direct prompt remains visible")
         );
-        assert!(h.prompt_anchor(tmux).is_none());
         assert!(!h.relay_lease_present(tmux));
         assert!(h.mailbox().await.cancel_token.is_none());
         assert!(crate::services::discord::tui_direct_pending_start::load_all().is_empty());

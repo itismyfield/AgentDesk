@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::domain::lifecycle::InflightRestartMode;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::turn_stop::stop_active_turn;
 use crate::services::discord::turn_stop::stop_host::tests::*;
@@ -16,12 +15,9 @@ use crate::services::provider::cancel_token_cleanup::executor::{
 #[test]
 fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
     let fx = Fixture::new();
-    let drain = InflightRestartMode::DrainRestart;
     let policies = [
         TmuxCleanupPolicy::PreserveSession,
-        TmuxCleanupPolicy::PreserveSessionAndInflight {
-            restart_mode: drain,
-        },
+        TmuxCleanupPolicy::PreserveSessionForQueue,
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some("test_stop"),
         },
@@ -61,7 +57,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             assert_eq!(fx.take_sigints(), 0, "{case}");
                             assert!(alive.load(Ordering::SeqCst), "{case}");
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
-                            assert_eq!(token.restart_mode(), policy.preserves_inflight(), "{case}");
                             let intents = take_requested_intents_for_test();
                             assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
                             assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");

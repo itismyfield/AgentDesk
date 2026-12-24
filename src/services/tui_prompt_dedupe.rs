@@ -31,37 +31,9 @@ const PENDING_PROMPT_TTL: Duration = Duration::from_secs(10);
 const RECENT_OBSERVED_TTL: Duration = Duration::from_secs(30);
 const SESSION_MAPPING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const PROMPT_ANCHOR_TTL: Duration = Duration::from_secs(30 * 60);
-// #3885 follow-up: the per-`(provider, tmux)` PROMPT ANCHOR must outlive the
-// LONGEST realistic in-progress streaming turn. The anchor is stamped ONCE at
-// `record_prompt_anchor` (submit time) and is NOT re-stamped while the turn
-// streams; it is cleared on completion (`take`/`clear_prompt_anchor_for_response`)
-// and overwritten by the next submit (one entry per pane). Under the previous
-// 30min purge a build/agent turn that streams 30-60min (routine in the
-// issue-pipeline workflow) had its anchor purged MID-STREAM, after which the
-// bridge same-input correlation peek (and the watcher ⏳→✅ response match)
-// resolved `None` → the #3885 no-response requeue re-fired a duplicate, and a
-// long turn's ⏳ could strand. 4h is a generous ceiling over realistic turn
-// durations (no hard max-turn-duration constant exists to derive from). This is
-// DECOUPLED from `PROMPT_ANCHOR_TTL` on purpose: the `relayed_entry_ids_by_tmux`
-// ledger below keeps the 30min window its #3459/#3303 rationale documents, so
-// raising the anchor lifetime cannot perturb that missed-prompt dedup. The
-// anchor is one-per-pane and overwritten on the next submit, so the longer TTL
-// only bounds an idle pane's last (uncleared) anchor — bounded memory, and a
-// stale anchor with a DIFFERENT message id can never shadow a new prompt (lookups
-// match on `message_id`).
 const PROMPT_ANCHOR_SUBMIT_TTL: Duration = Duration::from_secs(4 * 60 * 60);
-// Short window matching how long a Discord notify await + transcript flush
-// can plausibly take before `record_prompt_anchor` lands. 60s is generous;
-// the marker is also cleared explicitly when an anchor is consumed.
 const SSH_DIRECT_OBSERVATION_TTL: Duration = Duration::from_secs(60);
 const EXTERNAL_INPUT_RELAY_LEASE_TTL: Duration = Duration::from_secs(10 * 60);
-// #3174: a deferred ⏳-completion marker only has to survive the gap between the
-// watcher's lease-gated completion firing (anchor not yet recorded) and THIS
-// turn's `record_prompt_anchor` landing — the `notify-post + ⏳-add` Discord I/O
-// window. Bounding it to the SSH-direct observation TTL keeps a stranded marker
-// from a turn that never records an anchor (e.g. notify-post failure) from
-// leaking onto a much-later same-key turn.
-const DEFERRED_ANCHOR_COMPLETION_TTL: Duration = Duration::from_secs(60);
 const OBSERVED_PROMPT_BUFFER: usize = 128;
 // Per-`(provider, tmux)` cap on the uuid and prompt-id rings, oldest dropped
 // first; TTL purge is the primary bound. Prompt-id entries also hold their text.
@@ -132,54 +104,17 @@ pub struct ObservedTuiPrompt {
     pub hosted_source: Option<hosted_source::HostedSourcePin>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TuiPromptAnchor {
-    pub channel_id: u64,
-    pub message_id: u64,
-}
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum ExternalInputRelayOwner {
-        Unassigned => "unassigned",
-        BridgeAdapter => "bridge_adapter",
-        TuiPromptRelay => "tui_prompt_relay",
-        TmuxWatcher => "tmux_watcher",
-        SessionBoundRelay => "session_bound_relay",
-    }
-    pub fn as_str(self) -> &'static str
-);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalInputRelayLease {
     pub channel_id: Option<u64>,
-    pub turn_id: Option<String>,
-    pub session_key: Option<String>,
-    pub relay_owner: ExternalInputRelayOwner,
-    pub runtime_kind: Option<RuntimeHandoffKind>,
-    /// Unique, monotonic per-record identity stamped by
-    /// [`record_external_input_turn_lease`] when this lease is inserted into the
-    /// state map. A freshly constructed (not-yet-recorded) lease carries
-    /// [`EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED`] (0); the record path
-    /// overwrites it with a fresh process-global counter value so that two leases
-    /// that are otherwise value-equal (notably two `Unassigned` leases whose
-    /// trace fields are all `None`) are still DISTINGUISHABLE. A RAII guard
-    /// captures the RECORDED lease (via the value returned from the record call)
-    /// and clears only its OWN generation, so it can never clobber a newer lease.
     pub generation: u64,
-    pub hosted_source: Option<hosted_source::HostedSourcePin>,
 }
 
 impl ExternalInputRelayLease {
     pub fn unassigned(channel_id: Option<u64>) -> Self {
         Self {
             channel_id,
-            turn_id: None,
-            session_key: None,
-            relay_owner: ExternalInputRelayOwner::Unassigned,
-            runtime_kind: None,
             generation: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-            hosted_source: None,
         }
     }
 }
@@ -270,33 +205,8 @@ struct TuiPromptDedupeState {
     tmux_by_provider_session: HashMap<PromptKey, TimedValue<String>>,
     channel_by_tmux: HashMap<String, TimedValue<u64>>,
     runtime_by_tmux: HashMap<String, TimedValue<TuiRuntimeBinding>>,
-    prompt_anchor_by_tmux: HashMap<PromptKey, TimedValue<TuiPromptAnchor>>,
-    // Short-lived marker set the moment an SSH-direct prompt is observed,
-    // closing the window before `record_prompt_anchor` runs (the latter has
-    // to wait for the Discord notify await to land).
     ssh_direct_observation_by_tmux: HashMap<PromptKey, TimedValue<u64>>,
-    // Longer-lived response relay lease set as soon as a direct tmux prompt
-    // is observed. Unlike the Discord prompt anchor this survives notify-bot
-    // failures; watchers use it to keep post-terminal suppression from eating
-    // the response.
     external_input_relay_lease_by_tmux: HashMap<PromptKey, TimedValue<ExternalInputRelayLease>>,
-    // #3174: deferred ⏳-completion markers. When the watcher's lease-gated
-    // completion fires BEFORE this turn's `record_prompt_anchor` has landed (the
-    // provider committed terminal output inside the sub-second `notify-post +
-    // ⏳-add` window), the anchor lookup returns None and the completion would be
-    // a no-op — stranding the ⏳. Instead the watcher records a marker here; the
-    // SAME turn's `record_prompt_anchor` then drains it and the relay finishes
-    // the ⏳ → ✅ swap against the just-recorded anchor.
-    //
-    // #3174 codex P1: the marker carries the TURN IDENTITY — the
-    // `generation` of the external-input lease the completion was gated on (a
-    // unique monotonic per-record nonce; see [`ExternalInputRelayLease`]). The
-    // `(provider, tmux)` key alone is NOT turn-unique: within the marker TTL a
-    // NEWER turn on the same provider/tmux could otherwise drain the PREVIOUS
-    // turn's marker and complete the wrong turn's ⏳ → ✅. The relay only drains a
-    // marker whose stored generation MATCHES the lease generation THIS relay
-    // invocation recorded; a marker for a different turn is left untouched.
-    deferred_anchor_completion_by_tmux: HashMap<PromptKey, TimedValue<u64>>,
     // #3540: stable JSONL entry-identity (`uuid`) ledger of prompts THIS process
     // has already relayed for a `(provider, tmux)` pair. The root-cause fix for
     // the phantom synthetic inflight: when the relay watermark is reset to 0
@@ -404,7 +314,6 @@ pub use handoff::{durable_handoff_present_for_tests, held_handoff_inputs_for_tes
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
-use observation::clear_ssh_direct_observation_pending;
 pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt_identity::age_observed_prompt_records_for_tests;
@@ -414,7 +323,6 @@ pub use runtime_binding::codex_restore_settled_for_tests;
 pub use runtime_binding::*;
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
-pub use state::prompt_anchor_names;
 // Only the unix-gated codex_verified tests in the discord layer call these.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_tests};
@@ -521,10 +429,8 @@ mod test_clock {
                 tmux_by_provider_session,
                 channel_by_tmux,
                 runtime_by_tmux,
-                prompt_anchor_by_tmux,
                 ssh_direct_observation_by_tmux,
                 external_input_relay_lease_by_tmux,
-                deferred_anchor_completion_by_tmux,
                 handoff_by_tmux
             );
             shift_queues!(

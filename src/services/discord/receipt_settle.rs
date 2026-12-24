@@ -82,7 +82,6 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-/// Removed inputs' owed receipts settle in the queue layer that also settles a forced purge.
 pub use crate::services::queue::settle_v2_drops;
 
 #[cfg(all(test, unix))]

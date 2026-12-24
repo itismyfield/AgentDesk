@@ -66,7 +66,6 @@ use adk_engine::services::discord::recovery_known_ids;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 mod sidecar_interaction;
 use adk_discord::services::discord::recovery_engine;
-mod restart_mode;
 // Execution receipts of every row-removing ending, and settlement of rows kept marked.
 use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
@@ -82,12 +81,10 @@ use adk_discord::services::discord::safety_refusal_card;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;
 mod user_pairing;
+pub use adk_runtime::services::discord::runtime_store;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
-// #1446 stall-deadlock recovery: shared post-clear bookkeeping for the THREAD-GUARD
-// + stall-watchdog cleanup paths so neither leaks `global_active` / cancel tokens.
-pub use adk_runtime::services::discord::runtime_store;
 pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;
@@ -226,7 +223,6 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
-use crate::services::claude;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 use adk_session::{build_adk_session_key, derive_adk_session_info};

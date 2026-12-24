@@ -459,15 +459,6 @@ fn clear_scoped_external_input_relay_lease(
 
 /// Compare-and-clear the external-input relay lease for `(provider, tmux_session)`
 /// by its UNIQUE `generation` (and channel scope) rather than by full value.
-///
-/// This is the no-clobber primitive for the RAII release guards: the guard
-/// captures the generation of the EXACT lease it observed/recorded and on Drop
-/// clears only that generation. Two value-identical `Unassigned` leases (all
-/// trace fields `None`) for the same key receive distinct generations at record
-/// time, so an OLD guard's Drop leaves a NEWER lease — with a different
-/// generation — untouched. A guard whose captured lease was never recorded
-/// (generation == [`EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED`]) clears
-/// nothing.
 pub fn clear_external_input_relay_lease_if_generation_matches(
     provider: &str,
     tmux_session_name: &str,
@@ -482,25 +473,11 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
     })
 }
 
-/// True when an SSH-direct prompt has been observed for this
-/// `(provider, tmux_session)` pair within `SSH_DIRECT_OBSERVATION_TTL` and
-/// the matching anchor has not yet been consumed. Watchers use this to keep
-/// the post-terminal suppress guard from killing legitimate direct-input
-/// responses during the brief window before `record_prompt_anchor` lands.
+#[cfg(any(test, feature = "test-support"))]
 pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) -> bool {
     with_dedupe_key(provider, tmux_session_name, |state, key| {
         state.ssh_direct_observation_by_tmux.contains_key(&key)
     })
-}
-
-pub(super) fn clear_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) {
-    if let Some(key) = PromptKey::valid(provider, tmux_session_name) {
-        STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ssh_direct_observation_by_tmux
-            .remove(&key);
-    }
 }
 
 pub fn record_suppressed_discord_origin_prompt(
