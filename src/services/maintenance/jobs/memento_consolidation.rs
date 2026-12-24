@@ -197,6 +197,51 @@ mod receipt_tests {
     }
 
     #[tokio::test]
+    async fn consolidation_does_not_replay_after_ambiguous_commit() {
+        use axum::{Json, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        for failure in [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK] {
+            let commits = Arc::new(AtomicUsize::new(0));
+            let server_commits = commits.clone();
+            let app = axum::Router::new().route(
+                "/mcp",
+                post(move |Json(body): Json<Value>| async move {
+                    let (status, reply) = if body["method"] == "initialize" {
+                        (StatusCode::OK, json!({"result":{}}))
+                    } else {
+                        server_commits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            failure,
+                            json!({"error":{"message":"session expired after write"}}),
+                        )
+                    };
+                    (status, [("MCP-Session-Id", "test-session")], Json(reply))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let config = MementoRuntimeConfig {
+                endpoint: format!("http://{}", listener.local_addr().unwrap()),
+                access_key: "test-key".into(),
+                workspace_override: None,
+            };
+            let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+            let result = consolidate(&config, temp.path()).await;
+            server.abort();
+            assert!(result.is_err());
+            assert_eq!(
+                commits.load(Ordering::SeqCst),
+                1,
+                "consolidation committed more than once after {failure}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn maintenance_receipt_failure_stops_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let receipt_dir = dir.path().join("file");
