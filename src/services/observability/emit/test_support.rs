@@ -1,6 +1,3 @@
-//! Emit scenarios the upper-crate capture stress tests drive (KRX-TS). Each runs under the observability
-//! runtime lock it takes itself; the unit tests in `emit::tests` call the same functions.
-
 use super::*;
 
 pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl FnOnce()) {

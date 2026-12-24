@@ -8,21 +8,12 @@ use serde_json::Value;
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 
-// Foundation observability layer introduced by #1070 (Epic #905 Phase 1).
-// `metrics` → lightweight channel/provider atomic counters for hot paths.
-// `events`  → bounded in-memory structured event log + periodic JSONL flush.
-// `turn_lifecycle` → durable turn lifecycle event model for session/context transitions.
 pub mod events;
 pub mod metrics;
 pub mod session_inventory;
 pub mod turn_lifecycle;
 
-// #2049: mod.rs was a 3,946-line monolith. Splitting along responsibility
-// boundaries (helpers / emit / worker / retention / pg I/O) without
-// changing the public API. Global state (`OnceLock` runtime) stays in this
-// module to avoid relocating the singleton.
 pub mod emit;
-/// Emit-surface scenarios for the capture stress tests mounted in the services test host.
 #[cfg(any(test, feature = "test-support"))]
 pub use emit::test_support as emit_fixtures;
 mod helpers;
@@ -31,10 +22,6 @@ mod relay_signal_alert;
 pub mod retention;
 mod worker;
 
-// Public surface re-exports — keep `crate::services::observability::*`
-// import paths working unchanged. `#[allow(unused_imports)]` because some
-// of these are only consumed by narrow test modules or by downstream crates
-// that ship outside the default build profile.
 #[allow(unused_imports)]
 pub use emit::{
     InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans,
@@ -42,9 +29,6 @@ pub use emit::{
     emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, record_cluster_event,
     record_invariant_check, record_invariant_check_with_severity,
 };
-// #3561 — operator relay-loss signal monitor. Driven by the hourly
-// `RelaySignalAlerterJob` maintenance job (see `server::maintenance`). #5993:
-// reports are WARN lines plus observability events, never Discord messages.
 #[cfg(any(test, feature = "test-support"))]
 pub use relay_signal_alert::idle_cleanup_preserved_count;
 pub use relay_signal_alert::{
@@ -81,7 +65,6 @@ pub fn record_campaign_node_limit_near(campaign_id: &str, node_count: usize) {
 pub(super) const EVENT_BATCH_SIZE: usize = 64;
 pub(super) const EVENT_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const SNAPSHOT_FLUSH_INTERVAL: Duration = Duration::from_secs(15);
-// Hourly retention sweep. Windows are tunable via `ADK_OBSERVABILITY_*_RETENTION_DAYS`.
 pub(super) const RETENTION_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 pub(super) const DEFAULT_OBSERVABILITY_EVENT_RETENTION_DAYS: i64 = 30;
 pub(super) const DEFAULT_QUALITY_EVENT_RETENTION_DAYS: i64 = 90;
@@ -89,21 +72,12 @@ pub(super) const DEFAULT_COUNTER_SNAPSHOT_RETENTION_DAYS: i64 = 7;
 
 pub(super) const RELAY_SIGNAL_REPEAT_WARN_SECS: u64 = 60 * 60;
 
-/// One relay-loss signal as projected onto the `observability_events` table.
-/// `event_type` + `status` uniquely identify the persisted rows that count
-/// toward this signal's hourly window. `default_threshold` is the conservative
-/// built-in trip point (overridable per-deploy via
-/// `kanban.relay_alert_threshold`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RelaySignal {
-    /// Stable identifier used as the report event status and in the WARN line.
     pub(super) key: &'static str,
-    /// `observability_events.event_type` filter.
     pub(super) event_type: &'static str,
     pub(super) statuses: &'static [&'static str],
-    /// Conservative built-in hourly trip threshold.
     pub(super) default_threshold: u32,
-    /// Human-readable label for the operator report.
     pub(super) label: &'static str,
 }
 
@@ -298,7 +272,6 @@ pub fn init_observability(pg_pool: Option<PgPool>) {
         storage.pg_pool = pg_pool;
     }
     worker::ensure_worker(&runtime);
-    // #1070: start the periodic JSONL flush task for the in-memory event log.
     events::ensure_flusher();
 }
 
