@@ -74,6 +74,7 @@ fn producer(path: &std::path::Path) -> Vec<StreamMessage> {
         tx,
         None,
         || false,
+        None,
     )
     .unwrap();
     rx.into_iter().collect()

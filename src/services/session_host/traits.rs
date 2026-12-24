@@ -66,6 +66,9 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
     ) -> Result<Option<PathBuf>, HostError>;
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError>;
+    fn window_title(&self, _session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "window_title"))
+    }
 
     /// Checks that the pinned hosted execution still owns its provider process.
     #[cfg(unix)]

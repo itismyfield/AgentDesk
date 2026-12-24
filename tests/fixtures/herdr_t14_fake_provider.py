@@ -25,7 +25,7 @@ CASE = pathlib.Path(__CASE__).resolve()
 PROVIDER = __PROVIDER__
 SCRIPT_PROVIDER = pathlib.Path(sys.argv[0]).name
 KINDS = ("create", "hook", "user", "absorbed", "tool", "stream", "join", "wait", "record", "answer",
-         "dialog", "mark", "move", "withhold", "ready", "background", "hold_tool", "thought", "release_after_thought")
+         "dialog", "mark", "move", "blank", "ready", "background", "hold_tool", "thought", "release_after_thought")
 TURN = ["user", {"hook": "UserPromptSubmit"}, "answer", {"hook": "Stop"}, "ready"]
 START = ["create", {"hook": "SessionStart"}]
 
@@ -312,6 +312,7 @@ def create():
 DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
           if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
+ASKS = "[ ! ] Action Required | "
 EFFORT = "  Effort   low ─ medium ─ [high] ─ xhigh ─ max\r\n\r\n  ←/→ to adjust · Enter to confirm · Esc to cancel"
 
 def read_frame(raw):
@@ -339,7 +340,12 @@ def joined_input(turn):
     hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
     record_input(prompt, at=received, turn=turn)
 
+def title(state=""):
+    if PROVIDER == "codex":
+        os.write(1, ("\x1b]0;" + state + (pathlib.Path.cwd().name or "/") + "\x07").encode())
+
 def ready(answer=""):
+    title()
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
     else:
@@ -445,20 +451,6 @@ def stamped(record):
         record["sessionId"] = session
     return record
 
-def withhold(answer):
-    ready(answer)
-    wait_file(CASE / "withhold")
-    if PROVIDER == "claude":
-        append(source, stamped({"type": "system", "subtype": "init"}))
-    os.write(1, b"\x1b[2J\x1b[H")
-    atomic(CASE / "blocked.json", {"turn": state["turn"]})
-    wait_dialog_release(CASE / "release")
-    if PROVIDER == "claude":
-        append(source, stamped({"type": "progress"}))
-        append(source, stamped({"type": "system", "subtype": "turn_duration"}))
-    ready(answer)
-    atomic(CASE / "restored.json", {"turn": state["turn"]})
-
 cold_claude = PROVIDER == "claude" and [row[0] for row in script.get("observed_binding", [])[:2]] == [
     "pending", "resolved"]
 detached_hooks = []
@@ -513,6 +505,7 @@ def run(events):
             append(source, stamped(stream_row(event["stream"])))
             modal = event.get("modal")
             screen = EFFORT if modal == "effort" else DIALOG
+            title(ASKS if modal and screen is DIALOG else "")
             os.write(1, ("\x1b[2J\x1b[H" + event["stream"] + ("\r\n" + screen if modal else "")).encode())
             if modal:
                 atomic(CASE / "blocked.json", {"turn": turn})
@@ -521,6 +514,7 @@ def run(events):
             joined_input(turn)
         elif kind == "wait":
             (wait_dialog_release if event.get("modal") else wait_file)(CASE / event["wait"])
+            title()
         elif kind == "interrupt":
             ready("• Working (1s • esc to interrupt)" if PROVIDER == "codex" else "· Actioning… (4m 7s · esc to interrupt)")
             atomic(CASE / "blocked.json", {"turn": turn})
@@ -544,6 +538,7 @@ def run(events):
             for row in rows:
                 append(source, stamped(row))
         elif kind == "dialog":
+            title(ASKS)
             os.write(1, ("\x1b[2J\x1b[H" + DIALOG).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
         elif kind == "mark":
@@ -553,8 +548,8 @@ def run(events):
             assert destination.is_relative_to(ROOT)
             os.chdir(destination)
             atomic(CASE / "moved.json", {"cwd": os.getcwd(), "source": str(source)})
-        elif kind == "withhold":
-            withhold(answer)
+        elif kind == "blank":
+            os.write(1, b"\x1b[2J\x1b[H")
         elif kind == "ready":
             ready(event.get("ready", answer))
         else:
