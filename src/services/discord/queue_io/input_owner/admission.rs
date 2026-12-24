@@ -8,7 +8,7 @@ pub struct AdmissionTicket(String);
 impl AdmissionTicket {
     /// A fresh ticket, stored with the caller's intent before the owner is asked.
     pub fn new() -> Self {
-        Self(uuid::Uuid::new_v4().simple().to_string())
+        Self::default()
     }
 
     /// The ticket a caller stored earlier; the owner refuses one it cannot use.
@@ -18,6 +18,12 @@ impl AdmissionTicket {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl Default for AdmissionTicket {
+    fn default() -> Self {
+        Self(uuid::Uuid::new_v4().simple().to_string())
     }
 }
 
