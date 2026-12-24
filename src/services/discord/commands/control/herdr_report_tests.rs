@@ -59,10 +59,7 @@ fn held_and_partial_herdr_clear_reports_keep_input_discard_and_execution_separat
         discarded: Some(BTreeSet::new()),
         ..Default::default()
     };
-    assert_eq!(
-        complete.reply(),
-        format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 0건을 비웠어요.")
-    );
+    assert_eq!(complete.reply(), SESSION_CLEARED_RESPONSE);
 }
 
 #[test]

@@ -69,14 +69,19 @@ pub struct NativeQueueClear {
 }
 
 impl NativeQueueClear {
-    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
+    pub fn waiting(&self) -> std::collections::BTreeSet<u64> {
         self.originals
             .iter()
-            .chain(self.retained.iter().flat_map(|(_, items)| items))
-            .chain(self.unattempted.iter().flat_map(|(_, items)| items))
             .chain(self.marker.iter().map(|marker| &marker.identity))
             .flat_map(|item| item.sources.iter().map(|source| source.message_id))
             .collect()
+    }
+
+    pub fn originals(&self) -> std::collections::BTreeSet<u64> {
+        let retained = (self.retained.iter().flat_map(|(_, items)| items))
+            .chain(self.unattempted.iter().flat_map(|(_, items)| items))
+            .flat_map(|item| item.sources.iter().map(|source| source.message_id));
+        self.waiting().into_iter().chain(retained).collect()
     }
 
     pub fn reservation(&self) -> Option<&v2_types::AttemptRef> {
