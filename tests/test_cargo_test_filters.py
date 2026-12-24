@@ -1,4 +1,4 @@
-"""A `cargo test` name filter in CI Main, Nightly or the Windows warm can select nothing and stay green."""
+"""A `cargo test` name filter in CI Main, Fake E2E, Nightly or cache warms can select nothing and stay green."""
 from __future__ import annotations
 
 import shutil
@@ -6,7 +6,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
@@ -18,22 +17,22 @@ class CargoTestFilters(unittest.TestCase):
         self.assertEqual(F.findings(ROOT), [])
 
     def test_a_name_filter_or_expansion_in_any_checked_workflow_fails(self) -> None:
-        main_cmd = "cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres\n"
+        fake_workflow = ".github/workflows/fake-e2e.yml"
+        fake_cmd = "cargo test --bins --test '*' -- --skip _pg --skip pg_ --skip postgres\n"
         nightly_cmd = "cargo test --bins --examples --test '*' -- --skip _pg --skip pg_ --skip postgres\n"
         cases = (
-            ("main filter before --", ".github/workflows/ci-main.yml", main_cmd,
-             main_cmd.replace("--test '*' --", "--test '*' transition --"), "transition"),
-            ("main filter in front", ".github/workflows/ci-main.yml", main_cmd,
-             main_cmd.replace("cargo test --bins", "cargo test invariant --bins"), "invariant"),
-            ("main filter after --", ".github/workflows/ci-main.yml", main_cmd,
-             main_cmd.replace("--skip postgres", "--skip postgres routines"), "routines"),
-            ("doctest filter changed", ".github/workflows/ci-main.yml", "cargo test --doc ClaudeBinary\n",
+            ("fake E2E filter before --", fake_workflow, fake_cmd,
+             fake_cmd.replace("--test '*' --", "--test '*' transition --"), "transition"),
+            ("fake E2E filter in front", fake_workflow, fake_cmd,
+             fake_cmd.replace("cargo test --bins", "cargo test invariant --bins"), "invariant"),
+            ("fake E2E filter after --", fake_workflow, fake_cmd,
+             fake_cmd.replace("--skip postgres", "--skip postgres routines"), "routines"),
+            ("doctest filter changed", fake_workflow, "cargo test --doc ClaudeBinary\n",
              "cargo test --doc ClaudeBinaryX\n", "ClaudeBinaryX"),
             ("nightly skip array", ".github/workflows/ci-nightly.yml", "\n          " + nightly_cmd,
              "\n          " + nightly_cmd.replace("--skip _pg --skip pg_ --skip postgres", '"${SKIP_ARGS[@]}"'),
              "SKIP_ARGS"),
         )
-        copies = self.enterContext(mock.patch.object(shutil, "copy2", wraps=shutil.copy2))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for relative in F.WORKFLOWS:
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +50,6 @@ class CargoTestFilters(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(workflow, errors[0])
                 self.assertIn(word, errors[0])
-        self.assertEqual(copies.call_count, 4)
 
     def test_values_libtest_options_and_the_allowed_doctest_are_not_filters(self) -> None:
         for script in ("cargo test --test e2e -- --test-threads=1 2>&1 | tee log",

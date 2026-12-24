@@ -192,7 +192,6 @@ mod tests {
             event_type: "turn_started".into(),
             provider: Some("codex".into()),
             channel_id: Some("channel-1".into()),
-            dispatch_id: Some("dispatch-1".into()),
             session_key: Some("session-1".into()),
             turn_id: Some("turn-1".into()),
             status: Some("running".into()),
@@ -206,7 +205,7 @@ mod tests {
         let stored_events = || {
             sqlx::query_scalar::<_, Value>(
                 "SELECT to_jsonb(e) FROM (
-                    SELECT event_type, provider, channel_id, dispatch_id, session_key, turn_id,
+                    SELECT event_type, provider, channel_id, session_key, turn_id,
                            status, payload_json FROM observability_events
                  ) e",
             )
@@ -228,7 +227,6 @@ mod tests {
             provider: Some("claude".into()),
             channel_id: Some("channel-2".into()),
             card_id: Some("card-2".into()),
-            dispatch_id: Some("dispatch-2".into()),
             event_type: "turn_complete".into(),
             payload_json: payload.to_string(),
         };
@@ -241,7 +239,7 @@ mod tests {
             sqlx::query_scalar::<_, Value>(
                 "SELECT to_jsonb(q) FROM (
                     SELECT source_event_id, correlation_id, agent_id, provider, channel_id,
-                           card_id, dispatch_id, event_type, payload AS payload_json
+                           card_id, event_type, payload AS payload_json
                     FROM agent_quality_event
                  ) q",
             )

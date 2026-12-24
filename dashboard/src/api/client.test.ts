@@ -703,7 +703,7 @@ it("adapts the per-agent session row ID and heartbeat for the dashboard session 
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockJsonResponse({
     sessions: [{
       id: 7, session_key: null, agent_id: "agent-1", provider: "claude", status: "working",
-      active_dispatch_id: null, model: null, tokens: 0, cwd: null, last_heartbeat: heartbeat,
+      model: null, tokens: 0, cwd: null, last_heartbeat: heartbeat,
       thread_channel_id: null, channel_id: null, thread_id: null, guild_id: null,
       channel_web_url: null, channel_deeplink_url: null, deeplink_url: null,
       thread_deeplink_url: null,

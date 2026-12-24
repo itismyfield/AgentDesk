@@ -16,7 +16,6 @@ pub struct ChannelSessionState {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub status: Option<String>,
-    pub active_dispatch_id: Option<String>,
     pub thread_channel_id: Option<String>,
 }
 
@@ -105,7 +104,7 @@ pub async fn is_recent_cluster_worker(
 const HEALTH_KV_QUERY: &str = "SELECT key, value FROM kv_meta WHERE key = ANY($1)";
 
 const MAILBOX_SESSIONS_QUERY: &str = "SELECT DISTINCT ON (thread_channel_id)
-            thread_channel_id, agent_id, provider, status, active_dispatch_id
+            thread_channel_id, agent_id, provider, status
        FROM sessions
       WHERE thread_channel_id = ANY($1::text[])
       ORDER BY thread_channel_id, last_heartbeat DESC NULLS LAST, id DESC";
@@ -139,7 +138,7 @@ pub async fn load_channel_session_state(
     let channel_id = channel_id.to_string();
     load_session_with(
         sqlx::query(
-            "SELECT agent_id, provider, status, active_dispatch_id, thread_channel_id
+            "SELECT agent_id, provider, status, thread_channel_id
                FROM sessions
               WHERE thread_channel_id = $1
               ORDER BY last_heartbeat DESC NULLS LAST, id DESC
@@ -152,8 +151,6 @@ pub async fn load_channel_session_state(
     .await
 }
 
-/// Disconnects the channel's active sessions that hold no dispatch, matching the
-/// handler layer's definition of "no live work".
 pub async fn mark_channel_sessions_disconnected(
     pg_pool: Option<&PgPool>,
     channel_id: u64,
@@ -162,11 +159,9 @@ pub async fn mark_channel_sessions_disconnected(
     if let Some(pool) = pg_pool {
         return sqlx::query(
             "UPDATE sessions
-                SET status = 'disconnected',
-                    active_dispatch_id = NULL
+                SET status = 'disconnected'
               WHERE thread_channel_id = $1
-                AND status IN ('turn_active', 'working')
-                AND COALESCE(btrim(active_dispatch_id), '') = ''",
+                AND status IN ('turn_active', 'working')",
         )
         .bind(&channel_id)
         .execute(pool)
@@ -299,7 +294,6 @@ fn decode_session<R>(
         agent_id: get("agent_id")?,
         provider: get("provider")?,
         status: get("status")?,
-        active_dispatch_id: get("active_dispatch_id")?,
         thread_channel_id: get("thread_channel_id")?,
     })
 }
@@ -338,23 +332,14 @@ async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, Stri
             }
         };
         if let Ok(Some(session)) = result {
-            let active_dispatch_present = session
-                .active_dispatch_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty());
             mailbox["session_record_present"] = serde_json::json!(true);
             mailbox["session_agent_id"] = serde_json::json!(session.agent_id);
             mailbox["session_provider"] = serde_json::json!(session.provider);
             mailbox["session_status"] = serde_json::json!(session.status);
-            mailbox["session_active_dispatch_id"] = serde_json::json!(session.active_dispatch_id);
             mailbox["session_thread_channel_id"] = serde_json::json!(session.thread_channel_id);
-            if active_dispatch_present {
-                mailbox["active_dispatch_present"] = serde_json::json!(true);
-            }
         } else {
             mailbox["session_record_present"] = serde_json::json!(false);
             mailbox["session_status"] = serde_json::Value::Null;
-            mailbox["session_active_dispatch_id"] = serde_json::Value::Null;
         }
     }
 }
@@ -484,14 +469,11 @@ mod session_state_tests {
             "agent_id",
             "provider",
             "status",
-            "active_dispatch_id",
             "thread_channel_id",
             "absent",
             "null",
-            "blank",
-            "active",
         ] {
-            let failed = !matches!(case, "absent" | "null" | "blank" | "active");
+            let failed = !matches!(case, "absent" | "null");
             let lookup = load_session_with(
                 async {
                     match case {
@@ -507,12 +489,7 @@ mod session_state_tests {
                             source: std::io::Error::other("injected decode failure").into(),
                         });
                     }
-                    Ok(match (field, case) {
-                        ("active_dispatch_id", "active") => Some(" dispatch-1 ".into()),
-                        ("active_dispatch_id", "blank") => Some(" \t ".into()),
-                        ("status", _) => Some("working".into()),
-                        _ => None,
-                    })
+                    Ok((field == "status").then(|| "working".into()))
                 },
             )
             .await;
@@ -520,8 +497,7 @@ mod session_state_tests {
             if case == "absent" {
                 assert!(lookup.as_ref().unwrap().is_none());
             }
-            let mut wire =
-                json!({"mailboxes": [{"channel_id": 77, "active_dispatch_present": false}]});
+            let mut wire = json!({"mailboxes": [{"channel_id": 77}]});
             enrich_with(&mut wire, None, |channel| {
                 assert_eq!(channel, 77);
                 std::future::ready(lookup.clone())
@@ -543,10 +519,6 @@ mod session_state_tests {
             } else {
                 assert!(mailbox["session_lookup_error"].is_null(), "{case}: {wire}");
                 assert_eq!(mailbox["session_record_present"], case != "absent");
-                assert_eq!(mailbox["active_dispatch_present"], case == "active");
-                if case == "absent" || case == "null" {
-                    assert!(mailbox["session_active_dispatch_id"].is_null());
-                }
             }
         }
         assert!(super::load_channel_session_state(None, 77).await.is_err());

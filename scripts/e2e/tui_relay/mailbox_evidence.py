@@ -79,8 +79,6 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
         reasons.append("queue_holds_input=true")
     if mailbox.get("recovery_started") is True:
         reasons.append("recovery_started=true")
-    if mailbox.get("active_dispatch_present") is True:
-        reasons.append("active_dispatch_present=true")
     if _truthy_identity(mailbox.get("active_user_message_id")):
         reasons.append(f"active_user_message_id={mailbox.get('active_user_message_id')}")
 
@@ -132,7 +130,6 @@ def _mailbox_idle_evidence(mailbox: dict[str, Any]) -> dict[str, Any]:
         "queue_holds_input": mailbox.get("queue_holds_input"),
         "has_cancel_token": mailbox.get("has_cancel_token"),
         "active_user_message_id": mailbox.get("active_user_message_id"),
-        "active_dispatch_present": mailbox.get("active_dispatch_present"),
         "relay_stall_state": mailbox.get("relay_stall_state"),
         "relay_health": {
             "active_turn": relay.get("active_turn"),

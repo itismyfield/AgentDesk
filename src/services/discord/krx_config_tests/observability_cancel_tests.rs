@@ -20,7 +20,6 @@ async fn turn_cancelled_emit_records_normalized_payload_without_pg_scenario() {
     emit_turn_cancelled(
         Some("Codex"),
         Some(42),
-        Some("dispatch-1"),
         Some("session-1"),
         Some("turn-1"),
         turn_lifecycle::TurnCancellationDetails::new(
@@ -46,7 +45,6 @@ async fn turn_cancelled_emit_records_normalized_payload_without_pg_scenario() {
     assert_eq!(event.payload["queueDepth"], 2);
     assert_eq!(event.payload["queuePreserved"], true);
     assert!(event.payload.get("emittedNoOp").is_none());
-    assert_eq!(event.payload["dispatch_id"], "dispatch-1");
     assert_eq!(event.payload["session_key"], "session-1");
     assert_eq!(event.payload["turn_id"], "turn-1");
     let _ = json!({});

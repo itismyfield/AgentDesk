@@ -225,9 +225,9 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
                 .ok()??;
             let [.., stored_channel] = &selected.identity;
             if selected.hosted.is_some()
-                || !force_kill_channel_matches(channel, source.2.as_ref(), stored_channel.as_ref())
+                || !force_kill_channel_matches(channel, source.1.as_ref(), stored_channel.as_ref())
                 || source
-                    .3
+                    .2
                     .as_deref()
                     .and_then(ProviderKind::from_str)
                     .as_ref()
@@ -508,7 +508,6 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
                 crate::services::turn_cancel_finalizer::TurnCancelCorrelation {
                     provider: target.provider.clone(),
                     channel_id: target.channel_id,
-                    dispatch_id: None,
                     session_key: None,
                     turn_id: None,
                 },

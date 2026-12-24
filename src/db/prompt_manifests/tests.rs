@@ -55,7 +55,6 @@ impl PromptManifestPgDatabase {
 #[test]
 fn prompt_manifest_builder_separates_content_visibility() {
     let manifest = PromptManifestBuilder::new(" turn-1 ", " channel-1 ")
-        .dispatch_id(" dispatch-1 ")
         .profile(" project-agentdesk ")
         .content_layer(
             "system",
@@ -86,7 +85,6 @@ fn prompt_manifest_builder_separates_content_visibility() {
 
     assert_eq!(manifest.turn_id, "turn-1");
     assert_eq!(manifest.channel_id, "channel-1");
-    assert_eq!(manifest.dispatch_id.as_deref(), Some("dispatch-1"));
     assert_eq!(manifest.profile.as_deref(), Some("project-agentdesk"));
     assert_eq!(manifest.layers.len(), 3);
     assert_eq!(manifest.layer_count, 2);
@@ -115,7 +113,6 @@ async fn prompt_manifest_save_fetch_round_trip_pg() {
     let pool = test_db.migrate().await;
 
     let manifest = PromptManifestBuilder::new("turn-round-trip", "1498750000025000000")
-        .dispatch_id("dispatch-1")
         .profile("project-agentdesk")
         .content_layer(
             "system",
@@ -149,7 +146,6 @@ async fn prompt_manifest_save_fetch_round_trip_pg() {
     assert_eq!(fetched.turn_id, "turn-round-trip");
     assert_eq!(fetched.channel_id, "1498750000025000000");
     assert_eq!(fetched.total_input_bytes, manifest.total_input_bytes);
-    assert_eq!(fetched.dispatch_id.as_deref(), Some("dispatch-1"));
     assert_eq!(fetched.profile.as_deref(), Some("project-agentdesk"));
     assert_eq!(fetched.layer_count, 2);
     assert_eq!(

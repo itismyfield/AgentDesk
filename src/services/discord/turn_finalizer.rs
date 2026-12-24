@@ -93,8 +93,6 @@ pub enum FinalizeMsg {
         shared: Arc<SharedData>,
         ack: oneshot::Sender<FinalizeOutcome>,
     },
-    #[cfg(unix)]
-    QueryHealthPending(oneshot::Sender<bool>),
 }
 
 pub struct TurnFinalizer {
@@ -128,13 +126,6 @@ impl TurnFinalizer {
         );
         settled.await.unwrap_or(FinalizeOutcome::AlreadyFinalized)
     }
-
-    #[cfg(unix)]
-    pub async fn pending_channels_for_health(
-        &self,
-    ) -> Option<std::collections::HashSet<ChannelId>> {
-        self.lanes.pending_channels().await
-    }
 }
 
 async fn actor_loop(mut inbox: channel_lanes::LaneInbox) {
@@ -166,10 +157,6 @@ async fn actor_loop(mut inbox: channel_lanes::LaneInbox) {
                             FinalizeOutcome::AlreadyFinalized
                         });
                 let _ = ack.send(outcome);
-            }
-            #[cfg(unix)]
-            Ok(Some(FinalizeMsg::QueryHealthPending(ack))) => {
-                let _ = ack.send(false);
             }
             Ok(None) => break,
             Err(_) => {}

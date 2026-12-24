@@ -150,25 +150,6 @@ pub fn read_channel_queue(
     compat::read(&path)
 }
 
-#[cfg(unix)]
-pub fn channel_has_recovery_work(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel: ChannelId,
-) -> Result<bool, String> {
-    if read_channel_queue(provider, token_hash, channel)?.is_some_and(|snapshot| {
-        snapshot.holds_input()
-            || snapshot.unfinished_claude_handoff()
-            || snapshot.v2_owes_source_ack()
-    }) {
-        return Ok(true);
-    }
-    Ok(
-        super::load_channel_pending_dispatch_marker_checked(provider, token_hash, channel)?
-            .is_some(),
-    )
-}
-
 pub fn persisted_holds_input(
     provider: &ProviderKind,
     token_hash: &str,

@@ -198,13 +198,6 @@ impl RelayHealthSnapshot {
                 || (self.unread_bytes.is_none()
                     && self.watcher_binding_is_not_a_live_relay_owner()))
     }
-
-    pub fn idle_witness_tail_is_not_waiting(&self) -> bool {
-        if !self.delivery_active {
-            return true;
-        }
-        self.unread_bytes == Some(0)
-    }
 }
 
 pub fn observation_age_secs(observed_at_ms: i64, event_at_ms: Option<i64>) -> Option<u64> {
@@ -252,50 +245,6 @@ impl RelayStallClassifier {
 mod tests {
 
     use super::*;
-
-    /// #5071 relay-tail S2: the full three-valued table for the alive witness's
-    /// tail term, on both sides of the row-present split.
-    ///
-    /// The two rows that matter: `None` with no row keeps the witness (that is
-    /// the rowless idle population), and `None` WITH a row — an unknown tail,
-    /// not a drained one — no longer helps assert liveness.
-    #[test]
-    fn idle_witness_tail_reads_unmeasured_as_waiting_only_when_a_row_is_present() {
-        let cases: Vec<(&str, bool, Option<u64>, bool)> = vec![
-            (
-                "no row, unmeasured: nothing could be waiting",
-                false,
-                None,
-                true,
-            ),
-            ("row present, measured drained", true, Some(0), true),
-            (
-                "row present, unmeasured tail withholds the witness",
-                true,
-                None,
-                false,
-            ),
-            ("row present, measured tail waiting", true, Some(128), false),
-            // No row is the only producer of `None` for a rowless channel, so
-            // the two rows below are unreachable through
-            // `SessionEnrichment::load`; they pin the predicate's polarity
-            // rather than a live shape.
-            ("no row, measured drained", false, Some(0), true),
-            ("no row, measured tail waiting", false, Some(128), true),
-        ];
-        for (label, delivery_active, unread_bytes, expected) in cases {
-            let snapshot = RelayHealthSnapshot {
-                delivery_active,
-                unread_bytes,
-                ..RelayHealthSnapshot::test_snapshot()
-            };
-            assert_eq!(
-                snapshot.idle_witness_tail_is_not_waiting(),
-                expected,
-                "{label}"
-            );
-        }
-    }
 
     /// The shape every #5071 relay-tail S3 row shares: a live pane, a desync,
     /// and a capture coordinate ahead of a relay frontier that never moved. Only
