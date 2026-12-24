@@ -132,10 +132,13 @@ fn scanner_ignores_nonprompt_evidence_and_incomplete_or_prior_records() {
         transcript_submission(&directory.path().join("missing"), 0, NONCE, &expected),
         None
     );
-    let old = directory.path().join("old.jsonl");
-    fs::rename(path, &old).unwrap();
-    fs::copy(old, path).unwrap();
-    assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+    #[cfg(unix)]
+    {
+        let old = directory.path().join("old.jsonl");
+        fs::rename(path, &old).unwrap();
+        fs::copy(old, path).unwrap();
+        assert_eq!(transcript_submission(path, offset, NONCE, &expected), None);
+    }
 }
 
 #[test]
