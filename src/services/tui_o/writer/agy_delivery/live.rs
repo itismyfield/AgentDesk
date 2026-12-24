@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -36,7 +37,7 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
     if text.trim().is_empty() || crate::utils::format::is_no_reply_only(text) {
         return Vec::new();
     }
-    crate::domain::message_split::split_with_source_ranges(&discord_body(text))
+    crate::domain::message_split::split_with_source_ranges(text)
         .into_iter()
         .enumerate()
         .filter(|(_, (payload, _))| !payload.trim().is_empty())
@@ -47,6 +48,69 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
             payload,
         })
         .collect()
+}
+
+fn system_blocks(output: &TurnOutput, terminal: bool) -> (Vec<Range<usize>>, usize) {
+    use pulldown_cmark::{Event, Parser, Tag};
+    const OPEN: &str = "[System Message]:";
+    static MARKERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^\[System Message\]:|\[End System Message\][ \t]*\r?$(?:\n(?:Current local time:[^\n]*(?:\n|\z))?(?:[ \t]*\r?\n)*)?").unwrap()
+    });
+    let body = output.body.as_str();
+    let mut kept = Vec::new();
+    let mut ready = body.len();
+    if output.dialect.streams() {
+        return (kept, ready);
+    }
+    let last = body.rsplit('\n').next().unwrap_or_default();
+    if !terminal && OPEN.starts_with(last) {
+        ready -= last.len();
+    }
+    if !body.contains(OPEN) {
+        return (kept, ready);
+    }
+    let mut literals = Parser::new(body)
+        .into_offset_iter()
+        .filter_map(|(event, span)| match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote) | Event::Code(_) => Some(span),
+            _ => None,
+        })
+        .peekable();
+    let (mut open, mut copied) = (None, 0);
+    for mark in MARKERS.find_iter(body) {
+        let pos = mark.start();
+        while literals.next_if(|r| r.end <= pos).is_some() {}
+        if literals.peek().is_some_and(|r| r.contains(&pos)) {
+            continue;
+        }
+        if mark.as_str() == OPEN {
+            open = Some(pos);
+        } else if let Some(start) = open.take() {
+            kept.push(copied..start);
+            copied = mark.end();
+            if !terminal && "Current local time:".starts_with(&body[copied..]) {
+                ready = ready.min(copied);
+            }
+        }
+    }
+    if !kept.is_empty() {
+        kept.push(copied..body.len());
+    }
+    if !terminal && let Some(start) = open {
+        ready = ready.min(start);
+    }
+    (kept, ready)
+}
+
+fn rendered_slice(full: &str, range: Range<usize>, kept: &[Range<usize>]) -> String {
+    if kept.is_empty() {
+        return discord_body(&full[range]);
+    }
+    let clean: String = kept
+        .iter()
+        .filter_map(|r| full.get(r.start.max(range.start)..r.end.min(range.end)))
+        .collect();
+    discord_body(&clean)
 }
 
 fn discord_body(body: &str) -> String {
@@ -492,17 +556,20 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let (spoken, rest) = self
+        let (kept, _) = system_blocks(&prompt.output, true);
+        let split = self
             .cards()
             .iter()
             .rev()
             .find(|card| card.piece >= SPEECH_PIECE)
-            .and_then(|card| full.split_at_checked(card.body_offset))
-            .unwrap_or(("", full));
-        let mut body = discord_body(spoken);
+            .map(|card| card.body_offset)
+            .filter(|offset| full.is_char_boundary(*offset))
+            .unwrap_or(0);
+        let mut body = rendered_slice(full, 0..split, &kept);
         let posted = body.len();
-        body.push_str(&discord_body(rest));
+        body.push_str(&rendered_slice(full, split..full.len(), &kept));
         if !body.trim().is_empty()
+            && (kept.is_empty() || !crate::utils::format::is_no_reply_only(&body))
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
             let name = if dialect.streams() {
@@ -512,7 +579,7 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if dialect.streams() && body.trim().is_empty() {
+        if (dialect.streams() || !kept.is_empty() && !prompt.followup) && body.trim().is_empty() {
             body = "NO_REPLY".into();
         }
         let silent = prompt.followup && body.trim().is_empty();
@@ -1030,7 +1097,12 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, speech_cards);
+    let (kept, ready) = system_blocks(output, terminal.is_some());
+    let cards = output.render_with_speech(finished, |ordinal, end, text| {
+        let start = end - text.len();
+        let visible = start..end.min(ready).max(start);
+        speech_cards(ordinal, end, &rendered_slice(&output.body, visible, &kept))
+    });
     if cards.is_empty() {
         return Vec::new();
     }
