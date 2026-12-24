@@ -338,6 +338,59 @@ class GateProcessTests(unittest.TestCase):
         )
         return result, out.read_text(encoding="utf-8")
 
+    def test_shallow_checkout_steps_compare_with_the_true_merge_base(self) -> None:
+        def commit(tree: str, *parents: str, message: str = "step") -> str:
+            return self.git("commit-tree", tree, *(arg for parent in parents for arg in ("-p", parent)), "-m", message)
+
+        def chain(tree: str, parent: str) -> str:
+            for _ in range(80):
+                parent = commit(tree, parent)
+            return parent
+
+        old_tree = self.git("rev-parse", "HEAD^{tree}")
+        self.write("src/lib.rs", "// chatty\npub fn one() -> u32 {\n    2\n}\n")
+        code_tree = self.git("rev-parse", f"{self.commit('code')}^{{tree}}")
+        self.write("src/lib.rs", "// reworded\npub fn one() -> u32 {\n    1\n}\n")
+        reverted_tree = self.git("rev-parse", f"{self.commit('revert')}^{{tree}}")
+        fork = chain(code_tree, self.base)
+        base = commit(code_tree, chain(code_tree, fork), commit(old_tree, self.base, message="old branch on main"))
+        head = commit(reverted_tree, fork, commit(old_tree, self.base, message="old branch on head"))
+        self.git("update-ref", "refs/heads/main", commit(code_tree, base))
+        self.git("update-ref", "refs/pull/1/merge", commit(reverted_tree, base, head))
+        self.git("config", "uploadpack.allowFilter", "true")
+
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["steps"]
+        checkout = next(step for step in steps if pinned_action(step.get("uses"), "actions/checkout"))
+        depth = checkout["with"]["fetch-depth"]
+        self.assertGreater(depth, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-C", directory, *args], check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            git("init", "-q")
+            git("remote", "add", "origin", self.root.as_uri())
+            git("fetch", "-q", f"--depth={depth}", "origin", "refs/pull/1/merge")
+            git("checkout", "-q", "--detach", "FETCH_HEAD")
+            shutil.copytree(REPO_ROOT / "scripts/ci", runner / "scripts/ci", dirs_exist_ok=True)
+            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "BASE_SHA": base, "HEAD_SHA": head,
+                   "FILTER_OUTPUTS": json.dumps(outputs(rust_or_policy=["src/lib.rs"])),
+                   "GITHUB_OUTPUT": str(runner / "gh-output"), "GITHUB_STEP_SUMMARY": str(runner / "gh-summary")}
+            log = ""
+            for step in steps[steps.index(checkout) + 1:]:
+                if "run" in step:
+                    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=runner, env=env, check=True,
+                                            capture_output=True, text=True)
+                    log += result.stdout + result.stderr
+                if step.get("id") == "comment_only":
+                    break
+            self.assertEqual((runner / "gh-output").read_text(encoding="utf-8"),
+                             "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n", log)
+            self.assertEqual(git("merge-base", base, head), fork)
+            self.assertEqual(git("diff", "--name-only", "origin/main", "HEAD"), "src/lib.rs")
+
     def test_comment_only_commit_writes_true_and_the_judge_verdict(self) -> None:
         self.write("src/lib.rs", "pub fn one() -> u32 {\n    1 // why\n}\n")
         self.write("docs/guide.md", "# guide\n")
