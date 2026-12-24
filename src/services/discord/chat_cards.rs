@@ -423,13 +423,18 @@ fn bound(data: &Data, id: u64, agent: &str) -> bool {
     binding(id.into()).is_some_and(|(a, p)| a == agent && p == data.provider)
 }
 
-fn form(card: &Active<'_>, id: &str) -> Result<Option<(Value, bool)>, Error> {
+fn form(card: &Active<'_>, id: &str) -> Result<Option<(Value, bool, Vec<String>)>, Error> {
     let mut rendered = card.surface.card(card.token, card.revision, false)?;
-    let Some(Control::Modal { mut data, close }) = rendered.controls.remove(id) else {
+    let Some(Control::Modal {
+        mut data,
+        close,
+        numbers,
+    }) = rendered.controls.remove(id)
+    else {
         return Ok(None);
     };
     data["custom_id"] = json!(id);
-    Ok(Some((data, close)))
+    Ok(Some((data, close, numbers)))
 }
 
 async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
@@ -453,7 +458,31 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     else {
         return Ok(None);
     };
-    Ok(form(&card, t.id)?.map(|(data, _)| json!({"type":9,"data":data})))
+    Ok(form(&card, t.id)?.map(|(data, _, _)| json!({"type":9,"data":data})))
+}
+
+fn modal_number(value: &str) -> Option<Value> {
+    use std::sync::LazyLock;
+    static NUMBER: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\A-?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?|\.[0-9]+)\z")
+            .expect("valid decimal format")
+    });
+    if !NUMBER.is_match(value) {
+        return None;
+    }
+    let value = value.replace(',', "");
+    value
+        .parse::<i64>()
+        .map(|n| json!(n))
+        .ok()
+        .or_else(|| value.parse::<u64>().map(|n| json!(n)).ok())
+        .or_else(|| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| json!(n))
+        })
 }
 
 async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
@@ -475,7 +504,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {
         return Ok(false);
     };
-    let Some((schema, close)) = form(&card, t.id)? else {
+    let Some((schema, close, numbers)) = form(&card, t.id)? else {
         return Ok(false);
     };
     let mut values = serde_json::Map::new();
@@ -498,11 +527,22 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     }
     for row in fields {
         let field = &row["components"][0];
-        let Some(value) = values.get(field["custom_id"].as_str().ok_or("missing field")?) else {
+        let id = field["custom_id"].as_str().ok_or("missing field")?;
+        let Some(value) = values.get_mut(id) else {
             return Ok(false);
         };
         if field["required"] == true && value == "" {
             return Ok(false);
+        }
+        if numbers.iter().any(|n| n == id) {
+            let raw = value.as_str().unwrap_or_default().trim();
+            *value = if raw.is_empty() && field["required"] != true {
+                Value::Null
+            } else if let Some(number) = modal_number(raw) {
+                number
+            } else {
+                return Ok(false);
+            };
         }
     }
     let Some(token) = commit(
