@@ -688,19 +688,6 @@ impl HerdrTarget {
         }
     }
 
-    pub fn capture_ansi(&self, scroll_back: i32) -> Option<String> {
-        self.read(contract::capture_ansi_request(&self.0.pane, scroll_back))
-            .ok()
-    }
-
-    fn read(&self, request: HerdrRequest) -> Result<String, HostError> {
-        let call = self.0.call(request);
-        let (outcome, _) = self.0.transport.call(&call);
-        contract::capture_result(&call, outcome, &self.0.pane).inspect_err(|why| {
-            tracing::warn!(pane = %self.0.pane, ?why, "herdr gate: pane read refused");
-        })
-    }
-
     /// Whether a complete snapshot of the endpoint shows the pane.
     pub(crate) fn present(&self) -> bool {
         let call = self.0.call(HerdrRequest::SessionSnapshot {});

@@ -171,203 +171,137 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
+const DEFAULT_WORKER_SPEC: WorkerSpec = WorkerSpec {
+    id: ServerWorkerId::GithubSync,
+    name: "",
+    kind: WorkerKind::TokioTask,
+    target: "",
+    responsibility: "",
+    owner: "server::worker_registry",
+    start_stage: WorkerStartStage::AfterBootReconcile,
+    start_order: 0,
+    restart_policy: WorkerRestartPolicy::LoopOwned,
+    shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+    execution_scope: WorkerExecutionScope::LeaderOnly,
+    health_owner: "",
+    notes: "",
+};
+
+macro_rules! worker_spec {
+    (
+        $id:ident => $name:expr, $target:expr, $order:expr;
+        $responsibility:expr;
+        $health_owner:expr;
+        $notes:expr
+        $(; $($field:ident: $value:expr),+ $(,)?)? $(;)?
+    ) => {
+        WorkerSpec {
+            id: ServerWorkerId::$id,
+            name: $name,
+            target: $target,
+            start_order: $order,
+            responsibility: $responsibility,
+            health_owner: $health_owner,
+            notes: $notes,
+            $($($field: $value,)+)?
+            ..DEFAULT_WORKER_SPEC
+        }
+    };
+}
+
 pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
-    WorkerSpec {
-        id: ServerWorkerId::GithubSync,
-        name: "github_sync_loop",
-        kind: WorkerKind::TokioTask,
-        target: "github_sync_loop",
-        responsibility: "Periodically sync enabled GitHub repos into the local tracker",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 10,
+    worker_spec!(
+        GithubSync => "github_sync_loop", "github_sync_loop", 10;
+        "Periodically sync enabled GitHub repos into the local tracker";
+        "tracing logs and GitHub sync side effects";
+        "Skipped when github.sync_interval_minutes <= 0 or gh CLI is unavailable";
         restart_policy: WorkerRestartPolicy::SkipWhenDisabled,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "tracing logs and GitHub sync side effects",
-        notes: "Skipped when github.sync_interval_minutes <= 0 or gh CLI is unavailable",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::PolicyTick,
-        name: "policy-tick",
+    ),
+    worker_spec!(
+        PolicyTick => "policy-tick", "policy_tick_loop", 20;
+        "Run native session, SLO and memory maintenance";
+        "Maintenance logs and memory health refresh";
+        "Uses a dedicated current-thread Tokio runtime";
         kind: WorkerKind::DedicatedThread,
-        target: "policy_tick_loop",
-        responsibility: "Run native session, SLO and memory maintenance",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 20,
         restart_policy: WorkerRestartPolicy::ManualProcessRestart,
         shutdown_policy: WorkerShutdownPolicy::ProcessExit,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "Maintenance logs and memory health refresh",
-        notes: "Uses a dedicated current-thread Tokio runtime",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::RateLimitSync,
-        name: "rate_limit_sync_loop",
-        kind: WorkerKind::TokioTask,
-        target: "rate_limit_sync_loop",
-        responsibility: "Refresh cached provider rate-limit data for dashboard APIs",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 30,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "rate_limit_cache freshness and tracing logs",
-        notes: "Runs immediately on startup and then every 120 seconds",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::MaintenanceScheduler,
-        name: "maintenance_scheduler_loop",
-        kind: WorkerKind::TokioTask,
-        target: "maintenance::scheduler_loop",
-        responsibility: "Run registered maintenance jobs on interval schedules",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 35,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "kv_meta maintenance_job:* keys and tracing logs",
-        notes: "Static registry seeded with a noop heartbeat; first runs are staggered after startup",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::MessageOutbox,
-        name: "message_outbox_loop",
-        kind: WorkerKind::TokioTask,
-        target: "message_outbox_loop",
-        responsibility: "Drain queued message_outbox rows through the in-process Discord delivery path",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 40,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "message_outbox row state and delivery tracing",
-        notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::RemoteAgentMailbox,
-        name: "remote_agent_mailbox_loop",
-        kind: WorkerKind::TokioTask,
-        target: "adk_runtime::services::remote_agent_mailbox::run",
-        responsibility: "Serve home-node loopback replies, register requests and settle abandoned handoffs",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 41,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+    ),
+    worker_spec!(
+        RateLimitSync => "rate_limit_sync_loop", "rate_limit_sync_loop", 30;
+        "Refresh cached provider rate-limit data for dashboard APIs";
+        "rate_limit_cache freshness and tracing logs";
+        "Runs immediately on startup and then every 120 seconds";
+    ),
+    worker_spec!(
+        MaintenanceScheduler => "maintenance_scheduler_loop", "maintenance::scheduler_loop", 35;
+        "Run registered maintenance jobs on interval schedules";
+        "kv_meta maintenance_job:* keys and tracing logs";
+        "Static registry seeded with a noop heartbeat; first runs are staggered after startup";
+    ),
+    worker_spec!(
+        MessageOutbox => "message_outbox_loop", "message_outbox_loop", 40;
+        "Drain queued message_outbox rows through the in-process Discord delivery path";
+        "message_outbox row state and delivery tracing";
+        "Waits three seconds for Discord runtime readiness before polling with adaptive backoff";
+    ),
+    worker_spec!(
+        RemoteAgentMailbox => "remote_agent_mailbox_loop", "adk_runtime::services::remote_agent_mailbox::run", 41;
+        "Serve home-node loopback replies, register requests and settle abandoned handoffs";
+        "remote_agent_requests and tracing logs";
+        "Disabled without a mailbox configuration or existing requests";
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "remote_agent_requests and tracing logs",
-        notes: "Disabled without a mailbox configuration or existing requests",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::DelegationResultCards,
-        name: "delegation_result_card_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::agents::delegation::result_card_loop_with_wakeup",
-        responsibility: "Stage one message_outbox result card in the requesting channel for each ended delegation",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 42,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "message_outbox rows keyed delegation-result:<origin> and tracing logs",
-        notes: "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::RoutineRuntime,
-        name: "routine-runtime",
-        kind: WorkerKind::TokioTask,
-        target: "routine_upkeep_loop",
-        responsibility: "Seed and maintain scheduled routine state",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 55,
+    ),
+    worker_spec!(
+        DelegationResultCards => "delegation_result_card_loop", "services::agents::delegation::result_card_loop_with_wakeup", 42;
+        "Stage one message_outbox result card in the requesting channel for each ended delegation";
+        "message_outbox rows keyed delegation-result:<origin> and tracing logs";
+        "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback";
+    ),
+    worker_spec!(
+        RoutineRuntime => "routine-runtime", "routine_upkeep_loop", 55;
+        "Seed and maintain scheduled routine state";
+        "routine_runs row state and tracing logs";
+        "Skipped when routines.enabled=false or postgres pool unavailable; \
+         performs boot recovery of stale running runs before the tick loop starts";
         restart_policy: WorkerRestartPolicy::SkipWhenDisabled,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "routine_runs row state and tracing logs",
-        notes: "Skipped when routines.enabled=false or postgres pool unavailable; \
-                performs boot recovery of stale running runs before the tick loop starts",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::RoutineExecution,
-        name: "routine-execution",
-        kind: WorkerKind::TokioTask,
-        target: "routine_execution_loop",
-        responsibility: "Run scheduled routines assigned to this execution node",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 56,
+    ),
+    worker_spec!(
+        RoutineExecution => "routine-execution", "routine_execution_loop", 56;
+        "Run scheduled routines assigned to this execution node";
+        "routine_runs row state and tracing logs";
+        "Skipped when routines.enabled=false or postgres pool unavailable";
         restart_policy: WorkerRestartPolicy::SkipWhenDisabled,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "routine_runs row state and tracing logs",
-        notes: "Skipped when routines.enabled=false or postgres pool unavailable",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::ProjectPlanner,
-        name: "project-planner",
-        kind: WorkerKind::TokioTask,
-        target: "services::project_engine::planner::planner_loop",
-        responsibility: "Reserve ready project stages, start agent turns, post decisions and settle ended ones",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 57,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "stage_runs row state and tracing logs",
-        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::ProjectRunner,
-        name: "project-runner",
-        kind: WorkerKind::TokioTask,
-        target: "services::project_engine::planner::runner_loop",
-        responsibility: "Consume reserved project runs on this node and call their registered tools and lanes",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 58,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+    ),
+    worker_spec!(
+        ProjectPlanner => "project-planner", "services::project_engine::planner::planner_loop", 57;
+        "Reserve ready project stages, start agent turns, post decisions and settle ended ones";
+        "stage_runs row state and tracing logs";
+        "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback";
+    ),
+    worker_spec!(
+        ProjectRunner => "project-runner", "services::project_engine::planner::runner_loop", 58;
+        "Consume reserved project runs on this node and call their registered tools and lanes";
+        "stage_runs row state and tracing logs";
+        "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback";
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "stage_runs row state and tracing logs",
-        notes: "Runs on startup, PostgreSQL notification and the next due time, with a 60-second fallback",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::LocalMaintenance,
-        name: "local_maintenance_scheduler_loop",
-        kind: WorkerKind::TokioTask,
-        target: "maintenance::scheduler_loop",
-        responsibility: "Run the worker-local maintenance jobs that clean this node's own files",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 68,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+    ),
+    worker_spec!(
+        LocalMaintenance => "local_maintenance_scheduler_loop", "maintenance::scheduler_loop", 68;
+        "Run the worker-local maintenance jobs that clean this node's own files";
+        "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs";
+        "Runs on each cluster node; run records are keyed by host so nodes never defer each other";
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "kv_meta maintenance_job:<job>:<host>:* keys and tracing logs",
-        notes: "Runs on each cluster node; run records are keyed by host so nodes never defer each other",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::WsBatchFlusher,
-        name: "spawn_batch_flusher",
+    ),
+    worker_spec!(
+        WsBatchFlusher => "spawn_batch_flusher", "ws::spawn_batch_flusher", 70;
+        "Flush deduplicated websocket events into the shared broadcast channel";
+        "websocket broadcast throughput and tracing logs";
+        "Starts after the broadcast sender exists because it owns the shared batch buffer";
         kind: WorkerKind::SpawnHelper,
-        target: "ws::spawn_batch_flusher",
-        responsibility: "Flush deduplicated websocket events into the shared broadcast channel",
-        owner: "server::worker_registry",
         start_stage: WorkerStartStage::AfterWebsocketBroadcast,
-        start_order: 70,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
         execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "websocket broadcast throughput and tracing logs",
-        notes: "Starts after the broadcast sender exists because it owns the shared batch buffer",
-    },
+    ),
 ];
 
 enum WorkerHandle {
@@ -877,5 +811,178 @@ mod leader_takeover_tests {
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;
+    }
+
+    #[test]
+    fn worker_specs_preserve_exact_order_and_metadata() {
+        use super::{
+            ServerWorkerId, WorkerKind, WorkerRestartPolicy, WorkerShutdownPolicy, WorkerStartStage,
+        };
+
+        let actual: Vec<_> = WORKER_SPECS
+            .iter()
+            .map(|spec| {
+                assert_eq!(spec.owner, "server::worker_registry");
+                (
+                    spec.id,
+                    spec.name,
+                    spec.target,
+                    spec.start_order,
+                    spec.start_stage,
+                    spec.kind,
+                    spec.restart_policy,
+                    spec.shutdown_policy,
+                    spec.execution_scope,
+                )
+            })
+            .collect();
+
+        let expected = vec![
+            (
+                ServerWorkerId::GithubSync,
+                "github_sync_loop",
+                "github_sync_loop",
+                10,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::SkipWhenDisabled,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::PolicyTick,
+                "policy-tick",
+                "policy_tick_loop",
+                20,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::DedicatedThread,
+                WorkerRestartPolicy::ManualProcessRestart,
+                WorkerShutdownPolicy::ProcessExit,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::RateLimitSync,
+                "rate_limit_sync_loop",
+                "rate_limit_sync_loop",
+                30,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::MaintenanceScheduler,
+                "maintenance_scheduler_loop",
+                "maintenance::scheduler_loop",
+                35,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::MessageOutbox,
+                "message_outbox_loop",
+                "message_outbox_loop",
+                40,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::RemoteAgentMailbox,
+                "remote_agent_mailbox_loop",
+                "adk_runtime::services::remote_agent_mailbox::run",
+                41,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::DelegationResultCards,
+                "delegation_result_card_loop",
+                "services::agents::delegation::result_card_loop_with_wakeup",
+                42,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::RoutineRuntime,
+                "routine-runtime",
+                "routine_upkeep_loop",
+                55,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::SkipWhenDisabled,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::RoutineExecution,
+                "routine-execution",
+                "routine_execution_loop",
+                56,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::SkipWhenDisabled,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::ProjectPlanner,
+                "project-planner",
+                "services::project_engine::planner::planner_loop",
+                57,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::LeaderOnly,
+            ),
+            (
+                ServerWorkerId::ProjectRunner,
+                "project-runner",
+                "services::project_engine::planner::runner_loop",
+                58,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::LocalMaintenance,
+                "local_maintenance_scheduler_loop",
+                "maintenance::scheduler_loop",
+                68,
+                WorkerStartStage::AfterBootReconcile,
+                WorkerKind::TokioTask,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+            (
+                ServerWorkerId::WsBatchFlusher,
+                "spawn_batch_flusher",
+                "ws::spawn_batch_flusher",
+                70,
+                WorkerStartStage::AfterWebsocketBroadcast,
+                WorkerKind::SpawnHelper,
+                WorkerRestartPolicy::LoopOwned,
+                WorkerShutdownPolicy::RuntimeShutdown,
+                WorkerExecutionScope::WorkerLocal,
+            ),
+        ];
+
+        assert_eq!(actual, expected);
     }
 }

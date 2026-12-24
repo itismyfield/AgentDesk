@@ -38,8 +38,8 @@ pub(super) async fn before_close<F: Future<Output = bool>>(
     if ended {
         return Ok(());
     }
-    let (target, read, minutes) = (target.clone(), record.clone(), idle.1.minutes());
-    tokio::task::spawn_blocking(move || target.idle_cleanup_proven(&read, minutes))
+    let (target, guard) = (target.clone(), idle.1.clone());
+    tokio::task::spawn_blocking(move || guard.prove_before_close(&target))
         .await
         .map_err(|_| "idle_proof_worker_failed")?
         .map_err(|why| why.as_str())?;

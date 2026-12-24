@@ -141,6 +141,7 @@ export type PipelineTool = { argv: Array<string>, lane: Array<string>, resource:
 export type PostgresTarget = { host: string, port: number, database: string, };
 export type Probe = "main_ci" | "health_detail" | "fail_closed_warn_rate" | "relay_round_trip" | "human";
 export type ProjectArtifact = { kind: ProjectOutputKind, hash: string, value: JsonValue | null, };
+export type ProjectArtifactResponse = { artifact: ProjectStoredArtifact, };
 export type ProjectAsk = { question: string, options: Array<AskOption>, targets: Array<string> | null, accepts: { [key in string]: [string, string] }, caps: { [key in string]: number }, };
 export type ProjectBoardStage = { id: string, name: string, kind: string, };
 export type ProjectCandidate = { agent: string | null, lane: string | null, provider: string, model: string | null, effort: string | null, level: string | null, rework: boolean | null, };
@@ -195,6 +196,7 @@ export type ProjectStageCount = { board_stage: string, count: number, };
 export type ProjectStatus = "planned" | "active" | "archived";
 export type ProjectStopMode = "immediate" | "finish";
 export type ProjectStopResponse = { project: ProjectCard, cancel: Array<string>, };
+export type ProjectStoredArtifact = { hash: string, node_id: string, bytes: number, media_type: string, name: string, };
 export type ProjectToolCall = { tool: string, with: { [key in string]: JsonValue }, };
 export type ProjectWorkspace = { id: string, name: string, order: number, project_count: number, decision_agent: string | null, nodes: Array<string>, tools: Array<string>, };
 export type ProjectWorkspacesResponse = { workspaces: Array<ProjectWorkspace>, };
@@ -369,6 +371,7 @@ export interface DashboardResponses {
   ProjectNextRunsResponse: ProjectNextRunsResponse;
   ProjectRunSubmitResponse: ProjectRunSubmitResponse;
   ProjectEvalBatchResponse: ProjectEvalBatchResponse;
+  ProjectArtifactResponse: ProjectArtifactResponse;
   ProjectEvalReportResponse: ProjectEvalReportResponse;
   PipelineResponse: PipelineResponse;
   PipelineRevisionsResponse: PipelineRevisionsResponse;
