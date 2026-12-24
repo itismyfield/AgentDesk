@@ -13,7 +13,7 @@ from tui_relay import herdr
 def health():
     return {"status": "healthy", "fully_recovered": True, "degraded_reasons": [], "uptime_secs": 12,
             "herdr": {"admission": "open", "restart_required": False, "configured_channels": ["41"],
-                      "endpoints": {"test": {"local": True}}, "input_holds": 0,
+                      "channel_endpoints": {"41": "test"}, "endpoints": {"test": {"local": True}}, "input_holds": 0,
                       "reconnect": dict(channels=0, published=0, withheld=0, unknown=0, pending=0)}}
 
 
