@@ -17,9 +17,10 @@ impl AgentHandoffChannelKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffMessageKind {
+    #[default]
     Request,
     Proposal,
     UserDecision,
@@ -27,17 +28,13 @@ pub enum HandoffMessageKind {
 }
 
 impl HandoffMessageKind {
-    pub fn quoted(self, prompt: String) -> String {
-        if prompt.trim().is_empty() {
-            return prompt;
-        }
-        let label = match self {
+    pub fn label(self) -> &'static str {
+        match self {
             Self::Request => "요청",
             Self::Proposal => "제안",
             Self::UserDecision => "사용자 결정",
             Self::Reply => "회신",
-        };
-        format!("> 메시지 종류: {label}\n\n{prompt}")
+        }
     }
 }
 

@@ -75,7 +75,17 @@ pub async fn post_to(
     headers: &[(&str, &str)],
     body: &str,
 ) -> (StatusCode, Value) {
-    let mut request = Request::builder().method("POST").uri(path);
+    send_to(app, ("POST", path), peer, headers, body).await
+}
+
+pub async fn send_to(
+    app: &Router,
+    (method, path): (&str, &str),
+    peer: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(path);
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
