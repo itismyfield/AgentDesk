@@ -1752,13 +1752,34 @@ async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
                 .unwrap()
         }
     };
+    let delivered = [crate::db::turns::discord_delivery_origin(
+        7_651_016, 7_651_016,
+    )];
+    crate::db::turns::record_turn_receipt(
+        &pool,
+        &crate::db::turns::TurnReceipt {
+            turn_id: "discord:7651016:7651999",
+            channel_id: "7651016",
+            agent_id: None,
+            provider: "claude",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &delivered,
+            outcome: crate::db::turns::TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
     let enforce = Some((5_u32, 300_u64));
-    for (channel, attempt, age_secs, retry, expected) in [
-        ("7651014", 1, 0, None, 1),
-        ("7651011", 1, 0, enforce, 0),
-        ("7651012", 5, 0, enforce, 1),
-        ("7651013", 1, 301, enforce, 1),
-        ("7651015", 1, 90_000, enforce, 0),
+    let mut sent = Vec::new();
+    for (channel, attempt, age_secs, retry) in [
+        ("7651014", 1, 0, None),
+        ("7651011", 1, 0, enforce),
+        ("7651012", 5, 0, enforce),
+        ("7651013", 1, 301, enforce),
+        ("7651015", 1, 90_000, enforce),
+        ("7651016", 5, 0, enforce),
     ] {
         let id = insert_pending(&pool, &payload(channel, channel), attempt, None)
             .await
@@ -1786,8 +1807,20 @@ async fn an_exhausted_forward_asks_for_one_resend_and_never_retries_pg() {
                 .await
                 .unwrap();
         }
-        assert_eq!(notices(channel).await, expected, "{channel}");
+        sent.push((channel, notices(channel).await));
     }
+    assert_eq!(
+        sent,
+        [
+            ("7651014", 1),
+            ("7651011", 0),
+            ("7651012", 1),
+            ("7651013", 1),
+            ("7651015", 1),
+            ("7651016", 0),
+        ],
+        "one notice per exhausted input, none for one a merged turn delivered"
+    );
     sqlx::query(
         "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
          VALUES ('late-worker','online','[\"unreal\"]',$1,NOW())",

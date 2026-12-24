@@ -195,6 +195,21 @@ impl std::io::Write for Sink {
     }
 }
 
+async fn grant_front(
+    shared: &Arc<SharedData>,
+) -> crate::services::discord::queue_io::input_owner::drive::Front {
+    shared
+        .mailbox(ChannelId::new(CHANNEL))
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap()
+}
+
 async fn start_front(shared: &Arc<SharedData>) -> (Result<(), String>, Vec<String>) {
     start_front_logging(shared, RETIRED_LOG).await
 }
@@ -206,16 +221,7 @@ async fn start_front_logging(
 ) -> (Result<(), String>, Vec<String>) {
     shared.restart.reconcile_done.store(true, Relaxed);
     let channel = ChannelId::new(CHANNEL);
-    let front = shared
-        .mailbox(channel)
-        .v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.grant_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap();
+    let front = grant_front(shared).await;
     let sink = Sink::default();
     let writer = sink.clone();
     crate::logging::test_capture::pin_callsite_interest();
@@ -416,11 +422,22 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
         notify_exhausted_once(&pool, None).await.unwrap(),
         Some(route)
     );
-    let (result, _) = start_front(&standby).await;
-    assert_eq!(result, Ok(()));
+    let running = Arc::new(crate::services::provider::CancelToken::new());
+    let mailbox = standby.mailbox(channel);
+    assert!(
+        mailbox
+            .try_start_turn(
+                running,
+                UserId::new(343_742_347),
+                MessageId::new(MESSAGE + 9)
+            )
+            .await
+    );
+    let front = grant_front(&standby).await;
+    let handed = (super::super::drive(&standby, channel).handoff)(front).await;
     assert_eq!(
-        items(&standby).await,
-        [MESSAGE + 1],
+        (handed.map_err(String::from), items(&standby).await),
+        (Ok(()), vec![MESSAGE + 1]),
         "the next input reaches the front"
     );
 
