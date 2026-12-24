@@ -648,8 +648,6 @@ fn replayed_entry_id_is_suppressed_on_second_observe() {
     }
 }
 
-/// A late withdrawal by an earlier observation keeps a newer reservation of another turn or of the
-/// same turn.
 #[test]
 fn withdrawing_an_earlier_native_reservation_keeps_the_newer_one() {
     let _guard = TEST_LOCK

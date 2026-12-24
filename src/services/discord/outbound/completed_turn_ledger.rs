@@ -21,10 +21,6 @@
 //! so a crash between the delivery commit and the ledger append can never cause
 //! silent loss.
 //!
-//! ## Storage
-//!
-//! One JSON file per `(provider, channel_id)` holding a bounded ring of [`CompletedTurnEntry`],
-//! under the per-record flock and [`runtime_store::atomic_write`].
 //! Merged-head aliases: `H`, absorbed by episode `n` of head `P`, is settled only when one read
 //! holds both `alias(P, n, H)` and `entry(P, Some(n))`; a missing link duplicates, never loses.
 

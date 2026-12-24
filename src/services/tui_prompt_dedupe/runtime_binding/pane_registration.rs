@@ -50,8 +50,6 @@ pub fn register_launched_claude_pane(tmux: &str, channel: u64, binding: TuiRunti
     })
 }
 
-/// Registers a Claude pane for a caller that holds the pane's source authority across its
-/// own judgment, so the registration and its completion land in that same hold.
 pub fn register_claude_pane_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     channel: u64,

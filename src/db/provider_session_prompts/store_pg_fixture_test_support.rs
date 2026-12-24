@@ -26,7 +26,6 @@ impl StorePgFixture {
         let mut admin = PgConnection::connect_with(&options)
             .await
             .expect("connect to store test PostgreSQL");
-        // The schema identifier contains only the fixed prefix and UUID hex.
         let schema = format!("adk_store_test_{}", Uuid::new_v4().simple());
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&mut admin)

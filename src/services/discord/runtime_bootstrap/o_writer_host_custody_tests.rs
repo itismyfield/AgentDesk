@@ -1,5 +1,3 @@
-//! The Codex takeover entry against a real PG open intake.
-
 use std::time::Duration;
 
 use serde_json::json;

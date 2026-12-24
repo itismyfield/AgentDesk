@@ -1,6 +1,5 @@
 use super::*;
 
-/// The message a durable confirmation of the latest attempt of `piece` names for `bot_id`.
 pub fn confirmed_post(
     root: &Path,
     channel: u64,

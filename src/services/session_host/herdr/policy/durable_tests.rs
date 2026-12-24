@@ -47,7 +47,6 @@ fn durable_sidecar_replaced_while_waiting_serializes_snapshot_access() {
     assert_ne!(opened(&current_lock), opened(&old_lock));
     drop(old_lock);
 
-    // Let a retry reach the replacement lock before publishing the current bytes.
     let _ = recv_within(&receive, WAIT_CAP);
     fs::write(snapshot, b"current").unwrap();
     drop(current_lock);

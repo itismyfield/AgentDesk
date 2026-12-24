@@ -69,7 +69,6 @@ pub struct ObservedTuiPrompt {
     /// Unlike byte offsets this survives compaction and head rotation.
     pub source_event_id: Option<String>,
     pub observed_at: DateTime<Utc>,
-    /// Local-only controls carry the unrecorded sentinel.
     pub ssh_direct_observation_generation: u64,
     pub hook_prompt_id: Option<String>,
     /// Codex native turn this input opened, when its hook or record named one.

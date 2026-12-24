@@ -71,9 +71,6 @@ pub fn adopt_claude_continuation_explained(
         .map(|(explained, _)| explained)
 }
 
-/// The adoption, the reason when nothing was adopted or logged, and the session the pane was bound
-/// to when this hook moved it on; `None` when the hook moved nothing, as a later hook of the same
-/// move does.
 pub(crate) fn adopt_claude_continuation_moved(
     command_session_id: &str,
     payload_session_id: &str,
