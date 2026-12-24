@@ -30,10 +30,19 @@ const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!, $a
     closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { url state } }
     mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 20) { nodes {
       ... on CrossReferencedEvent { source { ... on PullRequest { url state } } } } }
-    comments(last: 20) { nodes { createdAt body authorAssociation author { __typename login } } }
+    comments(last: 20) { ...ReworkComments }
     timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: 1) { nodes { __typename
       ... on ClosedEvent { createdAt closer { __typename } } ... on ReopenedEvent { createdAt } } }
   } } } } }";
+const EARLIER_COMMENTS: &str =
+    "query($owner: String!, $name: String!, $number: Int!, $before: String!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    comments(last: 20, before: $before) { ...ReworkComments }
+  } } }";
+const COMMENT_FIELDS: &str = "fragment ReworkComments on IssueCommentConnection {
+  pageInfo { hasPreviousPage startCursor }
+  nodes { createdAt body authorAssociation author { __typename login } }
+}";
 const ELSEWHERE: &str = "issue_in_other_project";
 const LEAVE: &str = "WITH gone AS (
     SELECT i.uid, i.id, i.pipeline_revision_id IS NOT NULL
@@ -90,9 +99,16 @@ struct Nodes<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Page {
-    page_info: Value,
-    nodes: Vec<Child>,
+struct Page<T, Info = Value> {
+    page_info: Info,
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Previous {
+    has_previous_page: bool,
+    start_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -107,7 +123,7 @@ struct Child {
     assignees: Nodes<Value>,
     closed_by_pull_requests_references: Nodes<Value>,
     mentions: Nodes<Value>,
-    comments: Nodes<Event>,
+    comments: Page<Event, Previous>,
     timeline_items: Nodes<Event>,
 }
 
@@ -205,6 +221,50 @@ impl Child {
         rules.collect()
     }
 
+    fn trusted_since(&self, since: DateTime<Utc>) -> Option<&Event> {
+        self.comments
+            .nodes
+            .iter()
+            .rev()
+            .find(|by| by.created_at >= since && by.trusted_author())
+    }
+
+    async fn read_reopening(&mut self, adapter: &dyn GitHubAdapter, query: &str) -> Result<()> {
+        let Some(reopened) = self
+            .changed("ReopenedEvent")
+            .filter(|_| self.state == "OPEN")
+        else {
+            return Ok(());
+        };
+        let since = reopened.created_at - WITH_REOPENING;
+        let mut seen = BTreeSet::new();
+        loop {
+            let page = &self.comments;
+            let before = match page
+                .page_info
+                .start_cursor
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+            {
+                None if page.nodes.is_empty() && !page.page_info.has_previous_page => return Ok(()),
+                None => bail!("sub-issue comment page has no start cursor"),
+                Some(id) if !seen.insert(id.to_owned()) => {
+                    bail!("sub-issue comment page repeats a cursor")
+                }
+                Some(id) => id,
+            };
+            if !page.page_info.has_previous_page
+                || self.trusted_since(since).is_some()
+                || page.nodes.first().is_some_and(|by| by.created_at < since)
+            {
+                return Ok(());
+            }
+            let cursor = Some(("before", before));
+            let mut child = issue(adapter, query, &self.repo(), self.number, cursor).await?;
+            self.comments = serde_json::from_value(child["comments"].take())?;
+        }
+    }
+
     fn changed(&self, kind: &str) -> Option<&Event> {
         self.timeline_items.nodes.iter().find(|by| by.kind == kind)
     }
@@ -235,7 +295,7 @@ async fn issue(
     query: &str,
     repo: &str,
     number: i64,
-    after: Option<&str>,
+    cursor: Option<(&str, &str)>,
 ) -> Result<Value> {
     let (owner, name) = repo.split_once('/').unwrap_or_default();
     let mut fields = vec![
@@ -243,7 +303,7 @@ async fn issue(
         ("name", name.to_owned()),
         ("number", number.to_string()),
     ];
-    fields.extend(after.map(|after| ("after", after.to_owned())));
+    fields.extend(cursor.map(|(field, value)| (field, value.to_owned())));
     let mut data = graphql(adapter, query, &fields).await?;
     Ok(data["repository"]["issue"].take())
 }
@@ -255,10 +315,16 @@ async fn read(
 ) -> Result<(Value, Vec<Child>)> {
     let mut children = Vec::new();
     let mut after = None;
+    let query = format!("{CHILDREN} {COMMENT_FIELDS}");
+    let earlier = format!("{EARLIER_COMMENTS} {COMMENT_FIELDS}");
     loop {
-        let mut listed = issue(adapter, CHILDREN, repo, umbrella, after.as_deref()).await?;
-        let page: Page = serde_json::from_value(listed["subIssues"].take())?;
-        children.extend(page.nodes);
+        let cursor = after.as_deref().map(|value| ("after", value));
+        let mut listed = issue(adapter, &query, repo, umbrella, cursor).await?;
+        let page: Page<Child> = serde_json::from_value(listed["subIssues"].take())?;
+        for mut child in page.nodes {
+            child.read_reopening(adapter, &earlier).await?;
+            children.push(child);
+        }
         let next = page.page_info["endCursor"].as_str().map(str::to_owned);
         if page.page_info["hasNextPage"] != json!(true) {
             return Ok((listed, children));
@@ -494,10 +560,7 @@ async fn restart(
     let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
         return Ok(());
     };
-    let said =
-        child.comments.nodes.iter().rev().find(|by| {
-            by.created_at >= reopened.created_at - WITH_REOPENING && by.trusted_author()
-        });
+    let said = child.trusted_since(reopened.created_at - WITH_REOPENING);
     let redo = Action::Redo {
         stage: stage.to_owned(),
         key: String::new(),

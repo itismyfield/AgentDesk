@@ -142,10 +142,18 @@ impl RoutineBotHttpPort for Bots {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CommentFault {
+    MissingCursor,
+    RepeatedCursor,
+    Unreachable,
+}
+
 struct GitHub {
     child: Value,
+    fault: Option<CommentFault>,
     parent: Option<u64>,
-    changed: Mutex<Vec<String>>,
+    calls: Mutex<Vec<String>>,
 }
 
 impl GitHubAdapter for GitHub {
@@ -177,20 +185,40 @@ impl GitHubAdapter for GitHub {
         for change in ["addSubIssue", "removeSubIssue"] {
             if query.contains(change) {
                 let change = format!("{change} {} {}", field("parent="), field("child="));
-                self.changed.lock().unwrap().push(change);
+                self.calls.lock().unwrap().push(change);
             }
         }
         let parent = json!({"id": format!("I{parent}"), "number": parent});
         let mut child = self.child.clone();
-        if let Some(all) = child["comments"]["nodes"].as_array_mut() {
-            let cap = if query.contains("comments(last: 20)") {
-                20
-            } else {
-                1
-            };
-            let omit = all.len().saturating_sub(cap);
-            all.drain(..omit);
-            for comment in all {
+        let listing = query.contains("subIssues(");
+        if let Some((_, last)) = query.split_once("comments(last: ") {
+            let cap = last
+                .split([',', ')'])
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let all = child["comments"]["nodes"].as_array().unwrap();
+            let end =
+                if listing {
+                    all.len()
+                } else {
+                    assert!(query.contains("before: $before"));
+                    assert_eq!(field("number="), child["number"].to_string());
+                    let repo = format!("{}/{}", field("owner="), field("name="));
+                    assert!(repo.eq_ignore_ascii_case(
+                        child["repository"]["nameWithOwner"].as_str().unwrap()
+                    ));
+                    let before = field("before=");
+                    self.calls.lock().unwrap().push(before.clone());
+                    if matches!(self.fault, Some(CommentFault::Unreachable)) {
+                        return Box::pin(async { Err("earlier comments unavailable".to_owned()) });
+                    }
+                    before.strip_prefix("comment:").unwrap().parse().unwrap()
+                };
+            let start = end.saturating_sub(cap);
+            let mut nodes = all[start..end].to_vec();
+            for comment in &mut nodes {
                 let comment = comment.as_object_mut().unwrap();
                 for (field, requested) in [
                     ("author", "author { __typename login }"),
@@ -201,11 +229,27 @@ impl GitHubAdapter for GitHub {
                     }
                 }
             }
+            child["comments"] = json!({"nodes": nodes});
+            if query.contains("hasPreviousPage") {
+                child["comments"]["pageInfo"]["hasPreviousPage"] = json!(start > 0);
+            }
+            if query.contains("startCursor") {
+                let cursor = match self.fault.filter(|_| !listing) {
+                    Some(CommentFault::MissingCursor) => None,
+                    Some(CommentFault::RepeatedCursor) => Some(field("before=")),
+                    _ => (start < end).then(|| format!("comment:{start}")),
+                };
+                child["comments"]["pageInfo"]["startCursor"] = json!(cursor);
+            }
         }
-        let children = json!({"pageInfo": {"hasNextPage": false}, "nodes": [child]});
-        let issue = json!({
-            "id": format!("I{}", field("number=")), "parent": parent, "title": "묶음",
-            "state": "OPEN", "subIssues": children});
+        let issue = if !listing && query.contains("comments(") {
+            json!({"comments": child["comments"]})
+        } else {
+            let children = json!({"pageInfo": {"hasNextPage": false}, "nodes": [child]});
+            json!({
+                "id": format!("I{}", field("number=")), "parent": parent, "title": "묶음",
+                "state": "OPEN", "subIssues": children})
+        };
         let reply = json!({"data": {"repository": {"issue": issue}}});
         Box::pin(async move { Ok(reply.to_string()) })
     }
@@ -812,7 +856,7 @@ impl World {
     pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
         let comment = json!({"body": said, "authorAssociation": "OWNER",
             "author": {"__typename": "User", "login": "owner"}});
-        self.sync_comments(state, event, vec![comment]).await
+        self.sync_comments(state, event, vec![comment], None).await
     }
 
     pub async fn sync_comments(
@@ -820,6 +864,7 @@ impl World {
         state: &str,
         event: &str,
         mut comments: Vec<Value>,
+        fault: Option<CommentFault>,
     ) -> Vec<String> {
         let now = Utc::now();
         for comment in &mut comments {
@@ -838,11 +883,12 @@ impl World {
                 {"__typename": event, "createdAt": at, "closer": self.closer}]}});
         let github = GitHub {
             child,
+            fault,
             parent: self.parent,
-            changed: Mutex::default(),
+            calls: Mutex::default(),
         };
         let workspaces = &self.site.config.workspaces;
         sync_projects_with_adapter(&self.site.pool, workspaces, None, &github).await;
-        github.changed.into_inner().unwrap()
+        github.calls.into_inner().unwrap()
     }
 }
