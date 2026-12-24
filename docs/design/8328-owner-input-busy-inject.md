@@ -240,7 +240,7 @@ match origin:
 | Decision journal | `decision_drain.rs:212` | 그대로(U2) |
 | ➕ 표시 시점 | 키 직후 `turn_view_reconciler/injected.rs:179,204` | J2가 흡수(진행 중 턴 안의 `queued_command`·`absorbed_mid_turn`, `src/services/tui_o/writer/input_facts/native.rs:20-60`)를 확인한 뒤에만 단다. 별도 턴의 opener로 결합되면 달지 않는다. 키 직후 달린 ➕가 있으면(배포 직후) 거둔다(§6.2-2) |
 | 실행 용량 | 자기 턴 장부만 키마다 `acquire`(OI:1493-1515), tmux 턴 `provider_dispatch.rs:406-411`, Herdr 실행 `provider_dispatch.rs`. guard는 그 턴과 함께 drop된다 | **S1: 그대로**(§1.1). S2: 채널 lease 하나(§13.2-§13.4) |
-| 답 게시 주체 | Claude 합류 장부는 토큰 턴 relay, 외부 턴은 tui_o, 0단계 S1T는 A 턴 bridge | **tui_o writer 하나**(TW). 게시마다 §6의 reply anchor를 단다. 관찰자 게시 여부는 **durable output ownership**으로 정한다. 근거는 boot policy와 이 프로세스의 adoption이다(`tui_o/cutover.rs:1-4,76-92`, 판정 `tui_o::cutover::peek_o_owns_tui_output_for_channel`, 본문 송신은 `claim_then_send`·`o_keeps_body`(`tui_o/cutover/channel_gate.rs:232-263`) cutover fence).<br>O가 소유한 채널에서는 owner 관찰자(`busy_owner_observer` WF:739, Codex `warm_followup::owner_observer`)가 정산만 하고 본문을 게시하지 않는다. legacy 소유 채널의 관찰자 송신은 조회 결과만 보고 하지 않는다. 실제 송신을 `claim_then_send` 안에 두어, 조회 뒤 송신 전에 adoption이 `Pending → Committed`로 바뀌어도 본문 합계가 1회가 되게 한다(리뷰 i8328-design-3 P2). `tui_o::writer::host::channel_accepts`(`tui_o/writer/host.rs:269-278`: readiness·gateway 소유·stopping·resumed)는 readiness일 뿐이다. 이것이 거짓이어도 legacy 게시로 바꾸지 않는다. O 본문은 writer가 회복한 뒤 1회 나간다 |
+| 답 게시 주체 | Claude 합류 장부는 토큰 턴 relay, 외부 턴은 tui_o, 0단계 S1T는 A 턴 bridge | **tui_o writer 하나**(TW). 게시마다 §6의 reply anchor를 단다. 관찰자 게시 여부는 **durable output ownership**으로 정한다. 근거는 boot policy와 이 프로세스의 adoption이다(`tui_o/cutover.rs:1-4,76-92`, 판정 `tui_o::cutover::peek_o_owns_tui_output_for_channel`, 본문 송신은 당시 `claim_then_send`·`o_keeps_body`(#9307에서 삭제, 현재 판정은 `tui_o/cutover/channel_gate.rs`의 `decide_with_snapshot`) cutover fence).<br>O가 소유한 채널에서는 owner 관찰자(`busy_owner_observer` WF:739, Codex `warm_followup::owner_observer`)가 정산만 하고 본문을 게시하지 않는다. legacy 소유 채널의 관찰자 송신은 조회 결과만 보고 하지 않는다. 실제 송신을 `claim_then_send` 안에 두어, 조회 뒤 송신 전에 adoption이 `Pending → Committed`로 바뀌어도 본문 합계가 1회가 되게 한다(리뷰 i8328-design-3 P2). `tui_o::writer::host::channel_accepts`(`tui_o/writer/host.rs:269-278`: readiness·gateway 소유·stopping·resumed)는 readiness일 뿐이다. 이것이 거짓이어도 legacy 게시로 바꾸지 않는다. O 본문은 writer가 회복한 뒤 1회 나간다 |
 
 ## 5. 새로 필요한 것
 
@@ -498,7 +498,7 @@ U 결정(코드 근거, w1 그대로):
 | A8 | #3277 deadline | `turn_finalizer/reconcile.rs:223,270,331` | 토큰 턴 유지, 귀속 대기는 자기 deadline ◆ | S1-C |
 | A9 | #8430 상한 | | 안전망 유지. 모달·작업 중 화면에는 미적용(U1) | 별도 |
 | A11 | (S2) 실행 용량 | `execution_capacity::acquire`(OI:1501-1515, `provider_dispatch.rs`), renew 실패 취소(`execution_capacity.rs:178-184`) | S1: 그대로(§1.1). S2: 채널 lease 하나(§13.2-§13.4) | S2 |
-| A12 | 출력 cutover fence | `tui_o/cutover.rs:76-92` `owned_in`, `claim_then_send`·`o_keeps_body`(`tui_o/cutover/channel_gate.rs:232-263`) | 관찰자 본문 게시는 소유 판정으로만 정한다. readiness(`channel_accepts`)로 legacy에 넘기지 않는다 | S1-D |
+| A12 | 출력 cutover fence | `tui_o/cutover.rs:76-92` `owned_in`, 당시 `claim_then_send`·`o_keeps_body`(#9307에서 삭제, 현재 판정은 `tui_o/cutover/channel_gate.rs`의 `decide_with_snapshot`) | 관찰자 본문 게시는 소유 판정으로만 정한다. readiness(`channel_accepts`)로 legacy에 넘기지 않는다 | S1-D |
 | A10 | tui_o 게시 확인·재게시 | `src/services/tui_o/writer/confirm.rs`, `src/services/tui_o/writer/local_retry.rs`, `tui_o/repost/` | 재게시·확인 스캔은 `Prepared.reply_to`를 그대로 쓴다. reference가 달라 같은 payload를 다른 조각으로 보는 일이 없게 한다 | S1-A |
 
 ## 10. #8432·#8430 경계
