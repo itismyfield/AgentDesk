@@ -28,7 +28,13 @@ const CARD: [&str; 14] = [
     "waiting",
 ];
 
-struct Hub<F>(F);
+#[derive(Default)]
+struct Delay {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+struct Hub<F>(F, Option<Delay>);
 
 impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter for Hub<F> {
     fn is_available(&self) -> bool {
@@ -54,7 +60,17 @@ impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter 
             Value::Null => Err("GitHub is away".to_owned()),
             data => Ok(json!({"data": data}).to_string()),
         };
-        Box::pin(async move { answer })
+        let delay = self
+            .1
+            .as_ref()
+            .filter(|_| field("query").contains("resource("));
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                delay.started.notify_one();
+                delay.release.notified().await;
+            }
+            answer
+        })
     }
 }
 
@@ -107,7 +123,7 @@ impl Site {
 
     async fn hub(&self, answer: impl Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync) {
         let workspaces = &self.config.workspaces;
-        sync_projects_with_adapter(&self.pool, workspaces, None, &Hub(answer)).await;
+        sync_projects_with_adapter(&self.pool, workspaces, None, &Hub(answer, None)).await;
     }
 
     async fn add(&self, id: &str) {
@@ -285,12 +301,14 @@ async fn a_failed_middle_page_keeps_items_and_reports_stale_pg() {
         (json!("unavailable"), json!("not_synced_yet"))
     );
     site.synced(&children).await;
+    site.sql("UPDATE project_items SET pr_from_stage = true, pr_url = 'https://github.com/owner/repo/pull/20', pr_number = 20, pr_state = 'open' WHERE id = 'issue-2'").await;
     let before = site.pages("limit=200").await;
     assert_eq!(
         (before.len(), source().await),
         (60, (json!("ok"), Value::Null))
     );
-    site.hub(|_, field| match &*field("after") {
+    site.hub(|query, field| match &*field("after") {
+        _ if query.contains("resource(") => json!({"u0":{"url":field("u0"),"state":"MERGED"}}),
         "" => page(
             &[(2..52).map(|_| child(2)).collect(), children.clone()].concat(),
             "",
@@ -314,14 +332,14 @@ async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
     site.umbrella().await;
     site.coord().await;
     site.synced(&[child(2), child(3)]).await;
-    let mine = json!({"id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4, "closes_issue": true});
+    let mine = json!({"id": "issue-4", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4, "closes_issue": true});
     site.done("POST", "/projects/code/items", mine).await;
     site.synced(&[child(2), child(3), child(4)]).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
     site.finish("issue-2", "make", made).await;
     site.synced(&[]).await;
     let left = site.pages("limit=50").await;
-    assert_eq!(seqs(&json!(left)), ["mine", "issue-2"]);
+    assert_eq!(seqs(&json!(left)), ["issue-4", "issue-2"]);
     assert_eq!(left[1]["board_stage"], "make");
     site.close().await;
 }
@@ -495,10 +513,12 @@ async fn board_stage_follows_each_engine_transition_pg() {
     let judged = json!({"status": "ok", "measures": {"score": 9}});
     let shipped = json!({"status": "ok", "outputs": {"done": {
         "url": "https://github.com/Owner/Repo/pull/12"}}});
+    let revision = site.item("fix").await["revision"].as_i64().unwrap();
     let todo = at().await;
     assert_eq!(todo.0, "$todo");
     site.finish("fix", "make", made).await;
     let first = at().await;
+    assert_eq!(site.item("fix").await["revision"], revision + 1);
     assert!(first.0 == "make" && first.1 != todo.1);
     site.sql("UPDATE project_items SET title = '같은 칸'").await;
     assert_eq!(at().await, first);
@@ -611,6 +631,9 @@ async fn pages_count_every_item_once_while_items_move_pg() {
         .get("/projects?status=archived&workspace_id=gone")
         .await;
     assert_eq!(archived["projects"][0]["id"], "code");
+    let gone = site.get("/workspaces").await["workspaces"][1].take();
+    assert_eq!(gone["id"], "gone");
+    assert_eq!(gone["project_count"], 0);
     site.sql("UPDATE projects SET status = 'active' WHERE id = 'code'")
         .await;
     let workspaces = site.get("/workspaces").await["workspaces"].take();
@@ -735,18 +758,16 @@ async fn one_missing_pull_request_does_not_hide_the_others_pg() {
         json!({"number": 20, "url": "https://github.com/owner/repo/pull/20", "state": "merged"});
     assert_eq!(site.item("issue-2").await["pull_request"], seen);
     site.sql(
-        "UPDATE project_items SET pr_from_stage = true, pr_state = NULL,
+        "UPDATE project_items SET pr_from_stage = true, pr_state = 'open',
              pr_url = 'https://github.com/owner/repo/pull/' || issue_number * 100,
              pr_number = issue_number * 100",
     )
     .await;
-    let asked = std::sync::Mutex::new(Vec::new());
     let answer = |query: &str, field: &dyn Fn(&str) -> String| {
         if query.contains("subIssues") {
             return page(&children, "");
         }
         let urls = ["u0", "u1"].map(field);
-        asked.lock().unwrap().push(urls.clone());
         let found = urls.map(|url| match url.ends_with("/300") {
             true => pull(300, "MERGED"),
             false => Value::Null,
@@ -760,8 +781,76 @@ async fn one_missing_pull_request_does_not_hide_the_others_pg() {
     );
     assert_eq!(site.item("issue-2").await["pull_request"], Value::Null);
     site.hub(&answer).await;
-    let asked = asked.into_inner().unwrap();
-    assert_eq!(asked[0].iter().filter(|url| !url.is_empty()).count(), 2);
-    assert_eq!(asked[1], ["https://github.com/owner/repo/pull/200", ""]);
+    assert_eq!(
+        site.item("issue-3").await["pull_request"]["state"],
+        "merged"
+    );
+    let item = site.item("issue-3").await;
+    let patch = json!({"expected_revision":item["revision"],"issue_number":33});
+    site.done("PATCH", "/projects/code/items/issue-3", patch)
+        .await;
+    let changed = site.item("issue-3").await;
+    assert_eq!(changed["issue"]["number"], 33);
+    assert_eq!(changed["issue"]["title"], Value::Null);
+    assert_eq!(changed["issue"]["assignees"], json!([]));
+    assert_eq!(changed["labels"], json!([]));
+    assert_eq!(changed["pull_request"], Value::Null);
+    site.close().await;
+}
+
+#[tokio::test]
+async fn rejected_observation_rolls_back_the_whole_project_sync_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.sql("ALTER TABLE project_items ADD CONSTRAINT reject_observe CHECK (issue_title IS NULL)")
+        .await;
+    site.synced(&[child(2)]).await;
+    assert!(site.pages("limit=50").await.is_empty());
+    assert_eq!(
+        site.get("/projects/code/items").await["sources"]["github"]["error"]["reason"],
+        "github_unreachable"
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.sql("UPDATE github_repos SET sync_enabled = false")
+        .await;
+    site.synced(&[child(2)]).await;
+    assert!(site.pages("limit=50").await.is_empty());
+    site.close().await;
+}
+
+#[tokio::test]
+async fn late_pull_request_response_cannot_reopen_a_merge_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.synced(&[child(3)]).await;
+    site.sql("UPDATE project_items SET pr_from_stage = true, pr_url = 'https://github.com/owner/repo/pull/30', pr_number = 30, pr_state = 'open'").await;
+    let answer = |state: &'static str| {
+        move |query: &str, field: &dyn Fn(&str) -> String| {
+            if query.contains("subIssues") {
+                page(&[child(3)], "")
+            } else {
+                json!({"u0":{"url":field("u0"),"state":state}})
+            }
+        }
+    };
+    let hub = Hub(answer("OPEN"), Some(Delay::default()));
+    let delay = hub.1.as_ref().unwrap();
+    let first = sync_projects_with_adapter(&site.pool, &site.config.workspaces, None, &hub);
+    let second = async {
+        delay.started.notified().await;
+        site.hub(answer("MERGED")).await;
+        delay.release.notify_one();
+    };
+    await_within(async { tokio::join!(first, second) }, WAIT_CAP).await;
+    assert_eq!(
+        site.item("issue-3").await["pull_request"]["state"],
+        "merged"
+    );
     site.close().await;
 }
