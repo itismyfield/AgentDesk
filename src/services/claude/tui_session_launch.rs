@@ -881,4 +881,49 @@ invalid
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
         assert!(dir.path().join(".claude.json.lock").is_dir());
     }
+
+    #[test]
+    fn credentials_only_account_gets_private_workspace_trust() {
+        use super::project_trust::record;
+        use std::os::unix::fs::PermissionsExt;
+        let account = tempfile::tempdir().unwrap();
+        std::fs::write(account.path().join(".credentials.json"), "{}").unwrap();
+        let file = account.path().join(".claude.json");
+        let recorded = record(&file, "/work", std::time::Duration::ZERO);
+        assert!(recorded.as_ref().is_ok_and(|new| *new), "{recorded:?}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            serde_json::json!({"projects": {"/work": {"hasTrustDialogAccepted": true}}})
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(account.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn config_alias_respects_the_target_lock() {
+        use super::project_trust::{ClaudeConfigLock, record};
+        use std::os::unix::fs::symlink;
+        const NOW: std::time::Duration = std::time::Duration::ZERO;
+        let root = tempfile::tempdir().unwrap();
+        let [real, alias] = ["real", "alias"].map(|name| root.path().join(name));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&alias).unwrap();
+        let [file, link] = [&real, &alias].map(|dir| dir.join(".claude.json"));
+        std::fs::write(&file, "{}").unwrap();
+        symlink(&file, &link).unwrap();
+        for locked in [&link, &file] {
+            let _held = ClaudeConfigLock::acquire(locked, NOW).unwrap();
+            assert!(record(&link, "/work", NOW).is_err(), "{}", locked.display());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        }
+        assert!(record(&link, "/work", NOW).unwrap());
+        let linked_dir = root.path().join("linked-dir");
+        symlink(&real, &linked_dir).unwrap();
+        assert!(record(&linked_dir.join(".claude.json"), "/next", NOW).unwrap());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&alias).unwrap().count(), 1);
+    }
 }
