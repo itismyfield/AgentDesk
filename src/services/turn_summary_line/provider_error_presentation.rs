@@ -2,8 +2,11 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 use std::fmt::Write;
 
+use super::cause_and_action;
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{has_account_quota_marker, is_codex_quota_code};
+use crate::domain::provider_error::{
+    FailureCause, FailureEvidence, has_account_quota_marker, is_codex_quota_code,
+};
 
 mod quota_reset;
 
@@ -48,7 +51,15 @@ pub(crate) fn codex_terminal_notice(
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
-    let summary = quota_summary(message, code, observed, fallback);
+    let summary = match FailureCause::from_code(code) {
+        cause @ (FailureCause::Model | FailureCause::Authentication) => {
+            cause_and_action(FailureEvidence::Recorded(cause).into())
+                .map(|(cause, action)| format!("{cause} {action}"))
+        }
+        FailureCause::Limit | FailureCause::Other => {
+            quota_summary(message, code, observed, fallback)
+        }
+    };
     format!(
         "⚠️ {}",
         summary.as_deref().unwrap_or(PROVIDER_FAILURE_SUMMARY)
