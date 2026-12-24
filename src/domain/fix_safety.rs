@@ -1,5 +1,3 @@
-//! How far a diagnosed problem may be repaired; shared by the doctor CLI and health diagnostics.
-
 use serde::Serialize;
 
 enum_labels!(
