@@ -1828,10 +1828,12 @@ mod fake_discord {
             t.visible(answer).await;
             t.completed(&event).await;
             t.until("late receipt removed retained original", || !held()).await;
+            t.until("settled original hourglass", || {
+                !t.reactions(&event).contains("⏳")
+            }).await;
             assert_eq!(t.count(answer), 1);
             assert_eq!(t.count(notice), 1);
             t.assert_inputs(&[marker]);
-            assert!(!t.reactions(&event).contains("⏳"));
         }, WAIT_CAP).await;
     }
 
