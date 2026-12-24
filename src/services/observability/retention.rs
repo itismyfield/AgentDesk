@@ -1,6 +1,3 @@
-//! Bounded retention for PostgreSQL observability tables. The worker schedules
-//! sweeps in a separate task so cleanup can run alongside ingestion.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -80,13 +77,10 @@ pub async fn sweep_pool(pool: &PgPool) {
     }
 }
 
-/// Deletes aged quality events and adds the deleted `turn_*` events to their month in
-/// `turn_analytics_monthly_aggregate`, in one statement: a row counts only for the sweep that removed it.
 pub async fn prune_quality_events_with_turn_rollup(
     pool: &PgPool,
     days: i64,
 ) -> Result<u64, sqlx::Error> {
-    // total_turns counts finished turns (complete + error); start_count counts starts.
     let deleted: i64 = sqlx::query_scalar(
         "WITH removed AS ( \
              DELETE FROM agent_quality_event \
