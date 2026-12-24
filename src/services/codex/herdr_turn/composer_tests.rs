@@ -233,6 +233,31 @@ fn run_actions_stops_between_literal_chunks_when_token_flips() {
 }
 
 #[test]
+fn a_text_ending_in_a_mention_closes_its_completion_before_enter() {
+    use crate::services::codex_tui::input::TuiInputAction;
+    let rig = HerdrRig::start();
+    let idle = rig.idle_codex();
+    let _registry = rig.registry_on_this_thread();
+    let _admission = crate::services::herdr_admission::force_for_test(
+        crate::services::herdr_admission::Admission::new(
+            true,
+            Some(idle.root.path().join("absent-admission-stop")),
+        ),
+    );
+    let target = gate(&idle.row).unwrap();
+    for text in ["read @README.md", "echo $HOME", "ask @me now"] {
+        let plan = [TuiInputAction::Literal(text.into()), TuiInputAction::Enter];
+        assert_eq!(run_herdr(&target, &plan, None).run, InputRun::Applied);
+    }
+    let typed: Vec<_> = rig
+        .sends()
+        .iter()
+        .filter_map(|send| send["text"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(typed, ["read @README.md ", "echo $HOME ", "ask @me now"]);
+}
+
+#[test]
 fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
     let rig = HerdrRig::start();
     let idle = rig.idle_codex();
