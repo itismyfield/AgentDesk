@@ -61,14 +61,14 @@ struct Guide<'a> {
     marker_contract: Option<Value>,
 }
 
-fn operation(topic: &str, provider_bot: &str) -> Option<String> {
+fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "commands" | "session" => {
             "Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Do not offer to operate another agent's channel.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
         }
         "bots" => {
             return Some(format!(
-                "- `{}` sends actionable messages and can start a turn for an eligible target.\n- `{}` sends notifications only and cannot start a turn.\n- The primary provider bot is `{provider_bot}` on this installation; the channel guide shows the active bot. A provider bot's own messages are rejected as `SelfAuthored` so its output cannot trigger another turn.",
+                "- `{}` sends actionable messages and can start a turn for an eligible target.\n- `{}` sends notifications only and cannot start a turn.\n- The primary provider bot is `provider`; the channel guide shows the active bot. A provider bot's own messages are rejected as `SelfAuthored` so its output cannot trigger another turn.",
                 UtilityBotRole::Command.alias(),
                 UtilityBotRole::Notify.alias(),
             ));
@@ -138,7 +138,7 @@ fn api_index() -> impl Iterator<Item = Entry> {
     )
 }
 
-fn guide<'a>(topic: Option<&'a str>, provider_bot: &str) -> Result<Guide<'a>, String> {
+fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
     let topic = topic.unwrap_or("");
     let mut page = Guide {
         topic,
@@ -181,7 +181,7 @@ fn guide<'a>(topic: Option<&'a str>, provider_bot: &str) -> Result<Guide<'a>, St
             None => None,
         };
         if let Some(category) = category {
-            page.body = operation(topic, provider_bot);
+            page.body = operation(topic);
             page.endpoints = endpoints_for_category(all_endpoints(), category);
             if topic == "api-friction" {
                 page.marker_contract = Some(api_friction_markers_body());
@@ -277,12 +277,8 @@ fn markdown(page: &Guide<'_>) -> String {
     output
 }
 
-pub(crate) fn render(
-    topic: Option<&str>,
-    json: bool,
-    provider_bot: &str,
-) -> Result<String, String> {
-    let page = guide(topic, provider_bot)?;
+pub(crate) fn render(topic: Option<&str>, json: bool) -> Result<String, String> {
+    let page = guide(topic)?;
     if json {
         serde_json::to_string_pretty(&page).map_err(|error| error.to_string())
     } else {
@@ -291,21 +287,14 @@ pub(crate) fn render(
 }
 
 pub(super) fn run(topic: Option<&str>, json: bool) -> Result<(), String> {
-    let provider_bot = if topic == Some("bots") {
-        crate::config::runtime_config_optional()
-            .and_then(|config| config.discord.provider_bot(false).map(|(key, _)| key))
-            .unwrap_or("provider")
-    } else {
-        "provider"
-    };
-    println!("{}", render(topic, json, provider_bot)?);
+    println!("{}", render(topic, json)?);
     Ok(())
 }
 
 #[cfg(test)]
 #[test]
 fn cards_guide_explains_multiple_selection_and_numeric_color() {
-    let guide = operation("cards", "bot").unwrap();
+    let guide = operation("cards").unwrap();
     assert!(guide.contains(r#""variant":"multipleSelection""#));
     assert!(guide.contains(r#""accentColor":5793266"#));
     for option in [
