@@ -5,7 +5,6 @@ use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::discord::settle_v2_drops;
 use crate::services::provider::ProviderKind;
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, OwedDrop, PendingQueueItem,
     QueuePersistenceContext, v2_queue,
@@ -180,14 +179,11 @@ async fn a_removal_stays_owed_across_every_commit_boundary_until_its_receipt_lan
     );
 
     // Boot recovery settles again: the same receipts, one per input, and nothing owed after.
-    let history = tempfile::TempDir::new().unwrap();
-    let registry = Registry::at(history.path().join("history.json"));
     let now = (Utc::now().timestamp_millis(), "claude", channel);
-    let recovered = super::recover(
+    let recovered = super::recover_owner(
         &handle,
         (path, namespace),
-        registry,
-        Some(&pool),
+        Some((&pool, None)),
         (now.1, now.2, now.0 as u64),
     );
     assert_eq!(recovered.await, Ok(0));
@@ -302,14 +298,11 @@ async fn a_failed_notice_post_still_settles_what_a_removal_owes_pg() {
         .await
         .unwrap();
 
-    let history = tempfile::TempDir::new().unwrap();
-    let registry = Registry::at(history.path().join("history.json"));
     let now = Utc::now().timestamp_millis() as u64;
-    let recovered = super::recover(
+    let recovered = super::recover_owner(
         &handle,
         (path, namespace),
-        registry,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", channel, now),
     );
     assert!(recovered.await.is_err(), "the notice failure is reported");
@@ -404,16 +397,9 @@ async fn recover_retained_fronts(cases: &[(u64, bool, bool)]) {
         std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(channel_id);
-        let history = Registry::at(path.with_file_name("t3-history.json"));
-        super::recover(
-            &handle,
-            (path, namespace),
-            history,
-            None,
-            ("claude", channel, 1_000),
-        )
-        .await
-        .unwrap();
+        super::recover_owner(&handle, (path, namespace), None, ("claude", channel, 1_000))
+            .await
+            .unwrap();
         let recovered = handle
             .v2_request(|slot| slot.as_ref().unwrap().json())
             .await
