@@ -184,8 +184,9 @@ pub(super) fn message<'a>(
                             lines.clear();
                         }
                         let node = take(text(action)?)?;
+                        let start = parts.len();
                         if !menus(node, &mut parts, &mut take, &mut mount)? {
-                            parts.push(display(&line));
+                            parts.insert(start, display(&line));
                             continue;
                         }
                         let button = mount(node, &mut take)?;
@@ -310,14 +311,24 @@ fn menus<'a>(
     take: Take<'_, 'a>,
     mount: &mut dyn FnMut(&'a Value, Take<'_, 'a>) -> Result<Value, SurfaceError>,
 ) -> Result<bool, SurfaceError> {
-    let Some(selections) = node["selections"].as_array() else {
+    if node["component"] != "Modal" || node.get("selections").is_none() {
         return Ok(true);
-    };
-    for selection in selections {
+    }
+    for selection in components(&node["selections"])? {
         let menu = mount(take(text(&selection["menu"])?)?, take)?;
         parts.push(json!({"type":1,"components":[menu]}));
     }
     Ok(!components(&node["fields"])?.is_empty())
+}
+
+pub(super) fn check_flags(node: &Value) -> Result<(), SurfaceError> {
+    if ["oneShot", "submitOnSelect"]
+        .iter()
+        .any(|key| node.get(*key).is_some_and(|v| !v.is_boolean()))
+    {
+        return Err(SurfaceError("invalid control flag"));
+    }
+    Ok(())
 }
 
 fn control<'a>(
@@ -326,12 +337,7 @@ fn control<'a>(
     take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>,
     strict: bool,
 ) -> Result<(Value, Control), SurfaceError> {
-    if ["oneShot", "submitOnSelect"]
-        .iter()
-        .any(|key| node.get(*key).is_some_and(|v| !v.is_boolean()))
-    {
-        return Err(SurfaceError("invalid control flag"));
-    }
+    check_flags(node)?;
     Ok(match node["component"].as_str() {
         Some("Modal") if surface.catalog == OPENUI => {
             let title = limited(&node["title"], 45)?;

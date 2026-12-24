@@ -80,8 +80,11 @@ impl Surface {
             }) else {
                 continue;
             };
+            render::check_flags(node)?;
+            if fields.len() > 5 {
+                return Err(SurfaceError("expected 1–5 modal fields"));
+            }
             let modal = text(&node["id"])?.to_owned();
-            let one_shot = node.get("oneShot").cloned();
             let mut names = HashSet::new();
             for field in fields {
                 if !names.insert(text(&field["id"])?) {
@@ -93,15 +96,15 @@ impl Surface {
                 .cloned()
                 .partition(|field| field["type"] == "select");
             let one_shot = if selects.len() == 1 {
-                one_shot
+                node["oneShot"].clone()
             } else {
-                Some(json!(false))
+                json!(false)
             };
             let mut selections = Vec::new();
             for field in selects {
                 let (mut menu, selection) = self.promoted_select(&modal, field)?;
                 menu["submitOnSelect"] = json!(inputs.is_empty());
-                if let Some(one_shot) = &one_shot {
+                if !one_shot.is_null() {
                     menu["oneShot"] = one_shot.clone();
                 }
                 self.nodes.push(menu);
