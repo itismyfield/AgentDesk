@@ -98,8 +98,8 @@ pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
                     .flat_map(|by| &by.reasons)
                     .map(|by| &**by)
                     .collect();
-                let place = format!("{} {}", stage.name, made.instance_key);
-                listed.push(format!("{}: {}", place.trim_end(), why.join("; ")));
+                let place = case.place(made);
+                listed.push(format!("{} {place}: {}", stage.name, why.join("; ")));
             }
         }
     }

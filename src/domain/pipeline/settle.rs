@@ -206,14 +206,15 @@ impl Case {
         }
         let accepts = ask.accepts.get(key);
         let targets = ask.targets.iter().flatten().filter(|_| key == "remake");
-        for run in &mut self.runs {
+        for made in 0..self.runs.len() {
+            let run = &mut self.runs[made];
             if let Some((_, draft)) = accepts.filter(|(id, _)| *id == run.id) {
                 run.accept(by.id, draft.clone());
             }
             if targets.clone().any(|id| *id == run.id) {
                 run.revoked_at = Some(self.now);
-                run.outcome = Some(Outcome::Rejected);
                 again.push(run.clone());
+                self.strike(made, Failure::new(Some(by.id), reason));
             }
         }
         let restarts = again.into_iter().map(|run| {

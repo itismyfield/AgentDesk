@@ -188,10 +188,15 @@ impl Case {
         stages.filter(|(_, runs)| !runs.is_empty()).collect()
     }
 
+    pub fn place(&self, run: &Run) -> String {
+        let place = format!("{} {}회차", run.instance_key, self.round(run));
+        place.trim_start().to_owned()
+    }
+
     pub fn posted(
         &self,
         run: &Run,
-        mut reasons: Vec<String>,
+        reasons: Vec<String>,
         link: &str,
         fits: impl Fn(&str) -> bool,
     ) -> Option<String> {
@@ -201,10 +206,7 @@ impl Case {
         let taken = taken.unwrap_or_default();
         let listed = |whole: bool| {
             let stages = taken.iter().map(|(stage, runs)| {
-                let places = runs.iter().map(|run| {
-                    let place = format!("{} {}회차", run.instance_key, self.round(run));
-                    place.trim_start().to_owned()
-                });
+                let places = runs.iter().map(|run| self.place(run));
                 let shown = match whole {
                     true => places.collect::<Vec<_>>().join(", "),
                     false => format!("{}곳", runs.len()),
@@ -213,32 +215,28 @@ impl Case {
             });
             stages.collect::<String>()
         };
-        let (mut question, every, mut whole) = (asked.clone(), reasons.len(), true);
-        loop {
-            let mut text = question.clone();
+        let text = |question: &str, whole: bool, kept: usize| {
+            let mut text = question.to_owned();
             if !taken.is_empty() {
                 text += "\n\n기준에 못 미쳤지만 가장 나은 결과로 채운 곳:";
                 text += &listed(whole);
             }
             text += "\n\n";
-            text.extend(reasons.iter().map(|by| format!("- {by}\n")));
-            if !whole || reasons.len() < every || question.len() < asked.len() {
+            text.extend(reasons[..kept].iter().map(|by| format!("- {by}\n")));
+            if !whole || kept < reasons.len() || question.len() < asked.len() {
                 let id = run.id;
                 text += &format!("줄인 내용 전체: `agentdesk project run show {id}`\n");
             }
-            text += link;
-            if fits(&text) {
-                return Some(text);
-            }
-            if reasons.pop().is_some() {
-                continue;
-            }
-            if whole && !taken.is_empty() {
-                whole = false;
-                continue;
-            }
-            question.pop()?;
-        }
+            text + link
+        };
+        let every = reasons.len();
+        let whole = fits(&text(asked, true, every)) || fits(&text(asked, true, 0));
+        let mut kept = (0..=every).rev().map(|kept| text(asked, whole, kept));
+        kept.find(|text| fits(text)).or_else(|| {
+            let cuts = asked.char_indices().rev();
+            let mut cut = cuts.map(|(end, _)| text(&asked[..end], whole, 0));
+            cut.find(|text| fits(text))
+        })
     }
 
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
