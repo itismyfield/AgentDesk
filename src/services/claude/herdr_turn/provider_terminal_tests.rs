@@ -10,6 +10,24 @@ const RESULT: &str = r#"{"type":"result","subtype":"success","result":"answer"}"
 const PROMPT: &str = r#"{"type":"user","message":{"role":"user","content":"question"}}"#;
 const TURN_END: &str = r#"{"type":"system","subtype":"turn_duration","durationMs":10}"#;
 
+#[test]
+fn session_start_cancellation_is_not_a_launch_timeout() {
+    let token = CancelToken::new();
+    let check = |left| check_session_start_wait(Some(&token), left, || "launch timeout".into());
+    assert_eq!(check(SESSION_START_WAIT), Ok(()));
+    assert_eq!(check(Duration::ZERO), Err("launch timeout".into()));
+    token.publish_cancel("explicit_stop private detail");
+    for left in [SESSION_START_WAIT, Duration::ZERO] {
+        assert_eq!(
+            check_session_start_wait(Some(&token), left, || panic!("cancel is not a timeout")),
+            Err(
+                "herdr turn: cancelled while waiting for Claude SessionStart (explicit_stop)"
+                    .into()
+            )
+        );
+    }
+}
+
 fn herdr_token() -> Arc<CancelToken> {
     let token = Arc::new(CancelToken::new());
     let owner = HostedOwner {
