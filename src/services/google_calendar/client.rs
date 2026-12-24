@@ -283,3 +283,133 @@ impl WireEvent {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{calendar, integration_sync, test_postgres_db::TestPostgresDb};
+    use axum::{Json, extract::Query, response::IntoResponse, routing::get};
+    use serde_json::json;
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    #[tokio::test]
+    async fn google_http_sync_keeps_instant_events_and_resumes_from_its_token_pg() {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let session = crate::db::user_sessions::Secret::generate();
+        sqlx::query(
+            "INSERT INTO user_sessions(token_hash,user_id,discord_user_id,secure,expires_at)
+             VALUES ($1,'u_owner','42',true,now()+interval '30 days')",
+        )
+        .bind(&session.hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let seen = reads.clone();
+        let google = axum::Router::new().route(
+            "/events",
+            get(
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    let token = query.get("syncToken").cloned();
+                    let page = query.get("pageToken").cloned();
+                    seen.lock().unwrap().push((token.clone(), page.clone()));
+                    let event = |id: &str, end: &str| {
+                        json!({
+                            "id": id, "status": "confirmed", "summary": id,
+                            "start": {"dateTime": "2026-12-24T00:00:00+09:00"},
+                            "end": {"dateTime": end},
+                            "updated": "2026-12-24T01:02:03Z",
+                        })
+                    };
+                    match (token.as_deref(), page.as_deref()) {
+                        (None, None) => Json(json!({
+                            "items": [event("instant", "2026-12-24T00:00:00+09:00")],
+                            "nextPageToken": "p2",
+                        }))
+                        .into_response(),
+                        (None, Some("p2")) => Json(json!({
+                            "items": [event("meeting", "2026-12-24T01:00:00+09:00")],
+                            "nextSyncToken": "first",
+                        }))
+                        .into_response(),
+                        (Some("first"), None) => Json(json!({
+                            "items": [{"id": "meeting", "status": "cancelled"}],
+                            "nextSyncToken": "second",
+                        }))
+                        .into_response(),
+                        _ => StatusCode::GONE.into_response(),
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, google).await.unwrap() });
+        let client = GoogleClient {
+            http: Client::builder().no_proxy().build().unwrap(),
+            token: "fixture".into(),
+            endpoint: Url::parse(&format!("http://{address}/events")).unwrap(),
+        };
+
+        let shown = async |from: &str, to: &str| {
+            let range = calendar::Range {
+                from: from.parse().unwrap(),
+                to: to.parse().unwrap(),
+                workspace: None,
+                after: None,
+                limit: 10,
+            };
+            let selection = calendar::Selection::Google {
+                owner: "42",
+                calendar: "primary",
+            };
+            let mut conn = pool.acquire().await.unwrap();
+            calendar::entries(&mut conn, selection, &range)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| row.entry.id)
+                .collect::<Vec<_>>()
+        };
+        for expected in [
+            vec!["google:instant", "google:meeting"],
+            vec!["google:instant"],
+            vec!["google:instant", "google:meeting"],
+        ] {
+            sqlx::query("UPDATE google_calendar_sync SET checked_at=now()-interval '61 seconds'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let lease = integration_sync::claim(&pool, "42", "primary", &session.hash)
+                .await
+                .unwrap()
+                .unwrap();
+            super::super::sync::run_claimed(&pool, "42", "primary", &lease, &client)
+                .await
+                .unwrap();
+            assert_eq!(shown("2026-12-24", "2026-12-25").await, expected);
+            assert!(shown("2026-12-23", "2026-12-24").await.is_empty());
+        }
+        let read = |token: Option<&str>, page: Option<&str>| {
+            (token.map(str::to_owned), page.map(str::to_owned))
+        };
+        assert_eq!(
+            *reads.lock().unwrap(),
+            [
+                read(None, None),
+                read(None, Some("p2")),
+                read(Some("first"), None),
+                read(Some("second"), None),
+                read(None, None),
+                read(None, Some("p2")),
+            ]
+        );
+        pool.close().await;
+        fixture.drop().await;
+    }
+}
