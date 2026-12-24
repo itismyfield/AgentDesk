@@ -1,6 +1,11 @@
 use super::*;
-use crate::services::tui_o::shadow::ShadowProvider;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
+use crate::services::tui_o::shadow::identity::{RecordFact, classify_with_version};
+use crate::services::tui_o::shadow::unit_plan::split_payload;
+use crate::services::tui_o::shadow::{ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind};
+use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::ledger::settlement::ReplayScope;
+use crate::services::tui_o::writer::input_notices::needs_origin;
 use std::time::{Duration, SystemTime};
 
 const SPOOL_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -21,6 +26,64 @@ impl super::super::rotation::SourceLink {
             .iter()
             .chain(self.hot_candidate.iter().map(|hot| &hot.parent))
     }
+}
+
+fn tail_settled(
+    ledger: &LedgerState,
+    (channel_id, provider): (u64, ShadowProvider),
+    source: &SourceId,
+    record: &CapturedRecord,
+    version: u32,
+) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&record.line) else {
+        return record.line.iter().all(u8::is_ascii_whitespace);
+    };
+    let delivered = |native_key: String, kind, pieces: usize| {
+        let key = UnitKey {
+            channel_id,
+            provider,
+            native_key,
+            kind,
+        };
+        ledger.excluded(&key).is_some()
+            || (pieces > 0
+                && (0..pieces as u32).all(|index| {
+                    ledger
+                        .latest_piece(&key, index)
+                        .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))))
+                }))
+    };
+    let notices = ledger.input_notices();
+    let id = (source.clone(), record.start, record.end);
+    if (provider == ShadowProvider::Claude && ClaudeRecord::new(&value).refusal())
+        || (needs_origin(record)
+            && !notices.evidence.contains_key(&id)
+            && !notices.settled.contains_key(&id))
+    {
+        return false;
+    }
+    classify_with_version(provider, &value, version)
+        .into_iter()
+        .all(|fact| match fact {
+            RecordFact::Unit(key, kind, content) => {
+                delivered(key, kind, split_payload(&content, version).0.len())
+            }
+            RecordFact::Announced(key, kind) => delivered(key, kind, 1),
+            RecordFact::Blocked(_) => false,
+            RecordFact::Idle(_) => {
+                value
+                    .pointer("/payload/error")
+                    .is_none_or(serde_json::Value::is_null)
+                    && ledger.summary_turn_marks().into_iter().all(|mark| {
+                        let first = mark.strip_suffix("#turn").unwrap_or(&mark);
+                        delivered(format!("{first}{TURN_SUMMARY_SUFFIX}"), UnitKind::Tool, 1)
+                    })
+            }
+            RecordFact::Prompt(..)
+            | RecordFact::Assistant
+            | RecordFact::TurnStart(_)
+            | RecordFact::UnplacedResumeChrome => true,
+        })
 }
 
 impl super::super::OStore {
@@ -91,17 +154,14 @@ impl super::super::OStore {
                 return Ok(false);
             }
             if !paths.is_empty() {
-                let Some(proof) = replay::selected(
+                let proof = replay::selected(
                     cursor,
                     stored.settled_replay.as_ref(),
                     ledger.settled_replay(source),
-                ) else {
-                    return Ok(false);
-                };
-                if proof.captured_through != cursor.captured_through
-                    || !proof.open_holes.is_empty()
-                    || Some((proof.bind_seq, proof.owed_from)) != scope
-                {
+                );
+                if proof.is_some_and(|proof| {
+                    !proof.open_holes.is_empty() || Some((proof.bind_seq, proof.owed_from)) != scope
+                }) {
                     return Ok(false);
                 }
                 paths.sort_unstable_by_key(|(start, _)| *start);
@@ -109,9 +169,52 @@ impl super::super::OStore {
                     if start != end {
                         return Ok(false);
                     }
-                    let Some(scan) = proof.probe_segment(source, start, &path)? else {
-                        return Ok(false);
+                    let certified = match proof {
+                        Some(proof) => proof.probe_segment(source, start, &path)?,
+                        None => None,
                     };
+                    if let Some(scan) = certified {
+                        end = scan.end;
+                        continue;
+                    }
+                    let proven = match proof.and_then(|proof| proof.manifest(start)) {
+                        None => start,
+                        Some(old) => match &stored.spool_tip {
+                            Some(tip)
+                                if tip.proves_extension(old)
+                                    && tip.manifest.probe_segment(source, &path)?.is_some() =>
+                            {
+                                old.end
+                            }
+                            _ => return Ok(false),
+                        },
+                    };
+                    let mut settled = true;
+                    let (header, _) = read_header(&path, &mut BufReader::new(File::open(&path)?))?;
+                    let version = header.identity_version;
+                    let scan = scan_segment(&path, |frame| {
+                        settled &= frame.start() < proven
+                            || match &frame {
+                                SpoolFrame::Record(record) => provider.is_some_and(|provider| {
+                                    tail_settled(
+                                        &ledger,
+                                        (channel, provider),
+                                        source,
+                                        record,
+                                        version,
+                                    )
+                                }),
+                                SpoolFrame::Skipped { start, .. } => *start == origin && origin > 0,
+                            };
+                    })?;
+                    if !settled
+                        || scan.torn
+                        || scan.header.start_offset != start
+                        || scan.header.source_id != *source
+                        || !READABLE_IDENTITY_VERSIONS.contains(&version)
+                    {
+                        return Ok(false);
+                    }
                     end = scan.end;
                 }
             }
