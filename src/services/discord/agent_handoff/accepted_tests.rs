@@ -47,9 +47,11 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use crate::server::routes::{AppState, agents::agent_handoff};
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
+    use crate::services::discord::{mailbox_finish_turn, mailbox_try_start_turn};
+    use crate::services::provider::CancelToken;
     use axum::Json;
     use axum::extract::{Path, State};
-    use poise::serenity_prelude::ChannelId;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     use std::sync::{Arc, atomic::Ordering};
 
     if !api_child(concat!(
@@ -70,6 +72,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let tui = admit_child_thread(parent, thread, kind);
     let bound = parent.to_string();
     crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
     let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
         Arc::new(host.pool.clone()),
         Some(host.registry.clone()),
@@ -77,7 +80,8 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let requester = 7_336_003_u64;
     host.mock.add_thread_kind(requester, parent.get(), 12);
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
-    let delegate = async |origin: &str, channel: Option<u64>, report: Option<&str>| {
+    let due = chrono::Utc::now() + chrono::Duration::minutes(10);
+    let delegate = async |to: &str, origin: &str, channel: Option<u64>, report: Option<&str>| {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(host.pool.clone()),
@@ -90,25 +94,31 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         let body = serde_json::from_value(serde_json::json!({
             "from_agent_id":AGENT, "prompt":"고객 홍길동 환불 조사", "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
-            "report_by":report
+            "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
         }))
         .unwrap();
         let (status, Json(value)) =
-            Box::pin(agent_handoff(State(state), Path(AGENT.into()), Json(body))).await;
+            Box::pin(agent_handoff(State(state), Path(to.into()), Json(body))).await;
         (status.as_u16(), value)
     };
+
+    let without_worker = delegate("expert", "G-0", Some(parent.get()), None).await;
+    host.mock.close_thread(thread.get(), false);
+    let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some("worker_direct")).await;
+    assert_eq!(status, 503, "{unstarted}");
+    host.mock.add_thread_kind(thread.get(), parent.get(), 12);
 
     HeadlessHost::count_dispatches(thread);
     let capture = host.capture_turn(thread, "worker");
     host.mock.hold_accept.store(true, Ordering::SeqCst);
     let ((status, first), (retry_status, retry), ()) = {
-        let first = delegate("G-1", Some(requester), Some("worker_direct"));
+        let first = delegate(AGENT, "G-1", Some(requester), Some("worker_direct"));
         tokio::pin!(first);
         tokio::select! {
             result = &mut first => panic!("missing accept card: {result:?}"),
             _ = host.mock.accept_started.notified() => {}
         }
-        let retry = delegate("G-1", None, None);
+        let retry = delegate(AGENT, "G-1", None, None);
         let release = async {
             host.mock.release_accept.notify_one();
         };
@@ -118,9 +128,21 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(first["channel_id"], thread.to_string());
     assert_eq!(first["status"], "started");
     assert_eq!(retry_status, 200, "{retry}");
-    let (status, refused) = delegate("G-2", Some(parent.get()), None).await;
+    let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
     assert_eq!(status, 403, "{refused}");
     assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
+    assert!(
+        mailbox_try_start_turn(
+            &host.shared,
+            parent,
+            Arc::new(CancelToken::new()),
+            UserId::new(1),
+            MessageId::new(7_336_100),
+        )
+        .await
+    );
+    let beside_worker = delegate("expert", "G-3", Some(parent.get()), None).await;
+    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, parent).await;
     let (submitted, _) = capture.await;
     assert!(submitted.contains("고객 홍길동 환불 조사"), "{submitted}");
     assert_eq!(retry["turn_id"], first["turn_id"]);
@@ -142,6 +164,22 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"))
         .count();
     assert_eq!(cards, 1);
+    let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
+    let kept: Option<i64> = sqlx::query_scalar(
+        "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
+          WHERE entity_type = 'delegation_target'",
+    )
+    .fetch_one(&host.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (beside_worker, &ended_worker["error"], kept),
+        (
+            without_worker,
+            &serde_json::json!("delegation_worker_cannot_delegate"),
+            Some(due.timestamp_millis())
+        )
+    );
     outbox.abort();
     drop((tui, hosts));
     host.close().await;
