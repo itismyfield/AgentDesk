@@ -1,6 +1,3 @@
-//! Known token prefixes are masked only at a
-//! token boundary, so ordinary words containing `sk-`/`eyJ`/`AKIA`/`ghp_` stay intact.
-
 use super::redact_token_prefixes;
 
 #[test]
