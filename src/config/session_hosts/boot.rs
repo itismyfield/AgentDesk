@@ -74,6 +74,13 @@ impl BootSessionHosts {
         &self.channels
     }
 
+    pub fn channel_endpoints(&self) -> BTreeMap<u64, &str> {
+        self.channels
+            .iter()
+            .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
+            .collect()
+    }
+
     pub fn config(&self) -> &SessionHostsConfig {
         &self.config
     }

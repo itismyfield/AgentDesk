@@ -1235,21 +1235,25 @@ mod agent_telemetry {
         let (start, end) = (time("window_start"), time("window_end"));
         assert_eq!(end - start, Duration::hours(24));
         let minutes = |minutes: i64| minutes * 60_000;
-        let edge = (at(60) - start).num_milliseconds() - minutes(10);
+        let edge = (at(60) - start).num_milliseconds();
         let working = edge + minutes(90 + 30 + 10);
         let waiting = minutes(30 + 15) + (end - at(1_430)).num_milliseconds();
         let idle = minutes(420 - 130 - 30);
-        let unknown = 86_400_000 - working - minutes(10) - waiting - idle;
+        assert!(split.get("tool_calls_ms").is_none(), "{split}");
         for (key, expected) in [
             ("window_ms", 86_400_000),
             ("working_ms", working),
-            ("tool_calls_ms", minutes(10)),
+            ("tool_calls_count", 3),
             ("waiting_human_ms", waiting),
             ("idle_ms", idle),
-            ("unknown_ms", unknown),
         ] {
             assert_eq!(split[key], expected, "{key}: {split}");
         }
+        let accounted_ms: i64 = ["working_ms", "waiting_human_ms", "idle_ms", "unknown_ms"]
+            .iter()
+            .map(|&key| split[key].as_i64().unwrap())
+            .sum();
+        assert_eq!(split["window_ms"], accounted_ms);
         assert_eq!(
             split["coverage"],
             json!({"turns_count": 5, "tool_timed_count": 1, "tool_untimed_count": 2,
@@ -1257,8 +1261,9 @@ mod agent_telemetry {
         );
         let (_, _, week) = fetch(AGENT, "time-split?window=7d", None).await;
         assert_eq!(week["window_ms"], 604_800_000);
-        assert_eq!(week["working_ms"], minutes(120 - 10 + 130));
+        assert_eq!(week["working_ms"], minutes(120 + 130));
         let (_, _, blank) = fetch("i8555-blank", "time-split", None).await;
+        assert_eq!(blank["tool_calls_count"], 0);
         assert_eq!(
             (&blank["idle_ms"], &blank["unknown_ms"]),
             (&json!(0), &json!(86_400_000))
