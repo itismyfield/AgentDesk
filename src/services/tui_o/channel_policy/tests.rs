@@ -595,3 +595,24 @@ fn foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery(
     }
     assert_eq!(std::fs::read(ledger(ids[2])).unwrap(), b"{");
 }
+
+#[test]
+fn external_callers_must_be_configured_agents() {
+    let validate = |caller: &str| {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{"id":"asker", "name":"Asker"}],
+            "remote_agents": {
+                "callers": {"dot": [caller]},
+                "mailbox": {"home_node":"single-node",
+                    "register":"127.0.0.1:43101", "replies":"127.0.0.1:43102"}
+            }
+        }))
+        .unwrap();
+        BootChannels::validate(&config)
+            .unwrap()
+            .validate_remote_agents(&config)
+    };
+    validate("asker").unwrap();
+    assert!(validate("absent").is_err());
+}

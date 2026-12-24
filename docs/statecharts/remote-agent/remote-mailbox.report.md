@@ -16,3 +16,5 @@ One row represents one original Discord message. A committed attempt is the fenc
 TLC for the normal configuration reached 17 distinct states and 27 steps. HomeOnly, NoResend, AtomicNotice, OneAnswer, BoundedProgress and EventuallySettled held. The four negative controls deliberately allow a foreign claim, a second attempt, a split notice or a second final. They must respectively violate HomeOnly, NoResend, AtomicNotice and OneAnswer.
 
 Weak fairness of resolution assumes the database and expiry worker eventually run. A failed transaction models stuttering; the sweep can settle the still-fenced attempt. The chart ends at the durable outbox, not at Discord receipt. The model does not verify the application, a particular provider, scheduler latency or transport behavior.
+
+Agent questions (#9573) use the same states and transitions. `ask` in `src/services/remote_agent_mailbox/store.rs` replaces the Discord message as Init, and the settled row itself is the durable obligation: it has no outbox ID, and the caller reads it by request ID. The model does not cover that read.
