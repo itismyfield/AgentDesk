@@ -9,8 +9,7 @@ use serde_json::Value;
 use super::health::HealthRegistry;
 use super::{Data, Error};
 use crate::services::agents::delegation::{
-    Actor, Click, Delegation, DelegationControl, StopFence, click_reply, parse_click,
-    requester_agent,
+    Actor, Click, Delegation, DelegationControl, click_reply, parse_click,
 };
 
 pub(crate) async fn accept_card(
@@ -107,7 +106,7 @@ pub(super) async fn component(
                     component.channel_id,
                     parent,
                 );
-                click_reply(&Loopback(&data.shared), click, &origin, &actor).await
+                click_reply(&Loopback, click, &origin, &actor).await
             }
             Err(error) => ["위임 카드를 읽지 못했습니다: ", &error].concat(),
         }
@@ -123,27 +122,21 @@ pub(super) async fn component(
     Ok(true)
 }
 
-/// The server's own input-result and channel turn cancel routes, called over loopback.
-struct Loopback<'a>(&'a super::SharedData);
+struct Loopback;
 
 #[async_trait::async_trait]
-impl DelegationControl for Loopback<'_> {
+impl DelegationControl for Loopback {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String> {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(
-        &self,
-        channel_id: &str,
-        origin_id: &str,
-        expected_execution_id: Option<&str>,
-    ) -> Result<Value, String> {
-        let pool = self.0.pg_pool.as_ref().ok_or("delegation unavailable")?;
-        let fence = StopFence {
-            expected_execution_id: expected_execution_id.map(str::to_string),
-            requester_agent_id: requester_agent(pool, origin_id).await?,
-            delegation_origin_id: origin_id.to_string(),
-        };
-        super::internal_api::stop_delegation(channel_id, &fence).await
+    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
+        let id = format!("delegation:{origin_id}");
+        let mut answer = super::internal_api::stop_automation(&id).await?;
+        let results = answer["results"].as_array_mut().into_iter().flatten();
+        let own = results
+            .into_iter()
+            .find(|result| result["id"] == id.as_str());
+        Ok(own.map(Value::take).unwrap_or_default())
     }
 }

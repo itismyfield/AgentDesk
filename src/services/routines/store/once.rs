@@ -1,5 +1,16 @@
 use super::*;
 use crate::services::platform::resolve_self_instance_id_without_config as node;
+
+pub const INPUT_LOCK: &str = "routine_input";
+
+pub(super) fn routine_input_origin(routine: &str, run: &str, one_shot: bool) -> String {
+    if one_shot {
+        format!("routine:{routine}:once")
+    } else {
+        format!("routine:{routine}:run:{run}")
+    }
+}
+
 impl RoutineStore {
     pub(in crate::services::routines) async fn input_origin(
         &self,
@@ -9,13 +20,11 @@ impl RoutineStore {
         channel: u64,
     ) -> Result<String> {
         let spec = self.run_spec(&claimed.run_id).await?;
-        if spec["one_shot"] != true {
-            return Ok(format!(
-                "routine:{}:run:{}",
-                claimed.routine_id, claimed.run_id
-            ));
+        let one_shot = spec["one_shot"] == true;
+        let origin = routine_input_origin(&claimed.routine_id, &claimed.run_id, one_shot);
+        if !one_shot {
+            return Ok(origin);
         }
-        let origin = format!("routine:{}:once", claimed.routine_id);
         let mut location = json!({"node":node(),"input_provider":provider,"input_channel_id":parent,"input_origin":origin});
         if channel != parent {
             location["input_thread_id"] = json!(channel);

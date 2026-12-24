@@ -1666,10 +1666,10 @@ async fn attach_command_watch(
             &Default::default(),
             None,
             crate::services::routines::store::RoutineLifecycle {
-                check_state: None,
                 wake_on_check: true,
                 one_shot: true,
                 expires_at: Some(Utc::now() + Duration::hours(1)),
+                ..Default::default()
             },
         )
         .await

@@ -69,7 +69,7 @@ stages:
     run: {tool: image_generate, with: {aspect: "16:9"}}
     outputs: {frame: file}
     limit: 3
-    on_limit: [retry, accept, stop]
+    on_limit: best
     timeout_min: 20
   - id: frame_check
     name: 정지 그림 규격 검사
@@ -113,7 +113,7 @@ stages:
     run: {tool: video_generate}
     outputs: {clip: file}
     limit: 2
-    on_limit: [retry, accept, stop]
+    on_limit: best
     timeout_min: 60
   - id: clip_check
     name: 영상 규격 검사
@@ -154,7 +154,7 @@ stages:
   - id: edit
     name: 편집
     needs: [script, compose]
-    run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다."}
+    run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다. 사람이 장면 자체를 다시 만들라고 했으면 편집하지 말고 그 장면을 `redo`로 돌려보낸다(`agentdesk project item redo <프로젝트> <일감> --stage clip --key <장면 key> --reason <고칠 점> --agent <내 ID>`). 합성본이 이전 회차와 다르면 이미 다시 만든 것이니 편집한다."}
     outputs: {final: file}
     limit: 3
     on_limit: [retry, accept, stop]
@@ -177,4 +177,6 @@ stages:
     run:
       decision:
         ask: "이 완성본으로 확정할까요?"
-        options: [{key: approve, label: 확정, result: pass}, {key: rework, label: 다시 편집, result: fail}]
+        options:
+          - {key: approve, label: 확정, result: pass}
+          - {key: rework, label: 고칠 점 적고 돌려보내기, detail: "고칠 점을 의견으로 먼저 적고 누릅니다. 장면을 다시 만들려면 장면 번호(예: s02)를 함께 적습니다.", result: fail}
