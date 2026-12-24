@@ -42,6 +42,7 @@ pub(super) struct ToolCardRun {
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
+    scripts: Scripts,
     pub(super) closed: Vec<Vec<Row>>,
     pub(super) edits: Edits,
 }
@@ -59,6 +60,7 @@ impl ToolCardRun {
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
+            scripts: Scripts::default(),
             closed: Vec::new(),
             edits: Edits::default(),
         }
@@ -112,6 +114,15 @@ impl ToolCardRun {
             .and_then(Value::as_str)
             .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
             .map(|at| at.to_utc());
+        if self.scripts.start_turn(value) {
+            self.edits.forget_settled();
+        }
+        if let Some(id) = self.scripts.observe(value, self.observed_at) {
+            if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
+                row.status = '✗';
+            }
+            self.edits.fail_settled(&id);
+        }
         if self
             .first_at
             .zip(self.observed_at)
@@ -121,6 +132,12 @@ impl ToolCardRun {
         } else {
             Vec::new()
         }
+    }
+
+    pub(super) fn script_failed(&self, value: &Value) -> Option<bool> {
+        let id = value.pointer("/payload/call_id")?.as_str()?;
+        let script = self.scripts.calls.iter().find(|script| script.id == id)?;
+        script.failed.then_some(true)
     }
 
     pub(super) fn tools(&self, provider: ShadowProvider, value: &Value) -> Vec<ToolMeta> {
@@ -285,6 +302,79 @@ impl ToolCardRun {
             (self.first_at, self.deadline) = time;
         }
         out
+    }
+}
+
+#[derive(Default)]
+struct Scripts {
+    turn: Option<String>,
+    calls: Vec<Script>,
+}
+
+struct Script {
+    id: String,
+    ended: Option<DateTime<Utc>>,
+    failed: bool,
+}
+
+impl Scripts {
+    fn start_turn(&mut self, value: &Value) -> bool {
+        let payload = &value["payload"];
+        let turn = payload["turn_id"].as_str();
+        let started = payload["type"] == "task_started" && turn != self.turn.as_deref();
+        if started {
+            self.turn = turn.map(Into::into);
+            self.calls.clear();
+        }
+        started
+    }
+
+    fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<String> {
+        let payload = &value["payload"];
+        let id = payload["call_id"].as_str();
+        let known = self
+            .calls
+            .iter_mut()
+            .find(|script| Some(script.id.as_str()) == id);
+        match (payload["type"].as_str()?, known) {
+            ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
+                id: id?.into(),
+                ended: None,
+                failed: false,
+            }),
+            ("custom_tool_call_output", Some(script)) => {
+                script.ended.get_or_insert(at.unwrap_or_default());
+            }
+            ("item_completed", _) => return self.command_failed(payload),
+            _ => {}
+        }
+        None
+    }
+
+    fn command_failed(&mut self, payload: &Value) -> Option<String> {
+        let item = &payload["item"];
+        if item["type"] != "CommandExecution"
+            || !item["id"].as_str()?.starts_with("exec-")
+            || item["exit_code"].as_i64()? == 0
+            || payload["turn_id"].as_str() != self.turn.as_deref()
+        {
+            return None;
+        }
+        let started = payload["started_at_ms"]
+            .as_i64()
+            .and_then(DateTime::from_timestamp_millis);
+        let owner = self
+            .calls
+            .iter()
+            .position(|script| {
+                script
+                    .ended
+                    .is_none_or(|ended| started.is_some_and(|at| at <= ended))
+            })
+            .or(self.calls.len().checked_sub(1))?;
+        let script = &mut self.calls[owner];
+        script.failed = true;
+        script.ended.map(|_| script.id.clone())
     }
 }
 
