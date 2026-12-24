@@ -15,6 +15,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -132,6 +133,34 @@ class NormalFormTests(unittest.TestCase):
     def test_indentation_and_blank_line_reflow_reads_as_comment_only(self) -> None:
         self.assertSameCode("fn a() {\n    let x = 1;\n}\n", "fn a() {\n\nlet x = 1;\n}\n")
 
+    def test_rustfmt_fallback_fails_closed_on_formatter_errors(self) -> None:
+        before = "pub enum E { A { n: u32 } }"
+        after = "pub enum E { A { n: u32, } }"
+        for error in (FileNotFoundError("rustfmt"), subprocess.CalledProcessError(1, "rustfmt"),
+                      subprocess.TimeoutExpired("rustfmt", 30)):
+            with self.subTest(error=error), mock.patch.object(checker.subprocess, "run", side_effect=error) as run:
+                self.assertFalse(checker.rustfmt_equivalent(before, after))
+                run.assert_called_once()
+
+    def test_rustfmt_output_cannot_authorize_changes_outside_enum_fields(self) -> None:
+        for suffix_before, suffix_after in (
+            ("fn f() { let _ = (1); }", "fn f() { let _ = (1,); }"),
+            ("m! { Foo { value: 1 } }", "m! { Foo { value: 1, } }"),
+            ("fn f() { let _ = 1 + 2; }", "fn f() { let _ = 1 - 2; }"),
+            ("fn f() { let _ = \"hello\"; }", "fn f() { let _ = \"bye\"; }"),
+            ("fn f() { let _ = 1; }", "fn g() { let _ = 1; }"),
+            ("#[my_macro] pub enum G { A { n: u32 } }", "#[my_macro] pub enum G { A { n: u32, } }"),
+            ("m! { enum G { A { n: u32 } } }", "m! { enum G { A { n: u32, } } }"),
+            ("#[derive(CloneCopy)] pub enum G { A { n: u32 } }", "#[derive(CloneCopy)] pub enum G { A { n: u32, } }"),
+            ("", "/* unclosed"),
+        ):
+            before = "pub enum E { A { n: u32 } }\n" + suffix_before
+            after = "pub enum E { A { n: u32, } }\n" + suffix_after
+            with self.subTest(suffix_after=suffix_after), mock.patch.object(checker.subprocess, "run") as run:
+                run.return_value.stdout = after
+                self.assertFalse(checker.rustfmt_equivalent(before, after))
+                run.assert_called_once()
+
     def test_reported_lines_point_at_the_diverging_source(self) -> None:
         before = "// header\nfn a() {\n    let x = 1;\n}\n"
         after = "fn a() {\n    let x = 2;\n}\n"
@@ -204,6 +233,51 @@ class GitIntegrationTests(unittest.TestCase):
         result = self.run_checker(base, "HEAD")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("changed Rust files: 1", result.stdout)
+
+    def test_rustfmt_after_comment_removal_accepts_six_enum_commas(self) -> None:
+        (self.root / "rust-toolchain.toml").write_bytes((REPO_ROOT / "rust-toolchain.toml").read_bytes())
+        before = ""
+        head = ""
+        for name in ("Decision", "Admission"):
+            before += f"#[derive(Clone, Debug, PartialEq, Eq)]\npub enum {name} {{\n"
+            head += f"#[derive(Clone, Debug, PartialEq, Eq)]\npub enum {name} {{\n"
+            for variant in ("First", "Second", "Third"):
+                before += f"    /// text about {variant}\n    {variant} {{ value: String }},\n"
+                head += f"    {variant} {{\n        value: String,\n    }},\n"
+            tail = "    Deferred {\n        existing_target_instance_id: String,\n        existing_outbox_id: i64,\n    },\n}\n\n"
+            before += "    /// text about Deferred\n" + tail
+            head += tail
+        self.write("src/lib.rs", before)
+        base = self.commit("enum with variant docs")
+        formatted = subprocess.run(
+            ["rustfmt", "--edition", "2024", "--config", "skip_children=true"],
+            input="".join(line for line in before.splitlines(keepends=True) if "///" not in line),
+            text=True, capture_output=True, check=True, cwd=REPO_ROOT,
+        ).stdout
+        self.assertEqual(formatted.strip(), head.strip())
+        self.write("src/lib.rs", formatted)
+        self.assertEqual(self.run_checker(base).returncode, 0)
+        self.commit("strip docs and format")
+        result = self.run_checker(base, "HEAD")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for changed in (formatted.replace("value: String", "value: u64", 1),
+                        formatted.replace("First {", "Changed {", 1)):
+            self.write("src/lib.rs", changed)
+            self.assertEqual(self.run_checker(base).returncode, 1)
+
+    def test_rustfmt_fallback_never_accepts_tuple_macro_or_literal_changes(self) -> None:
+        for before, after in (
+            ("fn f() { let _ = (1); }\n", "fn f() { let _ = (1,); }\n"),
+            ("fn f() { let _ = 1 + 2; }\n", "fn f() { let _ = 1 - 2; }\n"),
+            ("fn f() { let _ = r##\"a // b\"##; }\n", "fn f() { let _ = r##\"a // c\"##; }\n"),
+            ("m!{ Foo { value: 1 } }\n", "m!{ Foo { value: 1, } }\n"),
+            ("fn f() { let _ = [1, 2]; }\n", "fn f() { let _ = [1, 3]; }\n"),
+        ):
+            with self.subTest(before=before):
+                self.write("src/lib.rs", "// deleted\n" + before)
+                base = self.commit("before")
+                self.write("src/lib.rs", after)
+                self.assertEqual(self.run_checker(base).returncode, 1)
 
     def test_code_change_fails_and_names_the_file_and_lines(self) -> None:
         base = self.seed()

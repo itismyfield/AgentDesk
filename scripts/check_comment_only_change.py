@@ -7,9 +7,10 @@ For every changed ``.rs`` file the two sides are reduced to a normal form that
 drops comments, collapses code whitespace to single spaces, and keeps string,
 raw-string and char literal bytes verbatim. The verdict is byte equality of
 those normal forms, so the answer does not move with line numbers, indentation
-or where a comment sat on its line. Any other change -- one character of code,
-one byte inside a literal, an added or deleted file -- fails with the first
-diverging source line on each side.
+or where a comment sat on its line. On a mismatch, the trusted base may be
+formatted after stripping comments; only formatter-produced trailing commas
+in plain enum record variants are accepted. Other code changes, literal
+changes and file additions/deletions fail with the first divergent line.
 
 Declared holes: whitespace outside literals is not compared, so a pure blank
 line or indentation reflow also reads as comment-only (``cargo fmt --check``
@@ -34,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from rust_lex import COMMENT, SPACE, StripState, lex_segments  # noqa: E402
+from rust_lex import COMMENT, SPACE, StripState, lex_segments, pairs, tokens  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKING_TREE = "<working tree>"
@@ -121,6 +122,68 @@ def first_divergence(base_text: str, head_text: str) -> tuple[int, int] | None:
         line_at(offset, base_starts, base_lines),
         line_at(offset, head_starts, head_lines),
     )
+
+
+def enum_field_ends(ts) -> set[int]:
+    values = [t.value for t in ts]
+    matched = pairs(ts)
+    reverse = {end: start for start, end in matched.items()}
+    ends, i = set(), 0
+    while i < len(values):
+        if values[i] == "enum" and values[i + 2:i + 3] == ["{"]:
+            start = i - int(i > 0 and values[i - 1] == "pub")
+            if start and values[start - 1] == "]":
+                opening = reverse[start - 1]
+                derives = "".join(values[opening + 1:start - 1])
+                names = "Clone|Copy|Debug|PartialEq|Eq|Hash|PartialOrd|Ord|Default"
+                if re.fullmatch(rf"derive\((?:{names})(?:,(?:{names}))*,?\)", derives):
+                    start = opening - 1
+            if not start or values[start - 1] in {";", "}"}:
+                j, stop, candidates = i + 3, matched[i + 2], set()
+                while j < stop and values[j].isidentifier():
+                    k = j + 1
+                    if values[k] in {"{", "("}:
+                        end = matched[k]
+                        if values[k] == "{" and not {"#", "!"}.intersection(values[k + 1:end]):
+                            candidates.add(end)
+                        k = end + 1
+                    if k != stop and values[k] != ",":
+                        break
+                    j = k + int(k < stop)
+                if j == stop:
+                    ends.update(candidates)
+        i = matched.get(i, i) + 1
+    return ends
+
+
+def rustfmt_equivalent(base_text: str, head_text: str) -> bool:
+    try:
+        state = StripState()
+        stripped = "".join(re.sub(r"[^\r\n]", " ", part) if kind == COMMENT else part
+                           for line in base_text.splitlines(keepends=True) for kind, part in lex_segments(line, state))
+        original = tokens(base_text)
+        allowed = enum_field_ends(original)
+        if not allowed:
+            return False
+        formatted = subprocess.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true"],
+                                   cwd=REPO_ROOT, input=stripped, text=True, capture_output=True,
+                                   check=True, timeout=30).stdout
+        if first_divergence(formatted, head_text) is not None:
+            return False
+        tokens(head_text)
+        rewritten = tokens(formatted)
+        j, inserted = 0, set()
+        for i, token in enumerate(original):
+            if i in allowed and rewritten[j].value == ",":
+                inserted.add(rewritten[j].start)
+                j += 1
+            if (token.kind, token.value) != (rewritten[j].kind, rewritten[j].value):
+                return False
+            j += 1
+        without_commas = "".join(c for k, c in enumerate(formatted) if k not in inserted)
+        return bool(inserted) and j == len(rewritten) and first_divergence(base_text, without_commas) is None
+    except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
+        return False
 
 
 def parse_name_status(payload: str) -> list[tuple[str, str, str]]:
@@ -257,7 +320,7 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
             failures.append(f"{new_path}: could not read both sides as UTF-8 text")
             continue
         divergence = first_divergence(base_text, head_text)
-        if divergence is None:
+        if divergence is None or rustfmt_equivalent(base_text, head_text):
             continue
         base_line, head_line = divergence
         failures.append(
@@ -279,7 +342,7 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
         for failure in failures:
             print(f"  {failure}")
         return 1
-    print("OK: every changed Rust file is byte-identical once comments are removed")
+    print("OK: every changed Rust file is byte-identical after comment and verified rustfmt trailing comma normalization")
     return 0
 
 
