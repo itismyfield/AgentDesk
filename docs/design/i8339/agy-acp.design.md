@@ -564,7 +564,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 
 | 출처 | 작성자 | 소유자 | ACP 자격 | ACP 전송 |
 |---|---|---|---|---|
-| Discord 채널·스레드·DM 메시지 | 사람(`author_is_bot=false`, `intake_gate.rs:906`) | intake 메일박스 → `intake_turn` | 있음 | 턴이 없으면 새 턴 `session/prompt`, 있으면 steering(6절) |
+| Discord 채널·스레드·DM 메시지 | 사람(`author_is_bot=false`, `intake_gate.rs`) | intake 메일박스 → `intake_turn` | 있음 | 턴이 없으면 새 턴 `session/prompt`, 있으면 steering(6절) |
 | Discord 봇 메시지(E2E Test-Announce, 다른 에이전트, 위임 결과 카드) | 봇 | intake | 없음 | 지금 경로(카드는 입력이 아니다) |
 | dispatch·파이프라인 | 시스템 | dispatch | 없음 | 지금 경로 |
 | 위임 handoff로 들어오는 작업 | 시스템(다른 에이전트) | API handoff | 없음 | 지금 경로(F1) |

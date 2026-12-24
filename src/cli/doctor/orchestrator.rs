@@ -255,6 +255,93 @@ impl Check {
     }
 }
 
+#[derive(Clone)]
+struct CheckTemplate {
+    id: &'static str,
+    group: CheckGroup,
+    name: &'static str,
+    subsystem: Option<&'static str>,
+    path: Option<String>,
+    fix_safety: Option<FixSafety>,
+    security_exposure: Option<SecurityExposure>,
+    evidence: Option<Value>,
+}
+
+impl CheckTemplate {
+    fn new(id: &'static str, group: CheckGroup, name: &'static str) -> Self {
+        Self {
+            id,
+            group,
+            name,
+            subsystem: None,
+            path: None,
+            fix_safety: None,
+            security_exposure: None,
+            evidence: None,
+        }
+    }
+
+    fn with_subsystem(mut self, subsystem: &'static str) -> Self {
+        self.subsystem = Some(subsystem);
+        self
+    }
+
+    fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    fn with_fix_safety(mut self, fix_safety: FixSafety) -> Self {
+        self.fix_safety = Some(fix_safety);
+        self
+    }
+
+    fn with_security_exposure(mut self, security_exposure: SecurityExposure) -> Self {
+        self.security_exposure = Some(security_exposure);
+        self
+    }
+
+    fn with_evidence(mut self, evidence: Value) -> Self {
+        self.evidence = Some(evidence);
+        self
+    }
+
+    fn apply(&self, mut check: Check) -> Check {
+        if let Some(subsystem) = self.subsystem {
+            check = check.with_subsystem(subsystem);
+        }
+        if let Some(path) = &self.path {
+            check = check.with_path(path.clone());
+        }
+        if let Some(fix_safety) = self.fix_safety {
+            check = check.with_fix_safety(fix_safety);
+        }
+        if let Some(security_exposure) = self.security_exposure {
+            check = check.with_security_exposure(security_exposure);
+        }
+        if let Some(evidence) = &self.evidence {
+            check = check.with_evidence(evidence.clone());
+        }
+        check
+    }
+
+    fn ok(&self, detail: impl Into<String>) -> Check {
+        self.apply(Check::ok(self.id, self.group, self.name, detail))
+    }
+
+    fn warn(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.apply(Check::warn(
+            self.id, self.group, self.name, detail, guidance,
+        ))
+    }
+
+    fn fail(&self, detail: impl Into<String>, guidance: impl Into<String>) -> Check {
+        self.apply(Check::fail(
+            self.id, self.group, self.name, detail, guidance,
+        ))
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct FixAction {
     id: &'static str,

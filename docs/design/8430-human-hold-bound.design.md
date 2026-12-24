@@ -1,10 +1,11 @@
 # #8430 사람 입력 보류 상한 설계 w2 (T0)
 <!-- doc-path-refs: removed src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/clear_store/mod.rs src/services/discord/inflight/model.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/removal.rs src/services/discord/inflight/save_store.rs src/services/discord/live_bridge.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
 
 기준 코드 `a53f299560`. 이번 레그는 설계만 한다(prod 코드 변경 0, cargo 0).

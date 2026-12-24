@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/dispatch/dispatch_channel.rs src/dispatch/dispatch_status/review_skip.rs src/engine/ops/exec_ops.rs src/engine/transition.rs src/pipeline.rs src/services/auto_queue/phase_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/idle_tmux.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs src/services/discord/tmux_watcher/stall_exit.rs src/services/discord/inflight/clear_store/operator_disposition.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/circuit_removal.rs src/services/discord/inflight/clear_store/identity.rs -->
@@ -25,7 +26,7 @@
 <!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs src/services/discord/turn_finalizer/actor_state.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/cleanup/already_finalized.rs src/services/discord/turn_finalizer/completion_admission.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission_actor.rs src/services/discord/turn_finalizer/episode/row_retirement.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_finalizer/guarded_finish_residue.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/guarded_finish_residue.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/policy_commit.rs src/services/discord/turn_finalizer/reconcile.rs src/services/turn_orchestrator/followup/mod.rs -->
 <!-- doc-path-refs: removed src/services/turn_orchestrator/policy_close.rs -->
 # Native input attribution — 진입점 전수표
