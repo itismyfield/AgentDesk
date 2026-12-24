@@ -81,12 +81,6 @@ grandfathered_baseline_paths = [
   # land as a full [[entry]] (owner + deadline + decompose_issue) or fail the
   # generation gate.
   "src/services/discord/health/recovery.rs",
-  # inflight.rs was decomposed in #3835 (store-side CAS save/clear clusters +
-  # shared persist/lock/validate primitives moved to inflight/{save_store,
-  # clear_store,store}.rs; module root 2339 -> 914 prod LoC). No longer a
-  # prod-giant, so it is removed from the frozen baseline as well as the
-  # [[entry]] below (win-locked: a re-expanded inflight cannot be
-  # re-grandfathered — it would have to land as a full [[entry]] or shrink).
   # meeting_orchestrator.rs was decomposed in #4712 (selection, lifecycle,
   # rounds, records, and selection-runtime clusters moved verbatim into
   # meeting_orchestrator/ children); no longer a prod-giant. Removed from the
