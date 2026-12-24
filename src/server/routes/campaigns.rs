@@ -409,7 +409,7 @@ mod tests {
     use axum::{
         Router,
         body::{Body, to_bytes},
-        http::{Method, Request, header},
+        http::{HeaderValue, Method, Request, header},
     };
     use std::sync::Arc;
     use tower::ServiceExt;
