@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -13,8 +13,7 @@ pub struct Features {
     pub api: FeaturePolicy,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(from = "FeatureOverrides")]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct FeaturePolicy {
     pub enabled: bool,
     pub deadline_ms: u64,
@@ -31,23 +30,27 @@ impl Default for DecisionGateConfig {
 
 impl Default for FeaturePolicy {
     fn default() -> Self {
-        FeatureOverrides::default().into()
+        Self {
+            enabled: true,
+            deadline_ms: 5000,
+        }
     }
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct FeatureOverrides {
-    enabled: Option<bool>,
-    deadline_ms: Option<u64>,
-}
-
-impl From<FeatureOverrides> for FeaturePolicy {
-    fn from(overrides: FeatureOverrides) -> Self {
-        Self {
-            enabled: overrides.enabled.unwrap_or(true),
-            deadline_ms: overrides.deadline_ms.unwrap_or(5000),
+impl<'de> Deserialize<'de> for FeaturePolicy {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Overrides {
+            enabled: Option<bool>,
+            deadline_ms: Option<u64>,
         }
+        let overrides = Overrides::deserialize(deserializer)?;
+        let defaults = Self::default();
+        Ok(Self {
+            enabled: overrides.enabled.unwrap_or(defaults.enabled),
+            deadline_ms: overrides.deadline_ms.unwrap_or(defaults.deadline_ms),
+        })
     }
 }
 

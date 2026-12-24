@@ -26,8 +26,8 @@ SMOKE_SOURCE = (REPO_ROOT / "scripts/e2e/post_deploy_smoke.sh").read_text()
 def rust_database_default(name):
     source = (REPO_ROOT / "src/config/database_values.rs").read_text()
     match = re.search(
-        r'fn default_database_' + re.escape(name)
-        + r'\(\) -> String\s*\{\s*"([^"]+)"\.into\(\)\s*\}', source,
+        r'^impl Default for DatabaseConfig \{(?:(?!^\}).)*?^\s+' + re.escape(name)
+        + r':\s*"([^"]+)"\.into\(\),', source, re.M | re.S,
     )
     if not match:
         raise AssertionError(f"Rust database default is not a string literal: {name}")
@@ -116,7 +116,7 @@ class DeployConfigPaths(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((output / "PGHOSTADDR").read_text(), "127.0.0.1")
         self.assertEqual((output / "PGPORT").read_text(), "25432")
-        for field, name in [("PGHOST", "host"), ("PGUSER", "user"), ("PGDATABASE", "name")]:
+        for field, name in [("PGHOST", "host"), ("PGUSER", "user"), ("PGDATABASE", "dbname")]:
             self.assertEqual((output / field).read_text(), rust_database_default(name))
 
     def test_real_shell_bridge_selects_the_same_layout_and_explicit_paths(self):
