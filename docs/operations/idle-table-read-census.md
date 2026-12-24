@@ -71,21 +71,21 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/db/o_channel_activation.rs:104`
 - `src/db/o_channel_activation/owner.rs:26`
 - `src/db/replay_disposition.rs:11,44`
-- `src/db/replay_disposition/hold_notice.rs:73`
+- `src/db/replay_disposition/hold_notice.rs` (removed), line 73
 - `src/db/replay_disposition/receipt.rs:62`
-- `src/db/replay_disposition/write.rs:98,122,257,270`
-- `src/db/replay_disposition/write/hold_notice.rs:24,97`
+- `src/db/replay_disposition/write.rs`, lines 98, 122, 257, 270
+- `src/db/replay_disposition/write/hold_notice.rs` (removed), lines 24, 97
 - `src/db/replay_disposition/write/start.rs:134,214,278`
 - `src/services/cluster/intake_router_hook.rs:444`
 - `src/services/cluster/intake_router_hook/o_input/fallback_route.rs:332`
 - `src/services/cluster/intake_router_hook/owner_record.rs:398,414,427,467`
 - `src/services/cluster/intake_router_hook/owner_record/cleanup.rs:67,72,98,166,206,227,236,237,242,250,255,274`
 - `src/services/cluster/intake_router_hook/owner_record/custody.rs:70,123,151,160,223,233,245,298,320,373,383,412,434`
-- `src/services/cluster/intake_router_hook/owner_record/input_start.rs:48,119`
+- `src/services/cluster/intake_router_hook/owner_record/input_start.rs`, lines 48, 119
 - `src/services/cluster/intake_router_hook/owner_record/output.rs:108,119,214,235`
 - `src/services/cluster/intake_router_hook/owner_record/plan.rs:98,111,138,152,224,229`
 - `src/services/cluster/intake_worker/o_input.rs:50`
-- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:340`
+- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs`, line 340
 - `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs:101`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:289,348,480,488,516,635`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:306,314`
@@ -112,9 +112,9 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/cluster/intake_router_hook/owner_record/cleanup.rs:72,82,98,128,134,140,149,157,201,237,250,274`
 - `src/services/cluster/intake_router_hook/owner_record/custody.rs:180,220,266`
 - `src/services/cluster/intake_router_hook/owner_record/event.rs:105,145,201,241,251,289,303`
-- `src/services/cluster/intake_router_hook/owner_record/input_start.rs:48,119`
+- `src/services/cluster/intake_router_hook/owner_record/input_start.rs`, lines 48, 119
 - `src/services/cluster/intake_router_hook/owner_record/output.rs:108`
-- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:340`
+- `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs`, line 340
 - `src/services/discord/commands/session_owner.rs:180`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:294,372,431,449,463,595,690,709`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:329`

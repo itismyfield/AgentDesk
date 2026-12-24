@@ -116,6 +116,10 @@ impl Fixture {
                 .to_hex()
                 .as_str()
         );
+        assert_eq!(
+            row.frame_digest,
+            blake3::hash(self.frame.as_bytes()).to_hex().as_str()
+        );
     }
 }
 
