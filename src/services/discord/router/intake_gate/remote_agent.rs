@@ -62,10 +62,10 @@ pub(super) async fn consumes(
     {
         return Ok(true);
     }
-    let serenity::Channel::Guild(verified) = channel
-        .to_channel(&ctx.http)
-        .await
-        .map_err(|_| "remote mailbox channel verification unavailable")?
+    let serenity::Channel::Guild(verified) =
+        adk_runtime::services::discord_http::admitted(channel.to_channel(&ctx.http))
+            .await
+            .map_err(|_| "remote mailbox channel verification unavailable")?
     else {
         return Ok(true);
     };

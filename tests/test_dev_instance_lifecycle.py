@@ -1100,7 +1100,7 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         from scripts.dev_instance import identity, keeper
 
         root = "/synthetic/owned"
-        manifest = {"root":root, "profile":{"name":"agy-acp","features":{"preferred_node":"test-home","capacity_aware":True}},
+        manifest = {"root":root, "profile":{"name":"agy-acp","features":{"preferred_node":"test-home"}},
                     "head":"a"*40, "config_path":root+"/config/agentdesk.yaml", "postgres":{"data_dir":root+"/postgres/data"}}
         lease = mock.Mock(fd=11, nonce=str(uuid.uuid4()))
         db = {"data_directory":root+"/postgres/data","peer_pid":7654,"database":"synthetic"}

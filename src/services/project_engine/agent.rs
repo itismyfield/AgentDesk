@@ -56,7 +56,11 @@ pub(super) async fn parent_of(
 async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) -> Result<u64> {
     if let Some(known) = known {
         let awake = EditThread::new().archived(false).locked(false);
-        match ChannelId::new(known).edit_thread(http, awake).await {
+        match adk_runtime::services::discord_http::admitted(
+            ChannelId::new(known).edit_thread(http, awake),
+        )
+        .await
+        {
             Ok(_) => return Ok(known),
             Err(Error::Http(gone)) if gone.status_code() == Some(StatusCode::NOT_FOUND) => {}
             Err(error) => return Err(error.into()),
@@ -65,7 +69,8 @@ async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) 
     let new = CreateThread::new(name.chars().take(100).collect::<String>())
         .kind(ChannelType::PublicThread)
         .auto_archive_duration(AutoArchiveDuration::OneDay);
-    let thread = parent.create_thread(http, new).await?;
+    let thread =
+        adk_runtime::services::discord_http::admitted(parent.create_thread(http, new)).await?;
     let ours = thread.parent_id == Some(parent) && thread.kind == ChannelType::PublicThread;
     ensure!(ours, "thread does not match its parent and public type");
     Ok(thread.id.get())

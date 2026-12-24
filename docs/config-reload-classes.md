@@ -86,7 +86,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.instance_id` | restart | `src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id) |
 | `cluster.role` | restart | `src/services/cluster/node_registry.rs` bootstrap (configured_role, leader lease) |
 | `cluster.runtime_profile` | restart | `src/server/mod.rs` run (runtime_profile.modules()) |
-| `cluster.execution_slots` | restart | `src/services/cluster/execution_capacity.rs` LOCAL (OnceLock get_or_init in publish/acquire) |
 | `cluster.heartbeat_interval_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop |
 | `cluster.lease_ttl_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop (stale_threshold + intake sweep TTL) |
 | `cluster.api_base_url` | restart | `src/services/cluster/node_registry.rs` bootstrap (node_capabilities -> base_capabilities in heartbeat; machine_resources::spawn) |
@@ -100,7 +99,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
 | `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
-| `cluster.intake_routing.capacity_aware` | live | `src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot) |
+| `cluster.intake_routing.capacity_aware` | live | `src/config/runtime_profile.rs` ignore_retired_capacity_aware (retired; the value is ignored) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
 | `cluster.intake_routing.owner_authority_channel_ids` | live | `src/services/cluster/intake_routing_config.rs` effective_intake_routing_config (config::snapshot) |

@@ -20,7 +20,6 @@ pub(crate) enum LocalRouteReason {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct WorkerNode {
-    pub capacity_rank: Option<u64>,
     pub instance_id: String,
     pub labels: Vec<String>,
     pub status: String,
@@ -33,7 +32,6 @@ impl WorkerNode {
     pub(crate) fn read(node: &Value) -> Option<Self> {
         Some(Self {
             instance_id: node.get("instance_id")?.as_str()?.into(),
-            capacity_rank: node.get("capacity_rank").and_then(Value::as_u64),
             status: node["status"]
                 .as_str()
                 .or_else(|| node["computed_status"].as_str())
@@ -88,7 +86,6 @@ pub(crate) fn pick_required_intake_target(
 pub(crate) fn pick_preferred_node_target(
     candidates: &[WorkerNode],
     preferred_node: &str,
-    preferred_labels: &[String],
     leader_instance_id: &str,
 ) -> (IntakeRouteTarget, PlacementEvidence) {
     if candidates
@@ -113,7 +110,16 @@ pub(crate) fn pick_preferred_node_target(
             },
         )
     } else {
-        pick_required_intake_target(candidates, preferred_labels, leader_instance_id)
+        (
+            IntakeRouteTarget::Local {
+                reason: LocalRouteReason::NoEligibleWorker,
+            },
+            PlacementEvidence {
+                agent_default_matched: false,
+                preferred_labels_matched: false,
+                eligible_candidates: 0,
+            },
+        )
     }
 }
 
@@ -144,11 +150,7 @@ fn select_matching_intake_target(
     let chosen = eligible
         .into_iter()
         .filter(|c| c.instance_id != leader_instance_id)
-        .min_by(|a, b| {
-            a.capacity_rank
-                .cmp(&b.capacity_rank)
-                .then_with(|| a.instance_id.cmp(&b.instance_id))
-        });
+        .min_by(|a, b| a.instance_id.cmp(&b.instance_id));
 
     let target = if let Some(chosen) = chosen {
         IntakeRouteTarget::Worker {

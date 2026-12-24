@@ -13,14 +13,11 @@ pub(super) async fn build_reply_context(
         .collect::<Vec<_>>();
     let history =
         crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
-    let preceding = channel_id
-        .messages(
-            &ctx.http,
-            serenity::builder::GetMessages::new()
-                .before(ref_msg.id)
-                .limit(4),
-        )
-        .await;
+    let page = serenity::builder::GetMessages::new()
+        .before(ref_msg.id)
+        .limit(4);
+    let preceding =
+        adk_runtime::services::discord_http::admitted(channel_id.messages(&ctx.http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
     } else {

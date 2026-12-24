@@ -25,7 +25,6 @@ cluster:
   role: auto
   runtime_profile: full
   instance_id: null
-  execution_slots: null
   heartbeat_interval_secs: 10
   lease_ttl_secs: 30
   api_base_url: null
@@ -64,7 +63,6 @@ cluster:
     stale_claim_recovery_secs: 60
     max_attempts_per_message: 5
     retry_authorization_secs: 300
-    capacity_aware: false
     input_fallback_enabled: false
     input_fallback_scope: pilot
     input_fallback_pilot_channel_ids: []

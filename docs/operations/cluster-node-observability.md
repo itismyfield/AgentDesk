@@ -155,8 +155,7 @@ session owner and uses the existing forwarding/fencing path. Responses include `
   or transfer ownership.
 
 The node panel labels `active_dispatch_count` as dispatch deliveries in progress.
-It does not present that counter as the number of executing provider turns or
-available execution slots.
+It does not present that counter as the number of executing provider turns.
 
 ## CLI force-kill and the registered boot
 

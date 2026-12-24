@@ -332,12 +332,14 @@ fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
 }
 
 #[test]
-fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
+fn retired_cluster_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
-        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",
+        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
+         execution_slots: 2\n  intake_routing: {enabled: true, capacity_aware: true}\n",
     )
     .unwrap();
     assert!(config.cluster.enabled);
+    assert!(config.cluster.intake_routing.enabled);
     assert_eq!(config.cluster.role, crate::config::ClusterRole::Hub);
     assert!(
         serde_yaml::to_value(&config.cluster)
