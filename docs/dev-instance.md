@@ -30,9 +30,7 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
   "channels": ["900004", "900005"],
   "features": {
     "env": {
-      "ADK_BUSY_INJECT": "all",
       "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-      "ADK_QUEUED_HEAD_INJECT": "1",
       "ADK_TURN_PRESENCE_TAIL": "1",
       "ADK_INTAKE_ROUTING_MODE": "enforce",
       "ADK_IMSG_OBLIGATIONS": "0"

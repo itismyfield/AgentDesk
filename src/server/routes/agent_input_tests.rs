@@ -614,7 +614,7 @@ mod desktop_handoff {
     use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
     use axum::http::header;
@@ -819,8 +819,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(HealthRegistry::new());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let pane = InjectPane::hosted(7_896_451, "external", &pool, &runtime.token_hash).await;
-        pane.set("fail_paste", "");
         let capture = Fake::default();
         let app = handoff_app(
             root,
@@ -829,7 +827,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             SERVING,
             capture.clone(),
         );
-        (app, pool, db, capture, (pane, runtime))
+        (app, pool, db, capture, runtime)
     }
 
     struct ScreenFixture {
@@ -1524,7 +1522,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 resumed["resume_status"].as_str(),
                 resumed["resume_error"].as_str()
             ),
-            (Some("failed"), Some("inject_unconfirmed"))
+            (Some("failed"), Some("runtime_unavailable"))
         );
         assert_eq!(active().await, 0);
         let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;

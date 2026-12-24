@@ -22,10 +22,9 @@ use crate::services::session_host::HerdrExecutionReader;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
-use crate::services::discord::queue_io::human_input::{HumanInputRequest, InjectAttempt};
 use crate::services::discord::queue_io::transport::IntakeDeps;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{DispatchLease, Intervention, QueueIdentity};
+use crate::services::turn_orchestrator::{DispatchLease, Intervention};
 
 use super::super::{Error, SharedData};
 
@@ -45,15 +44,6 @@ type AttachRestartedHerdrSource = for<'a> fn(
 
 type QueuedParentWatch =
     fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId));
-type QueuedHeadGate = fn(ChannelId, Option<ChannelId>) -> bool;
-
-type InjectQueuedHead = for<'a> fn(
-    &'a Arc<SharedData>,
-    &'a HumanInputRequest,
-    QueueIdentity,
-    Option<ChannelId>,
-    QueuedHeadGate,
-) -> PortFuture<'a, InjectAttempt>;
 
 /// One dequeued intervention's queued admission request, as the router's admission takes it.
 pub struct QueuedAdmission<'a> {
@@ -91,11 +81,7 @@ pub struct RouterPorts {
         QueuedAdmission<'a>,
         PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
-    /// Whether the queued head may be offered to the running pane.
-    pub queued_head_inject_covers: QueuedHeadGate,
     pub watch_queued_parent: QueuedParentWatch,
-    pub queued_head_ready: fn(&ProviderKind, ChannelId) -> bool,
-    pub inject_queued_head: InjectQueuedHead,
     /// The intervention an intake request becomes when the input owner admits it.
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
     /// Proves the logged source before reconnecting an existing Herdr execution.

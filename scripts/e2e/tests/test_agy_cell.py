@@ -186,8 +186,8 @@ def fixture_credential_ref(field):
 def cell_profile(name):
     return {**MANIFEST["profile"], "schema_version": 1, "name": name,
             **({"human_user": "900042"} if name == "agy-acp" else {}),
-            "features": {"env": {"ADK_BUSY_INJECT": "off", "ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
-                                 "ADK_QUEUED_HEAD_INJECT": "0", "ADK_TURN_PRESENCE_TAIL": "0",
+            "features": {"env": {"ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
+                                 "ADK_TURN_PRESENCE_TAIL": "0",
                                  "ADK_INTAKE_ROUTING_MODE": "disabled", "ADK_IMSG_OBLIGATIONS": "0"},
                          "tui_writer": True, "tui_turn": False, "preferred_node": "local"}}
 

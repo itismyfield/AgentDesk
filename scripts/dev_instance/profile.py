@@ -18,8 +18,6 @@ PROFILES = {
 }
 
 ENV_FLAGS = {
-    "ADK_BUSY_INJECT": {"off", "external", "all"},
-    "ADK_QUEUED_HEAD_INJECT": {"0", "1"},
     "ADK_TURN_PRESENCE_TAIL": {"0", "1"},
     "ADK_INTAKE_ROUTING_MODE": {"disabled", "observe", "enforce"},
     "ADK_IMSG_OBLIGATIONS": {"0"},
@@ -153,9 +151,7 @@ def require_preconditions(manifest, witness):
     if not profile_spec(manifest["profile"])["gated"]:
         return
     if (not all(features[key] for key in ("tui_writer", "tui_turn"))
-            or manifest["applied_env"]["ADK_BUSY_INJECT"] == "off"
             or manifest["applied_env"]["ADK_INTAKE_ROUTING_MODE"] != "enforce"
-            or manifest["applied_env"]["ADK_QUEUED_HEAD_INJECT"] != "1"
             or manifest["applied_env"]["ADK_TURN_PRESENCE_TAIL"] != "1"
             or set(manifest["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"].split(","))
             != set(manifest["profile"]["channels"])):

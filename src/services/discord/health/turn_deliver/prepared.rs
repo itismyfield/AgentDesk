@@ -1,6 +1,6 @@
 use super::{
-    DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, InjectMode, LivePorts,
-    agy_input, authorize_on_shared, deliver_with_ports, inject, resolve_direct_channel_shared,
+    DeliveryLog, DeliveryPorts, HealthRegistry, HumanInputRequest, LivePorts, agy_input,
+    authorize_on_shared, deliver_with_ports, resolve_direct_channel_shared,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
@@ -89,12 +89,9 @@ impl HealthRegistry {
         } else {
             false
         };
-        #[cfg(unix)]
-        let recorded_busy = request.provider == super::ProviderKind::Antigravity
-            && super::agy_turn_recorded(request.channel_id.get());
-        #[cfg(not(unix))]
-        let recorded_busy = false;
-        let prepared_herdr = if verified_recorded || recorded_busy {
+        let prepared_herdr = if verified_recorded
+            || super::agy_turn_recorded(&request.provider, channel)
+        {
             use std::sync::atomic::Ordering;
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
             if !shared.restart.reconcile_done.load(Ordering::Acquire)
@@ -144,18 +141,13 @@ impl HealthRegistry {
             shared,
             runtime,
             request,
-            inject_observed: Default::default(),
             reply,
             prepared_herdr,
         };
-        if let Err(error) = &ports.runtime {
-            let can_inject = agy_input::selected(&ports.request.provider, channel, logical_channel)
-                .is_none()
-                && ports.inject_mode() != InjectMode::Off
-                && inject::external_ready(&ports.shared, &ports.request).await;
-            if !can_inject && ports.external_hold().await.is_none() {
-                return Err(HumanInputError::RuntimeUnavailable(error.clone()));
-            }
+        if let Err(error) = &ports.runtime
+            && ports.external_hold().await.is_none()
+        {
+            return Err(HumanInputError::RuntimeUnavailable(error.clone()));
         }
         Ok(ports)
     }
@@ -232,11 +224,7 @@ impl HealthRegistry {
                 Some(delivery) => Ok(delivery),
                 None => deliver_with_ports(&ports).await,
             };
-            let inject = ports
-                .inject_observed
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            log.record(&result, inject);
+            log.record(&result);
             result
         })
     }

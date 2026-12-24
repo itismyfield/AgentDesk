@@ -254,7 +254,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E22 | 기존 src/services/discord/runtime_bootstrap/queued_recovery.rs:26 | 일반 큐 복원도 origin→PG 상태 확인. not_started/정상 busy 원본/unknown을 구별 |
 | E23 | 기존 src/services/discord/runtime_bootstrap/spawns.rs:211 | worker 시작: 부팅의 미시도 선택 1회, input retry_due 없음. projection repair만 주기 가능 |
 | E24 | 기존 src/services/turn_orchestrator/incarnation.rs:18, :32 | mailbox incarnation. 기존 actor handle을 보존하고 callback을 채널로 재해석하지 않음 |
-| E25 | 기존 src/services/turn_orchestrator/registry_purge.rs:416 | actor 교체가 새 전달권을 만들지 않음. failed tombstone은 PG에 남음 |
+| E25 | 기존 src/services/turn_orchestrator/registry_purge.rs | actor 교체가 새 전달권을 만들지 않음. failed tombstone은 PG에 남음 |
 | E26 | 기존 src/services/discord/router/intake_gate.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
 | E27 | 기존 src/services/discord/router/intake_gate/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
 | E28 | 기존 src/services/discord/router/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
@@ -347,3 +347,5 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 - 영구 PG/queue/Discord 장애·삭제된 글·moderation 권한 부재에서는 표시 수렴을 무조건 보장하지 않는다. commit 안 된 실행·종결을 성공으로 쓰지 않는다.
 
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/transport.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/queued_head_inject.rs src/services/discord/health/turn_deliver/inject/queued_reconcile.rs -->

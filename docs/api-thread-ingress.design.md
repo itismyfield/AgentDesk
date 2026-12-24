@@ -393,3 +393,5 @@ T2a만 착지한 동안 #8125 전체는 부분 완료다. 다만 살아 있는 �
 모델의 값 범위와 코드 출처는 §2가 정본이다. 모델의 fairness가 실제 ready/owner/writer 이벤트를 대신 구현하지 않으며, 관계 조회·host inheritance·durable queue/native IO의 내부 원자성은 기존 포트 계약 및 구현 시험으로 확인한다. `.cfg.example`은 실제 scratch `.cfg`로 materialize해 공식 harness로 검증했다. 이 레그는 제한된 baseline 항목 변경을 피하려고 `expected.tsv`를 수정하지 않았으므로 CI 자동 등록/PASS를 주장하지 않는다. 코디네이터가 구현 조각에서 정식 cfg/expected 등록을 승인해야 한다.
 
 <!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
