@@ -1078,7 +1078,7 @@ segmentation 은 48h 미만 다이얼 이탈에서 두 window 를 병합했고(r
   비교용 관측·진단은 live acceptance와 rollback 종료 뒤에만 회수 여부를 검토할 수 있다"였다.
   **그 관측·진단은 S5 와 같은 경로였고 같은 커밋 `730ccd418a`(PR #5860, 2026-09-12)가 전량
   철거했다. 현재 트리 잔여는 0줄이다.** `health.detail.axis_b_observation` 투영도 함께
-  제거됐고, `health/snapshot.rs:1399`·· 이 public·detail 양쪽에서 필드 부재를
+  제거됐고, `health/snapshot.rs`의 시험이 public 응답에서 필드 부재를
   고정한다. 문서 자신이 "현재 즉시 철거 가능한 S6a 권위 경로는 없다"고 적었으므로 관측·진단까지
   사라진 지금 **S6a 잔여는 0 이며 T6 잔여로 계상하면 안 된다.**
 - **후보에서 제외 (선행조건 미충족):** "구 버전의 episode 신원이 fleet에서 소멸했음이 별도로
