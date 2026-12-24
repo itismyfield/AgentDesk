@@ -19,6 +19,8 @@ pub struct RemoteAgentsConfig {
 pub struct RemoteBinding {
     pub channel_id: u64,
     pub ingress_bot_user_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_bot: Option<String>,
     pub service: String,
 }
 
