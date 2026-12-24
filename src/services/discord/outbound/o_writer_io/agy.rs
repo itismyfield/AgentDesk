@@ -410,6 +410,7 @@ pub mod projection {
                             MessageId::new(id),
                         )),
                     },
+                    &[],
                     row.channel_context,
                     &expected,
                 )
