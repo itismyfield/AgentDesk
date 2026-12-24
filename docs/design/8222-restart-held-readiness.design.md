@@ -15,7 +15,7 @@
 | 완료 응답 `end_turn` 뒤 알려진 idle metadata는 일반 observer에서 Idle | `src/services/tui_turn_state/claude_meta.rs:7`, `:25`, `:50`, `:57` | 재구현하지 않는다 |
 | 1116h: running fallback은 marker 너머 Busy만 보완하며 새 Idle을 만들지 않음 | 같은 파일 `:108`–`:118`; 호출 `src/services/claude_tui/host_input/busy/herdr.rs:251` | 변경 0. 새 복원은 이 observer에 넣지 않는다 |
 | readiness의 현재 source·revision·Stamp·예약 검사 | `src/services/claude_tui/readiness/mod.rs:137`, `:355`, `:412` | 그대로 거친다 |
-| metadata가 움직인 준비 대기의 #8217 유한 재평가·최종 거절 | `src/services/claude_tui/readiness/watched.rs:9`, `:54`, `:114`; `src/services/claude/herdr_turn/composer.rs:181` | 이미 들어간 입력은 재구현하지 않음. 진입 전 Held와 marker Waits가 남음 |
+| metadata가 움직인 준비 대기의 #8217 유한 재평가·최종 거절 | `src/services/claude_tui/readiness/watched.rs:9`, `:54`, `:114`; `src/services/claude/herdr_turn/composer.rs` | 이미 들어간 입력은 재구현하지 않음. 진입 전 Held와 marker Waits가 남음 |
 | body 없는 최종 거절, 실패 영수증, 안내 의도 1개 | `src/services/turn_orchestrator/queued_head/v2/refused.rs:12`–`:63` | 같은 처분을 attempt 이전 front에도 제공한다 |
 | 복원된 Idle로 Busy writer가 직접 전송하지 않음 | `src/services/claude_tui/host_input/busy.rs:245`; `src/services/claude_tui/host_input/busy/idle_compaction_tests.rs` (removed) | main 검사를 보존하고 회귀 시험에 포함 |
 
