@@ -9,7 +9,7 @@ import uuid
 from unittest import mock
 
 from scripts.e2e.tests import test_agy_cell as fx
-from scripts.dev_instance import __main__ as dev_cli, down, keeper, lease, manifest
+from scripts.dev_instance import keeper, lease, manifest
 from scripts.dev_instance.driver_admission import Admission
 from scripts.e2e.agy_cell import driver, instance, scenario
 from scripts.e2e.continuous import plan, release_host, runner
@@ -17,77 +17,78 @@ from scripts.e2e.continuous.store import read_json, write_json
 
 
 class AgySmokeContract(fx.CellFixture):
-    def cached_cell(self):
+    def cell(self):
+        self.deploy_binary()
         config = instance.load_config(self.config)
         pool = self.root / ".adk/dev/instances"
         pool.mkdir(mode=0o700, parents=True)
-        self.enterContext(mock.patch.object(Path, "home", return_value=self.root))
-        binary = config["worktree"] / "target/debug/agentdesk"
+        agy = self.root / "agy"
+        agy.touch(mode=0o700)
         commands, prepared, removed = [], [], []
 
         def execute(argv, _timeout, **_options):
-            commands.append(argv)
-            if "build" in argv:
-                binary.parent.mkdir(parents=True, exist_ok=True)
-                binary.touch(mode=0o700)
+            commands.append([str(part) for part in argv])
             if "prepare" in argv:
                 root = pool / str(uuid.uuid4())
                 root.mkdir(mode=0o700)
                 for sub in ("postgres", "postgres/data", "postgres/socket", "runtime", "runtime/herdr", "runtime/tmux"):
                     (root / sub).mkdir(mode=0o700)
-                declaration = manifest.declared_manifest(
-                    pool, root.name, config["worktree"], fx.HEAD, fx.cell_profile("agy-headless"), 18791, 25432,
-                    agy_login={"mode": "dedicated_home", "login_home": str(pool.parent / "agy-login"), "cli": str(binary)})
+                login = {"mode": "dedicated_home", "login_home": str(pool.parent / "agy-login"), "cli": str(agy)}
+                declaration = manifest.declared_manifest(pool, root.name, config["worktree"], fx.HEAD,
+                                                         fx.cell_profile("agy-headless"), 18791, 25432, agy_login=login)
                 write_json(root / manifest.MANIFEST_NAME, declaration)
                 write_json(root / manifest.RECEIPT_NAME, manifest.receipt_for(declaration))
                 prepared.append(root)
                 return json.dumps({"instance_id": root.name})
             if "down" in argv:
-                self.assertIn("--if-idle", argv)
-                removed.append(argv[argv.index("--instance") + 1])
+                self.assertEqual(commands[-1][1:], ["down", "--instance", prepared[-2].name])
+                removed.append(prepared[-2].name)
             return fx.HEAD if "rev-parse" in argv else '{"status":"DECLARATION_VALID"}' if "validate" in argv else ""
 
         return lambda: instance.ensure(config, fx.HEAD, execute=execute, pipe=mock.Mock()), commands, prepared, removed
 
-    def test_ensure_rotates_a_used_instance_between_deploy_and_scheduled_runs(self):
-        ensure, commands, prepared, removed = self.cached_cell()
+    def test_a_previous_instance_from_an_older_schema_is_replaced(self):
+        ensure, _, prepared, removed = self.cell()
         previous = ensure()
-        self.assertEqual(ensure(), previous)
-        for mark in ("postgres/data/PG_VERSION", "runtime/herdr-owner.json", "runtime/tmux/socket",
-                     "runtime/herdr/socket", "runtime/herdr/socket-client.sock", ".s.PGSQL.25432",
-                     "postgres/socket/.s.PGSQL.25432", "runtime/instance-run.json"):
-            with self.subTest(mark=mark):
-                residue = prepared[-1] / mark
-                residue.touch()
-                try:
-                    fresh = ensure()
-                    self.assertNotEqual(fresh, previous)
-                    self.assertEqual(removed[-1], previous)
-                    self.assertEqual(ensure(), fresh)
-                    previous = fresh
-                finally:
-                    residue.unlink()
-        self.assertEqual(len(prepared), len(removed) + 1)
-        self.assertEqual(sum("build" in call for call in commands), len(prepared))
+        (prepared[0] / "postgres/data/PG_VERSION").touch()
+        for declaration in ('{"schema_version": 0}', "not json"):
+            with self.subTest(declaration=declaration):
+                (prepared[-1] / manifest.MANIFEST_NAME).write_text(declaration)
+                fresh = ensure()
+                self.assertNotEqual(fresh, previous)
+                self.assertEqual(removed[-1], previous)
+                previous = fresh
 
-    def test_ensure_does_not_replace_a_busy_or_mismatched_instance(self):
-        ensure, commands, prepared, removed = self.cached_cell()
+    def test_a_crashed_keeper_marker_does_not_block_replacement(self):
+        ensure, commands, prepared, removed = self.cell()
         previous = ensure()
-        root, = prepared
-        (root / "postgres/data/PG_VERSION").touch()
+        (prepared[0] / "postgres/data/PG_VERSION").touch()
+        (prepared[0].parent / keeper.MARKER_NAME).touch()
         commands.clear()
-        with lease.acquire(root, previous), self.assertRaises(instance.Busy):
+        with lease.acquire(prepared[0], previous), self.assertRaises(instance.Busy):
             ensure()
-        marker = root.parent / keeper.MARKER_NAME
-        marker.touch()
-        with self.assertRaises(instance.Busy):
+        self.assertEqual((commands, removed), ([], []))
+        self.assertNotEqual(ensure(), previous)
+        self.assertEqual(removed, [previous])
+
+    def test_ensure_runs_the_deployed_binary_and_never_builds(self):
+        ensure, commands, prepared, _ = self.cell()
+        copied = self.root / "worktree/target/debug/agentdesk"
+        copied.parent.mkdir(parents=True)
+        copied.write_bytes(b"old build")
+        os.link(copied, copied.with_name("linked"))
+        ensure()
+        self.assertEqual((copied.read_bytes(), os.access(copied, os.X_OK)), (b"deployed", True))
+        self.assertEqual(copied.with_name("linked").read_bytes(), b"old build")
+        self.assertFalse(any("cargo" in part for call in commands for part in call))
+        deployed = self.deploy_binary("b" * 40, b"another head")
+        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
             ensure()
-        marker.unlink()
-        path = root / manifest.MANIFEST_NAME
-        write_json(path, {**read_json(path, {}), "worktree": str(self.root / "other")})
-        with self.assertRaisesRegex(fx.InstanceError, "does not belong"):
+        self.deploy_binary()
+        deployed.write_bytes(b"tampered")
+        with self.assertRaisesRegex(fx.InstanceError, "deployed binary"):
             ensure()
-        self.assertEqual((commands, removed, len(prepared)), ([], [], 1))
+        self.assertEqual((copied.read_bytes(), len(prepared)), (b"deployed", 1))
 
     def test_manual_ensure_does_not_prepare_during_a_cell_run(self):
         state = instance.load_config(self.config)["state_dir"]
@@ -97,42 +98,6 @@ class AgySmokeContract(fx.CellFixture):
             self.assertEqual(fx.cell_cli.main(["ensure", "--config", str(self.config), "--head", fx.HEAD]), 0)
             self.assertEqual(json.loads(out.getvalue())["status"], "DEFERRED_BUSY")
             prepare.assert_not_called()
-
-    def test_idle_down_preserves_a_locked_or_unconfirmed_tree_without_signalling(self):
-        ensure, _, prepared, _ = self.cached_cell()
-        previous = ensure()
-        root, = prepared
-        def remove():
-            out = io.StringIO()
-            with redirect_stdout(out), mock.patch.dict(os.environ, {"HOME": str(self.root)}, clear=True):
-                rc = dev_cli.main(["down", "--if-idle", "--instance", previous])
-            return rc, json.loads(out.getvalue())["status"]
-
-        with (mock.patch.object(down, "_contact", side_effect=AssertionError("contacted keeper")),
-              mock.patch.object(down.lifecycle, "cleanup_orphan", side_effect=AssertionError("signalled gateway")),
-              mock.patch.object(down, "_terminate_resources", side_effect=AssertionError("stopped resources")),
-              mock.patch.object(down.lifecycle, "_pid_alive", return_value=False)):
-            with lease.acquire(root, previous):
-                self.assertEqual(remove(), (5, "DEFERRED_BUSY"))
-            mark = root.parent / keeper.MARKER_NAME
-            mark.touch()
-            self.assertEqual(remove(), (6, "HOLD"))
-            mark.unlink()
-            write_json(root / "runtime/instance-run.json",
-                       {"instance_id": previous, "live_ready": False, "pid": 101, "supervisor_pid": 102})
-            with mock.patch.object(down.lifecycle, "_pid_alive", return_value=True):
-                self.assertEqual(remove(), (6, "HOLD"))
-            self.assertTrue(root.is_dir())
-            erase = down._erase
-
-            def erase_while_locked(*args, **kwargs):
-                with self.assertRaises(lease.LeaseBusy), lease.acquire(root, previous):
-                    self.fail("removal did not hold the pool lease")
-                return erase(*args, **kwargs)
-
-            with mock.patch.object(down, "_erase", side_effect=erase_while_locked):
-                self.assertEqual(remove(), (0, "REMOVED"))
-            self.assertFalse(root.exists())
 
     def test_declared_cell_rejects_missing_or_mismatched_settings_before_enqueue(self):
         for update, change in (

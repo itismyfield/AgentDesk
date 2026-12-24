@@ -50,7 +50,6 @@ def main(argv=None):
     observe.add_argument("--timeout", type=float, default=600)
     down = commands.add_parser("down", help="Stop and remove one isolated instance")
     down.add_argument("--instance", required=True)
-    down.add_argument("--if-idle", action="store_true", help="Remove only with an idle pool and stopped owners")
     up = commands.add_parser("up")
     measure = commands.add_parser("measure")
     for run in (up, measure):
@@ -80,7 +79,7 @@ def main(argv=None):
                              host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id),
                                               args.codex_cli) if args.codex_login else None)
         elif args.command == "down":
-            result = remove(base, args.instance, os.environ, if_idle=args.if_idle)
+            result = remove(base, args.instance, os.environ)
         elif args.command == "observe-agy-acp":
             from .driver import observe_agy_acp
             result = observe_agy_acp(base, args.instance, args.original, args.steering, args.marker, args.timeout,

@@ -1,6 +1,6 @@
 """Remove a canonical instance only after its existing owners confirm shutdown."""
 
-from contextlib import closing, nullcontext
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -157,7 +157,7 @@ def _contact(root, owner, action, timeout):
         raise lifecycle.CleanupPending(None) from None
 
 
-def _quiesce(manifest, owner, run, deadline, *, if_idle=False):
+def _quiesce(manifest, owner, run, deadline):
     root = Path(manifest['root'])
     if owner is None and (root / host.OWNER_FILE).exists():
         raise lifecycle.CleanupPending(None)
@@ -165,16 +165,12 @@ def _quiesce(manifest, owner, run, deadline, *, if_idle=False):
         if (run.get('instance_id') != root.name or type(run.get('supervisor_pid')) is not int
                 or run['supervisor_pid'] <= 1):
             raise InstanceError("cleanup run identity mismatch")
-        if if_idle:
-            _wait_gone(run['supervisor_pid'], time.monotonic())
-            _wait_gone(run.get('pid'), time.monotonic())
-        elif not lifecycle._pid_alive(run['supervisor_pid']):
+        if not lifecycle._pid_alive(run['supervisor_pid']):
             lifecycle.cleanup_orphan(manifest, run, min(5, max(.01, deadline-time.monotonic())))
     if owner is not None:
         if owner.get('root') != str(root) or not isinstance(owner.get('nonce'), str) or not owner['nonce']:
             raise InstanceError("cleanup owner identity mismatch")
-        if not if_idle:
-            owner = _contact(root, owner, 'down', max(.01, deadline-time.monotonic()))
+        owner = _contact(root, owner, 'down', max(.01, deadline-time.monotonic()))
         if owner.get('root') != str(root):
             raise lifecycle.CleanupPending(None)
         if owner.get('purpose') == 'measure':
@@ -184,7 +180,7 @@ def _quiesce(manifest, owner, run, deadline, *, if_idle=False):
                 raise lifecycle.CleanupPending(None)
         elif (owner.get('known_resources_closed') is not True
                 or owner.get('gateway_exit_confirmed') is not True):
-            if not if_idle and _crashed_keeper_owner(owner):
+            if _crashed_keeper_owner(owner):
                 _terminate_resources(root, owner, deadline)
             if not _retired_owner(owner):
                 raise lifecycle.CleanupPending(None)
@@ -203,32 +199,19 @@ def _quiesce(manifest, owner, run, deadline, *, if_idle=False):
     return owner
 
 
-def remove(base, instance_id, ambient, *, held=None, until=None, if_idle=False):
+def remove(base, instance_id, ambient, *, held=None, until=None):
     canonical = Path.home() / '.adk/dev/instances'
     if Path(base) != canonical:
         raise InstanceError("cleanup base must be the canonical instance pool")
     root = instance_root(base, instance_id)
-    with acquire(root, instance_id) if if_idle else nullcontext(held) as lease:
-        return _remove(root, ambient, lease, until, if_idle)
-
-
-def _remove(root, ambient, held, until, if_idle):
-    base, instance_id = root.parent, root.name
     owner = _record(root, keeper.OWNER_FILE)
     run = _record(root, 'runtime/instance-run.json')
     if held is not None:
         held.verify()
-        if root != held.root:
+        if (root != held.root or not owner or owner.get('nonce') != held.nonce
+                or owner.get('purpose') != 'measure' or run is not None):
             raise lifecycle.CleanupPending(None)
-        if if_idle:
-            if (os.path.lexists(root.parent / keeper.MARKER_NAME) or os.path.lexists(root / keeper.SOCKET_FILE)
-                    or (owner is not None and owner.get('state') != 'STOPPED')
-                    or (run is not None and run.get('live_ready') is not False)):
-                raise lifecycle.CleanupPending(None)
-        elif not owner or owner.get('nonce') != held.nonce or owner.get('purpose') != 'measure' or run is not None:
-            raise lifecycle.CleanupPending(None)
-    if not if_idle:
-        owner = _contact(root, owner, 'witness', lifecycle.MAX_STOP_GRACE_SECONDS)
+    owner = _contact(root, owner, 'witness', lifecycle.MAX_STOP_GRACE_SECONDS)
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
@@ -244,7 +227,7 @@ def _remove(root, ambient, held, until, if_idle):
         root_identity = _inode(os.fstat(descriptor))
         _scan(descriptor, relative_sockets, root=root)
         deadline = until or time.monotonic() + lifecycle.MAX_STOP_GRACE_SECONDS
-        owner = _quiesce(manifest, owner, run, time.monotonic() if if_idle else deadline, if_idle=if_idle)
+        owner = _quiesce(manifest, owner, run, deadline)
         while lease is None and held is None:
             try:
                 lease = acquire(root, instance_id)
