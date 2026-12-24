@@ -74,6 +74,7 @@ pub struct Rig {
     opens_early: bool,
     model: Option<&'static str>,
     effort: Option<&'static str>,
+    fast: Option<bool>,
     resumes: Mutex<Option<EffortResume>>,
     locks: SessionTransitionLocks,
     hooks: broadcast::Sender<HookEvent>,
@@ -155,6 +156,7 @@ impl Rig {
             opens_early: false,
             model: None,
             effort: None,
+            fast: None,
             resumes: Mutex::default(),
             locks: SessionTransitionLocks::default(),
             hooks: broadcast::channel(16).0,
@@ -278,7 +280,7 @@ impl Rig {
             starts.start(session);
             stop.cancelled.store(true, Ordering::Relaxed);
         }));
-        let stopped = self.turn_with(Some(cancel));
+        let stopped = self.turn_with(cancel);
         self.answers();
         let left = self.record();
         let placed = left.location.is_some();
@@ -292,14 +294,14 @@ impl Rig {
     }
 
     pub fn turn(&self) -> Result<(), String> {
-        self.turn_with(None)
+        self.turn_with(Arc::new(CancelToken::new()))
     }
 
     pub fn greeting(&self) -> Result<(), String> {
         restart_intent::scope(Some("restart-operation".into()), || self.turn())
     }
 
-    fn turn_with(&self, cancel: Option<Arc<CancelToken>>) -> Result<(), String> {
+    fn turn_with(&self, cancel: Arc<CancelToken>) -> Result<(), String> {
         let key = self.session_key();
         let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
         let judge =
@@ -341,7 +343,7 @@ impl Rig {
             effort: self.effort,
             fast_mode: None,
             hook_endpoint: Some("http://127.0.0.1:9".into()),
-            cancel: cancel.clone(),
+            cancel: Some(Arc::clone(&cancel)),
         };
         let codex_turn = CodexHerdrTurn {
             pool,
@@ -355,9 +357,9 @@ impl Rig {
             allowed_tools: &[],
             model: self.model,
             effort: None,
-            fast_mode: None,
+            fast_mode: self.fast,
             compact_token_limit: None,
-            cancel,
+            cancel: Some(cancel),
             bootstrap: false,
         };
         block_in_place(|| match self.provider {
@@ -521,6 +523,15 @@ impl Program {
             let envelope = self.envelope(session);
             let observed = dedupe::observe_codex_herdr_hook(&id, &hook, Some(&envelope));
             assert!(observed.is_some(), "the execution is not registered");
+        }
+        let typed = session.typed.last().cloned().unwrap_or_default();
+        if let Some(chosen) = typed.strip_prefix("/model ") {
+            let (model, speed) = chosen.split_once(' ').unwrap_or((chosen, ""));
+            let tier = ["default", "priority"][usize::from(speed == "--speed=fast")];
+            let settings = json!({"model": model, "service_tier": tier});
+            let applied = json!({"type": "thread_settings_applied", "thread_settings": settings});
+            append(&path, &[json!({"type": "event_msg", "payload": applied})]);
+            return self.read_by_o(id, path);
         }
         let turn = session.typed.len().to_string();
         append(
@@ -964,23 +975,21 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
     for (kind, channel) in CORES.into_iter().zip(7_583_231..) {
         let mut rig = Rig::start(kind, ProviderKind::Codex, channel).await;
         rig.answers();
-        let launched = |rig: &Rig| {
-            let script = session_temp_path(&rig.owner.logical_key, "sh");
-            let script = std::fs::read_to_string(script).unwrap();
-            let exec = script.lines().find(|line| line.starts_with("exec "));
-            exec.unwrap().to_owned()
-        };
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         let conversation = rig.conversation();
-        let before = launched(&rig);
-        assert!(!before.contains("gpt-5.5"), "{kind:?}: {before}");
-        rig.model = Some("gpt-5.5");
-        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        (rig.model, rig.fast) = (Some("gpt-5.5"), Some(true));
+        for typed in [3, 4] {
+            assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+            let world = rig.core(kind).world();
+            assert_eq!(taken(&world), [(true, typed)], "{kind:?}");
+            let command = "/model gpt-5.5 --speed=fast";
+            assert_eq!(world.sessions[0].typed[1], command, "{kind:?}");
+        }
+        rig.model = None;
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}: the default model");
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
         let sessions = taken(&rig.core(kind).world());
-        assert_eq!(sessions, [(false, 1), (true, 1)], "{kind:?}");
-        let after = launched(&rig);
-        assert!(after.contains("gpt-5.5"), "{kind:?}: {after}");
+        assert_eq!(sessions, [(false, 4), (true, 1)], "{kind:?}");
     }
 }
 
