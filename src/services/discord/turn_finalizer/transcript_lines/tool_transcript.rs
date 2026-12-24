@@ -67,6 +67,13 @@ impl AgentCall {
             self.child = Some(child);
         }
     }
+
+    fn record_usage(&mut self, usage: (Option<u64>, Option<u64>)) {
+        if usage != (None, None) {
+            self.conflicting_usage |= self.usage.is_some_and(|old| old != usage);
+            self.usage = Some(usage);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -217,10 +224,38 @@ impl ClaudeTools {
                 result["totalDurationMs"].as_u64(),
                 result["totalTokens"].as_u64(),
             );
-            if usage != (None, None) && !tool_use_result_is_async_launch(aggregate) {
-                call.conflicting_usage |= call.usage.is_some_and(|old| old != usage);
-                call.usage = Some(usage);
+            if !tool_use_result_is_async_launch(aggregate) {
+                call.record_usage(usage);
             }
+        }
+    }
+
+    fn observe_notice(&mut self, record: &Value) {
+        use crate::services::discord::subagent_events::{
+            notice_is_waiting, notification_is_error, notification_is_terminal, task_notice,
+        };
+
+        let Some(note) = task_notice(record).filter(|note| {
+            note.kind() == "subagent"
+                && !notice_is_waiting(note)
+                && note.status.as_deref().is_some_and(|status| {
+                    notification_is_terminal(status) && !notification_is_error(status)
+                })
+        }) else {
+            return;
+        };
+        let (span, child) = (note.tool_use_id.as_ref(), note.task_id.as_ref());
+        let mut owners = self.calls.iter_mut().filter(|(id, call)| {
+            let known = call.child.as_ref();
+            child.is_some()
+                && span.is_none_or(|span| span == *id)
+                && (known == child || (known.is_none() && span.is_some()))
+        });
+        if let (Some((_, call)), None) = (owners.next(), owners.next()) {
+            call.record_usage((
+                note.duration_ms.and_then(|ms| ms.parse().ok()),
+                note.subagent_tokens.and_then(|tokens| tokens.parse().ok()),
+            ));
         }
     }
 
@@ -309,6 +344,7 @@ impl ClaudeTools {
         if record["type"] == "user" {
             self.observe_results(record);
         }
+        self.observe_notice(record);
         false
     }
 
