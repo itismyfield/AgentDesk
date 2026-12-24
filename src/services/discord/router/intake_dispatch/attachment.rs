@@ -26,16 +26,12 @@ pub(super) fn mark_forwarded_recv(
 }
 
 pub(in crate::services::discord) async fn prepare_catch_up_uploads(
-    http: Option<&std::sync::Arc<serenity::Http>>,
     shared: &crate::services::discord::SharedData,
     provider: &crate::services::provider::ProviderKind,
     message: &serenity::Message,
-) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, String>
-{
+) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
     use super::message_handler::{describe_attachments, prepare_portable_attachments};
-    use crate::services::cluster::attachment_transfer::{
-        AttachmentMessageIdentity, store::ReadError,
-    };
+    use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
 
     let pool = shared
         .pg_pool
@@ -46,19 +42,9 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
         channel_id: message.channel_id.to_string(),
         user_msg_id: message.id.to_string(),
     };
-    let detail =
-        match prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
-            .await
-        {
-            Ok(uploads) => return Ok(Some(uploads)),
-            Err(ReadError::Rejected(detail)) => detail,
-            Err(error) => return Err(error.to_string()),
-        };
-    let http = http.ok_or("no Discord client to refuse the recovered attachments")?;
-    match super::refuse_recovered_attachments(http, provider, message, detail).await {
-        true => Ok(None),
-        false => Err("recovered attachment refusal was not delivered".into()),
-    }
+    prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn record_upload_history(

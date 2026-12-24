@@ -56,9 +56,7 @@ pub(crate) async fn admit_text_intake(
         IntakeAdmission::DeferredWriterBoot(detail, _) => ("writer_boot_hold", reason(detail)),
         IntakeAdmission::ReplayDeferred(defer) => ("replay_deferred", reason(defer)),
         IntakeAdmission::Transient(wait, _) => ("transient", reason(wait)),
-        IntakeAdmission::Blocked {
-            reason: blocked, ..
-        } => ("blocked", reason(blocked)),
+        IntakeAdmission::Blocked { reason: blocked } => ("blocked", reason(blocked)),
         IntakeAdmission::WriterBlocked { cause, reason } => (
             "writer_blocked",
             Some(format!(

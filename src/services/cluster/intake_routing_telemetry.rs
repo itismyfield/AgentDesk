@@ -61,7 +61,6 @@ fn blocked(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
             codes("nonportable_attachment_routed_target", NOT_EVALUATED).to(target_instance_id)
         }
         ExternalSessionUnbound => codes("external_session_unbound", NOT_EVALUATED),
-        RoutedInputChanged => codes("routed_input_changed", NOT_EVALUATED),
         AttachmentUnavailable { .. } => codes("attachment_unavailable", NOT_EVALUATED),
         RoutingDependencyFailed { .. } | Transient(_) => {
             codes("routing_dependency_failed", NOT_EVALUATED)

@@ -18,8 +18,6 @@ pub enum ReadError {
     Storage(#[from] sqlx::Error),
     #[error("{0}")]
     Rejected(String),
-    #[error("{0}")]
-    Unavailable(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,7 +28,7 @@ struct Entry {
     len: usize,
 }
 
-pub fn check_limits(bundle: &AttachmentBundleV1) -> Result<(), String> {
+pub(crate) fn check_limits(bundle: &AttachmentBundleV1) -> Result<(), String> {
     if bundle.entries.is_empty()
         || bundle.entries.len() > MAX_FILES
         || bundle.entries.iter().any(|entry| {

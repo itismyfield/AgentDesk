@@ -1,3 +1,6 @@
+//! Live intake's record of the `!` text commands it consumed, by original message id.
+//! Catch-up settles a recorded command instead of replaying its text as a provider prompt.
+
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -48,6 +51,7 @@ fn load(path: &Path) -> Vec<u64> {
     })
 }
 
+/// Records that live intake consumed the command `message_id`. Call before its handler runs.
 pub(in crate::services::discord) async fn record(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -95,8 +99,9 @@ pub(super) fn read(provider: &ProviderKind, channel_id: ChannelId) -> ConsumedCo
 }
 
 impl ConsumedCommands {
-    pub(super) fn settles(&self, message_id: u64) -> bool {
-        self.ids.contains(&message_id)
+    /// Whether this snapshot shows `text` as a command live intake consumed.
+    pub(super) fn settles(&self, text: &str, message_id: u64) -> bool {
+        is_text_command(text) && self.ids.contains(&message_id)
     }
 
     /// The live record first, then this bot's reply in the scanned history.
@@ -107,7 +112,7 @@ impl ConsumedCommands {
         scanned: &[serenity::Message],
         bot_user_id: Option<u64>,
     ) -> TextCommandEvidence {
-        if self.settles(message_id.get()) {
+        if self.settles(text, message_id.get()) {
             return TextCommandEvidence::Consumed;
         }
         text_command_evidence(text, message_id, scanned, bot_user_id)
@@ -128,7 +133,7 @@ impl ConsumedCommands {
         test_gate::pause(test_gate::Stage::BeforeLock, message_id).await;
         let lock = channel_lock(&self.provider, self.channel_id);
         let _held = lock.lock().await;
-        if read(&self.provider, self.channel_id).settles(message_id.get()) {
+        if read(&self.provider, self.channel_id).settles(text, message_id.get()) {
             return MailboxEnqueueOutcome {
                 enqueued: false,
                 merged: false,

@@ -199,8 +199,8 @@ pub(crate) async fn admit_queued_intake(
         }
         IntakeAdmission::Local(permit) => Some(permit),
         IntakeAdmission::Forwarded { .. } | IntakeAdmission::SkippedDuplicate => None,
-        IntakeAdmission::Blocked { reason, .. } if reason.is_final() => {
-            super::notice::refuse_input(deps.http, &(&submission).into(), &reason).await;
+        IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
+            super::notice::notify_blocked_intake(deps, &submission, &reason, None).await;
             let _ = super::super::super::mailbox_abandon_pending_dispatch(
                 deps.shared,
                 &submission.provider,

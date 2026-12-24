@@ -138,11 +138,6 @@ pub fn agy_parent(channel: u64) -> Option<u64> {
     })
 }
 
-pub fn recovers_attachments(channel: u64) -> bool {
-    agy_parent(channel).is_some()
-        || super::with_boot_channels(|boot| boot.is_some_and(|b| b.kind(channel).is_some()))
-}
-
 pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     remote_writer(provider, channel).filter(|_| routed_home(provider, channel).is_none())
 }
