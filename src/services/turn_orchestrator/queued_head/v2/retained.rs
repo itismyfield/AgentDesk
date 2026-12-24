@@ -443,9 +443,6 @@ impl Owner {
         wait: HeldWait,
     ) -> Result<(), String> {
         let pre_key_hold = super::readiness_hold::uncapped_channel(proof.channel());
-        if self.routine_delivery_closed(key) {
-            return self.refuse_not_sent(key, proof);
-        }
         proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         let mut next = self.snapshot.clone();
         let head = next
@@ -492,9 +489,6 @@ impl Owner {
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
-        if self.routine_delivery_closed(key) {
-            return self.refuse_not_sent(key, proof);
-        }
         let reason = proof.into_reason(&serde_json::to_value(key).map_err(|e| e.to_string())?)?;
         self.retain_known_not_sent(key, reason)
     }
@@ -612,7 +606,10 @@ impl Owner {
             if head.original.channel_id != Some(ticket.channel_id) || !head.same_members(expected) {
                 return Err("native no-key recovery original cohort changed".into());
             }
-            if let Some(reason) = reason {
+            if self.routine_delivery_closed(key) {
+                let reason = reason.unwrap_or_else(|| "routine_delivery_closed".into());
+                self.refuse_known_not_sent(key, reason)?;
+            } else if let Some(reason) = reason {
                 self.retain_known_not_sent(key, reason)?;
             } else {
                 let (next, _) = self.without_head()?;

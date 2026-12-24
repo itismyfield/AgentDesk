@@ -9,7 +9,6 @@ use std::{
     },
 };
 
-pub const SHUTTING_DOWN: &str = "runtime_shutting_down";
 pub type Commit = Arc<dyn Fn(Option<PaneEpoch>) -> Result<(), String> + Send + Sync>;
 pub type Pin = Arc<dyn Fn(Option<PaneEpoch>, String) -> Result<(), String> + Send + Sync>;
 pub type Hold = Arc<dyn Fn(serde_json::Value) -> Result<(), String> + Send + Sync>;
@@ -475,10 +474,6 @@ impl NotSentProof {
 
     pub fn reason(&self) -> &str {
         &self.reason
-    }
-
-    pub fn refused_by_shutdown(&self) -> bool {
-        self.reason.ends_with(SHUTTING_DOWN)
     }
 
     /// Whether a Herdr user stop, not a refusal, kept every key back.
