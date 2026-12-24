@@ -114,19 +114,23 @@ def fixture_file(path: Path) -> bool:
     )
 
 
+def host_context(line: str) -> bool:
+    return bool(HOST_CONTEXT.search(line) or ("=" in line and NETWORK_DEFAULT.search(line)))
+
+
 def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
     hits = set()
     lower = line.lower()
     homes = HOME_EXAMPLES | FIXTURE_HOME_NAMES if fixture else HOME_EXAMPLES
-    for match in USER_HOME.finditer(line):
+    for match in USER_HOME.finditer(line) if "/" in line or "\\" in line else ():
         if match[1].lower() in homes:
             continue
         if path in RUNNER_PROVENANCE and match[1] == "runner" and line[match.end():].startswith("/work/"):
             continue
         hits.add("private-home")
     replay_artifact = path.startswith("docs/e2e-continuous/s0-replay.")
-    host_context = replay_artifact or HOST_CONTEXT.search(line) or NETWORK_DEFAULT.search(line)
-    aliases = HOST_ALIAS.finditer(line) if host_context else ()
+    context = replay_artifact or host_context(line)
+    aliases = HOST_ALIAS.finditer(line) if context else ()
     if replay_artifact and re.search(r"(?<![\w.-])discord_[a-f0-9]{16}(?![\w.-])", line, re.I):
         hits.add("private-bot-hash-dir")
     if any(not fixture or match[0].lower() not in FIXTURE_HOST_NAMES for match in aliases):
@@ -138,7 +142,7 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
         if not legacy_migration and not regression and not rule_definition:
             hits.add("private-vault-fallback")
     network_line = line.replace(f'"{PUBLIC_CATALOG}"', '""') if path in CATALOG_REFERENCES else line
-    default = replay_artifact or any(pattern.search(network_line) for pattern in (HOST_CONTEXT, NETWORK_DEFAULT))
+    default = context if network_line == line else host_context(network_line)
     if "://" in network_line or default:
         for match in NETWORK_HOST.finditer(network_line):
             host = match["host"] or match["default"]
@@ -146,16 +150,16 @@ def portable_rules(path: str, line: str, fixture: bool) -> set[str]:
                 fixture and host.lower().rstrip(".") in FIXTURE_NETWORK_HOSTS
             ):
                 hits.add("private-network-default")
-    if REPO_DEFAULT.search(line):
+    if "/" in line and REPO_DEFAULT.search(line):
         for match in PRIVATE_REPO.finditer(line):
             if match[0].lower() != PUBLIC_KIT or not (
                 path.startswith("dashboard/src/kit/")
                 or path == "scripts/check-portable-paths.py"
             ):
                 hits.add("private-repo-default")
-    if PRIVATE_SIGNING.search(line):
+    if ("." in line or "(" in line) and PRIVATE_SIGNING.search(line):
         hits.add("private-signing")
-    if VAULT_REFERENCE.search(line):
+    if "://" in line and VAULT_REFERENCE.search(line):
         hits.add("private-vault-reference")
     if LITERAL_CREDENTIAL.search(line):
         hits.add("literal-credential")

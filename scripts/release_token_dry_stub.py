@@ -4,9 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
-import tempfile
 
 ROOT = Path(os.environ["DRY_ROOT"]).resolve()
 NAME = Path(sys.argv[0]).name
@@ -166,6 +164,8 @@ elif NAME == "mkdir":
         if not arg.startswith("-"):
             local(arg).mkdir(parents=True, exist_ok=True)
 elif NAME == "cp":
+    import shutil
+
     source, destination = map(local, ARGS[-2:])
     if source.is_dir():
         shutil.copytree(source, destination, dirs_exist_ok=True)
@@ -175,6 +175,8 @@ elif NAME == "touch":
     for arg in ARGS:
         local(arg).touch()
 elif NAME == "mktemp":
+    import tempfile
+
     template = local(ARGS[-1])
     fd, path = tempfile.mkstemp(dir=template.parent, prefix=template.name.replace("XXXXXX", ""))
     os.close(fd)

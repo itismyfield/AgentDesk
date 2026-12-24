@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import hashlib
 import itertools
@@ -2600,17 +2601,24 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
 
     def assert_hardening_workflow_edits_rejected(self, path: Path, cases) -> None:
         workflow = path.read_text(encoding="utf-8")
-        for job_name, step_name, old, new, diagnostic in cases:
-            with self.subTest(workflow=path.name, job=job_name, step=step_name, diagnostic=diagnostic):
-                job = job_block(workflow, job_name) if job_name else workflow
-                source = step_block(job, step_name) if step_name else job
-                edited = source.replace(old, new, 1) if old is not None else new
-                self.assertTrue(edited != source, f"fixture edit did not change {old!r}")
-                candidate = workflow.replace(job, job.replace(source, edited, 1), 1)
-                if path == PR_WORKFLOW:
-                    self.assert_hardening_fixture_rejected(diagnostic, candidate)
-                else:
-                    self.assert_hardening_fixture_rejected(diagnostic, extra_workflows={path.name: candidate})
+
+        def run(case):
+            job_name, step_name, old, new, diagnostic = case
+            job = job_block(workflow, job_name) if job_name else workflow
+            source = step_block(job, step_name) if step_name else job
+            edited = source.replace(old, new, 1) if old is not None else new
+            self.assertTrue(edited != source, f"fixture edit did not change {old!r}")
+            candidate = workflow.replace(job, job.replace(source, edited, 1), 1)
+            if path == PR_WORKFLOW:
+                self.assert_hardening_fixture_rejected(diagnostic, candidate)
+            else:
+                self.assert_hardening_fixture_rejected(diagnostic, extra_workflows={path.name: candidate})
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = [(case, pool.submit(run, case)) for case in cases]
+            for (job_name, step_name, _, _, diagnostic), future in pending:
+                with self.subTest(workflow=path.name, job=job_name, step=step_name, diagnostic=diagnostic):
+                    future.result()
 
     def test_hardening_rejection_catalog_repository_inputs(self) -> None:
         helper = "scripts/ci/generated_artifact_steps.rb"

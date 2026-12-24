@@ -219,6 +219,63 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 }
 
 #[test]
+fn e2e_codex_launch_uses_yaml_instead_of_persisted_model_and_effort() {
+    use crate::services::discord::e2e_control::TestControlGuard;
+
+    fixture(|shared, channel, _| {
+        let _herdr = on_herdr(channel);
+        let _ordinary = TestControlGuard::set(false, []);
+        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        codex_channel(channel, LUNA, "low");
+        let (config, _) = crate::config::config_path::load_runtime_config_file().unwrap();
+        crate::config_live_reload::install(config);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                update_channel_effort(shared, TOKEN, channel, &provider, "ultra")
+                    .await
+                    .unwrap()
+            );
+            let saved = crate::services::discord::settings::load_bot_settings(TOKEN);
+            let key = channel.to_string();
+            assert_eq!(
+                saved.channel_model_overrides.get(&key).map(String::as_str),
+                Some(ASTRA)
+            );
+            assert_eq!(
+                saved.channel_effort_levels.get(&key).map(String::as_str),
+                Some("ultra")
+            );
+
+            let binding = resolve_role_binding(channel, None).unwrap();
+            let launch = || async {
+                turn_launch_settings(shared, channel, channel, Some(&binding))
+                    .await
+                    .model_and_effort(&provider)
+                    .await
+            };
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+            {
+                let _e2e = TestControlGuard::set(true, [channel.get()]);
+                assert_eq!(launch().await, (Some(LUNA.into()), Some("low".into())));
+            }
+            assert_eq!(launch().await, (Some(ASTRA.into()), Some("ultra".into())));
+        });
+    });
+}
+
+#[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
         let _herdr = on_herdr(channel);

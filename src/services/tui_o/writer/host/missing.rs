@@ -250,7 +250,7 @@ impl ClaudeMissing {
         {
             return None;
         }
-        let meta = std::fs::metadata(&successor.path).ok()?;
+        let meta = crate::services::tui_o::shadow::capture::stat::path(&successor.path).ok()?;
         let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&meta);
         (meta.is_file() && (successor.dev, successor.ino) == (dev, ino))
             .then(|| (successor.clone(), start.seq - 1))

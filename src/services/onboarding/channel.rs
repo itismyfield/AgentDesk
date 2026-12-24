@@ -286,12 +286,11 @@ pub(super) fn saved_onboarding_bot_token() -> Option<String> {
     let config = crate::config::runtime_root()
         .as_ref()
         .and_then(|root| load_onboarding_config(&onboarding_config_path(root)).ok());
-    let (name, token) = config
+    let token = config
         .as_ref()
-        .and_then(|config| config.discord.provider_bot(false))
-        .map(|(name, bot)| (name, bot.token.as_deref()))
-        .unwrap_or(("provider", None));
-    crate::credential::resolve_bot_token(name, token)
+        .and_then(|config| config.discord.bots.get("provider"))
+        .and_then(|bot| bot.token.as_deref());
+    crate::credential::resolve_bot_token("provider", token)
 }
 
 pub async fn channels_post(

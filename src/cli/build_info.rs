@@ -65,7 +65,7 @@ mod tests {
         assert_eq!(
             info["agy_acp_recorded_reader"],
             serde_json::json!({
-                "relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5, 6, 7],
+                "relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5, 6, 7, 8],
                 "steering": true,
             })
         );

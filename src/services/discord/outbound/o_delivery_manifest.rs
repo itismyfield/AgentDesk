@@ -115,7 +115,7 @@ fn build_for_source(
     let mut file = File::open(query.path).ok()?;
     // A reboot may renumber the volume's dev; the stored source's path and inode still name the
     // file, and the cursor's prefix hash below proves its bytes.
-    let opened = shadow::capture::file_identity(&file.metadata().ok()?);
+    let opened = shadow::capture::file_identity(&shadow::capture::stat::file(&file).ok()?);
     if shadow::capture::file_match(&cursor.source, opened) == FileMatch::Other {
         return None;
     }
@@ -162,7 +162,7 @@ fn build_for_source(
         bytes.extend_from_slice(&chunk[..read]);
         position += read as u64;
     }
-    if shadow::capture::file_identity(&file.metadata().ok()?) != opened
+    if shadow::capture::file_identity(&shadow::capture::stat::file(&file).ok()?) != opened
         || Instant::now() >= deadline
     {
         return None;

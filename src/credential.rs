@@ -1,3 +1,4 @@
+use crate::domain::bot_role::UtilityBotRole;
 use std::path::{Path, PathBuf};
 
 fn agentdesk_root() -> Option<PathBuf> {
@@ -56,20 +57,8 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
-pub fn read_utility_bot_token(role: crate::domain::bot_role::UtilityBotRole) -> Option<String> {
-    let name = role.alias();
-    let legacy = role.legacy_alias();
-    if legacy.is_some()
-        && crate::config::runtime_config_optional()
-            .is_some_and(|config| config.discord.has_unmigrated_provider_slot(name))
-    {
-        tracing::error!(
-            bot = name,
-            "utility bot credential refused: discord.bots still assigns this slot to a provider bot"
-        );
-        return legacy.and_then(read_bot_token);
-    }
-    read_bot_token(name).or_else(|| legacy.and_then(read_bot_token))
+pub fn read_utility_bot_token(role: UtilityBotRole) -> Option<String> {
+    read_bot_token(role.alias())
 }
 
 /// Prefer a nonblank configured token, then try the runtime credential file.
@@ -187,6 +176,19 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn command_credential_ignores_the_former_announce_file() {
+        let temp = TempDir::new().unwrap();
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
+        crate::runtime_layout::ensure_credential_layout(temp.path()).unwrap();
+        let path = |name| crate::runtime_layout::credential_token_path(temp.path(), name);
+        let read = || read_utility_bot_token(UtilityBotRole::Command);
+        fs::write(path("announce"), "former").unwrap();
+        assert_eq!(read(), None);
+        fs::write(path("command"), "current").unwrap();
+        assert_eq!(read().as_deref(), Some("current"));
     }
 
     #[test]
