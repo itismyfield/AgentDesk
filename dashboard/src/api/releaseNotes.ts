@@ -1,5 +1,6 @@
 import type * as Wire from "./generated/dashboardResponses";
 import { request } from "./httpClient";
+import { credentialScope, requireAuthentication } from "./authState";
 
 export type ReleaseNoteSummary = Omit<Wire.ReleaseNoteSummary, "id"> & { id: string };
 export type ReleaseNote = ReleaseNoteSummary & { messages: unknown[]; data_model: Record<string, unknown> | null };
@@ -28,4 +29,30 @@ export async function getReleaseNote(id: string, signal?: AbortSignal): Promise<
       return { ...note, id: String(note.id), messages, data_model };
     },
   });
+}
+
+export const releaseNoteAssetUrl = (name: string) => `/api/release-notes/assets/${encodeURIComponent(name)}`;
+
+export async function getProtectedReleaseNoteAsset(name: string, signal: AbortSignal): Promise<Blob> {
+  const extension = name.split(".").pop()?.toLowerCase();
+  const mime = extension === "mp4" ? "video/mp4" : extension === "webm" ? "video/webm" :
+    extension === "png" ? "image/png" : extension === "webp" ? "image/webp" :
+      extension === "jpg" || extension === "jpeg" ? "image/jpeg" : null;
+  const auth = credentialScope();
+  if (!mime || !auth.token) throw new Error("Invalid protected release note asset");
+  const scopedSignal = AbortSignal.any([signal, auth.signal]);
+  const response = await fetch(releaseNoteAssetUrl(name), {
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    headers: { Authorization: `Bearer ${auth.token}` },
+    signal: scopedSignal,
+  });
+  scopedSignal.throwIfAborted();
+  if (response.status === 401) requireAuthentication("인증이 만료되었거나 토큰이 변경되었습니다. 다시 로그인해 주세요.");
+  if (!response.ok || response.headers.get("Content-Type") !== mime) throw new Error("Invalid release note asset response");
+  const blob = await response.blob();
+  scopedSignal.throwIfAborted();
+  if (blob.size > (mime.startsWith("video/") ? 16 : 2) * 1024 * 1024) throw new Error("Release note asset exceeds its size limit");
+  return blob;
 }
