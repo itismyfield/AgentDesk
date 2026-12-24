@@ -57,8 +57,6 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.readiness_adapter)
     }
 
-    /// Provider-specific behavior when AgentDesk clears its explicit model
-    /// override and falls through to the provider-managed default path.
     pub fn default_model_behavior(&self) -> ProviderDefaultBehavior {
         self.catalog_entry()
             .map(|entry| entry.default_behavior)
@@ -69,7 +67,6 @@ impl ProviderKind {
             })
     }
 
-    /// Parse a known provider string. Returns None for unknown providers.
     pub fn from_str(raw: &str) -> Option<Self> {
         let normalized = raw.trim().to_ascii_lowercase();
         provider_catalog()
@@ -91,27 +88,21 @@ impl ProviderKind {
             .and_then(|entry| Self::from_str(entry.id))
     }
 
-    /// A known provider, or `Unsupported` keeping a removed provider's id so a stored value
-    /// never reads as another provider; `None` for any other value.
     pub fn from_str_or_retired(raw: &str) -> Option<Self> {
         Self::from_str(raw)
             .or_else(|| super::retired_provider_id(raw).map(|id| Self::Unsupported(id.to_string())))
     }
 
-    /// Parse a provider string, returning Unsupported for unknown providers.
     pub fn from_str_or_unsupported(raw: &str) -> Self {
         Self::from_str(raw).unwrap_or_else(|| Self::Unsupported(raw.trim().to_string()))
     }
 
-    /// Default context window size in tokens for this provider.
     pub fn default_context_window(&self) -> u64 {
         self.catalog_entry()
             .map(|entry| entry.default_context_window)
             .unwrap_or(200_000)
     }
 
-    /// Returns Codex-specific CLI config overrides for auto-compact.
-    /// Codex uses model_auto_compact_token_limit (absolute token count).
     pub fn compact_cli_config(&self, percent: u64, context_window: u64) -> Vec<(String, String)> {
         let Some(adapter) = self.compaction_adapter() else {
             return Vec::new();

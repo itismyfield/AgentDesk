@@ -1,5 +1,3 @@
-//! Discord snowflake ids for outbound values; serde bytes match the Serenity ids.
-
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +9,6 @@ pub struct OutboundChannelId(#[serde(with = "snowflake")] NonZeroU64);
 pub struct OutboundMessageId(#[serde(with = "snowflake")] NonZeroU64);
 
 impl OutboundChannelId {
-    /// Panics on zero, as the Serenity id constructors do.
     #[track_caller]
     pub fn new(id: u64) -> Self {
         Self(NonZeroU64::new(id).expect("channel id must be non-zero"))
@@ -33,7 +30,6 @@ impl OutboundMessageId {
     }
 }
 
-/// Writes the id as a decimal string and reads either a string or an integer.
 mod snowflake {
     use std::fmt;
     use std::num::NonZeroU64;

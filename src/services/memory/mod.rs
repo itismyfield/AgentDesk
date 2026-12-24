@@ -20,7 +20,8 @@ pub use memento::{
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_state::with_memento_test_endpoint;
 pub use runtime_state::{
-    ExternalMemoryBackendState, backend_is_active, backend_state, refresh_backend_health,
+    ExternalMemoryBackendState, MementoRuntimeConfig, backend_is_active, backend_state,
+    refresh_backend_health,
 };
 
 pub const UNBOUND_MEMORY_ROLE_ID: &str = "__unbound_role__";

@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use sqlx::{PgPool, Row};
 
-use super::{AppState, agent_telemetry, analytics, respond::require_db_pool};
+use super::{
+    AppState, agent_telemetry, analytics,
+    respond::{self, Reply, require_db_pool},
+};
 use crate::error::{AppError, AppResult};
 
 /// Same target the agent overview uses for its timeline duration chart.
@@ -40,11 +43,10 @@ pub(crate) enum LatencyWindow {
 
 impl LatencyWindow {
     fn parse(raw: Option<&str>) -> Option<Self> {
-        match raw.map(str::trim).unwrap_or("24h") {
-            "24h" => Some(Self::Day),
-            "7d" => Some(Self::Week),
-            _ => None,
-        }
+        let raw = raw.map(str::trim).unwrap_or(Self::Day.label());
+        [Self::Day, Self::Week]
+            .into_iter()
+            .find(|value| value.label() == raw)
     }
 
     fn label(self) -> &'static str {
@@ -132,11 +134,10 @@ pub(crate) enum LatencyScope {
 
 impl LatencyScope {
     fn parse(raw: Option<&str>) -> Option<Self> {
-        match raw.map(str::trim).unwrap_or("turn") {
-            "turn" => Some(Self::Turn),
-            "discord_relay" => Some(Self::DiscordRelay),
-            _ => None,
-        }
+        let raw = raw.map(str::trim).unwrap_or(Self::Turn.label());
+        [Self::Turn, Self::DiscordRelay]
+            .into_iter()
+            .find(|value| value.label() == raw)
     }
 
     fn label(self) -> &'static str {
@@ -359,23 +360,16 @@ pub async fn latency_range(
     State(state): State<AppState>,
     Query(params): Query<LatencyRangeQuery>,
     headers: HeaderMap,
-) -> Response {
-    let Some(window) = LatencyWindow::parse(params.window.as_deref()) else {
-        return analytics::analytics_error(
+) -> Result<Response, Reply> {
+    let window = LatencyWindow::parse(params.window.as_deref())
+        .ok_or_else(|| respond::error(StatusCode::BAD_REQUEST, "window must be 24h or 7d"))?;
+    let scope = LatencyScope::parse(params.scope.as_deref()).ok_or_else(|| {
+        respond::error(
             StatusCode::BAD_REQUEST,
-            "window must be 24h or 7d".to_string(),
-        );
-    };
-    let Some(scope) = LatencyScope::parse(params.scope.as_deref()) else {
-        return analytics::analytics_error(
-            StatusCode::BAD_REQUEST,
-            "scope must be turn or discord_relay".to_string(),
-        );
-    };
-    let agent_id = params
-        .agent_id
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+            "scope must be turn or discord_relay",
+        )
+    })?;
+    let agent_id = respond::trimmed_nonempty(params.agent_id.as_deref()).map(str::to_owned);
     let now = Utc::now();
     let completed_hour = (scope == LatencyScope::Turn).then(|| scope.window_end(now));
     let cache_key = serde_json::json!([
@@ -386,22 +380,18 @@ pub async fn latency_range(
         completed_hour
     ])
     .to_string();
-    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
-        return analytics::build_analytics_response(&headers, &entry, "hit");
-    }
-    let Some(pool) = state.pg_pool_ref() else {
-        return analytics::analytics_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "postgres pool unavailable".to_string(),
-        );
-    };
-    match load_latency_range(pool, window, scope, agent_id, now).await {
-        Ok(body) => analytics::cache_miss_response(&headers, cache_key, body),
-        Err(error) => analytics::analytics_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("latency query failed: {error}"),
-        ),
-    }
+    analytics::cached_response(&headers, cache_key, async {
+        let pool = state.pg_pool_ref().ok_or_else(respond::pool_unavailable)?;
+        load_latency_range(pool, window, scope, agent_id, now)
+            .await
+            .map_err(|error| {
+                respond::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("latency query failed: {error}"),
+                )
+            })
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -427,19 +417,18 @@ pub(super) async fn time_split(
     let window_end = as_of.duration_trunc(Duration::minutes(1)).unwrap_or(as_of);
     let cache_key =
         serde_json::json!(["agent_time_split", agent_id, window.label(), window_end]).to_string();
-    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
-        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
-    }
-    let body = agent_telemetry::load_time_split(
-        require_db_pool(state.pg_pool_ref())?,
-        agent_id,
-        window.label(),
-        Duration::seconds(window.span_secs()),
-        window_end,
-        as_of,
-    )
-    .await?;
-    Ok(analytics::cache_miss_response(&headers, cache_key, body))
+    analytics::cached_response(&headers, cache_key, async {
+        agent_telemetry::load_time_split(
+            require_db_pool(state.pg_pool_ref())?,
+            agent_id,
+            window.label(),
+            Duration::seconds(window.span_secs()),
+            window_end,
+            as_of,
+        )
+        .await
+    })
+    .await
 }
 
 pub(super) async fn tool_activity(
@@ -458,23 +447,22 @@ pub(super) async fn tool_activity(
     let today = as_of.with_timezone(&Seoul).date_naive();
     let cache_key =
         serde_json::json!(["agent_tool_activity", agent_id, kind, days, today]).to_string();
-    if let Some(entry) = analytics::read_analytics_cache(&cache_key) {
-        return Ok(analytics::build_analytics_response(&headers, &entry, "hit"));
-    }
-    let dates: Vec<NaiveDate> = (0..days)
-        .rev()
-        .map(|age| today - Duration::days(age))
-        .collect();
-    let end =
-        today.and_time(NaiveTime::MIN).and_utc() + Duration::seconds(86_400 - KST_OFFSET_SECS);
-    let body = agent_telemetry::load_tool_activity(
-        require_db_pool(state.pg_pool_ref())?,
-        agent_id,
-        kind,
-        dates,
-        end,
-        as_of,
-    )
-    .await?;
-    Ok(analytics::cache_miss_response(&headers, cache_key, body))
+    analytics::cached_response(&headers, cache_key, async {
+        let dates: Vec<NaiveDate> = (0..days)
+            .rev()
+            .map(|age| today - Duration::days(age))
+            .collect();
+        let end =
+            today.and_time(NaiveTime::MIN).and_utc() + Duration::seconds(86_400 - KST_OFFSET_SECS);
+        agent_telemetry::load_tool_activity(
+            require_db_pool(state.pg_pool_ref())?,
+            agent_id,
+            kind,
+            dates,
+            end,
+            as_of,
+        )
+        .await
+    })
+    .await
 }

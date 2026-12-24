@@ -351,17 +351,19 @@ impl Projection for Effects {
     fn confirm_delivery(
         &self,
         _: TurnLease,
-        _: (Uuid, &[String], Option<&TranscriptSource>),
-        _: crate::db::turns::TerminalOutcome,
+        (_, _, source): (Uuid, &[String], Option<&TranscriptSource>),
+        outcome: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
         _: (&[u64], [u8; 32]),
-        (usage, events): (
+        (usage, metadata): (
             Option<crate::db::turns::TurnTokenUsage>,
-            &[crate::db::session_transcripts::SessionTranscriptEvent],
+            super::TranscriptMetadata<'_>,
         ),
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
-        *self.delivered_events.borrow_mut() = events.to_vec();
+        *self.delivered_events.borrow_mut() = source
+            .and_then(|_| metadata.events(outcome, body))
+            .unwrap_or_default();
         *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
@@ -1010,30 +1012,30 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
 }
 
+#[derive(Default)]
+struct Probe(Mutex<std::collections::BTreeMap<u64, (Option<Uuid>, bool)>>);
+
+impl Projection for Probe {
+    async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
+        let mut sessions = self.0.lock().unwrap();
+        let session = sessions.entry(lease.key.id.get()).or_default();
+        match effect {
+            Effect::SettleSession(execution) => session.0 = execution,
+            Effect::ReleaseLease => session.1 = true,
+        }
+        Ok(())
+    }
+
+    async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+        Ok(QueueEvidence::CheckedEmpty)
+    }
+}
+
 #[tokio::test]
 async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg() {
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
     use std::collections::BTreeMap;
-
-    #[derive(Default)]
-    struct Probe(Mutex<BTreeMap<u64, (Option<Uuid>, bool)>>);
-
-    impl Projection for Probe {
-        async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
-            let mut sessions = self.0.lock().unwrap();
-            let session = sessions.entry(lease.key.id.get()).or_default();
-            match effect {
-                Effect::SettleSession(execution) => session.0 = execution,
-                Effect::ReleaseLease => session.1 = true,
-            }
-            Ok(())
-        }
-
-        async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
-            Ok(QueueEvidence::CheckedEmpty)
-        }
-    }
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -1342,6 +1344,104 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     drop(lookups);
     gate.close();
     pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connections_pg() {
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership};
+    use tokio::sync::Semaphore;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let setup = db.connect_and_migrate().await;
+    let returns = Arc::new(Semaphore::new(0));
+    let held = returns.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(32)
+        .after_release(move |_, _| {
+            let held = held.clone();
+            Box::pin(async move { Ok(held.acquire().await.is_ok()) })
+        })
+        .connect(&db.database_url)
+        .await
+        .unwrap();
+    let provider = ProviderKind::Antigravity;
+    let gate = ownership::gate(provider.as_str());
+    let epoch = gate.acquired();
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[7],"all_tui":false}}
+    }))
+    .unwrap();
+    let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _host = crate::config::session_hosts::force_for_test(Some("agy-boot-fixture"), &[]);
+    sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,instance_id)
+        VALUES ('agy-boot-fixture-session','antigravity','idle','discord_channel','fixture','7','agy-boot-fixture')")
+        .execute(&setup).await.unwrap();
+    let execution = Uuid::new_v4();
+    let relay = format!("ar/{}/relay", execution.simple());
+    std::fs::create_dir_all(root.path().join(relay)).unwrap();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    };
+    LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap()
+    .queue(
+        crate::services::agy_acp::relay::output::RenderedActivity {
+            ordinal: 0,
+            piece: 0,
+            body_offset: 0,
+            payload: "stranded".into(),
+        },
+        true,
+    )
+    .unwrap();
+    boot_recovery::scan_journal_custody(&provider).unwrap();
+    boot_recovery::recover_pending(
+        boot_recovery::RecoveryScope {
+            root: root.path(),
+            pool: &pool,
+            provider: &provider,
+            token_hash: "fixture",
+        },
+        None,
+        std::future::ready(Some(Wire::default())),
+        &Delivery,
+        &Probe::default(),
+        (
+            |_| {
+                std::future::ready(Ok(Some(boot_recovery::RecoveryTurn {
+                    lease,
+                    execution,
+                    cancel: None,
+                    restarted: true,
+                })))
+            },
+            |_| std::future::ready(Ok(false)),
+        ),
+        |_| Ok(None),
+    )
+    .await;
+    assert!(unfinished(root.path(), 7).unwrap().is_empty());
+    returns.close();
+    gate.close();
+    pool.close().await;
+    setup.close().await;
     db.drop().await;
 }
 

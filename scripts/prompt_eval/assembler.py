@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import os
+from pathlib import Path
 import re
 
 if __package__:
@@ -21,6 +23,7 @@ SKILL_SCOPE = re.compile(r"skills/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/.+")
 SKILL = re.compile(r"skills/[A-Za-z0-9_-][A-Za-z0-9_.-]*/SKILL\.md")
 FRAMED = re.compile(r"(?s)(<adk:([a-z-]+)>\n).*(\n</adk:\2>)")
 MAX_TEXT_BYTES = 1024 * 1024
+SKILLS_ENV = "ADK_PROMPT_EVAL_SKILLS"
 
 
 class PullRequestError(EvalError):
@@ -190,6 +193,21 @@ def render_section(path, candidate, captured, baseline):
         return f"<adk:runtime-guide>\n[AgentDesk Runtime Guide]\n{candidate.rstrip()}\n</adk:runtime-guide>"
     framed = FRAMED.fullmatch(captured)
     return f"{framed[1]}{candidate.rstrip()}{framed[3]}" if framed else candidate
+
+
+def skill_path(name):
+    return f"skills/{name}/SKILL.md"
+
+
+def attach_skill(prompt, name):
+    root = os.environ.get(SKILLS_ENV)
+    if not root:
+        raise EvalError(f"skill cases require {SKILLS_ENV} to name the installed skills directory")
+    try:
+        body = (Path(root) / name / "SKILL.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise EvalError("cannot read the SKILL.md of a skill case") from None
+    return f"{prompt}\n\n[Skill: {skill_path(name)}]\n{body}"
 
 
 def assemble(audit, changes_by_path, baseline=None):

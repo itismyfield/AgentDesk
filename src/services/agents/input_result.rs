@@ -1,6 +1,3 @@
-//! Which execution consumed an accepted input and how it ended, read only from owner records: its
-//! queue file, its inflight row, then its `turns` receipt. A delivery response is never evidence.
-
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -13,7 +10,6 @@ use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
 use crate::services::provider::ProviderKind;
 
-/// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
     if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
         return Err("origin_id_reserved");
@@ -21,7 +17,6 @@ pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static st
     Ok(())
 }
 
-/// Validates origins supplied in a public start or plain handoff, then places the body origin.
 pub fn start_metadata_with_origin(
     mut metadata: Option<Value>,
     origin_id: Option<&str>,
@@ -32,7 +27,6 @@ pub fn start_metadata_with_origin(
     place_start_origin(metadata, origin_id)
 }
 
-/// Carries a server-minted delegation through the same metadata conflict check.
 pub(super) fn start_metadata_with_delegation(
     mut metadata: Option<Value>,
     origin: &DelegationOrigin,
@@ -73,7 +67,6 @@ fn place_start_origin(
     Ok(Some(metadata))
 }
 
-/// One channel of the agent and the provider whose inflight row would run there.
 pub struct OriginChannel {
     pub provider: String,
     pub channel_id: u64,
@@ -125,14 +118,12 @@ pub fn origin_channels(
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputResult {
-    /// An inflight row names the origin; no terminal is committed yet.
     Running {
         channel_id: u64,
         execution_id: String,
     },
     Terminal(OriginReceipt),
     Retained(OriginReceipt),
-    /// Admitted and still waiting in the channel's owner queue; no execution has taken it.
     Accepted {
         channel_id: u64,
     },
@@ -147,8 +138,6 @@ impl From<OriginReceipt> for InputResult {
     }
 }
 
-/// Reads queue files, inflight rows, then receipts, each writer committing the next before removing
-/// the last; any terminal outranks a running row, which outranks a waiting one.
 pub async fn lookup(
     pool: &PgPool,
     agent_id: &str,
@@ -173,7 +162,6 @@ pub async fn lookup(
     );
     match find_agent_input_receipt(pool, origin_id, agent_id, &channel_ids).await {
         Ok(Some(receipt)) => Ok(Some(receipt.into())),
-        // A terminal not yet in the database: a marked row's, then a removal still owed.
         _ if marked => Ok(running),
         _ if owed => waiting,
         Ok(None) if running.is_some() => Ok(running),
@@ -182,7 +170,6 @@ pub async fn lookup(
     }
 }
 
-/// An origin still in an owner queue file reads accepted; one removed unrun reads its owed receipt.
 fn queued(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResult>, String> {
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
     for channel in channels {

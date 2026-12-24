@@ -70,12 +70,6 @@ enum PlannedStatus {
     Conflict(String),
 }
 
-#[derive(Default)]
-struct SetupPlan {
-    records: Vec<MutationRecord>,
-    errors: Vec<SetupError>,
-}
-
 enum RollbackAction {
     Restore(PathBuf, Option<Vec<u8>>),
     RemovePath(PathBuf),
@@ -117,7 +111,10 @@ enum Operation {
 
 struct StepSpec {
     operation: Operation,
-    record: RecordSpec,
+    name: &'static str,
+    action: &'static str,
+    created: &'static str,
+    skipped: &'static str,
 }
 
 impl StepSpec {
@@ -129,21 +126,6 @@ impl StepSpec {
     ) -> Self {
         Self {
             operation,
-            record: RecordSpec::new(name, action, created),
-        }
-    }
-}
-
-struct RecordSpec {
-    name: &'static str,
-    action: &'static str,
-    created: &'static str,
-    skipped: &'static str,
-}
-
-impl RecordSpec {
-    const fn new(name: &'static str, action: &'static str, created: &'static str) -> Self {
-        Self {
             name,
             action,
             created,
@@ -158,9 +140,16 @@ impl RecordSpec {
         status: &str,
         validation: &str,
     ) -> MutationRecord {
+        let key = target.replace(
+            |ch: char| !ch.is_ascii_alphanumeric() && !"-_:.".contains(ch),
+            "_",
+        );
         MutationRecord {
             step: self.name.into(),
-            idempotency_key: idempotency_key(ctx, self.name, &target),
+            idempotency_key: format!(
+                "agent-setup:{}:{}:{}:{key}",
+                ctx.agent_id, ctx.provider, self.name
+            ),
             target,
             action: self.action.into(),
             status: status.into(),
@@ -172,10 +161,10 @@ impl RecordSpec {
 
 const CONFIG: &str = "agentdesk_yaml";
 const SKILL: &str = "skill_mapping";
-const DB: &str = "db_seed";
-const BINDING: RecordSpec = RecordSpec {
+const BINDING: StepSpec = StepSpec {
     skipped: "already present through agentdesk.yaml",
-    ..RecordSpec::new(
+    ..StepSpec::new(
+        Operation::Config,
         "discord_binding",
         "register_existing_channel_binding",
         "channel binding added through agentdesk.yaml",
@@ -201,7 +190,12 @@ const STEPS: &[StepSpec] = &[
         "create_agent_workspace",
         "workspace created",
     ),
-    StepSpec::new(Operation::Db, DB, "seed_agent_row", "agent row inserted"),
+    StepSpec::new(
+        Operation::Db,
+        "db_seed",
+        "seed_agent_row",
+        "agent row inserted",
+    ),
     StepSpec::new(
         Operation::Skills,
         SKILL,
@@ -222,36 +216,29 @@ pub(super) async fn setup_agent(
                 errors,
                 ..AgentSetupResponse::default()
             };
-            return setup_json_response(StatusCode::BAD_REQUEST, false, false, report);
+            return (StatusCode::BAD_REQUEST, Json(report));
         }
     };
 
-    let plan = build_setup_plan(&state, &ctx).await;
-    if ctx.dry_run || !plan.errors.is_empty() {
-        let status = if ctx.dry_run {
+    let dry_run = ctx.dry_run;
+    let mut report = build_setup_plan(&state, &ctx).await;
+    let status = if dry_run {
+        StatusCode::OK
+    } else if !report.errors.is_empty() {
+        StatusCode::CONFLICT
+    } else {
+        report = execute_setup(&state, ctx, report).await;
+        if !report.errors.is_empty() {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else if report.created.is_empty() {
             StatusCode::OK
         } else {
-            StatusCode::CONFLICT
-        };
-        let ok = plan.errors.is_empty();
-        let report = AgentSetupResponse {
-            errors: plan.errors,
-            planned: plan.records,
-            ..AgentSetupResponse::default()
-        };
-        return setup_json_response(status, ok, ctx.dry_run, report);
-    }
-
-    let report = execute_setup(&state, ctx, plan.records).await;
-    let ok = report.errors.is_empty();
-    let status = if !ok {
-        StatusCode::INTERNAL_SERVER_ERROR
-    } else if report.created.is_empty() {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
+            StatusCode::CREATED
+        }
     };
-    setup_json_response(status, ok, false, report)
+    report.ok = report.errors.is_empty();
+    report.dry_run = dry_run;
+    (status, Json(report))
 }
 
 impl SetupContext {
@@ -300,11 +287,9 @@ impl SetupContext {
             .join("IDENTITY.md");
         let workspace_path = runtime_root.join("workspaces").join(&agent_id);
 
-        let (config, config_path, config_existed) = load_agent_setup_config(&runtime_root)
+        let (config, config_path, _) = load_agent_setup_config(&runtime_root)
             .map_err(|error| vec![setup_error(CONFIG, error, "config")])?;
-        let original_config_bytes = config_existed
-            .then(|| std::fs::read(&config_path).ok())
-            .flatten();
+        let original_config_bytes = std::fs::read(&config_path).ok();
 
         Ok(Self {
             agent_id,
@@ -333,35 +318,32 @@ impl SetupContext {
     }
 }
 
-async fn build_setup_plan(state: &AppState, ctx: &SetupContext) -> SetupPlan {
-    let mut plan = SetupPlan::default();
+async fn build_setup_plan(state: &AppState, ctx: &SetupContext) -> AgentSetupResponse {
+    let mut plan = AgentSetupResponse::default();
     let mut config = ctx.config.clone();
     for step in STEPS {
-        match step.operation {
-            Operation::Skills => {
-                for (skill, status) in skill_planned_statuses(ctx) {
-                    plan.push(ctx, &step.record, format!("skills:{skill}"), &status);
-                }
+        if matches!(step.operation, Operation::Skills) {
+            for (skill, status) in skill_planned_statuses(ctx) {
+                plan.push_planned(ctx, step, format!("skills:{skill}"), &status);
             }
-            _ => {
-                let status = step
-                    .check(state, ctx, &mut config)
-                    .await
-                    .unwrap_or_else(PlannedStatus::Conflict);
-                for (record, target) in step.targets(ctx) {
-                    plan.push(ctx, record, target, &status);
-                }
-            }
+            continue;
+        }
+        let status = step
+            .check(state, ctx, &mut config)
+            .await
+            .unwrap_or_else(PlannedStatus::Conflict);
+        for (record, target) in step.targets(ctx) {
+            plan.push_planned(ctx, record, target, &status);
         }
     }
     plan
 }
 
-impl SetupPlan {
-    fn push(
+impl AgentSetupResponse {
+    fn push_planned(
         &mut self,
         ctx: &SetupContext,
-        record: &RecordSpec,
+        step: &StepSpec,
         target: String,
         status: &PlannedStatus,
     ) {
@@ -369,18 +351,17 @@ impl SetupPlan {
             PlannedStatus::Planned => ("planned", "validated"),
             PlannedStatus::Skipped => ("skipped", "idempotent match"),
             PlannedStatus::Conflict(error) => {
-                self.errors
-                    .push(setup_error(record.name, error, "conflict"));
+                self.errors.push(setup_error(step.name, error, "conflict"));
                 ("conflict", error.as_str())
             }
         };
-        self.records
-            .push(record.record(ctx, target, status, validation));
+        self.planned
+            .push(step.record(ctx, target, status, validation));
     }
 }
 
 impl StepSpec {
-    fn targets(&self, ctx: &SetupContext) -> impl Iterator<Item = (&RecordSpec, String)> {
+    fn targets(&self, ctx: &SetupContext) -> impl Iterator<Item = (&StepSpec, String)> {
         let target = match self.operation {
             Operation::Config => ctx.config_path.display().to_string(),
             Operation::Prompt => ctx.prompt_dest_path.display().to_string(),
@@ -390,7 +371,7 @@ impl StepSpec {
         };
         let binding = matches!(self.operation, Operation::Config)
             .then(|| (&BINDING, format!("discord_channel:{}", ctx.channel_id)));
-        std::iter::once((&self.record, target)).chain(binding)
+        std::iter::once((self, target)).chain(binding)
     }
 
     async fn check(
@@ -478,12 +459,8 @@ fn skill_planned_statuses(ctx: &SetupContext) -> Vec<(&str, PlannedStatus)> {
 async fn execute_setup(
     state: &AppState,
     ctx: SetupContext,
-    planned: Vec<MutationRecord>,
+    mut report: AgentSetupResponse,
 ) -> AgentSetupResponse {
-    let mut report = AgentSetupResponse {
-        planned,
-        ..AgentSetupResponse::default()
-    };
     let mut rollback = Vec::new();
     let mut config = ctx.config.clone();
     for step in STEPS {
@@ -494,16 +471,18 @@ async fn execute_setup(
                 report.errors.push(error);
                 for entry in rollback.into_iter().rev() {
                     if entry.action.apply(state, &ctx).await {
-                        report
-                            .rolled_back
-                            .extend(entry.records.into_iter().map(mark_rolled_back));
+                        for mut record in entry.records {
+                            record.status = "rolled_back".into();
+                            record.validation = "rollback applied".into();
+                            report.rolled_back.push(record);
+                        }
                     }
                 }
                 break;
             }
         }
     }
-    match write_audit_log(&ctx, report.errors.is_empty(), &report) {
+    match write_audit_log(&ctx, &report) {
         Ok(path) => report.transaction.audit_log = Some(path.display().to_string()),
         Err(error) => report.errors.push(setup_error("audit_log", error, "audit")),
     }
@@ -519,9 +498,9 @@ impl StepSpec {
         report: &mut AgentSetupResponse,
     ) -> Result<Option<Rollback>, SetupError> {
         if matches!(self.operation, Operation::Skills) {
-            return apply_skills(ctx, report, &self.record);
+            return apply_skills(ctx, report, self);
         }
-        let name = self.record.name;
+        let name = self.name;
         let status = self
             .check(state, ctx, config)
             .await
@@ -540,16 +519,10 @@ impl StepSpec {
                 Operation::Prompt => {
                     let dest = &ctx.prompt_dest_path;
                     create_parent(dest, name, "create prompt dir")?;
-                    std::fs::copy(&ctx.prompt_template_path, dest).map_err(|error| {
-                        setup_error(
-                            name,
-                            format!(
-                                "copy '{}' to '{}': {error}",
-                                ctx.prompt_template_path.display(),
-                                dest.display()
-                            ),
-                            "io",
-                        )
+                    let template = &ctx.prompt_template_path;
+                    std::fs::copy(template, dest).map_err(|error| {
+                        let action = format!("copy '{}' to", template.display());
+                        io_error(name, &action, dest, error)
                     })?;
                     RollbackAction::RemovePath(dest.clone())
                 }
@@ -560,7 +533,9 @@ impl StepSpec {
                     RollbackAction::RemovePath(path.clone())
                 }
                 Operation::Db => {
-                    insert_db_agent(state, ctx).await?;
+                    insert_db_agent(state, ctx)
+                        .await
+                        .map_err(|error| setup_error(name, error, "db"))?;
                     RollbackAction::DeleteAgent
                 }
                 Operation::Skills => unreachable!(),
@@ -608,7 +583,7 @@ fn apply_config_step(ctx: &SetupContext, config: &Config) -> Result<RollbackActi
 fn apply_skills(
     ctx: &SetupContext,
     report: &mut AgentSetupResponse,
-    spec: &RecordSpec,
+    spec: &StepSpec,
 ) -> Result<Option<Rollback>, SetupError> {
     if ctx.skills.is_empty() {
         return Ok(None);
@@ -657,7 +632,12 @@ impl RollbackAction {
             Self::Restore(path, Some(bytes)) => std::fs::write(path, bytes).is_ok(),
             Self::Restore(path, None) => remove_file_if_exists(&path),
             Self::RemovePath(path) => remove_path_if_exists(&path),
-            Self::DeleteAgent => delete_db_agent(state, &ctx.agent_id).await,
+            Self::DeleteAgent => match state.pg_pool_ref() {
+                Some(pool) => crate::db::agent_read::delete_agent_row(pool, &ctx.agent_id)
+                    .await
+                    .unwrap_or(false),
+                None => false,
+            },
         }
     }
 }
@@ -684,38 +664,9 @@ async fn db_planned_status(state: &AppState, ctx: &SetupContext) -> Result<Plann
     )
 }
 
-async fn insert_db_agent(state: &AppState, ctx: &SetupContext) -> Result<(), SetupError> {
-    let pool = state
-        .pg_pool_ref()
-        .ok_or_else(|| setup_error(DB, respond::POOL_UNAVAILABLE, "db"))?;
-    crate::db::agent_read::seed_agent_row(pool, &ctx.agent_id, &ctx.provider, &ctx.channel_id)
-        .await
-        .map_err(|error| setup_error(DB, error, "db"))
-}
-
-async fn delete_db_agent(state: &AppState, agent_id: &str) -> bool {
-    let Some(pool) = state.pg_pool_ref() else {
-        return false;
-    };
-    crate::db::agent_read::delete_agent_row(pool, agent_id)
-        .await
-        .unwrap_or(false)
-}
-
-fn setup_json_response(
-    status: StatusCode,
-    ok: bool,
-    dry_run: bool,
-    report: AgentSetupResponse,
-) -> (StatusCode, Json<AgentSetupResponse>) {
-    (
-        status,
-        Json(AgentSetupResponse {
-            ok,
-            dry_run,
-            ..report
-        }),
-    )
+async fn insert_db_agent(state: &AppState, ctx: &SetupContext) -> Result<(), String> {
+    let pool = state.pg_pool_ref().ok_or(respond::POOL_UNAVAILABLE)?;
+    crate::db::agent_read::seed_agent_row(pool, &ctx.agent_id, &ctx.provider, &ctx.channel_id).await
 }
 
 fn setup_error(step: &str, message: impl ToString, kind: &str) -> SetupError {
@@ -728,23 +679,6 @@ fn setup_error(step: &str, message: impl ToString, kind: &str) -> SetupError {
 
 fn invalid_request(message: impl ToString) -> SetupError {
     setup_error("request", message, "validation")
-}
-
-fn idempotency_key(ctx: &SetupContext, step: &str, target: &str) -> String {
-    format!(
-        "agent-setup:{}:{}:{}:{}",
-        ctx.agent_id,
-        ctx.provider,
-        step,
-        sanitize_key(target)
-    )
-}
-
-fn sanitize_key(value: &str) -> String {
-    value.replace(
-        |ch: char| !ch.is_ascii_alphanumeric() && !"-_:.".contains(ch),
-        "_",
-    )
 }
 
 fn normalize_skill_list(raw: Vec<String>, errors: &mut Vec<SetupError>) -> Vec<String> {
@@ -781,20 +715,14 @@ fn resolve_setup_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
 }
 
 fn parent_can_be_created(path: &Path) -> bool {
-    let Some(parent) = path.parent() else {
-        return true;
-    };
-    if parent.exists() {
-        return parent.is_dir();
-    }
-    parent_can_be_created(parent)
+    path.ancestors()
+        .skip(1)
+        .find(|parent| parent.exists())
+        .is_none_or(Path::is_dir)
 }
 
 fn files_have_same_bytes(left: &Path, right: &Path) -> bool {
-    match (std::fs::read(left), std::fs::read(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+    matches!((std::fs::read(left), std::fs::read(right)), (Ok(left), Ok(right)) if left == right)
 }
 
 fn remove_path_if_exists(path: &Path) -> bool {
@@ -806,17 +734,10 @@ fn remove_path_if_exists(path: &Path) -> bool {
 }
 
 fn remove_file_if_exists(path: &Path) -> bool {
-    match std::fs::remove_file(path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => false,
-    }
-}
-
-fn mark_rolled_back(mut record: MutationRecord) -> MutationRecord {
-    record.status = "rolled_back".into();
-    record.validation = "rollback applied".into();
-    record
+    std::fs::remove_file(path).map_or_else(
+        |error| error.kind() == std::io::ErrorKind::NotFound,
+        |()| true,
+    )
 }
 
 fn load_skill_manifest_value(path: &Path) -> Result<Value, SetupError> {
@@ -888,11 +809,7 @@ fn push_json_array_string(object: &mut serde_json::Map<String, Value>, key: &str
     }
 }
 
-fn write_audit_log(
-    ctx: &SetupContext,
-    ok: bool,
-    report: &AgentSetupResponse,
-) -> Result<PathBuf, String> {
+fn write_audit_log(ctx: &SetupContext, report: &AgentSetupResponse) -> Result<PathBuf, String> {
     let audit_dir = crate::runtime_layout::config_dir(&ctx.runtime_root).join(".audit");
     std::fs::create_dir_all(&audit_dir)
         .map_err(|error| format!("create audit dir '{}': {error}", audit_dir.display()))?;
@@ -900,7 +817,7 @@ fn write_audit_log(
     let audit_path = audit_dir.join(format!("agent-setup-{}-{now}.json", ctx.agent_id));
     let payload = json!({
         "kind": "agent_setup",
-        "ok": ok,
+        "ok": report.errors.is_empty(),
         "agent_id": ctx.agent_id,
         "provider": ctx.provider,
         "channel_id": ctx.channel_id,

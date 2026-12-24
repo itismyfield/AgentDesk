@@ -40,8 +40,6 @@ async fn end_turn(pool: &PgPool, turn_id: &str, origins: &[&str], outcome: Termi
     record_turn_receipt(pool, &receipt).await.unwrap();
 }
 
-/// Every terminal end of a delegated execution, whichever writer committed it, stages one card in
-/// the requesting channel; repeated or late terminals and a later pass after a restart add none.
 #[tokio::test(flavor = "current_thread")]
 async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg() {
     use super::super::input_result::{InputResult, lookup, metadata_receipt_origins};
@@ -52,7 +50,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
     seed_agent(&pool, "worker-a", Some("7340901"), None).await;
     seed_agent(&pool, "worker-b", Some("7340902"), None).await;
-    // A delegation as the handoff makes it: minted, then its start channel recorded.
     let origin = |worker, channel| {
         let pool = &pool;
         async move {
@@ -130,7 +127,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         TerminalOutcome::Failed,
     )
     .await;
-    // A receipt that names no agent, as a Discord one, reports from its recorded start channel.
     sqlx::query("UPDATE turns SET agent_id = NULL, channel_id = '7340902' WHERE turn_id = $1")
         .bind("discord:7340901:3")
         .execute(&pool)
@@ -157,8 +153,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         .await
         .unwrap();
 
-    // Runs 7, 9, 11, and 12 contradict the records. Run 10 is origin 7's own run, and 8 was
-    // accepted before starts were recorded but runs after newer ones recorded theirs.
     let not_its_worker = origin("worker-b", 7_340_902).await;
     let stray = origin("worker-b", 7_340_902).await;
     let queued_before = DelegationOrigin::new(7_000_001, "worker-a").unwrap().id();
@@ -221,7 +215,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         rows
     };
 
-    // Agent settings changing after the handoff move none of its results.
     for moved in [
         "UPDATE agents SET provider = 'codex' WHERE id = 'requester'",
         "UPDATE agents SET discord_channel_cc = '7349998' WHERE id = 'worker-b'",
@@ -268,8 +261,6 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         assert!(has(outcome) && has(body) && has(origin), "{content}");
     }
 
-    // A repeated terminal, a late completion of the stopped delegation, and a pass after the cards
-    // went out (as after a restart) stage nothing more.
     end_turn(
         &pool,
         "discord:7340901:1",
@@ -585,8 +576,6 @@ async fn delegation_stage_labels_distinguish_accept_start_and_completion() {
     assert_eq!(control.stops.load(Ordering::SeqCst), 0);
 }
 
-/// Only the owner in the requesting channel reaches the APIs; `[중단]` cancels the channel the
-/// running execution is on, never the worker agent, nor after it ends or on an unreadable state.
 #[tokio::test(flavor = "current_thread")]
 async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() {
     let origin = DelegationOrigin::new(42, "worker-a").unwrap();

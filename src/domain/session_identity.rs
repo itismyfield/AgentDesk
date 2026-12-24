@@ -1,12 +1,9 @@
-//! Session identity values and parsing for legacy and namespaced wire formats.
-
 pub mod managed;
 pub mod naming;
 
 use crate::domain::provider::ProviderKind;
 use serde::{Deserialize, Serialize};
 
-/// Persisted identity of the physical pane observed for an execution.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PaneEpoch {
     pub host: String,
@@ -17,39 +14,28 @@ pub struct PaneEpoch {
     pub physical: [String; 5],
 }
 
-/// Parsed legacy or namespaced session key and its embedded tmux name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionIdentity {
-    /// Present for namespaced keys only (`<provider>/<token_hash>/...`).
     pub provider_from_key: Option<String>,
-    /// Present for namespaced keys only.
     pub token_hash: Option<String>,
-    /// Hostname prefix before the `:` separator.
     pub host: String,
-    /// The tmux session name suffix (everything after the final `:`).
     pub tmux_name: String,
-    /// Whether this key used the namespaced triple format.
     pub namespaced: bool,
 }
 
 impl SessionIdentity {
-    /// Parse legacy `host:tmux` or namespaced `provider/token_hash/host:tmux`.
-    /// Missing separators and empty mandatory parts return `None`.
     pub fn parse(session_key: &str) -> Option<Self> {
         let trimmed = session_key.trim();
         if trimmed.is_empty() {
             return None;
         }
 
-        // Preserve old `provider:channel:tmux` prefixes by splitting at the last colon.
         let (prefix, tmux_raw) = trimmed.rsplit_once(':')?;
         let tmux_name = tmux_raw.trim();
         if tmux_name.is_empty() {
             return None;
         }
 
-        // Legacy host aliases use the final slash segment; known provider prefixes
-        // must instead contain every namespaced part.
         let prefix_parts: Vec<&str> = prefix.splitn(3, '/').collect();
         let (host, provider_from_key, token_hash, namespaced) = match prefix_parts.as_slice() {
             [provider, token, host_part]
@@ -92,14 +78,12 @@ impl SessionIdentity {
         })
     }
 
-    /// Render back to the legacy `host:tmux` form.
     #[cfg(test)]
     pub fn legacy_key(&self) -> String {
         format!("{}:{}", self.host, self.tmux_name)
     }
 }
 
-/// Extract the tmux tail from either session-key format.
 pub fn tmux_name_from_session_key(session_key: &str) -> Option<String> {
     SessionIdentity::parse(session_key).map(|id| id.tmux_name)
 }
@@ -167,7 +151,6 @@ mod tests {
         assert_eq!(host_alias.tmux_name, "codex-1234");
     }
 
-    /// An old key keeps naming its removed provider; it never becomes another provider's session.
     #[test]
     fn retired_provider_names_and_keys_read_as_unsupported() {
         use super::naming::{parse_provider_and_channel_from_tmux_name, recorded_provider};

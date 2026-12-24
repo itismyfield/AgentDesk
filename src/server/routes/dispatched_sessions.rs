@@ -5,9 +5,10 @@ use axum::{
 };
 
 use super::AppState;
-use super::respond::{POOL_UNAVAILABLE, error, ok};
+use super::respond::{POOL_UNAVAILABLE, Reply, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
+use crate::services::dispatched_sessions as service;
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, IdleCleanupOptions,
     ListDispatchedSessionsQuery, SessionOutputQuery,
@@ -26,42 +27,59 @@ pub async fn list_dispatched_sessions(
     .await
 }
 
-/// POST /api/dispatched-sessions/webhook — upsert session from dcserver
 pub async fn hook_session(
-    State(state): State<AppState>,
-    Query(query): Query<HookSessionQuery>,
-    Json(body): Json<HookSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::hook_session_with_query(
-        State(state),
-        Query(query),
-        Json(body),
-    )
-    .await
+    state: State<AppState>,
+    query: Query<HookSessionQuery>,
+    body: Json<HookSessionBody>,
+) -> AppResult<Reply> {
+    service::hook_session_with_query(state, query, body).await
 }
 
-/// DELETE /api/dispatched-sessions/webhook — delete a session by session_key
 pub async fn delete_session(
-    State(state): State<AppState>,
-    Query(params): Query<DeleteSessionQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::delete_session(State(state), Query(params)).await
+    state: State<AppState>,
+    query: Query<DeleteSessionQuery>,
+) -> AppResult<Reply> {
+    service::delete_session(state, query).await
 }
 
-/// GET /api/dispatched-sessions/claude-session-id?session_key=...
 pub async fn get_claude_session_id(
-    State(state): State<AppState>,
-    Query(params): Query<DeleteSessionQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::get_claude_session_id(State(state), Query(params)).await
+    state: State<AppState>,
+    query: Query<DeleteSessionQuery>,
+) -> AppResult<Reply> {
+    service::get_claude_session_id(state, query).await
 }
 
-/// POST /api/dispatched-sessions/clear-stale-session-id
 pub async fn clear_stale_session_id(
-    State(state): State<AppState>,
-    Json(body): Json<serde_json::Value>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    crate::services::dispatched_sessions::clear_stale_session_id(State(state), Json(body)).await
+    state: State<AppState>,
+    body: Json<serde_json::Value>,
+) -> AppResult<Reply> {
+    service::clear_stale_session_id(state, body).await
+}
+
+pub async fn session_output(
+    state: State<AppState>,
+    headers: HeaderMap,
+    id: Path<i64>,
+    query: Query<SessionOutputQuery>,
+) -> Reply {
+    service::session_output(state, headers, id, query).await
+}
+
+pub(crate) async fn idle_cleanup_candidates(
+    state: State<AppState>,
+    headers: HeaderMap,
+    page: Json<service::CandidatePage>,
+) -> Result<Json<service::CandidateReply>, Reply> {
+    service::idle_cleanup_candidates(state, headers, page).await
+}
+
+pub async fn cleanup_idle_session(
+    state: State<AppState>,
+    headers: HeaderMap,
+    session_key: Path<String>,
+    body: Json<IdleCleanupOptions>,
+) -> Reply {
+    service::cleanup_idle_session(state, headers, session_key, body).await
 }
 
 /// POST /api/dispatched-sessions/clear-session-id
@@ -102,22 +120,6 @@ pub async fn clear_session_id_by_key(
     ))
 }
 
-/// GET /api/sessions/{id}/output?lines=N
-pub async fn session_output(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<i64>,
-    Query(params): Query<SessionOutputQuery>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::session_output(
-        State(state),
-        headers,
-        Path(id),
-        Query(params),
-    )
-    .await
-}
-
 /// POST /api/sessions/{session_key}/force-kill
 pub async fn force_kill_session(
     State(state): State<AppState>,
@@ -152,33 +154,6 @@ pub async fn force_kill_session(
     dispatched_sessions::force_kill_session(State(state), headers, Path(session_key), body, caller)
         .await
         .into_response()
-}
-
-/// Read-only capability check for a bounded idle-cleanup page.
-pub(crate) async fn idle_cleanup_candidates(
-    state: State<AppState>,
-    headers: HeaderMap,
-    page: Json<crate::services::dispatched_sessions::CandidatePage>,
-) -> Result<
-    Json<crate::services::dispatched_sessions::CandidateReply>,
-    (StatusCode, Json<serde_json::Value>),
-> {
-    crate::services::dispatched_sessions::idle_cleanup_candidates(state, headers, page).await
-}
-
-pub async fn cleanup_idle_session(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(session_key): Path<String>,
-    Json(body): Json<IdleCleanupOptions>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::cleanup_idle_session(
-        State(state),
-        headers,
-        Path(session_key),
-        Json(body),
-    )
-    .await
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
