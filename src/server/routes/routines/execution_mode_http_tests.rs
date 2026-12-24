@@ -1137,7 +1137,7 @@ mod placement {
         config.tui_o = serde_json::from_value(json!({"writer":{"all_tui":true}})).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(config).unwrap());
         crate::config_live_reload::install(config.clone());
-        sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), capabilities=capabilities-'execution_capacity', effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
             .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
         sqlx::query(
             "UPDATE agents SET discord_channel_cc=discord_channel_id WHERE id='custody-agent'",
@@ -1246,7 +1246,7 @@ mod placement {
                 "channels": {"claude": {"id": f.channel, "runtime": "tui"}}}],
         }))
         .unwrap();
-        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=capabilities-'execution_capacity', effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
             .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
         sqlx::raw_sql("UPDATE agents SET discord_channel_cc=discord_channel_id WHERE id='custody-agent';
              INSERT INTO routines (id, agent_id, name, script_ref, execution_mode, status, next_due_at)
@@ -1319,7 +1319,7 @@ mod placement {
             },
         );
         crate::config_live_reload::install(config.clone());
-        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=(capabilities-'execution_capacity') || $2, effective_role=CASE WHEN instance_id=$3 THEN 'hub' ELSE 'worker' END")
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, capabilities=capabilities || $2, effective_role=CASE WHEN instance_id=$3 THEN 'hub' ELSE 'worker' END")
             .bind(i64::from(std::process::id()))
             .bind(json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}))
             .bind(if assigned { "mac-b" } else { "mac-a" })

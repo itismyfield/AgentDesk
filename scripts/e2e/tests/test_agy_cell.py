@@ -189,7 +189,7 @@ def cell_profile(name):
             "features": {"env": {"ADK_BUSY_INJECT_DISCORD_CHANNELS": [],
                                  "ADK_TURN_PRESENCE_TAIL": "0",
                                  "ADK_INTAKE_ROUTING_MODE": "disabled", "ADK_IMSG_OBLIGATIONS": "0"},
-                         "tui_writer": True, "tui_turn": False, "capacity_aware": True, "preferred_node": "local"}}
+                         "tui_writer": True, "tui_turn": False, "preferred_node": "local"}}
 
 
 class CellFixture(unittest.TestCase):

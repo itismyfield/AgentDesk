@@ -19,9 +19,7 @@ pub use agent_memory::{
     SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
-pub use agent_channels::{
-    AgentChannel, AgentChannelConfig, AgentChannels, normalize_dispatch_profile,
-};
+pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
 use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};

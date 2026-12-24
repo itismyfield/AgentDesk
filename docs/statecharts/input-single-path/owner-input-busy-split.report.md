@@ -1,4 +1,6 @@
 # owner 입력 busy 분기: 현재 경로 대 바로 주입·합류·채널 lease·Codex 항상 Tab·답 anchor 귀속 (#8328 1단계 설계 w3)
+
+<!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs src/services/cluster/execution_capacity/store.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/model/turn_kinds.rs src/services/discord/turn_finalizer/reconcile.rs -->
 
 - 기준 코드는 `82702fe252`다.
