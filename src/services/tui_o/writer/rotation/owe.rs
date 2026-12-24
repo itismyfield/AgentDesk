@@ -719,7 +719,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
-    pub(crate) fn native_state(&self) -> (u64, bool) {
+    pub fn native_state(&self) -> (u64, bool) {
         self.native
             .as_ref()
             .map_or((0, false), |n| (n.source_revision, n.in_progress()))
