@@ -120,9 +120,7 @@ impl Chart {
                 }
             }
         }
-        if high == low {
-            high = 1.;
-        }
+        let (low, high, ticks) = y_ticks(low, high, if h < 300 { 4 } else { 5 });
         let scale = if w >= 600 { 3 } else { 2 };
         let left = scale * 6 * 7 + 6;
         let right = w - 36;
@@ -146,12 +144,10 @@ impl Chart {
                 ((self.x[i] - xmin) / (xmax - xmin) * f64::from(right - left)) as i32
             }
         };
-        let ticks = if h < 300 { 4 } else { 5 };
-        for i in 0..=ticks {
-            let v = low + (high - low) * (i as f64 / ticks as f64);
+        for (v, label) in ticks {
             let row = y(v);
             c.rect(left, row, right, row, [56, 72, 94]);
-            c.text(left - 10, row - 3 * scale, &number(v), scale, true, INK);
+            c.text(left - 10, row - 3 * scale, &label, scale, true, INK);
         }
         c.rect(left, top, left, bottom, INK);
         c.rect(left, y(0.), right, y(0.), INK);
@@ -180,7 +176,7 @@ impl Chart {
             let marks: &[i32] = if xmin == xmax { &[3] } else { &[0, 2, 4, 6] };
             for &i in marks {
                 let v = xmin + (xmax - xmin) * (f64::from(i) / 6.);
-                let label = number(v);
+                let label = number(v, 0);
                 let pos = left + (right - left) * i / 6;
                 c.text(
                     pos - label.len() as i32 * 6,
@@ -252,14 +248,34 @@ impl Chart {
     }
 }
 
-fn number(v: f64) -> String {
+fn y_ticks(low: f64, high: f64, ticks: i32) -> (f64, f64, impl Iterator<Item = (f64, String)>) {
+    let high = if high == low { 1. } else { high };
+    let raw = (high - low) / f64::from(ticks);
+    let decade = 10.0_f64.powf(raw.log10().floor()).max(f64::from_bits(1));
+    let step = [decade, 2. * decade, 5. * decade]
+        .into_iter()
+        .find(|&step| step >= raw)
+        .unwrap_or(10. * decade);
+    let first = (low / step).floor() as i32;
+    let last = (high / step).ceil() as i32;
+    let value = move |i| f64::from(i) * step;
+    let first = first - i32::from(value(first) > low);
+    let last = last + i32::from(value(last) < high);
+    (
+        value(first),
+        value(last),
+        (first..=last).map(value).map(|v| (v, number(v, 1))),
+    )
+}
+
+fn number(v: f64, extra_decimals: usize) -> String {
     if v == 0. {
         return "0".into();
     }
     if !(0.01..10000.).contains(&v.abs()) {
-        return format!("{v:.0e}");
+        return format!("{v:.extra_decimals$e}").replace(".0e", "e");
     }
-    format!("{v:.2}")
+    format!("{v:.p$}", p = 2 + extra_decimals)
         .trim_end_matches('0')
         .trim_end_matches('.')
         .into()
@@ -375,5 +391,30 @@ fn glyph(ch: u8) -> [u8; 5] {
         b'+' => [8, 8, 62, 8, 8],
         b':' => [0, 54, 54, 0, 0],
         _ => [0; 5],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_tick_labels_use_aligned_nice_steps() {
+        let labels = |low, high, ticks| {
+            y_ticks(low, high, ticks)
+                .2
+                .map(|(_, label)| label)
+                .collect::<Vec<_>>()
+        };
+        for ticks in [4, 5] {
+            assert_eq!(labels(0., 80., ticks), ["0", "20", "40", "60", "80"]);
+            assert_eq!(labels(0., 130., ticks), ["0", "50", "100", "150"]);
+        }
+        assert_eq!(labels(-31., 76., 5), ["-50", "0", "50", "100"]);
+        assert_eq!(
+            labels(0., 0.025, 5),
+            ["0", "5e-3", "0.01", "0.015", "0.02", "0.025"]
+        );
+        assert_eq!(labels(0., 0., 5), ["0", "0.2", "0.4", "0.6", "0.8", "1"]);
     }
 }
