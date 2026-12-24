@@ -190,21 +190,6 @@ impl PostConfirmation {
             payload_sha256: hex::encode(Sha256::digest(source.as_bytes())),
         }
     }
-
-    pub(crate) fn matches(&self, serial: u64, piece: &PieceRecord, bot_id: u64) -> bool {
-        self.bot_id == bot_id && self.matches_piece(serial, piece)
-    }
-
-    pub(crate) fn matches_piece(&self, serial: u64, piece: &PieceRecord) -> bool {
-        self.version == 1
-            && self.serial == serial
-            && self.unit_key == piece.unit_key
-            && self.piece_index == piece.piece_index
-            && self.msg_id != 0
-            && piece.outcome == Some(PieceOutcome::Posted(self.msg_id))
-            && self.bot_id != 0
-            && self.payload_sha256 == hex::encode(Sha256::digest(piece.payload.as_bytes()))
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -818,6 +803,12 @@ pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     }
     Ok(fsync_parent_dir(path)?)
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "ledger/confirmed_post_test_support.rs"]
+mod confirmed_post_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub use confirmed_post_test_support::confirmed_post;
 
 pub fn append(path: &Path, at: DateTime<Utc>, entry: &LedgerEntry) -> Result<(), StoreError> {
     Ok(super::durable::append_synced(path, &line(at, entry)?)?)

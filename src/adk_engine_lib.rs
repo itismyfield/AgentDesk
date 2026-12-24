@@ -143,7 +143,6 @@ pub mod services {
     pub mod queue;
     pub mod routines;
     pub mod running_binary;
-    pub mod runtime_registry;
     pub mod scheduling;
     pub mod session_activity;
     pub mod session_resume;

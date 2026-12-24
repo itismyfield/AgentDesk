@@ -6,6 +6,8 @@ use crate::services::discord::router::message_handler::{IntakeDeps, IntakeReques
 use crate::services::provider::ProviderKind;
 use std::sync::Arc;
 
+pub(in crate::services::discord) use super::custody_notice_delay::set_for_test as set_custody_notice_after;
+
 type Preflight = Box<dyn FnMut(&IntakeSubmission) -> futures::future::BoxFuture<'static, ()>>;
 type Local = Box<dyn FnMut(&IntakeSubmission) -> Result<IntakeExecution, Error>>;
 

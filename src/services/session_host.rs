@@ -82,9 +82,9 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
+pub use idle_cleanup::IdleWorkspaceSweep;
 #[cfg(unix)]
 pub use idle_cleanup::agy_process_ended;
-pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 #[cfg(unix)]
 pub use herdr::autostart;
@@ -117,12 +117,13 @@ pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};
 pub use model::{
-    HostCapabilities, HostError, HostKey, HostKind, HostKindResolution, HostKindSource,
-    HostLiveness, HostMutation, HostPresence, HostRefusal, HostSessionRef, HostedRuntimeLocator,
+    HostCapabilities, HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence,
+    HostRefusal, HostSessionRef, HostedRuntimeLocator,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
 pub(crate) use process_host::ProcessHost;
-pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, host_for, resolve_host_kind};
+pub use resolve::{HostWitness, SessionTargetEvidence, host_for};
+pub use session_record::session_record_witness;
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,
@@ -135,12 +136,3 @@ pub use source_fence::{
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
 pub use submit::{AuthorizedHostTarget, InputSource, SubmitOutcome, SubmitPayload};
 pub use traits::InteractiveSessionHost;
-// Only the keyed teardown gate consumes the resolver and guard so far.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use {
-    resolve::{
-        ResolvedSessionTarget, SessionTargetEvidenceSource, SessionTargetInput, TargetHost,
-        TargetSource, UnknownHost, resolve_session_target,
-    },
-    session_record::session_record_witness,
-};

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::outbound::delivery_record::parked_owner::finish_confirmed_parked_owners;
 use crate::services::session_host::session_temp_path;
 
 pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Option<u64> {
@@ -16,15 +15,10 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
         {
             return None;
         }
-        let custody = dedupe::codex_restore_has_custody(tmux).ok()?;
-        if custody && !custody_source_matches(tmux, path, source.session_id.as_deref()) {
-            return None;
+        if let Some(start) = dedupe::codex_restore_scan_floor(tmux, path) {
+            return Some(start);
         }
-        if let Some((start, restored)) = dedupe::codex_restore_scan_floor(tmux, path) {
-            return (!custody || restored).then_some(start);
-        }
-        finish_confirmed_parked_owners(tmux);
-        let plan = dedupe::prepare_codex_restore(tmux, source.clone(), custody).ok()?;
+        let plan = dedupe::prepare_codex_restore(tmux, source.clone()).ok()?;
         let mut offset = 0;
         let mut total = ScanStats::default();
         while offset < source.complete_end {
@@ -37,15 +31,13 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
             if end == offset {
                 end = source.complete_end;
             }
-            let (scan, stats) = super::super::idle_transcript_scan::scan_codex_records(
+            let (scanned, stats) = super::super::idle_transcript_scan::scan_codex_records(
                 file.try_clone().ok()?,
                 offset,
                 Some(end),
-                false,
-                offset,
             )
             .ok()?;
-            if !matches!(scan, CodexIdleRolloutScan::NoPrompt { offset } if offset == end) {
+            if scanned != end {
                 return None;
             }
             total.add(stats);
@@ -75,19 +67,6 @@ pub(super) fn relay_checkpoint(tmux: &str, native: &Path) -> (Option<String>, Op
         })
         .unwrap_or(0);
     (Some(path), Some(end))
-}
-
-fn custody_source_matches(tmux: &str, path: &Path, session: Option<&str>) -> bool {
-    crate::services::codex_tui::session::read_codex_tui_rollout_marker(tmux).is_some_and(|marker| {
-        crate::services::codex_tui::session::codex_tui_rollout_paths_same(
-            &marker.rollout_path,
-            path,
-        ) && marker
-            .session_id
-            .as_deref()
-            .zip(session)
-            .is_some_and(|(a, b)| a == b)
-    })
 }
 
 pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(

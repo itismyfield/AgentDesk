@@ -73,6 +73,24 @@ async fn ordinary_two_second_rehydration_posts_once_without_alarm_pg() {
     }
 }
 
+pub(super) fn age_saved_retry(root: &std::path::Path, age: Duration) {
+    use crate::services::tui_o::store::{LEDGER_FILE, STORE_DIR_NAME};
+    let path = root
+        .join(STORE_DIR_NAME)
+        .join(CANARY_CHANNEL.to_string())
+        .join(LEDGER_FILE);
+    let ledger = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<serde_json::Value> = ledger
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let saved = lines.last_mut().unwrap();
+    let at: chrono::DateTime<chrono::Utc> = serde_json::from_value(saved["at"].clone()).unwrap();
+    saved["at"] = json!(at - age);
+    let aged: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&path, aged).unwrap();
+}
+
 pub(super) async fn wait_retry_post(
     store: &OStore,
     era: &OEra,
@@ -80,7 +98,7 @@ pub(super) async fn wait_retry_post(
     serial: u64,
     prior: &[String],
 ) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(17);
     loop {
         let channel = store.open_channel(era, CANARY_CHANNEL).unwrap().unwrap();
         if channel

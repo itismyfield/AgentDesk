@@ -1,10 +1,9 @@
 use sqlx::{PgPool, Postgres, Transaction};
 
-#[path = "key_promotion.rs"]
-pub mod key_promotion;
-use key_promotion::RegistrationWitness;
 #[path = "hook_update.rs"]
 mod hook_update;
+#[path = "key_promotion.rs"]
+pub mod key_promotion;
 #[cfg(all(test, unix))]
 #[path = "key_promotion_pg_tests.rs"]
 mod key_promotion_pg_tests;
@@ -139,25 +138,6 @@ pub struct HookSessionUpsertOutcome {
     pub session_key: String,
 }
 
-/// Durable actor state observed before admitting a new mailbox actor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HookSessionActorPin {
-    Existing {
-        id: i64,
-        active_turn_nonce: Option<String>,
-        status: Option<String>,
-    },
-}
-
-impl HookSessionActorPin {
-    pub fn active_for_other_actor(&self, actor_nonce: Option<&str>) -> bool {
-        matches!(self, Self::Existing { active_turn_nonce, status, .. }
-            if status.as_deref().is_some_and(|status| status.eq_ignore_ascii_case("turn_active"))
-                && active_turn_nonce.as_deref().zip(actor_nonce)
-                    .is_none_or(|(owner, actor)| owner != actor || actor.trim().is_empty()))
-    }
-}
-
 #[derive(Clone, Debug, sqlx::FromRow)]
 struct SessionEvidence {
     id: i64,
@@ -176,7 +156,7 @@ pub async fn upsert_hook_session_with_identity_pg(
     if identity.is_none() {
         return upsert_legacy_hook_session_pg(pool, params).await;
     }
-    upsert_hook_session_pg(pool, params, identity, None, None, None).await
+    upsert_hook_session_pg(pool, params, identity, None).await
 }
 
 pub async fn upsert_hook_session_terminal_pg(
@@ -196,34 +176,17 @@ pub async fn upsert_hook_session_terminal_pg(
             "terminal hook requires an existing actor nonce and a terminal status",
         ));
     }
-    upsert_hook_session_pg(
-        pool,
-        params,
-        identity,
-        None,
-        Some(expected_turn_nonce),
-        None,
-    )
-    .await
+    upsert_hook_session_pg(pool, params, identity, Some(expected_turn_nonce)).await
 }
 
 async fn upsert_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-    actor_pin: Option<&HookSessionActorPin>,
     expected_terminal_nonce: Option<&str>,
-    registration: Option<&RegistrationWitness<'_>>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    let (tx, (outcome, _)) = begin_hook_session_pg(
-        pool,
-        params,
-        identity,
-        actor_pin,
-        expected_terminal_nonce,
-        registration,
-    )
-    .await?;
+    let (tx, (outcome, _)) =
+        begin_hook_session_pg(pool, params, identity, expected_terminal_nonce).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(outcome)
 }
@@ -232,13 +195,11 @@ pub(crate) async fn begin_hook_session_pg<'a>(
     pool: &'a PgPool,
     params: HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-    actor_pin: Option<&HookSessionActorPin>,
     expected_terminal_nonce: Option<&str>,
-    registration: Option<&RegistrationWitness<'_>>,
 ) -> Result<(Transaction<'a, Postgres>, (HookSessionUpsertOutcome, i64)), HookSessionUpsertError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
-    key_promotion::lock_locators(&mut tx, params.session_key, registration).await?;
+    acquire_locator_lock(&mut tx, params.session_key).await?;
     if let Some(identity) = identity {
         acquire_identity_lock(&mut tx, params.provider, identity).await?;
     }
@@ -260,27 +221,6 @@ pub(crate) async fn begin_hook_session_pg<'a>(
 
     let is_alias = alias.is_some();
     let target = resolve_evidence(exact, alias, canonical, promotion)?;
-    if let Some(witness) = registration {
-        key_promotion::validate_registration(&mut tx, &params, identity, target.as_ref(), witness)
-            .await?;
-    }
-    let expected_actor = match (actor_pin, target.as_ref()) {
-        (None, _) => None,
-        (
-            Some(HookSessionActorPin::Existing {
-                id,
-                active_turn_nonce,
-                status,
-            }),
-            Some(target),
-        ) if *id == target.id => Some((status.as_deref(), active_turn_nonce.as_deref())),
-        _ => {
-            return Err(conflict(
-                SessionIdentityConflictKind::OwnershipMismatch,
-                "hook session actor row changed after observation",
-            ));
-        }
-    };
     let outcome = match target {
         Some(target) => {
             validate_target_identity(&target, params.provider, params.channel_id, identity)?;
@@ -289,20 +229,10 @@ pub(crate) async fn begin_hook_session_pg<'a>(
                 &target,
                 &params,
                 is_alias,
-                actor_pin.is_some(),
                 expected_terminal_nonce,
             )
             .await?;
-            hook_update::update_existing(
-                &mut tx,
-                target,
-                &params,
-                identity,
-                expected_actor,
-                alias_nonce,
-                registration,
-            )
-            .await?
+            hook_update::update_existing(&mut tx, target, &params, identity, alias_nonce).await?
         }
         None if expected_terminal_nonce.is_some() => {
             return Err(conflict(
@@ -340,7 +270,7 @@ pub async fn upsert_legacy_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    upsert_hook_session_pg(pool, params, None, None, None, None).await
+    upsert_hook_session_pg(pool, params, None, None).await
 }
 
 /// Resolve a runtime locator in compatibility order: exact current key, exact

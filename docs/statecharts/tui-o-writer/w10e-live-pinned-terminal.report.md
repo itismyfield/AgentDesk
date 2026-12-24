@@ -1,4 +1,6 @@
 # W10e 라이브 pinned 완료 본문 상태 차트 보고서
+
+<!-- doc-path-refs: removed src/services/discord/tui_direct_pending_start.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/idle_captured_response.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/unadopted_answer.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/host_locator.rs src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs -->

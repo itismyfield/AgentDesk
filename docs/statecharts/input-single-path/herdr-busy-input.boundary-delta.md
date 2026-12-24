@@ -24,7 +24,7 @@
 ## 지금 경계로 이미 가능한 것
 
 - [InteractiveSessionHost (조사 기준) L9–L33](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/session_host/traits.rs#L9-L33)는 kind, presence/liveness, 화면 capture, text/keys, cwd/pid IO를 제공한다. 그러나 호출 대상은 `HostSessionRef {kind,name}`뿐이다(`model.rs:8-11`). `HostedRuntimeLocator`도 nonce/generation/provider source identity를 **명시적으로 운반하지 않는다**(`model.rs:155-157`). 이 trait만 호출해 Bound incarnation·논리 세션·native source를 복원할 수 없다.
-- `session_host/resolve.rs:239-260 resolve_session_target`은 found sessions row+inflight+marker의 host-location을 fail-closed로 정규화한다. provider source 판정·Busy 여부·input gate는 아니다. 새 caller에서 raw 채널 설정으로 이 resolver를 대체하면 안 된다.
+- `session_host/resolve.rs resolve_session_target`은 found sessions row+inflight+marker의 host-location을 fail-closed로 정규화한다. provider source 판정·Busy 여부·input gate는 아니다. 새 caller에서 raw 채널 설정으로 이 resolver를 대체하면 안 된다.
 - 실제 registry의 Herdr `InteractiveSessionHost`는 `ReadOnlyHerdrHost`이고 입력을 의도적으로 거절한다(`herdr_registry.rs:49-87`). `sole_host:311`는 endpoint가 하나일 때만 host를 주므로 이를 공통 입력 factory로 오용하면 multi-endpoint와 exact target gate를 잃는다.
 - 설계 당시 `InputTransport`의 입력 IO는 현재 `InteractiveSessionHost::submit`으로 통합됐다. `claude_tui/host_input.rs`의 `execute`와 `Plan::step`은 하나의 순차 paste+Enter 흐름과 매 write 전 `MutationGate`를 제공한다. **전송만** 새로 만들 필요는 없다.
 - `InputTarget::from_hosted_target:59-68`은 ResolvedSessionTarget+실제 HostedExecution을 받아 exact Herdr target을 만들 수 있다. `HerdrTarget::pin/send_*`의 incarnation/physical writer 계약을 유지하는 자료다.

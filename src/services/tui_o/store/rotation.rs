@@ -21,16 +21,6 @@ use crate::services::tui_o::writer::binding::{
 pub const CHECKPOINT_FILE: &str = "binding_checkpoint";
 pub const BOUNDARY_FILE: &str = "boundary";
 pub(crate) const FRESH_SELECTION_FILE: &str = "fresh_selection";
-pub(crate) const TAKEOVER_END_FILE: &str = "takeover_end";
-
-/// The end of the execution a late takeover took; its source and nonce tie it to that init.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TakeoverEnd {
-    pub source: SourceId,
-    pub nonce: String,
-    pub basis: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -685,10 +675,6 @@ impl OStore {
         };
         let read = durable::read_json(&dir.join(BOUNDARY_FILE))?;
         Ok(read.unwrap_or_default())
-    }
-
-    pub fn takeover_end(&self, channel: u64) -> Result<Option<TakeoverEnd>, StoreError> {
-        durable::read_json(&self.channel_dir(channel).join(TAKEOVER_END_FILE))
     }
 
     /// The channel's cursors read without opening it, an init source without a file at its delivery
