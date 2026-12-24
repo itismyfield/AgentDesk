@@ -1,7 +1,6 @@
 pub mod activity;
 pub mod busy_inject;
 pub mod composer_lock;
-pub mod dialog;
 pub mod guarded_outcome;
 pub mod hook_bundle;
 pub mod hook_output_guard;
@@ -21,7 +20,6 @@ pub(crate) mod memento_writer_hook;
 pub mod readiness;
 pub mod session;
 pub mod source_verify;
-pub(crate) mod startup_dialog;
 pub mod submission_fence;
 pub mod transcript_tail;
 

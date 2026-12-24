@@ -5,12 +5,7 @@ pub fn owned_prompt_frame(prompt: &str) -> Result<String, String> {
         .into_iter()
         .filter_map(|action| match action {
             TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text) => Some(text),
-            TuiInputAction::Enter
-            | TuiInputAction::Escape
-            | TuiInputAction::CtrlU
-            | TuiInputAction::Backspace(_)
-            | TuiInputAction::Left
-            | TuiInputAction::Right => None,
+            _ => None,
         })
         .collect())
 }

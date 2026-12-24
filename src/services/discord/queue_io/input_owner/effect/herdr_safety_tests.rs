@@ -48,7 +48,7 @@ fn owner_herdr_replaced_pin_after_paste_sends_no_enter_and_never_replays() {
             .unwrap()
             .starts_with("\u{1b}[200~")
     );
-    assert_eq!(reads_after_first_key(rig), 0);
+    assert_eq!(pane_reads(rig), 0);
     assert_eq!(alerts(nonce), 1);
     no_replay(&attempted);
 }
@@ -75,7 +75,7 @@ fn owner_herdr_enter_reply_lost_never_replays_after_restart() {
         "one paste and one unacknowledged Enter: {sends:?}"
     );
     assert_eq!(sends[1]["keys"], json!(["enter"]));
-    assert_eq!(reads_after_first_key(rig), 0);
+    assert_eq!(pane_reads(rig), 0);
     assert_eq!(alerts(nonce), 1);
     no_replay(&attempted);
 }

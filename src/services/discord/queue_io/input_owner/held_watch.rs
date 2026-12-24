@@ -1,5 +1,3 @@
-//! A front held by its pane's screen or by a cause a read can see (a lock, a buffer load, the
-//! transcript) is watched only through that read: the first that clears wakes the drive once.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,21 +7,17 @@ use std::time::Duration;
 use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::queued_head::v2::hold_notice::ModalWait;
 
 #[path = "held_watch/readiness.rs"]
 pub mod readiness;
 
-/// One read of the refusing pane or of the cause that refused it.
 pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
-/// A held pane is read this often; each read is a few bounded tmux queries and no handoff.
 const LOOK: Duration = Duration::from_secs(2);
 const WARN_AFTER: Duration = Duration::from_secs(120);
 
 struct WatchStats {
     started: tokio::time::Instant,
-    modal: Option<Arc<ModalWait>>,
     probe_count: u64,
     probe_elapsed: Duration,
     warned: bool,
@@ -33,42 +27,10 @@ impl WatchStats {
     fn new() -> Self {
         Self {
             started: tokio::time::Instant::now(),
-            modal: None,
             probe_count: 0,
             probe_elapsed: Duration::ZERO,
             warned: false,
         }
-    }
-
-    fn observe_modal(&mut self, channel: u64, read: Option<Screen>) -> bool {
-        let Some(Screen::Modal {
-            branch,
-            matched_line,
-        }) = read
-        else {
-            return self.modal.take().is_some();
-        };
-        if self
-            .modal
-            .as_ref()
-            .is_some_and(|wait| (wait.branch, wait.matched_line) == (branch, matched_line))
-        {
-            return false;
-        }
-        let now = wall_ms(channel);
-        let since = match &self.modal {
-            Some(wait) => wait.since,
-            None if self.probe_count == 0 => {
-                now.saturating_sub(self.started.elapsed().as_millis() as u64)
-            }
-            None => now,
-        };
-        self.modal = Some(Arc::new(ModalWait {
-            since,
-            branch,
-            matched_line,
-        }));
-        true
     }
 }
 
@@ -494,7 +456,6 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
     }
 }
 
-/// Rechecks the watched front and adjusts its delay clock to the pane's current evidence.
 async fn observe_front(
     drive: &Arc<Drive>,
     generation: u64,
@@ -510,34 +471,15 @@ async fn observe_front(
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
             return Ok((false, false));
         };
-        let staged = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
-        let changed = {
-            let mut all = watches();
-            let Some(stats) = all
-                .get_mut(&channel)
-                .filter(|watch| {
-                    watch.generation == generation
-                        && watch
-                            .queued_generation
-                            .is_none_or(|queued| queued == front.1.queued_generation)
-                })
-                .and_then(|watch| watch.stats.as_mut())
-            else {
-                return Ok((false, false));
-            };
-            let changed = stats.observe_modal(channel, read.filter(|_| staged));
-            if let Some(wait) = &stats.modal {
-                if changed {
-                    owner.watch_modal(&front, wait);
-                }
-                return Ok((true, changed));
-            }
-            changed
-        };
-        if changed {
-            owner.end_modal(&front)?;
+        if !watches().get(&channel).is_some_and(|watch| {
+            watch.generation == generation
+                && watch
+                    .queued_generation
+                    .is_none_or(|queued| queued == front.1.queued_generation)
+        }) {
+            return Ok((false, false));
         }
-        if staged {
+        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
                 Some(Screen::Unknown | Screen::Gone)
@@ -550,7 +492,7 @@ async fn observe_front(
                 _ => {}
             }
         }
-        Ok((true, changed))
+        Ok((true, false))
     });
     let (leads, arm) = observed.await?;
     if arm {

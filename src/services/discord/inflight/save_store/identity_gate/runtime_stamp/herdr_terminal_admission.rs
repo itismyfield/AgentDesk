@@ -116,13 +116,13 @@ impl HerdrFrame {
                 return Err(self.refuse("file_identity", None, refused));
             }
             let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor);
-            // A turn a stop met before any reply: its own prompt goes with the settlement.
             let (replayed, stopped) = match replayed {
-                Some(replayed) => (Some(replayed), None),
-                None => match self.unanswered(&state, &mut file, &start, meta.len()) {
-                    Some((replayed, prompt)) => (Some(replayed), Some(prompt)),
-                    None => (None, None),
-                },
+                Some(replayed) => (Some(replayed), false),
+                None => {
+                    let replayed = self.unanswered(&state, &mut file, &start, meta.len());
+                    let stopped = replayed.is_some();
+                    (replayed, stopped)
+                }
             };
             let replayed = replayed.ok_or_else(|| self.refuse("replay_missing", None, refused))?;
             if replayed.start != self.source_start {
@@ -159,9 +159,8 @@ impl HerdrFrame {
             // The settlement is recorded before the abort it explains; an abort the save did not
             // keep withdraws it again.
             use crate::services::claude::herdr_unanswered_stop as unanswered_stop;
-            let settled = stopped.map(|prompt| {
-                unanswered_stop::record_settled(&source.path, self.file, self.end, prompt)
-            });
+            let settled =
+                stopped.then(|| unanswered_stop::record_settled(&source.path, self.file, self.end));
             let withdraw = || {
                 if let Some(settled) = &settled {
                     unanswered_stop::forget_settled(&source.path, settled);
@@ -203,7 +202,7 @@ impl HerdrFrame {
         file: &mut std::fs::File,
         start: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
         len: u64,
-    ) -> Option<(Replayed, Option<String>)> {
+    ) -> Option<Replayed> {
         use crate::services::claude::herdr_unanswered_stop::read;
         let range = *state.unanswered_stop.get()?;
         if self.provider != ProviderKind::Claude
@@ -220,7 +219,7 @@ impl HerdrFrame {
             end: self.end,
             error: None,
         };
-        (turn.start == self.source_start).then_some((replayed, turn.prompt))
+        (turn.start == self.source_start).then_some(replayed)
     }
 
     #[cfg(not(unix))]
@@ -230,7 +229,7 @@ impl HerdrFrame {
         _: &mut std::fs::File,
         _: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
         _: u64,
-    ) -> Option<(Replayed, Option<String>)> {
+    ) -> Option<Replayed> {
         None
     }
 }

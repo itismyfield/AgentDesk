@@ -5,7 +5,6 @@ pub mod compact;
 #[cfg(unix)]
 pub use source::adopt_awaiting_clear;
 mod evidence;
-pub mod idle;
 mod restored_reply;
 mod resume_record;
 mod source;
@@ -175,18 +174,6 @@ pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
 pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
     observe_restored(session, None)
         .is_some_and(|proof| nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce)))
-}
-pub(crate) fn can_clear_held_input(path: &Path, capture: &str) -> bool {
-    !super::busy_inject::screen::ModalScan::Clear.blocked(capture)
-        && !super::transcript_tail::observe_transcript_turn_state(path).is_busy()
-}
-pub fn control_composer_clear(capture: &str) -> bool {
-    !super::busy_inject::modal(capture) && super::busy_inject::screen::composer_empty(capture)
-}
-pub(crate) fn control_command_staged(capture: &str, command: &str) -> bool {
-    use super::busy_inject::screen::{Composer, control_body};
-    !super::busy_inject::modal(capture)
-        && matches!(control_body(capture), Composer::Text(lines) if lines.len() == 1 && lines[0].trim_end() == command)
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
