@@ -107,18 +107,19 @@ impl RoutineStore {
         } else {
             None
         };
-        let scheduled_next_due_at = if run.from_hook || terminal.is_some() {
-            None
-        } else if let Some(next_due_at) = close.next_due_at {
-            next_due_at
-        } else if let Some(schedule) = run.schedule.as_deref()
-            && run.next_due_at.is_none_or(|due| due <= run.started_at)
-        {
-            let due = next_due_on(&mut *tx, schedule, &self.default_timezone, run.next_due_at);
-            Some(due.await?)
-        } else {
-            None
-        };
+        let scheduled_next_due_at =
+            if run.from_hook || terminal.is_some() || last_result == Some("stopped") {
+                None
+            } else if let Some(next_due_at) = close.next_due_at {
+                next_due_at
+            } else if let Some(schedule) = run.schedule.as_deref()
+                && run.next_due_at.is_none_or(|due| due <= run.started_at)
+            {
+                let due = next_due_on(&mut *tx, schedule, &self.default_timezone, run.next_due_at);
+                Some(due.await?)
+            } else {
+                None
+            };
         let answered_once = run.schedule.is_none()
             && !run.from_hook
             && run_status != "failed"

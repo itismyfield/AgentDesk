@@ -65,11 +65,24 @@ impl RoutineStore {
         let mut runner = execution
             .map(|definition| definition.runner.clone())
             .or_else(|| {
-                hook_token_sha256.and(new_routine.script_ref.as_deref().map(RunnerSpec::quickjs))
+                hook_token_sha256
+                    .is_some()
+                    .then_some(())
+                    .or(lifecycle.check_state.as_ref().map(|_| ()))
+                    .and(new_routine.script_ref.as_deref().map(RunnerSpec::quickjs))
             })
             .map(|runner| runner.to_value());
         if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
+        }
+        if let (Some(state), Some(runner)) = (lifecycle.check_state, runner.as_mut()) {
+            if runner.get("$adk").is_none() {
+                runner["$adk"] = json!({});
+            }
+            runner["$adk"]["check_input"] = state["check_input"].clone();
+            if let Some(hash) = state.get("baseline") {
+                runner["$adk"]["baseline"] = hash.clone();
+            }
         }
         let id = Uuid::new_v4().to_string();
         sqlx::query_as(concat!(

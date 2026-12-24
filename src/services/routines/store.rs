@@ -31,6 +31,7 @@ pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 
 mod observation_values;
 mod observations;
+mod once;
 mod pause_resume;
 mod records;
 mod recovery;
@@ -472,7 +473,7 @@ impl RoutineStore {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
              WHERE rr.id = $1 AND rr.status = 'running' AND rr.action = 'agent'
-             AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
+             AND r.status = 'enabled' AND r.in_flight_run_id = rr.id AND rr.lease_expires_at > clock_timestamp()
              AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp()))",
         )
         .bind(run_id)
@@ -494,7 +495,7 @@ impl RoutineStore {
               AND EXISTS (
                   SELECT 1 FROM routines r WHERE r.id = routine_runs.routine_id
                   AND r.in_flight_run_id = routine_runs.id
-                  AND (NOT $3 OR r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+                  AND (NOT $3 OR (r.status = 'enabled' AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())))
               )
             "#,
         )

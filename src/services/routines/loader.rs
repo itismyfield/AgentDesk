@@ -458,6 +458,7 @@ impl RoutineScriptLoader {
 
     pub fn script_refs(&self) -> Result<Vec<String>> {
         let mut refs: Vec<String> = lock(&self.state.scripts).keys().cloned().collect();
+        refs.extend(super::builtin_check::available().map(str::to_owned));
         refs.sort();
         Ok(refs)
     }

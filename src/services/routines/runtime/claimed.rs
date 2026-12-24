@@ -10,9 +10,38 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let (has_runner, wake, has_deadline) = store.run_script_flags(&claimed).await?;
+    let spec = store.run_spec(&claimed.run_id).await?;
+    let (has_runner, wake, has_deadline) = RoutineStore::run_script_flags(&spec, &claimed);
+    if spec["one_shot"] == true
+        && let Some(outcome) = store.recover_once(&claimed, bot_http).await?
+    {
+        return Ok(Some(outcome));
+    }
     if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
         return Ok(Some(expired_outcome(claimed)));
+    }
+    let state: Value =
+        sqlx::query_scalar("SELECT COALESCE(runner->'$adk','{}'::jsonb) FROM routines WHERE id=$1")
+            .bind(&claimed.routine_id)
+            .fetch_one(store.pool())
+            .await?;
+    if wake && has_runner && claimed.script_ref.starts_with("builtin/watch-") {
+        let action = crate::services::routines::builtin_check::evaluate(
+            &claimed.script_ref,
+            &claimed.name,
+            state,
+        )
+        .await;
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
     }
     let mut script = if has_runner {
         loader.get_script(&claimed.script_ref).and_then(|script| {
@@ -38,7 +67,10 @@ pub async fn execute_claimed_script_run(
         }
         let action = match script {
             Ok(loaded) => {
-                tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?
+                tokio::task::spawn_blocking(move || {
+                    trigger::wake_action(&loaded, state.get("check_input"))
+                })
+                .await?
             }
             Err(error) => Err(error),
         };
@@ -77,7 +109,10 @@ pub async fn execute_claimed_script_run(
                 clock_override.unwrap_or_else(chrono::Utc::now),
                 previous_quiet_until,
             )?;
-            Ok::<_, &'static str>((trigger::run_check(&script), window_end))
+            Ok::<_, &'static str>((
+                trigger::run_check(&script, state.get("check_input")),
+                window_end,
+            ))
         })
         .await?
         {

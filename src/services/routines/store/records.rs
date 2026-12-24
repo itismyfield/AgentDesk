@@ -116,6 +116,7 @@ pub struct RoutineMetrics {
 
 #[derive(Debug, Clone, Default)]
 pub struct RoutineLifecycle {
+    pub check_state: Option<Value>,
     pub wake_on_check: bool,
     pub one_shot: bool,
     pub expires_at: Option<DateTime<Utc>>,

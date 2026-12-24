@@ -674,6 +674,22 @@ impl InputBotHttp {
 }
 
 impl RoutineBotHttpPort for InputBotHttp {
+    fn previous_input<'a>(
+        &'a self,
+        _: &'a PgPool,
+        provider: &'a str,
+        channel_id: u64,
+        origin: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<bool>> {
+        Box::pin(async move {
+            Ok(self.starts.lock().unwrap().iter().any(|(input, _)| {
+                input.channel_id == channel_id
+                    && input.origin_id == origin
+                    && input.provider == provider
+            }))
+        })
+    }
+
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async { Ok(self.http.clone()) })
     }
@@ -1622,7 +1638,10 @@ async fn command_watch_consumes_only_the_first_committed_input_pg() {
 }
 
 #[cfg(unix)]
-async fn attach_command_watch(store: &RoutineStore, dir: &std::path::Path) -> (RoutineScriptLoader, String) {
+async fn attach_command_watch(
+    store: &RoutineStore,
+    dir: &std::path::Path,
+) -> (RoutineScriptLoader, String) {
     use std::os::unix::fs::PermissionsExt;
     let manifest = dir.join("watch.js");
     std::fs::write(
@@ -1655,6 +1674,7 @@ async fn attach_command_watch(store: &RoutineStore, dir: &std::path::Path) -> (R
             &Default::default(),
             None,
             crate::services::routines::store::RoutineLifecycle {
+                check_state: None,
                 wake_on_check: true,
                 one_shot: true,
                 expires_at: Some(Utc::now() + Duration::hours(1)),
@@ -1682,11 +1702,24 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
         _ = bot.accepted.notified() => {}
         _ = run_due_tick(&store, &loader, Some(&bot), None, 1, false) => panic!("expected interrupted delivery"),
     }
-    let run = store.get_routine(&id).await.unwrap().unwrap().in_flight_run_id.unwrap();
-    sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1")
-        .bind(run).execute(&pool).await.unwrap();
+    let run = store
+        .get_routine(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .in_flight_run_id
+        .unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+    )
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(store.recover_stale_running_runs().await.unwrap().len(), 1);
-    run_due_tick(&store, &loader, Some(&bot), None, 1, false).await.unwrap();
+    run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+        .await
+        .unwrap();
     {
         let starts = bot.starts.lock().unwrap();
         assert_eq!(starts.len(), 1, "duplicate watch input after recovery");
