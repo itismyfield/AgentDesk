@@ -254,13 +254,11 @@ fn y_ticks(low: f64, high: f64, ticks: i32) -> (f64, f64, impl Iterator<Item = (
     let decade = 10.0_f64.powf(raw.log10().floor()).max(f64::from_bits(1));
     let step = [decade, 2. * decade, 5. * decade]
         .into_iter()
-        .find(|&step| step >= raw)
+        .find(|&step| step >= raw * (1. - 1e-9))
         .unwrap_or(10. * decade);
-    let first = (low / step).floor() as i32;
-    let last = (high / step).ceil() as i32;
+    let first = (low / step + 1e-9).floor() as i32;
+    let last = (high / step - 1e-9).ceil() as i32;
     let value = move |i| f64::from(i) * step;
-    let first = first - i32::from(value(first) > low);
-    let last = last + i32::from(value(last) < high);
     (
         value(first),
         value(last),
