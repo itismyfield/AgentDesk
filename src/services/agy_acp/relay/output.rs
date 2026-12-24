@@ -235,6 +235,7 @@ pub struct TurnOutput {
     pub(super) open_tools: BTreeSet<String>,
     pub(crate) dialect: Dialect,
     pub(super) message: Option<String>,
+    pub(super) reply_breaks: Vec<usize>,
     pub(super) plan: String,
 }
 
@@ -318,6 +319,25 @@ impl TurnOutput {
         !self.open_tools.is_empty()
     }
 
+    pub(crate) fn reply_text(&self, start: usize, end: usize) -> Cow<'_, str> {
+        let first = self.reply_breaks.partition_point(|offset| *offset < start);
+        let mut cursor = start;
+        let mut text = String::new();
+        for &offset in self.reply_breaks[first..]
+            .iter()
+            .take_while(|&&offset| offset < end)
+        {
+            text.push_str(&self.body[cursor..offset]);
+            text.push('\n');
+            cursor = offset;
+        }
+        if text.is_empty() {
+            return Cow::Borrowed(&self.body[start..end]);
+        }
+        text.push_str(&self.body[cursor..end]);
+        Cow::Owned(text)
+    }
+
     pub fn render_with_speech(
         &self,
         finished: bool,
@@ -341,7 +361,7 @@ impl TurnOutput {
                 rendered.extend(speech(
                     ordinal,
                     *body_offset,
-                    &self.body[spoken..*body_offset],
+                    &self.reply_text(spoken, *body_offset),
                 ));
                 spoken = *body_offset;
             }
@@ -428,9 +448,16 @@ impl TurnOutput {
     fn update(&mut self, update: SessionUpdate<'_>, history: bool) {
         match update {
             SessionUpdate::Text(text, message) if !text.is_empty() => {
+                let message = message.filter(|id| self.dialect.streams() || !id.is_empty());
                 if message.is_some() && self.message.as_deref() != message {
                     if self.dialect.streams() && !self.body.is_empty() {
                         self.activity.push((self.body.len(), Activity::Message));
+                    } else if self.message.is_some()
+                        && !self.body.ends_with('\n')
+                        && !text.starts_with('\n')
+                        && !text.starts_with("\r\n")
+                    {
+                        self.reply_breaks.push(self.body.len());
                     }
                     self.message = message.map(str::to_owned);
                 }
