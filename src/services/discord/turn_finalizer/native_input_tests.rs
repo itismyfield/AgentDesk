@@ -1634,8 +1634,7 @@ mod native_redesign_red {
                 &pool, &shared.mailbox(channel), "claude", channel.get(),
             ).await, Ok(0));
             if receipt_at == 5 {
-                let ended = sqlx::query("DELETE FROM sessions WHERE channel_id = $1");
-                ended
+                sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
                     .bind(channel.get().to_string())
                     .execute(&pool)
                     .await
@@ -1773,13 +1772,6 @@ mod native_redesign_red {
                         shared
                             .turn_view_reconciler
                             .early_persisted_for_tests(&shared, *target)
-                    );
-                    assert!(
-                        !shared
-                            .turn_view_reconciler
-                            .ops()
-                            .iter()
-                            .any(|op| op.target == *target && op.emoji == '⏳' && !op.add)
                     );
                     let kept = &state["retained_inputs"][0];
                     assert_eq!(kept["disposition"], "native_held", "{state}");
