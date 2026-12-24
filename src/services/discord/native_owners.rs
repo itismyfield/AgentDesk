@@ -2,8 +2,8 @@ use poise::serenity_prelude::ChannelId;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal,
-    StoreError, boot::ActivationRoot,
+    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal, StoreError,
+    boot::ActivationRoot,
 };
 
 pub(in crate::services::discord) mod control;
@@ -124,6 +124,25 @@ impl<C> ChannelOwners<C> {
     ) -> std::collections::BTreeSet<u64> {
         self.recovery_channels()
             .chain(self.channels.iter().map(|entry| *entry.key()))
+            .collect()
+    }
+
+    pub fn active_turn_channels(&self) -> Vec<ChannelId> {
+        self.delivery_channels()
+            .into_iter()
+            .filter(|&channel| {
+                self.opened(channel)
+                    .and_then(|owner| {
+                        owner.try_lock().ok().map(|store| {
+                            store
+                                .settlement()
+                                .attempts()
+                                .any(|(_, attempt)| attempt.phase.holds_turn())
+                        })
+                    })
+                    .unwrap_or_else(|| self.root.has_active_turn(channel).unwrap_or(false))
+            })
+            .filter_map(|id| std::num::NonZeroU64::new(id).map(ChannelId::from))
             .collect()
     }
 
@@ -256,17 +275,7 @@ fn owns_attempt(
             (episode.generation == generation
                 && (message == 0 || episode.user_message_id == message)
                 && same_nonce(&episode.turn_nonce))
-            .then(|| {
-                matches!(
-                    attempt.phase,
-                    AttemptPhase::Planned { .. }
-                        | AttemptPhase::Bound { .. }
-                        | AttemptPhase::Keyed { .. }
-                        | AttemptPhase::Receipted { .. }
-                        | AttemptPhase::Barriered { .. }
-                        | AttemptPhase::OutcomeCommitted { .. }
-                )
-            })
+            .then(|| attempt.phase.holds_turn())
         })
         .reduce(|left, right| left || right)
 }

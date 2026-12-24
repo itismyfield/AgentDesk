@@ -344,6 +344,7 @@ jobs:
               - 'src/services/discord/admin_host_guard.rs'
               - 'src/services/discord/agentdesk_config.rs'
               - 'src/services/discord/bot_runtime.rs'
+              - 'src/services/discord/catch_up.rs'
               - 'src/services/discord/catch_up/**'
               - 'src/services/discord/commands/**'
               - 'src/services/discord/decisions/**'

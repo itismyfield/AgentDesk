@@ -331,6 +331,7 @@ pub fn make_shared_data_for_tests_with_ports(
         restart: RestartLifecycle {
             timer_woken: Default::default(),
             channel_recovery: Default::default(),
+            boot_live_history: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             #[cfg(unix)]
             native_channel_owners: std::sync::OnceLock::new(),

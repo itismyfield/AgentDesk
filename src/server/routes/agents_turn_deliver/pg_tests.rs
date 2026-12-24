@@ -10,7 +10,7 @@ use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn provider_channels_resolve_antigravity_targets_pg() {
+async fn provider_channels_antigravity_new_session_pg() {
     use crate::server::routes::agents_turn_target::{
         handoff_parent_turn_id, resolve_agent_turn_target,
     };
@@ -20,19 +20,15 @@ async fn provider_channels_resolve_antigravity_targets_pg() {
 
     if !api_child(concat!(
         module_path!(),
-        "::provider_channels_resolve_antigravity_targets_pg"
+        "::provider_channels_antigravity_new_session_pg"
     )) {
         return;
     }
     let agent = "thread-start-agent";
     let channel = ChannelId::new(9_747_301);
     let agy = channel.to_string();
-    let host = HeadlessHost::with_thread(
-        channel,
-        ChannelId::new(9_747_302),
-        ProviderKind::Antigravity,
-    )
-    .await;
+    let thread = ChannelId::new(9_747_302);
+    let host = HeadlessHost::with_thread(channel, thread, ProviderKind::Antigravity).await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx, provider_channels)
          VALUES ($1, $1, 'claude', '101', '102', $2)",
@@ -42,6 +38,26 @@ async fn provider_channels_resolve_antigravity_targets_pg() {
     .execute(&host.pool)
     .await
     .unwrap();
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let refused = async |request: Value| {
+        let uri = format!("/agents/{agent}/turn/start");
+        let (status, body) = post(&app, &uri, &request.to_string()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["status"], "invalid_target");
+        assert_eq!(body["ok"], false);
+    };
+    refused(json!({"channel_id":agy,"prompt":"direct-new-session","new_session":true})).await;
+    {
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(channel.get(), "test-node")],
+        );
+        refused(json!({
+            "channel_id":thread.to_string(), "prompt":"콜드 스레드에서 첫 요청을 처리해 줘",
+            "source":"wake-watch", "origin_id":"cold-thread-start"
+        }))
+        .await;
+    }
     for (provider, id) in [
         (None, Some(agy.as_str())),
         (Some("antigravity"), None),
@@ -69,6 +85,7 @@ async fn provider_channels_resolve_antigravity_targets_pg() {
         .await,
         Some(parent)
     );
+    drop(app);
     host.close().await;
 }
 

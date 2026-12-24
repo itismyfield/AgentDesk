@@ -912,8 +912,12 @@ impl AttemptPhase {
         )
     }
 
+    pub fn holds_turn(&self) -> bool {
+        self.unresolved() || matches!(self, Self::OutcomeCommitted { .. })
+    }
+
     pub fn awaits_native_clear(&self) -> bool {
-        self.may_have_sent() && (self.unresolved() || matches!(self, Self::OutcomeCommitted { .. }))
+        self.may_have_sent() && self.holds_turn()
     }
 
     pub fn may_have_sent(&self) -> bool {

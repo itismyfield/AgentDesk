@@ -13,11 +13,6 @@ use crate::services::stream_json_cli::runner::{PreparedCommand, run_prepared};
 use crate::services::stream_json_cli::session::parse_strict_uuid;
 
 pub fn execute(request: ProviderTurnRequest, sender: Sender<StreamMessage>) -> Result<(), String> {
-    let prepared = prepare_for_execution(&request)?;
-    run_prepared(prepared, sender, request.timeout, request.cancel)
-}
-
-fn prepare_for_execution(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
     match request.tool_policy.effective_for_stream_json() {
         ToolPolicy::ProviderDefault => {}
         ToolPolicy::ReadOnly | ToolPolicy::AllowListed(_) => {
@@ -26,7 +21,8 @@ fn prepare_for_execution(request: &ProviderTurnRequest) -> Result<PreparedComman
             );
         }
     }
-    prepare_launch(request)
+    let prepared = prepare(&request)?;
+    run_prepared(prepared, sender, request.timeout, request.cancel)
 }
 
 pub fn build_argv(request: &ProviderTurnRequest) -> Result<Vec<String>, String> {
@@ -68,7 +64,7 @@ pub fn build_argv(request: &ProviderTurnRequest) -> Result<Vec<String>, String> 
     Ok(args)
 }
 
-fn prepare_launch(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
+fn prepare(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
     let resolution = resolve_agy_binary();
     let executable = resolution
         .resolved_path
@@ -126,14 +122,10 @@ pub fn resolve_agy_path() -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::services::stream_json_cli::policy::ConfiguredToolPolicy;
     use std::time::Duration;
-
-    pub(crate) fn prepare(request: &ProviderTurnRequest) -> Result<PreparedCommand, String> {
-        prepare_launch(request)
-    }
 
     fn request() -> ProviderTurnRequest {
         ProviderTurnRequest {

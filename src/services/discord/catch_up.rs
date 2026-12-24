@@ -1,7 +1,7 @@
 //! Startup and restart-gap recovery from Discord history.
 //! Sweep phases preserve retry origins and unresolved message frontiers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -398,6 +398,7 @@ async fn register_boot_catch_up_candidates(
     provider: &ProviderKind,
     foreign: &HashSet<u64>,
     candidates: &BTreeMap<u64, CatchUpChannelCandidate>,
+    active: &HashSet<ChannelId>,
     register_candidates: RegisterCandidates,
 ) {
     let settings = shared.settings.read().await;
@@ -412,7 +413,8 @@ async fn register_boot_catch_up_candidates(
                 || shared
                     .catch_up_scan_in_progress
                     .get(&channel)
-                    .is_some_and(|slot| slot.1.is_some());
+                    .is_some_and(|slot| slot.1.is_some())
+                || active.contains(&channel);
             (channel, has_history)
         })
         .collect();
@@ -626,10 +628,37 @@ fn retire_unowned_candidate(
     }
 }
 
+async fn boot_active_channels(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> HashSet<ChannelId> {
+    #[cfg(unix)]
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let shared = Arc::clone(shared);
+        return tokio::task::spawn_blocking(move || {
+            shared
+                .restart
+                .native_channel_owners
+                .get()
+                .into_iter()
+                .flat_map(|owners| owners.active_turn_channels())
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "boot catch-up priority scan unavailable");
+            HashSet::new()
+        });
+    }
+    let _ = (shared, provider);
+    HashSet::new()
+}
+
 async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     deps: &CatchUpDeps<'_, A>,
     candidates: BTreeMap<u64, CatchUpChannelCandidate>,
-) -> Vec<CatchUpChannelCandidate> {
+    active: &HashSet<ChannelId>,
+) -> VecDeque<CatchUpChannelCandidate> {
     use std::cmp::Reverse;
     if deps.boot.is_none() {
         return candidates.into_values().collect();
@@ -638,7 +667,9 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     let mut ranked =
         futures::future::join_all(candidates.into_values().map(|candidate| async move {
             let channel = candidate.channel_id;
-            let busy = if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
+            let busy = if active.contains(&channel) {
+                true
+            } else if let Some(mailbox) = deps.shared.mailbox_peek(channel) {
                 tokio::time::timeout_at(deadline, mailbox.try_snapshot())
                     .await
                     .is_ok_and(|reply| {
@@ -732,6 +763,23 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         false
     });
     let boot_tenure = super::gateway_tenure::tenure_sequence(shared);
+    let active = if boot.is_some() {
+        let active = boot_active_channels(shared, provider).await;
+        for &channel in &active {
+            if !o_threads::has_foreign_owner(&foreign_channels, channel) {
+                insert_configured_catch_up_candidate(
+                    &mut candidates,
+                    provider,
+                    provider,
+                    channel.get(),
+                    None,
+                );
+            }
+        }
+        active
+    } else {
+        HashSet::new()
+    };
     o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
     if let Some(register) = boot {
         register_boot_catch_up_candidates(
@@ -739,6 +787,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             provider,
             &foreign_channels,
             &candidates,
+            &active,
             register,
         )
         .await;
@@ -775,7 +824,20 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut total_recovered = 0;
     let mut phase2_recovered = 0;
     let mut scanned = false;
-    for candidate in prioritize_candidates(&context.deps, candidates).await {
+    let mut pending = prioritize_candidates(&context.deps, candidates, &active).await;
+    while !pending.is_empty() {
+        let mut next = 0;
+        if boot.is_some() && should_pace_before_scan(scanned) {
+            catch_up_scan_pace_gap().await;
+            scanned = false;
+            let mut hints = shared.restart.live_history_waiters();
+            next = std::iter::from_fn(|| hints.pop_front())
+                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
+                .unwrap_or(0);
+        }
+        let Some(candidate) = pending.remove(next) else {
+            break;
+        };
         let channel = candidate.channel_id;
         if boot.is_none()
             && shared.restart.channel_recovery.get().is_some()
@@ -794,7 +856,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         ) {
             continue;
         }
-        if should_pace_before_scan(scanned) {
+        if boot.is_none() && should_pace_before_scan(scanned) {
             catch_up_scan_pace_gap().await;
         }
         scanned = true;

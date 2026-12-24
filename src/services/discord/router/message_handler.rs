@@ -55,6 +55,7 @@ mod agy_claim {
         }
     }
 
+    #[cfg(unix)]
     pub(super) fn matches(state: &ExecutionContext, claim: &agy_input::ClaimedInput) -> bool {
         state.channel_id == claim.selection.destination
             && state.logical_channel_id == Some(claim.selection.logical_channel)

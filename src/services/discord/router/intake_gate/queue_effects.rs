@@ -150,13 +150,18 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
     ) -> BoxFuture<'_, crate::services::discord::MailboxEnqueueOutcome> {
         Box::pin(async move {
             let channel_id = intervention.channel_id;
-            mailbox_enqueue_intervention(
+            let human = !intervention.author_is_bot;
+            let outcome = mailbox_enqueue_intervention(
                 &self.data.shared,
                 &self.data.provider,
                 channel_id,
                 intervention.into_intervention(),
             )
-            .await
+            .await;
+            if human && outcome.enqueued && outcome.persistence_error.is_none() {
+                self.data.shared.note_live_history(channel_id);
+            }
+            outcome
         })
     }
 

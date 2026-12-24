@@ -13,8 +13,9 @@ mod router_ports;
 pub mod selector_cwd;
 pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
 
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -508,6 +509,7 @@ pub fn channel_fast_mode_enabled(
 pub struct RestartLifecycle {
     pub timer_woken: dashmap::DashMap<u64, bool>,
     pub restoring_inputs: std::sync::atomic::AtomicBool,
+    pub boot_live_history: Mutex<VecDeque<ChannelId>>,
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
@@ -598,6 +600,18 @@ impl SharedData {
         )
     }
 
+    pub fn note_live_history(&self, channel: ChannelId) {
+        if let Some(pending) = self.restart.channel_recovery.get()
+            && let Some(parts) = pending.get(&channel)
+            && parts.contains(&RestartWork::History)
+        {
+            let mut live = self.restart.live_history_waiters();
+            if !live.contains(&channel) {
+                live.push_back(channel);
+            }
+        }
+    }
+
     pub fn restart_work_in_scope(&self, channel: ChannelId, work: RestartWork) -> bool {
         self.restart.channel_recovery.get().is_none_or(|pending| {
             pending
@@ -625,6 +639,11 @@ impl SharedData {
         };
         if pending
             .remove_if_mut(&channel, |_, parts| {
+                if work == RestartWork::History {
+                    self.restart
+                        .live_history_waiters()
+                        .retain(|id| *id != channel);
+                }
                 parts.retain(|part| *part != work);
                 parts.is_empty()
             })
@@ -667,6 +686,12 @@ impl Drop for FinishingRestart<'_> {
 }
 
 impl RestartLifecycle {
+    pub fn live_history_waiters(&self) -> MutexGuard<'_, VecDeque<ChannelId>> {
+        self.boot_live_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn gateway_handback_reason(&self) -> Option<String> {
         // Allow two maximum standby retry intervals before hiding an unrefreshed observation.
         self.gateway_handback_health
