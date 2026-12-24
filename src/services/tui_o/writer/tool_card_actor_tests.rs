@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::discord::session_notice::input_notice::input_notice_content;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 
@@ -445,35 +444,32 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
             ShadowProvider::Claude,
         )
     };
-    let observed =
-        async |owed: &mut watch::Receiver<Option<Undelivered>>, demand: &Demand, drained: bool| {
-            let at = Instant::now();
-            let requested = demand.want();
-            let len = std::fs::metadata(&path).unwrap().len();
-            let captured = owed.wait_for(|value| {
-                value.as_ref().is_some_and(|state| {
-                    state.asked >= requested.asked()
-                        && state
-                            .captured
-                            .iter()
-                            .any(|(source, _, end)| source == &path && *end == len)
-                        && (!drained
-                            || (state.owed == 0
-                                && state.prepared == 0
-                                && state.posting == 0
-                                && state.verified_work == 0))
-                })
-            });
-            tokio::time::timeout(POLL_INTERVAL, captured)
-                .await
-                .expect("writer must publish the requested capture")
-                .unwrap();
-            assert_eq!(
-                Instant::now(),
-                at,
-                "observation must not extend a card window"
-            );
-        };
+    let observed = async |owed: &mut watch::Receiver<Option<Undelivered>>,
+                          demand: &Demand,
+                          drained: bool| {
+        let at = Instant::now();
+        let requested = demand.want();
+        let len = std::fs::metadata(&path).unwrap().len();
+        let captured = owed.wait_for(|value| {
+            value.as_ref().is_some_and(|state| {
+                state.asked >= requested.asked()
+                    && state
+                        .captured
+                        .iter()
+                        .any(|(source, _, end)| source == &path && *end == len)
+                    && (!drained || (state.owed == 0 && state.prepared == 0 && state.posting == 0))
+            })
+        });
+        tokio::time::timeout(POLL_INTERVAL, captured)
+            .await
+            .expect("writer must publish the requested capture")
+            .unwrap();
+        assert_eq!(
+            Instant::now(),
+            at,
+            "observation must not extend a card window"
+        );
+    };
     for (key, name) in [("one", "Bash"), ("two", "Read")] {
         append(&path, &bare_tool(key, name));
     }

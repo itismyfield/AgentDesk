@@ -65,7 +65,6 @@ mod owe;
 mod source_refresh;
 use current::Current;
 use idle_reader::RetiredWatch;
-pub(crate) mod provenance;
 #[path = "rotation/reader_count.rs"]
 pub(super) mod reader_count;
 #[path = "rotation/readers.rs"]

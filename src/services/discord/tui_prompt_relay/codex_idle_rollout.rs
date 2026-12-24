@@ -204,7 +204,7 @@ fn replay_codex_inputs(candidates: Vec<super::source_tick::CodexResolvedSource>)
                 });
                 let pin = match original_snapshot.as_ref() {
                     Ok(Some(snapshot))
-                        if snapshot.execution().source.path == rollout_path
+                        if snapshot.source().path == rollout_path
                             && with_tmux_source_authority(&tmux_session_name, |authority| {
                                 snapshot.recheck(authority)
                             })

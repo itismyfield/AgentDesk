@@ -93,25 +93,22 @@ async fn resume_companion_live_era_advances_past_exact_terminals_and_restarts_wi
             owed::test_support::Lease,
             alarms.clone(),
         );
-        let (_commands, receiver) = actor::codex_submission::Port::new(1);
-        actor::codex_submission::spawning(receiver, || {
-            actor::spawn_projecting(
-                &WriterConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-                None,
-                writer,
-                ShadowProvider::Codex,
-                Arc::new(f.log()),
-                (
-                    stopped,
-                    watch::channel(false).0,
-                    watch::channel(None).0,
-                    actor::Owing::default(),
-                ),
-            )
-        })
+        actor::spawn_projecting(
+            &WriterConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            None,
+            writer,
+            ShadowProvider::Codex,
+            Arc::new(f.log()),
+            (
+                stopped,
+                watch::channel(false).0,
+                watch::channel(None).0,
+                actor::Owing::default(),
+            ),
+        )
         .unwrap()
     };
     let (stop, stopped) = watch::channel(false);

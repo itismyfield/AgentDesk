@@ -24,7 +24,6 @@ use parser::{
 pub use parser::{RolloutRecordDecoder, recover_captured_rollout_response};
 
 mod parser;
-pub(crate) mod provenance;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutTailOutcome {

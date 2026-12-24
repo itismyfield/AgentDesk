@@ -207,7 +207,6 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
                         && view.unsealed == 0
                         && view.uncaptured == 0
                         && view.binding_pending == 0
-                        && view.verified_work == 0
                         && view.posting == 0
                         && view
                             .captured

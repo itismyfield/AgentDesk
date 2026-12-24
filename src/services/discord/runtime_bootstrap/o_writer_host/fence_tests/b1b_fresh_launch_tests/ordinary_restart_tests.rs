@@ -231,7 +231,7 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             }
             for _ in 0..100 {
                 assert!(
-                    readiness.submission(CANARY_CHANNEL).is_none(),
+                    readiness.undelivered(CANARY_CHANNEL).is_none(),
                     "invalid persisted scope must never publish a live actor"
                 );
                 if paused {
@@ -262,13 +262,13 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
             return;
         }
         for _ in 0..1000 {
-            if readiness.submission(CANARY_CHANNEL).is_some() {
+            if readiness.undelivered(CANARY_CHANNEL).is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(
-            readiness.submission(CANARY_CHANNEL).is_some(),
+            readiness.undelivered(CANARY_CHANNEL).is_some(),
             "ordinary verified canary restart must install Live despite saved delivery work"
         );
         for _ in 0..2000 {

@@ -139,7 +139,6 @@ async fn no_debt(channel: u64) -> Result<(), String> {
         owed.unsealed,
         owed.uncaptured,
         owed.binding_pending,
-        owed.verified_work,
         owed.posting,
     ];
     if debt.iter().any(|count| *count != 0) {
