@@ -1,298 +1,107 @@
-//! `memory.memento_consolidation` — weekly consolidation of memento fragments
-//! (#1089 / 908-7).
-//!
-//! Periodically asks the memento MCP backend to merge low-importance / duplicate
-//! fragments via the `memory_consolidate` tool. The goal is to keep recall
-//! response sizes bounded so the upstream cost-efficiency wins from 908-1..6
-//! (token throttle, dedup, fragment cap, etc.) do not regress over time.
-//!
-//! ## Behaviour
-//!
-//!   * Runs once per week (registered with a 604800s interval).
-//!   * If memento is not configured (no endpoint or no access key env), the
-//!     job logs a single info line and returns `Ok(())` — never errors out
-//!     when the backend is intentionally absent.
-//!   * On a configured runtime the job posts an MCP `tools/call` for
-//!     `memory_consolidate`, captures `before_count` / `after_count` from the
-//!     response payload, and emits a `memento_consolidation_completed`
-//!     observability event with the deltas.
-//!
-//! Recall-size A/B comparison happens out-of-band — see
-//! `docs/reports/cost-efficiency-908.md` for the report template.
-
-use std::{future::Future, path::PathBuf, time::Duration};
+use std::{future::Future, path::Path, time::Duration};
 
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
-use crate::runtime_layout;
-use crate::services::memory::memento_writer_guard::invalidate_writer_receipts;
+use crate::domain::memory::ResolvedMemorySettings;
+use crate::services::memory::{
+    MementoBackend, MementoRuntimeConfig, memento_writer_guard::invalidate_writer_receipts,
+};
 
-/// Weekly cadence: 7 days.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// MCP protocol version we negotiate against. Mirrors the constant in
-/// `services::memory::memento` so this module stays self-contained without
-/// pulling in the full memento backend (which is intentionally `pub(crate)`).
-const MEMENTO_PROTOCOL_VERSION: &str = "2025-11-25";
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConsolidationReport {
-    pub before_count: u64,
-    pub after_count: u64,
-    pub merged_count: u64,
-    pub skipped: bool,
-    pub skip_reason: Option<String>,
-}
-
-impl ConsolidationReport {
-    pub fn savings(&self) -> u64 {
-        self.before_count.saturating_sub(self.after_count)
-    }
-}
-
-/// Job entrypoint registered against the maintenance scheduler.
 pub async fn run() -> Result<()> {
-    let report = run_inner().await?;
-    if report.skipped {
-        tracing::info!(
-            target: "maintenance",
-            job = "memory.memento_consolidation",
-            reason = %report.skip_reason.as_deref().unwrap_or("unknown"),
-            "memento_consolidation skipped"
-        );
-    } else {
-        tracing::info!(
-            target: "maintenance",
-            job = "memory.memento_consolidation",
-            before = report.before_count,
-            after = report.after_count,
-            merged = report.merged_count,
-            savings = report.savings(),
-            "memento_consolidation completed"
-        );
-    }
-
-    let payload = json!({
-        "skipped": report.skipped,
-        "skip_reason": report.skip_reason,
-        "before_count": report.before_count,
-        "after_count": report.after_count,
-        "merged_count": report.merged_count,
-        "savings": report.savings(),
-    });
+    let payload = match (MementoRuntimeConfig::load(), crate::config::runtime_root()) {
+        (Ok(config), Some(root)) => {
+            Some(consolidate(&config, &root.join("state/memento-writer")).await?)
+        }
+        _ => None,
+    };
+    let skip_reason = payload.is_none().then_some("memento not configured");
+    let payload = payload.unwrap_or_default();
+    let before = extract_count(
+        &payload,
+        &["before_count", "fragments_before", "totalBefore"],
+    )
+    .unwrap_or(0);
+    let after =
+        extract_count(&payload, &["after_count", "fragments_after", "totalAfter"]).unwrap_or(0);
+    let savings = before.saturating_sub(after);
+    let merged =
+        extract_count(&payload, &["merged_count", "merged", "consolidated"]).unwrap_or(savings);
+    tracing::info!(
+        target: "maintenance",
+        job = "memory.memento_consolidation",
+        skip_reason,
+        before,
+        after,
+        merged,
+        savings,
+        "memento_consolidation completed"
+    );
     crate::services::observability::events::record_simple(
         "memento_consolidation_completed",
         None,
         None,
-        payload,
+        json!({
+            "skipped": skip_reason.is_some(),
+            "skip_reason": skip_reason,
+            "before_count": before,
+            "after_count": after,
+            "merged_count": merged,
+            "savings": savings,
+        }),
     );
     Ok(())
 }
 
-/// Inner runner. Returns a structured report so tests can assert without
-/// going through `tracing::info!` or the observability subsystem.
-pub async fn run_inner() -> Result<ConsolidationReport> {
-    let Some(runtime) = resolve_runtime() else {
-        return Ok(ConsolidationReport {
-            skipped: true,
-            skip_reason: Some("memento not configured".to_string()),
-            ..ConsolidationReport::default()
-        });
-    };
-
-    let client = reqwest::Client::new();
-    let session_id = initialize_session(&client, &runtime).await?;
-    let payload = with_receipt_invalidation(&runtime, || {
-        call_memory_consolidate(&client, &runtime, &session_id)
+async fn consolidate(config: &MementoRuntimeConfig, receipt_dir: &Path) -> Result<Value> {
+    let backend = MementoBackend::new(ResolvedMemorySettings::default());
+    backend
+        .ensure_session(config)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    with_receipt_invalidation(config, receipt_dir, || async {
+        let result = backend
+            .call_tool(config, "memory_consolidate", json!({}))
+            .await;
+        result
+            .map(|result| result.payload)
+            .map_err(anyhow::Error::msg)
     })
-    .await?;
-
-    let before = extract_count(
-        &payload,
-        &["before_count", "fragments_before", "totalBefore"],
-    );
-    let after = extract_count(&payload, &["after_count", "fragments_after", "totalAfter"]);
-    let merged = extract_count(&payload, &["merged_count", "merged", "consolidated"])
-        .unwrap_or_else(|| before.unwrap_or(0).saturating_sub(after.unwrap_or(0)));
-
-    Ok(ConsolidationReport {
-        before_count: before.unwrap_or(0),
-        after_count: after.unwrap_or(0),
-        merged_count: merged,
-        skipped: false,
-        skip_reason: None,
-    })
-}
-
-#[derive(Debug, Clone)]
-struct RuntimeConfig {
-    endpoint: String,
-    access_key: String,
-    receipt_dir: PathBuf,
+    .await
 }
 
 /// Consolidation can remove or merge facts under other client credentials.
 /// Invalidate before dispatch and after every outcome, including a lost reply.
 /// A failed pre-invalidation stops maintenance before it can mutate the store.
-async fn with_receipt_invalidation<F, Fut>(runtime: &RuntimeConfig, operation: F) -> Result<Value>
+async fn with_receipt_invalidation<F, Fut>(
+    config: &MementoRuntimeConfig,
+    receipt_dir: &Path,
+    operation: F,
+) -> Result<Value>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Value>>,
 {
-    let directory = &runtime.receipt_dir;
-    invalidate_writer_receipts(directory, &runtime.endpoint, &runtime.access_key)
-        .map_err(|error| anyhow!("memory_consolidate pre-invalidation failed: {error}"))?;
+    let invalidate = |stage: &str| {
+        invalidate_writer_receipts(receipt_dir, &config.endpoint)
+            .map_err(|error| anyhow!("memory_consolidate {stage}-invalidation failed: {error}"))
+    };
+    invalidate("pre")?;
     let result = operation().await;
-    invalidate_writer_receipts(directory, &runtime.endpoint, &runtime.access_key)
-        .map_err(|error| anyhow!("memory_consolidate post-invalidation failed: {error}"))?;
+    invalidate("post")?;
     result
 }
 
-fn resolve_runtime() -> Option<RuntimeConfig> {
-    let root = crate::config::runtime_root()?;
-    let backend = runtime_layout::load_memory_backend(&root);
-    let endpoint = normalize_endpoint(&backend.mcp.endpoint);
-    if endpoint.is_empty() {
-        return None;
-    }
-    let env_name = backend.mcp.access_key_env.trim();
-    if env_name.is_empty() {
-        return None;
-    }
-    let access_key = std::env::var(env_name).ok()?;
-    Some(RuntimeConfig {
-        endpoint,
-        access_key,
-        receipt_dir: root.join("state/memento-writer"),
-    })
-}
-
-fn normalize_endpoint(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        String::new()
-    } else if trimmed.ends_with("/mcp") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}/mcp")
-    }
-}
-
-async fn initialize_session(client: &reqwest::Client, runtime: &RuntimeConfig) -> Result<String> {
-    let response = auth(client.post(&runtime.endpoint), runtime)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": MEMENTO_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "agentdesk-maintenance",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "accessKey": runtime.access_key,
-            }
-        }))
-        .send()
-        .await
-        .map_err(|err| anyhow!("memento initialize request failed: {err}"))?;
-
-    let session_id = response
-        .headers()
-        .get("MCP-Session-Id")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| anyhow!("memento initialize response read failed: {err}"))?;
-    if !status.is_success() {
-        return Err(anyhow!("memento initialize failed with {status}: {text}"));
-    }
-
-    session_id.ok_or_else(|| anyhow!("memento initialize missing MCP-Session-Id header"))
-}
-
-async fn call_memory_consolidate(
-    client: &reqwest::Client,
-    runtime: &RuntimeConfig,
-    session_id: &str,
-) -> Result<Value> {
-    let response = auth(client.post(&runtime.endpoint), runtime)
-        .header("MCP-Session-Id", session_id)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "memory_consolidate",
-                "arguments": {}
-            }
-        }))
-        .send()
-        .await
-        .map_err(|err| anyhow!("memory_consolidate request failed: {err}"))?;
-
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| anyhow!("memory_consolidate response read failed: {err}"))?;
-    if !status.is_success() {
-        return Err(anyhow!("memory_consolidate failed with {status}: {text}"));
-    }
-
-    let payload: Value = serde_json::from_str(&text)
-        .map_err(|err| anyhow!("memory_consolidate decode failed: {err}; body={text}"))?;
-    if let Some(error) = payload.get("error") {
-        return Err(anyhow!("memory_consolidate rpc failed: {error}"));
-    }
-
-    // Memento returns tool output inside result.content[0].text as JSON text.
-    let text = payload
-        .get("result")
-        .and_then(|r| r.get("content"))
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find_map(|i| i.get("text").and_then(Value::as_str))
-        })
-        .ok_or_else(|| anyhow!("memory_consolidate response missing result.content[0].text"))?;
-    let parsed: Value = serde_json::from_str(text)
-        .map_err(|err| anyhow!("memory_consolidate content decode failed: {err}; text={text}"))?;
-    Ok(parsed)
-}
-
-fn auth(builder: reqwest::RequestBuilder, runtime: &RuntimeConfig) -> reqwest::RequestBuilder {
-    builder
-        .header("Authorization", format!("Bearer {}", runtime.access_key))
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json")
-}
-
 fn extract_count(payload: &Value, keys: &[&str]) -> Option<u64> {
-    for key in keys {
-        if let Some(v) = payload.get(*key).and_then(Value::as_u64) {
-            return Some(v);
-        }
-    }
-    // Memento sometimes nests counts under "stats" or "summary".
-    for parent in ["stats", "summary", "result"] {
-        if let Some(child) = payload.get(parent) {
-            for key in keys {
-                if let Some(v) = child.get(*key).and_then(Value::as_u64) {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    None
+    let nested = ["stats", "summary", "result"]
+        .into_iter()
+        .filter_map(|parent| payload.get(parent));
+    std::iter::once(payload).chain(nested).find_map(|level| {
+        keys.iter()
+            .find_map(|key| level.get(key).and_then(Value::as_u64))
+    })
 }
 
 #[cfg(test)]
@@ -304,10 +113,10 @@ mod receipt_tests {
     async fn maintenance_invalidates_other_credentials_before_and_after_success_or_lost_reply() {
         for lost_reply in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let runtime = RuntimeConfig {
+            let config = MementoRuntimeConfig {
                 endpoint: "https://memento.test/mcp".into(),
                 access_key: "maintenance-master-key".into(),
-                receipt_dir: dir.path().to_path_buf(),
+                workspace_override: None,
             };
             let args =
                 json!({"content":"Confirmed family fact", "type":"fact", "workspace":"family"});
@@ -327,7 +136,7 @@ mod receipt_tests {
                 .complete_for_test()
                 .unwrap();
             let mut during_key = String::new();
-            let result = with_receipt_invalidation(&runtime, || async {
+            let result = with_receipt_invalidation(&config, dir.path(), || async {
                 during_key = fingerprint();
                 assert_ne!(
                     original, during_key,
@@ -362,27 +171,74 @@ mod receipt_tests {
     #[tokio::test]
     async fn runtime_hygiene_memento_sends_empty_consolidation_arguments() {
         let app = axum::Router::new().route(
-            "/",
+            "/mcp",
             axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
-                if body["params"] == json!({"name":"memory_consolidate", "arguments":{}}) {
-                    axum::Json(json!({"result":{"content":[{"text":"{\"merged_count\":1}"}]}}))
+                let reply = if body["method"] == "initialize" {
+                    json!({"result":{}})
+                } else if body["params"] == json!({"name":"memory_consolidate", "arguments":{}}) {
+                    json!({"result":{"content":[{"text":"{\"merged_count\":1}"}]}})
                 } else {
-                    axum::Json(json!({"error":{"message":"unexpected consolidation arguments"}}))
-                }
+                    json!({"error":{"message":"unexpected consolidation arguments"}})
+                };
+                ([("MCP-Session-Id", "test-session")], axum::Json(reply))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let temp = tempfile::tempdir().unwrap();
-        let runtime = RuntimeConfig {
+        let config = MementoRuntimeConfig {
             endpoint: format!("http://{}", listener.local_addr().unwrap()),
             access_key: "test-key".into(),
-            receipt_dir: temp.path().to_path_buf(),
+            workspace_override: None,
         };
         let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
-        let response =
-            call_memory_consolidate(&reqwest::Client::new(), &runtime, "test-session").await;
+        let response = consolidate(&config, temp.path()).await;
         server.abort();
         assert_eq!(response.unwrap(), json!({"merged_count":1}));
+    }
+
+    #[tokio::test]
+    async fn consolidation_does_not_replay_after_ambiguous_commit() {
+        use axum::{Json, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        for failure in [StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK] {
+            let commits = Arc::new(AtomicUsize::new(0));
+            let server_commits = commits.clone();
+            let app = axum::Router::new().route(
+                "/mcp",
+                post(move |Json(body): Json<Value>| async move {
+                    let (status, reply) = if body["method"] == "initialize" {
+                        (StatusCode::OK, json!({"result":{}}))
+                    } else {
+                        server_commits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            failure,
+                            json!({"error":{"message":"session expired after write"}}),
+                        )
+                    };
+                    (status, [("MCP-Session-Id", "test-session")], Json(reply))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let config = MementoRuntimeConfig {
+                endpoint: format!("http://{}", listener.local_addr().unwrap()),
+                access_key: "test-key".into(),
+                workspace_override: None,
+            };
+            let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+            let result = consolidate(&config, temp.path()).await;
+            server.abort();
+            assert!(result.is_err());
+            assert_eq!(
+                commits.load(Ordering::SeqCst),
+                1,
+                "consolidation committed more than once after {failure}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -390,13 +246,13 @@ mod receipt_tests {
         let dir = tempfile::tempdir().unwrap();
         let receipt_dir = dir.path().join("file");
         std::fs::write(&receipt_dir, "not a directory").unwrap();
-        let runtime = RuntimeConfig {
+        let config = MementoRuntimeConfig {
             endpoint: "https://memento.test/mcp".into(),
             access_key: "test-only-key".into(),
-            receipt_dir,
+            workspace_override: None,
         };
         let called = std::cell::Cell::new(false);
-        let result = with_receipt_invalidation(&runtime, || async {
+        let result = with_receipt_invalidation(&config, &receipt_dir, || async {
             called.set(true);
             Ok(json!({}))
         })

@@ -8,8 +8,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use crate::runtime_layout::expand_user_path;
 use crate::services::claude_command::ClaudeSeal;
@@ -57,52 +57,13 @@ pub struct BinaryVersionProbe {
     pub skipped_candidate_failures: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BinaryCandidate {
-    resolved_path: PathBuf,
-    source: &'static str,
-    priority: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct ParsedCliVersion {
-    major: u64,
-    minor: u64,
-    patch: u64,
-}
-
-#[derive(Clone, Debug)]
-struct SuccessfulBinaryProbe {
-    resolution: BinaryResolution,
-    version_output: String,
-    parsed_version: Option<ParsedCliVersion>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct BinaryProbeCacheKey {
-    provider: String,
-    candidates: Vec<BinaryProbeCandidateKey>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct BinaryProbeCandidateKey {
     resolved_path: Option<String>,
     canonical_path: Option<String>,
     source: Option<String>,
-    modified_ns: Option<u128>,
+    modified: Option<SystemTime>,
     len: Option<u64>,
-}
-
-impl BinaryProbeCacheKey {
-    fn new(provider: &str, candidates: &[BinaryResolution]) -> Self {
-        Self {
-            provider: normalize_name(provider),
-            candidates: candidates
-                .iter()
-                .map(BinaryProbeCandidateKey::new)
-                .collect(),
-        }
-    }
 }
 
 impl BinaryProbeCandidateKey {
@@ -111,27 +72,19 @@ impl BinaryProbeCandidateKey {
             .resolved_path
             .as_deref()
             .and_then(|path| std::fs::metadata(path).ok());
-        let modified_ns = metadata
-            .as_ref()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_nanos());
-        let len = metadata.as_ref().map(std::fs::Metadata::len);
         Self {
             resolved_path: candidate.resolved_path.clone(),
             canonical_path: candidate.canonical_path.clone(),
             source: candidate.source.clone(),
-            modified_ns,
-            len,
+            modified: metadata.as_ref().and_then(|meta| meta.modified().ok()),
+            len: metadata.map(|meta| meta.len()),
         }
     }
 }
 
-fn probed_binary_cache() -> &'static Mutex<HashMap<BinaryProbeCacheKey, BinaryVersionProbe>> {
-    static CACHE: OnceLock<Mutex<HashMap<BinaryProbeCacheKey, BinaryVersionProbe>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+type BinaryProbeCacheKey = (String, Vec<BinaryProbeCandidateKey>);
+static PROBED_BINARY_CACHE: LazyLock<Mutex<HashMap<BinaryProbeCacheKey, BinaryVersionProbe>>> =
+    LazyLock::new(Default::default);
 
 pub fn git_binary() -> &'static OsString {
     static GIT_BINARY: OnceLock<OsString> = OnceLock::new();
@@ -157,17 +110,16 @@ pub fn git_binary() -> &'static OsString {
                     }
                 }
             }
-            for candidate in [
+            [
                 r"C:\Program Files\Git\cmd\git.exe",
                 r"C:\Program Files\Git\bin\git.exe",
                 r"C:\Program Files (x86)\Git\cmd\git.exe",
                 r"C:\Program Files (x86)\Git\bin\git.exe",
-            ] {
-                if Path::new(candidate).exists() {
-                    return candidate.into();
-                }
-            }
-            "git.exe".into()
+            ]
+            .into_iter()
+            .find(|candidate| Path::new(candidate).exists())
+            .unwrap_or("git.exe")
+            .into()
         }
         #[cfg(not(windows))]
         {
@@ -297,8 +249,14 @@ fn cached_probe_provider_binary_candidates(
     provider: &str,
     candidates: Vec<BinaryResolution>,
 ) -> BinaryVersionProbe {
-    let key = BinaryProbeCacheKey::new(provider, &candidates);
-    if let Some(cached) = probed_binary_cache()
+    let key: BinaryProbeCacheKey = (
+        normalize_name(provider),
+        candidates
+            .iter()
+            .map(BinaryProbeCandidateKey::new)
+            .collect(),
+    );
+    if let Some(cached) = PROBED_BINARY_CACHE
         .lock()
         .ok()
         .and_then(|cache| cache.get(&key).cloned())
@@ -307,7 +265,7 @@ fn cached_probe_provider_binary_candidates(
     }
 
     let probe = probe_provider_binary_candidates(candidates);
-    if let Ok(mut cache) = probed_binary_cache().lock() {
+    if let Ok(mut cache) = PROBED_BINARY_CACHE.lock() {
         cache.insert(key, probe.clone());
     }
     probe
@@ -320,148 +278,89 @@ fn probe_provider_binary_candidates(candidates: Vec<BinaryResolution>) -> Binary
         .unwrap_or_else(|| "provider".to_string());
     let mut failed_candidates = Vec::new();
     let mut first_failed_probe = None;
-    let mut successful_candidates = Vec::new();
+    let mut successful = Vec::new();
     for resolution in candidates {
         let Some(resolved_path) = resolution.resolved_path.clone() else {
             continue;
         };
-        let (version_output, probe_failure_kind) =
-            probe_resolved_binary_version(std::path::Path::new(&resolved_path), &resolution);
-        if let Some(version_output) = version_output
-            .as_deref()
-            .filter(|output| !output.lines().next().unwrap_or("").trim().is_empty())
-        {
-            if requested_binary == "codex" {
-                successful_candidates.push(SuccessfulBinaryProbe {
-                    resolution,
-                    version_output: version_output.to_string(),
-                    parsed_version: parse_cli_semver(version_output),
-                });
-                continue;
+        let probe = probe_single_provider_resolution(resolution);
+        if !probed_version_line(&probe).is_empty() {
+            successful.push(probe);
+            if requested_binary != "codex" {
+                break;
             }
-
-            return selected_binary_probe(
-                resolution,
-                version_output.to_string(),
-                Vec::new(),
-                failed_candidates,
-            );
+            continue;
         }
-
-        if first_failed_probe.is_none() {
-            first_failed_probe = Some(BinaryVersionProbe {
-                resolution: resolution.clone(),
-                version_output: version_output.clone(),
-                probe_failure_kind: probe_failure_kind.clone(),
-                skipped_candidate_failures: Vec::new(),
-            });
-        }
-
-        let failure = format!(
-            "{}:{}",
-            resolved_path,
-            probe_failure_kind
-                .clone()
-                .unwrap_or_else(|| "version_probe_empty".to_string())
-        );
-        failed_candidates.push(failure);
-    }
-
-    if !successful_candidates.is_empty() {
-        let selected =
-            successful_candidates.remove(select_successful_candidate_index(&successful_candidates));
-        return selected_binary_probe(
-            selected.resolution,
-            selected.version_output,
-            successful_candidates,
-            failed_candidates,
-        );
-    }
-
-    first_failed_probe.unwrap_or_else(|| {
-        probe_single_provider_resolution(unresolved_provider_binary(
-            requested_binary,
-            Vec::new(),
-            "not_found",
-        ))
-    })
-}
-
-fn selected_binary_probe(
-    mut resolution: BinaryResolution,
-    version_output: String,
-    skipped_successful_candidates: Vec<SuccessfulBinaryProbe>,
-    failed_candidates: Vec<String>,
-) -> BinaryVersionProbe {
-    for failure in &failed_candidates {
-        resolution
-            .attempts
-            .push(format!("skipped_candidate_failure:{failure}"));
-    }
-    for skipped in &skipped_successful_candidates {
-        resolution.attempts.push(format!(
-            "skipped_candidate_success:{}:version={}",
-            skipped
-                .resolution
-                .resolved_path
+        failed_candidates.push(format!(
+            "{resolved_path}:{}",
+            probe
+                .probe_failure_kind
                 .as_deref()
-                .unwrap_or("<unknown>"),
-            first_output_line(&skipped.version_output)
+                .unwrap_or("version_probe_empty")
         ));
+        first_failed_probe.get_or_insert(probe);
     }
-    resolution.attempts.push(format!(
-        "selected_candidate_version:{}:version={}",
-        resolution.resolved_path.as_deref().unwrap_or("<unknown>"),
-        first_output_line(&version_output)
-    ));
 
-    BinaryVersionProbe {
-        resolution,
-        version_output: Some(version_output),
-        probe_failure_kind: None,
-        skipped_candidate_failures: failed_candidates,
+    if successful.is_empty() {
+        return first_failed_probe.unwrap_or_else(|| {
+            probe_single_provider_resolution(unresolved_provider_binary(
+                requested_binary,
+                Vec::new(),
+                "not_found",
+            ))
+        });
     }
+
+    let mut selected = successful.remove(newest_version_index(&successful));
+    let described = |probe: &BinaryVersionProbe| {
+        let path = probe.resolution.resolved_path.as_deref();
+        let version = probed_version_line(probe);
+        format!("{}:version={version}", path.unwrap_or("<unknown>"))
+    };
+    let selected_version = described(&selected);
+    let attempts = &mut selected.resolution.attempts;
+    for failure in &failed_candidates {
+        attempts.push(format!("skipped_candidate_failure:{failure}"));
+    }
+    for skipped in &successful {
+        attempts.push(format!("skipped_candidate_success:{}", described(skipped)));
+    }
+    attempts.push(format!("selected_candidate_version:{selected_version}"));
+    selected.skipped_candidate_failures = failed_candidates;
+    selected
 }
 
-fn select_successful_candidate_index(candidates: &[SuccessfulBinaryProbe]) -> usize {
-    let mut best: Option<(usize, ParsedCliVersion)> = None;
-    for (index, candidate) in candidates.iter().enumerate() {
-        if let Some(version) = candidate.parsed_version
-            && best.is_none_or(|(_, best_version)| version > best_version)
-        {
-            best = Some((index, version));
+fn newest_version_index(probes: &[BinaryVersionProbe]) -> usize {
+    let mut best = (0, None);
+    for (index, probe) in probes.iter().enumerate() {
+        let version = parse_cli_semver(probe.version_output.as_deref().unwrap_or_default());
+        if version > best.1 {
+            best = (index, version);
         }
     }
-    best.map_or(0, |(index, _)| index)
+    best.0
 }
 
-fn parse_cli_semver(output: &str) -> Option<ParsedCliVersion> {
-    for token in output.split_whitespace() {
+fn parse_cli_semver(output: &str) -> Option<[u64; 3]> {
+    output.split_whitespace().find_map(|token| {
         let token = token
             .trim_matches(|ch: char| {
                 !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_')
             })
             .trim_start_matches('v');
-        let version_part = token.split('-').next().unwrap_or(token);
-        let parts: Option<Vec<u64>> = version_part
+        let parts: Option<Vec<u64>> = token
+            .split('-')
+            .next()?
             .split('.')
             .map(|part| part.parse().ok())
             .collect();
-        let Some([major, minor, patch]) = parts.and_then(|parts| <[u64; 3]>::try_from(parts).ok())
-        else {
-            continue;
-        };
-        return Some(ParsedCliVersion {
-            major,
-            minor,
-            patch,
-        });
-    }
-    None
+        parts?.try_into().ok()
+    })
 }
 
-fn first_output_line(output: &str) -> String {
-    output.lines().next().unwrap_or(output).trim().to_string()
+fn probed_version_line(probe: &BinaryVersionProbe) -> &str {
+    let output = probe.version_output.as_deref().unwrap_or_default();
+    output.lines().next().unwrap_or_default().trim()
 }
 
 fn probe_single_provider_resolution(resolution: BinaryResolution) -> BinaryVersionProbe {
@@ -484,41 +383,29 @@ fn scan_provider_binaries(provider: &str) -> Vec<BinaryResolution> {
     let cwd = current_dir_fallback();
     let mut attempts = Vec::new();
 
-    match std::env::var_os(&override_var).filter(|value| !os_value_is_empty(value)) {
-        Some(raw_override) => {
-            let expanded = expand_user_path(&raw_override.to_string_lossy())
-                .unwrap_or_else(|| PathBuf::from(&raw_override));
-            match resolve_candidate_path(&expanded, &cwd) {
-                Ok(path) => {
-                    attempts.push(format!(
-                        "env_override:{}=found:{}",
-                        override_var,
-                        path.display()
-                    ));
-                    return vec![finalize_resolution(
-                        requested_binary,
-                        path,
-                        "env_override".to_string(),
-                        attempts,
-                    )];
-                }
-                Err(error) => {
-                    attempts.push(format!(
-                        "env_override:{}=miss:{}:{}",
-                        override_var,
-                        expanded.display(),
-                        error
-                    ));
-                    return vec![unresolved_provider_binary(
-                        requested_binary,
-                        attempts,
-                        &error,
-                    )];
-                }
+    if let Some(raw_override) =
+        std::env::var_os(&override_var).filter(|value| !os_value_is_empty(value))
+    {
+        let expanded = expand_user_path(&raw_override.to_string_lossy())
+            .unwrap_or_else(|| PathBuf::from(&raw_override));
+        return vec![match resolve_candidate_path(&expanded, &cwd) {
+            Ok(path) => {
+                attempts.push(format!(
+                    "env_override:{override_var}=found:{}",
+                    path.display()
+                ));
+                finalize_resolution(requested_binary, path, "env_override".to_string(), attempts)
             }
-        }
-        None => attempts.push(format!("env_override:{}=unset", override_var)),
+            Err(error) => {
+                attempts.push(format!(
+                    "env_override:{override_var}=miss:{}:{error}",
+                    expanded.display()
+                ));
+                unresolved_provider_binary(requested_binary, attempts, &error)
+            }
+        }];
     }
+    attempts.push(format!("env_override:{override_var}=unset"));
 
     let fallback_dirs = provider_fallback_dirs(&requested_binary);
     let fallback_count = fallback_dirs.len();
@@ -542,7 +429,10 @@ fn scan_provider_binaries(provider: &str) -> Vec<BinaryResolution> {
                 Vec::new()
             }
             Some(paths) => {
-                let found = resolve_all_in_paths(&requested_binary, Some(paths), &cwd);
+                let found: Vec<_> = which::which_in_all(&requested_binary, Some(paths), &cwd)
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 attempts.push(if found.is_empty() {
                     format!("{source}=miss")
                 } else {
@@ -560,17 +450,13 @@ fn scan_provider_binaries(provider: &str) -> Vec<BinaryResolution> {
                 "{source}=candidate:priority={priority}:{}",
                 resolved_path.display()
             ));
-            candidates.push(BinaryCandidate {
-                resolved_path,
-                source,
-                priority,
-            });
+            candidates.push((priority, source, resolved_path));
         }
     }
 
     let mut seen = BTreeSet::new();
-    candidates.retain(|candidate| seen.insert(candidate.resolved_path.clone()));
-    candidates.sort_by_key(|candidate| candidate.priority);
+    candidates.retain(|(_, _, path)| seen.insert(path.clone()));
+    candidates.sort_by_key(|(priority, _, _)| *priority);
     if candidates.is_empty() {
         return vec![unresolved_provider_binary(
             requested_binary,
@@ -581,20 +467,13 @@ fn scan_provider_binaries(provider: &str) -> Vec<BinaryResolution> {
 
     candidates
         .into_iter()
-        .map(|candidate| {
-            let mut candidate_attempts = attempts.clone();
-            candidate_attempts.push(format!(
-                "selected_candidate:{}:priority={}:{}",
-                candidate.source,
-                candidate.priority,
-                candidate.resolved_path.display()
+        .map(|(priority, source, path)| {
+            let mut attempts = attempts.clone();
+            attempts.push(format!(
+                "selected_candidate:{source}:priority={priority}:{}",
+                path.display()
             ));
-            finalize_resolution(
-                requested_binary.clone(),
-                candidate.resolved_path,
-                candidate.source.to_string(),
-                candidate_attempts,
-            )
+            finalize_resolution(requested_binary.clone(), path, source.to_string(), attempts)
         })
         .collect()
 }
@@ -615,9 +494,10 @@ fn unresolved_provider_binary(
     }
 }
 
-pub fn candidate_priority(provider: &str, path: impl AsRef<Path>) -> u8 {
+fn candidate_priority(provider: &str, path: impl AsRef<Path>) -> u8 {
     let provider = normalize_name(provider);
-    let path = normalized_path_text(path.as_ref());
+    let path = path.as_ref().to_string_lossy().replace('\\', "/");
+    let path = path.to_ascii_lowercase();
 
     if path.contains("/.bun/bin/") || path.contains("/bun/bin/") {
         return 90;
@@ -644,12 +524,6 @@ pub fn candidate_priority(provider: &str, path: impl AsRef<Path>) -> u8 {
         return 10;
     }
     50
-}
-
-fn normalized_path_text(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase()
 }
 
 pub fn with_provider_execution_context<T>(
@@ -692,23 +566,17 @@ pub fn apply_runtime_path(command: &mut Command) {
     }
 }
 
-fn augment_exec_path(command: &mut Command, binary_path: impl AsRef<Path>) {
-    if let Some(path) = exec_path_for_binary(binary_path.as_ref()) {
-        command.env("PATH", path);
-    } else {
-        apply_runtime_path(command);
-    }
-}
-
 pub fn apply_binary_resolution(command: &mut Command, resolution: &BinaryResolution) {
     if crate::config::test_instance::requested() {
         apply_runtime_path(command);
         return;
     }
-    if let Some(path) = &resolution.exec_path {
+    let exec_path = resolution.exec_path.clone().or_else(|| {
+        let path = Path::new(resolution.resolved_path.as_deref()?);
+        build_exec_path(path, std::fs::canonicalize(path).ok().as_deref())
+    });
+    if let Some(path) = exec_path {
         command.env("PATH", path);
-    } else if let Some(path) = &resolution.resolved_path {
-        augment_exec_path(command, path);
     } else {
         apply_runtime_path(command);
     }
@@ -797,16 +665,6 @@ fn resolve_in_paths(
     which::which_in(binary_name, paths, cwd).ok()
 }
 
-fn resolve_all_in_paths(
-    binary_name: impl AsRef<OsStr>,
-    paths: Option<OsString>,
-    cwd: &Path,
-) -> Vec<PathBuf> {
-    which::which_in_all(binary_name, paths, cwd)
-        .map(|iter| iter.collect())
-        .unwrap_or_default()
-}
-
 fn resolve_candidate_path(candidate: &Path, cwd: &Path) -> Result<PathBuf, String> {
     if candidate.exists() && !is_effectively_executable(candidate) {
         return Err("permission_denied".to_string());
@@ -831,23 +689,14 @@ fn is_effectively_executable(path: &Path) -> bool {
 }
 
 fn build_exec_path(resolved_path: &Path, canonical_path: Option<&Path>) -> Option<String> {
-    join_paths_lossy(exec_path_entries(resolved_path, canonical_path))
-        .map(|value| value.to_string_lossy().to_string())
-}
-
-fn exec_path_for_binary(binary_path: &Path) -> Option<String> {
-    let canonical = std::fs::canonicalize(binary_path).ok();
-    build_exec_path(binary_path, canonical.as_deref())
-}
-
-fn exec_path_entries(resolved_path: &Path, canonical_path: Option<&Path>) -> Vec<PathBuf> {
     if crate::config::test_instance::requested() {
-        return runtime_path_entries();
+        return merged_runtime_path();
     }
     let parents = [Some(resolved_path), canonical_path]
         .into_iter()
         .filter_map(|path| Some(path?.parent()?.to_path_buf()));
-    unique_paths(parents.chain(runtime_path_entries()))
+    join_paths_lossy(unique_paths(parents.chain(runtime_path_entries())))
+        .map(|value| value.to_string_lossy().to_string())
 }
 
 fn provider_fallback_dirs(provider: &str) -> Vec<PathBuf> {
@@ -949,7 +798,10 @@ fn standard_fallback_dirs() -> Vec<PathBuf> {
 fn resolve_login_shell_path_os() -> Option<OsString> {
     static LOGIN_SHELL_PATH: OnceLock<Option<OsString>> = OnceLock::new();
     LOGIN_SHELL_PATH
-        .get_or_init(resolve_login_shell_path_uncached)
+        .get_or_init(|| {
+            let shells = login_shell_candidates();
+            shells.iter().find_map(|shell| login_shell_path(shell))
+        })
         .clone()
 }
 
@@ -959,52 +811,33 @@ fn resolve_login_shell_path_os() -> Option<OsString> {
 }
 
 #[cfg(unix)]
-fn resolve_login_shell_path_uncached() -> Option<OsString> {
+fn login_shell_path(shell: &Path) -> Option<OsString> {
     let env_cmd = format!(
         "printf '%s' '{delimiter}'; command env; printf '%s' '{delimiter}'; exit",
         delimiter = SHELL_ENV_DELIMITER
     );
-
-    for shell in login_shell_candidates() {
-        let mut command = Command::new(&shell);
-        command
-            .args(["-ilc", &env_cmd])
-            .env("DISABLE_AUTO_UPDATE", "true")
-            .env("ZSH_TMUX_AUTOSTARTED", "true")
-            .env("ZSH_TMUX_AUTOSTART", "false")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-
-        let Ok(child) = command.spawn() else {
-            continue;
-        };
-        let Ok(output) = output_within(child, LOGIN_SHELL_TIMEOUT, "login shell", kill_child)
-        else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let Some((_, after_start)) = stdout.split_once(SHELL_ENV_DELIMITER) else {
-            continue;
-        };
-        let Some((env_block, _)) = after_start.split_once(SHELL_ENV_DELIMITER) else {
-            continue;
-        };
-        if let Some(path) = env_block
-            .lines()
-            .find_map(|line| line.strip_prefix("PATH="))
-        {
-            let trimmed = path.trim();
-            if !trimmed.is_empty() {
-                return Some(OsString::from(trimmed));
-            }
-        }
+    let child = Command::new(shell)
+        .args(["-ilc", &env_cmd])
+        .env("DISABLE_AUTO_UPDATE", "true")
+        .env("ZSH_TMUX_AUTOSTARTED", "true")
+        .env("ZSH_TMUX_AUTOSTART", "false")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let output = output_within(child, LOGIN_SHELL_TIMEOUT, "login shell", kill_child).ok()?;
+    if !output.status.success() {
+        return None;
     }
 
-    None
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (_, after_start) = stdout.split_once(SHELL_ENV_DELIMITER)?;
+    let (env_block, _) = after_start.split_once(SHELL_ENV_DELIMITER)?;
+    let path = env_block
+        .lines()
+        .find_map(|line| line.strip_prefix("PATH="))?
+        .trim();
+    (!path.is_empty()).then(|| path.into())
 }
 
 #[cfg(unix)]
@@ -1057,21 +890,10 @@ mod tests {
 
     #[test]
     fn parses_codex_cli_semver_from_version_output() {
-        assert_eq!(
-            parse_cli_semver("codex-cli 0.142.3"),
-            Some(ParsedCliVersion {
-                major: 0,
-                minor: 142,
-                patch: 3
-            })
-        );
+        assert_eq!(parse_cli_semver("codex-cli 0.142.3"), Some([0, 142, 3]));
         assert_eq!(
             parse_cli_semver("codex-cli v1.2.3-beta\nextra"),
-            Some(ParsedCliVersion {
-                major: 1,
-                minor: 2,
-                patch: 3
-            })
+            Some([1, 2, 3])
         );
         assert_eq!(parse_cli_semver("codex-cli dev-build"), None);
     }

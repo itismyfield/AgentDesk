@@ -31,7 +31,7 @@ fn anchor_fetch_timeout(recall_timeout_ms: u64) -> Duration {
     Duration::from_millis(recall_timeout_ms.max(4_000))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct AnchorFailure {
     reason: &'static str,
     item_number: Option<usize>,
@@ -43,9 +43,7 @@ impl From<&'static str> for AnchorFailure {
     fn from(reason: &'static str) -> Self {
         Self {
             reason,
-            item_number: None,
-            byte_offset: None,
-            header_matched: None,
+            ..Self::default()
         }
     }
 }
@@ -204,24 +202,19 @@ fn extract_anchor_snapshot(payload: &Value) -> Result<AnchorSnapshot, AnchorFail
     {
         return Err("partial_anchor_response".into());
     }
+    let anchors = payload
+        .pointer("/anchors/permanent")
+        .and_then(Value::as_array);
+    let injection = payload.get("injectionText").and_then(Value::as_str);
     if count == 0 {
-        if payload
-            .pointer("/anchors/permanent")
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-            || payload
-                .get("injectionText")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.starts_with("[ANCHOR MEMORY]"))
+        if anchors.is_some_and(|items| !items.is_empty())
+            || injection.is_some_and(|text| text.starts_with("[ANCHOR MEMORY]"))
         {
             return Err("anchor_count_mismatch".into());
         }
         return Ok(AnchorSnapshot::default());
     }
-    let anchors = payload
-        .pointer("/anchors/permanent")
-        .and_then(Value::as_array)
-        .ok_or("missing_anchor_records")?;
+    let anchors = anchors.ok_or("missing_anchor_records")?;
     if anchors.len() != count {
         return Err("anchor_count_mismatch".into());
     }
@@ -235,10 +228,7 @@ fn extract_anchor_snapshot(payload: &Value) -> Result<AnchorSnapshot, AnchorFail
                 .ok_or("missing_anchor_content")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let injection = payload
-        .get("injectionText")
-        .and_then(Value::as_str)
-        .ok_or("missing_anchor_injection")?;
+    let injection = injection.ok_or("missing_anchor_injection")?;
     let end = anchor_injection_end(injection, &contents)?;
     let next = injection[end..].trim_start();
     if !next.is_empty()
@@ -332,17 +322,21 @@ pub struct SessionAnchorRequest<'a> {
 }
 
 impl SessionAnchorRequest<'_> {
+    fn cache_key(&self) -> AnchorCacheKey {
+        (
+            self.provider.as_str().to_owned(),
+            self.channel_id,
+            self.current_path.to_owned(),
+            self.settings.memory_group.clone(),
+        )
+    }
+
     pub fn peek_prompt(&self) -> Option<(String, usize)> {
         if self.fresh || self.session_id.is_none() {
             return None;
         }
         let cache = SESSION_ANCHORS.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = cache.get(&(
-            self.provider.as_str().to_owned(),
-            self.channel_id,
-            self.current_path.to_owned(),
-            self.settings.memory_group.clone(),
-        ))?;
+        let entry = cache.get(&self.cache_key())?;
         if entry.session_id.is_some() && entry.session_id.as_deref() != self.session_id {
             return None;
         }
@@ -361,6 +355,7 @@ pub async fn load_session_anchor_prompt(
 pub async fn load_session_anchor_snapshot(
     request: SessionAnchorRequest<'_>,
 ) -> Option<SessionAnchorPrompt> {
+    let key = request.cache_key();
     let SessionAnchorRequest {
         settings,
         provider,
@@ -377,12 +372,6 @@ pub async fn load_session_anchor_snapshot(
     ) {
         return None;
     }
-    let key = (
-        provider.as_str().to_owned(),
-        channel_id,
-        current_path.to_owned(),
-        settings.memory_group.clone(),
-    );
     if let Some(snapshot) = cached_snapshot(
         &mut SESSION_ANCHORS.lock().unwrap_or_else(|p| p.into_inner()),
         &key,
@@ -401,15 +390,12 @@ pub async fn load_session_anchor_snapshot(
         return None;
     }
     let backend = MementoBackend::new(settings.clone());
-    let config = match MementoRuntimeConfig::load() {
-        Ok(config) => config,
-        Err(_) => {
-            tracing::warn!(
-                channel_id,
-                "memento anchor snapshot unavailable: configuration unavailable; continuing without anchors"
-            );
-            return None;
-        }
+    let Ok(config) = MementoRuntimeConfig::load() else {
+        tracing::warn!(
+            channel_id,
+            "memento anchor snapshot unavailable: configuration unavailable; continuing without anchors"
+        );
+        return None;
     };
     let role_id = role_id.unwrap_or(UNBOUND_MEMORY_ROLE_ID);
     let workspace = if let Some(workspace) = config.workspace_override.as_ref() {
@@ -426,45 +412,40 @@ pub async fn load_session_anchor_snapshot(
                 backend.resolve_workspace(role_id, memory_scope_channel_id, None, &config)
             })
     };
-    let snapshot = {
-        let timeout = anchor_fetch_timeout(settings.recall_timeout_ms);
-        let result = bounded_anchor_fetch(
-            timeout,
-            backend.fetch_anchor_snapshot(&config, &workspace, "default", session_id),
-        )
-        .await;
-        let snapshot = match result {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                warn_anchor_unavailable(channel_id, provider, timeout, &error);
-                return None;
-            }
-        };
-        tracing::info!(
-            channel_id,
-            provider = provider.as_str(),
-            anchor_count = snapshot.count,
-            anchor_bytes = snapshot.text.len(),
-            "loaded session memento anchor snapshot"
-        );
-        if snapshot.suspected_truncated > 0 || snapshot.excluded > 0 {
-            tracing::warn!(
-                channel_id,
-                suspected_truncated = snapshot.suspected_truncated,
-                excluded = snapshot.excluded,
-                "memento anchor source has incomplete or excluded entries; received text preserved verbatim"
-            );
+    let timeout = anchor_fetch_timeout(settings.recall_timeout_ms);
+    let fetch = backend.fetch_anchor_snapshot(&config, &workspace, "default", session_id);
+    let snapshot = match bounded_anchor_fetch(timeout, fetch).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            warn_anchor_unavailable(channel_id, provider, timeout, &error);
+            return None;
         }
-        let mut cache = SESSION_ANCHORS.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert(
+    };
+    tracing::info!(
+        channel_id,
+        provider = provider.as_str(),
+        anchor_count = snapshot.count,
+        anchor_bytes = snapshot.text.len(),
+        "loaded session memento anchor snapshot"
+    );
+    if snapshot.suspected_truncated > 0 || snapshot.excluded > 0 {
+        tracing::warn!(
+            channel_id,
+            suspected_truncated = snapshot.suspected_truncated,
+            excluded = snapshot.excluded,
+            "memento anchor source has incomplete or excluded entries; received text preserved verbatim"
+        );
+    }
+    SESSION_ANCHORS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
             key,
             SessionAnchors {
                 session_id: session_id.map(str::to_owned),
                 snapshot: snapshot.clone(),
             },
         );
-        snapshot
-    };
     into_prompt(snapshot)
 }
 
@@ -494,14 +475,12 @@ fn warn_anchor_unavailable(
 }
 
 fn render_snapshot(snapshot: &AnchorSnapshot) -> Option<String> {
-    if snapshot.text.is_empty() {
-        None
-    } else {
-        Some(format!(
+    (!snapshot.text.is_empty()).then(|| {
+        format!(
             "{ANCHOR_CONTEXT_START}{ANCHOR_CONTEXT_POLICY}\n\n{}{ANCHOR_CONTEXT_END}",
             snapshot.text
-        ))
-    }
+        )
+    })
 }
 
 #[cfg(test)]
