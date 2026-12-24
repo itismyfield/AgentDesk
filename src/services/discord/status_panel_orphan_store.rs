@@ -46,6 +46,8 @@ static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 enum StatusPanelOrphanKind {
     #[default]
     Stranded,
+    PendingBind,
+    NativePlaceholder,
     SubagentCard,
 }
 
@@ -188,9 +190,7 @@ fn upsert_entry_in_root(
             (StatusPanelOrphanKind::SubagentCard, StatusPanelOrphanKind::Stranded) => {
                 return Err(OrphanStoreError::DeleteQueued);
             }
-            (StatusPanelOrphanKind::Stranded, StatusPanelOrphanKind::SubagentCard) => {
-                *existing = entry;
-            }
+            (old, new) if old != new => *existing = entry,
             _ => {}
         }
     } else {

@@ -65,6 +65,7 @@ impl Request<'_> {
                 self.shared,
                 self.channel.get(),
                 self.reservation.user_msg_id().get(),
+                self.text,
                 async {
                     Some(render_input_chunks(
                         &[],

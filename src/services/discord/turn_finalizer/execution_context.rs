@@ -97,11 +97,8 @@ impl ExecutionContext {
         provider: &ProviderKind,
         claim: &crate::services::turn_orchestrator::native_settlement::EffectClaim,
     ) -> Result<Self, String> {
+        use crate::services::turn_orchestrator::native_settlement::Disposition;
         let episode = claim.episode().ok_or("missing native episode")?;
-        let stored = episode
-            .extra
-            .get("execution")
-            .ok_or("missing native context")?;
         claim
             .target()
             .execution()
@@ -109,22 +106,31 @@ impl ExecutionContext {
         let mut turn = Self::new(
             provider.clone(),
             claim.channel(),
-            field(&stored, "request_owner_user_id")?,
+            0,
             episode.user_message_id,
-            field(&stored, "user_text")?,
+            String::new(),
         );
         turn.born_generation = episode.generation;
         turn.turn_nonce = Some(episode.turn_nonce.clone());
-        turn.session_key = field(&stored, "session_key")?;
-        turn.channel_name = field(&stored, "channel_name")?;
-        turn.logical_channel_id = field(&stored, "logical_channel_id")?;
-        turn.thread_id = field(&stored, "thread_id")?;
-        turn.thread_title = field(&stored, "thread_title")?;
-        turn.worktree_path = field(&stored, "worktree_path")?;
-        turn.followup_reply_context = field(&stored, "followup_reply_context")?;
-        turn.started_at = field(&stored, "started_at")?;
-        turn.input_origin_ids = field(&stored, "input_origin_ids")?;
-        turn.tmux_session_name = field(&stored, "tmux_session_name")?;
+        let Some(stored) = episode.extra.get("execution") else {
+            if claim.outcome().disposition != Disposition::Cancelled {
+                return Err("missing native context".into());
+            }
+            turn.started_at = claim.capture().confirmed_at.to_rfc3339();
+            return Ok(turn);
+        };
+        turn.request_owner_user_id = field(stored, "request_owner_user_id")?;
+        turn.user_text = field(stored, "user_text")?;
+        turn.session_key = field(stored, "session_key")?;
+        turn.channel_name = field(stored, "channel_name")?;
+        turn.logical_channel_id = field(stored, "logical_channel_id")?;
+        turn.thread_id = field(stored, "thread_id")?;
+        turn.thread_title = field(stored, "thread_title")?;
+        turn.worktree_path = field(stored, "worktree_path")?;
+        turn.followup_reply_context = field(stored, "followup_reply_context")?;
+        turn.started_at = field(stored, "started_at")?;
+        turn.input_origin_ids = field(stored, "input_origin_ids")?;
+        turn.tmux_session_name = field(stored, "tmux_session_name")?;
         Ok(turn)
     }
 }

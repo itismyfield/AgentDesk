@@ -48,6 +48,10 @@ pub fn allows_input(enabled: bool, provider: &ProviderKind) -> bool {
     enabled && *provider == ProviderKind::Antigravity
 }
 
+pub fn independent_task(provider: &ProviderKind, text: &str) -> bool {
+    *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
+}
+
 impl ExecutionPlan {
     /// `enabled` is the boot switch, `eligible` the turn's own ACP admission, `host` a recorded
     /// placement its caller already read. Off or ineligible is `--print` with no host.

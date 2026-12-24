@@ -1,5 +1,4 @@
 use super::SharedData;
-use super::execution_context::ExecutionContext;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, ChannelStore, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, OriginalGroup,
@@ -21,21 +20,15 @@ pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> 
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let origins = match input
+    let origins = input
         .attribution
         .as_ref()
         .and_then(|attribution| attribution.owning_episode.as_ref())
-    {
-        None => Vec::new(),
-        Some(episode) => serde_json::from_value(
-            episode
-                .extra
-                .get("execution")
-                .ok_or("native control context missing")?["input_origin_ids"]
-                .clone(),
-        )
-        .map_err(|error| error.to_string())?,
-    };
+        .and_then(|episode| episode.extra.get("execution"))
+        .map(|context| serde_json::from_value(context["input_origin_ids"].clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
     let capture = EffectCapture {
         joined: Vec::new(),
         row: None,
@@ -54,15 +47,14 @@ pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> 
 pub(super) async fn release_lease(
     shared: &std::sync::Arc<SharedData>,
     claim: &EffectClaim,
-    turn: &ExecutionContext,
     original: &OriginalGroup,
     ended: bool,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
     let channel = ChannelId::new(claim.channel());
-    let previous = turn.born_generation < shared.restart.current_generation;
-    let persistence = shared.queue_persistence_context(&turn.provider, channel);
+    let previous = episode.generation < shared.restart.current_generation;
+    let persistence = shared.queue_persistence_context(&shared.provider, channel);
     let mailbox = shared.mailbox_peek(channel);
     let current = match mailbox.as_ref() {
         Some(mailbox) => mailbox

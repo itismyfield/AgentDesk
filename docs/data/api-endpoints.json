@@ -4367,7 +4367,7 @@
   },
   {
     "category": "ops",
-    "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated. discord_relay uses [now - window, now] with hourly buckets for 24h and six-hour KST-aligned buckets for 7d, including partial edge buckets. It covers turn-bridge relay spans and reports unattributed_count for legacy rows without turn_id that no single agent could own, counted only in unfiltered buckets.",
+    "description": "Bucketed p50/p95/max latency with a 60s cache and ETag. turn uses nonnegative stored turns.duration_ms values from the last 24 or 168 complete Asia/Seoul hours. The interval starts at window_start inclusive and ends at window_end exclusive, the start of the current hour. Empty buckets have count 0 and null latency values. as_of is the time the range was evaluated.",
     "example": {
       "request": {
         "query": {
@@ -4392,7 +4392,6 @@
         "source": "turns.duration_ms",
         "target_ms": 60000,
         "timezone": "Asia/Seoul",
-        "unattributed_count": null,
         "window": "24h",
         "window_end": "2026-12-03T10:00:00Z",
         "window_start": "2026-12-02T10:00:00Z"
@@ -4403,13 +4402,13 @@
     "method": "GET",
     "params": {
       "agent_id": {
-        "description": "Optional filter on the stored turn agent ID. Relay samples are attributed through the emitting turn's turn_id when present.",
+        "description": "Optional filter on the stored turn agent ID.",
         "location": "query",
         "required": false,
         "type": "string"
       },
       "scope": {
-        "description": "turn (default, turns.duration_ms) or discord_relay (bridge_latency_spans turn_start_to_first_relay_ms)",
+        "description": "turn (default, turns.duration_ms)",
         "location": "query",
         "required": false,
         "type": "string"

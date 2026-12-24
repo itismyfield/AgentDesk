@@ -534,9 +534,9 @@ impl<'a> NativeEffectPorts<'a> {
             Step::Projection => return Ok(Confirm::ProjectionRetired),
             Step::TerminalReceipt | Step::ReleaseLease => {}
         }
-        let turn = ExecutionContext::of_claim(&self.shared.provider, claim)?;
         match claim.step() {
             Step::TerminalReceipt => {
+                let turn = ExecutionContext::of_claim(&self.shared.provider, claim)?;
                 let transcript = (claim.outcome().disposition == Disposition::Executed)
                     .then(|| claim_proof(claim))
                     .transpose()?;
@@ -586,8 +586,7 @@ impl<'a> NativeEffectPorts<'a> {
                 Ok(Confirm::Done)
             }
             Step::ReleaseLease => {
-                super::native_control::release_lease(self.shared, claim, &turn, original, ended)
-                    .await
+                super::native_control::release_lease(self.shared, claim, original, ended).await
             }
             _ => Err("unsupported native effect".into()),
         }
