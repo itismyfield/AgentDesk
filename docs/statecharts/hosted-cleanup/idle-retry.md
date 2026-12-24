@@ -32,7 +32,7 @@ stateDiagram-v2
 | 전이 | 조건 및 코드 |
 |---|---|
 | 시작 또는 보존 → 후보 | src/services/dispatched_sessions/idle_candidates.rs:408,524 에서 재조회 |
-| 후보 → 보존 또는 재확인 | src/services/session_host/idle_cleanup.rs:157,198 에서 동일한 자격, 한도, heartbeat 확인 |
+| 후보 → 보존 또는 재확인 | src/services/session_host/idle_cleanup.rs:154,191 에서 동일한 자격, 한도, heartbeat 확인. 루틴이 만든 스레드는 1시간, 채널과 일반 스레드는 설정된 한도(기본 6시간). DB의 백그라운드 하위 행은 자격을 막지 않고, 실제 백그라운드는 재확인에서 대화 기록으로 판정 |
 | 재확인 → 거부 | src/services/session_host/herdr_gate/hold_bound_capture.rs:140,149 에서 확인 도중 값이 바뀐 재확인 사유를 뺀 모든 실행 증명 거부를 저장. 증명 단계 전의 점유, 행 변경, 서버 확인 거부는 저장하지 않음 |
 | 거부 → 거부 | src/services/session_host/herdr_gate/hold_bound_capture.rs:116,127,134 에서 행, 실행, 시각, 한도와 실행 표지, 문맥, 바인딩, 고정 기록, 기록 파일의 수정 시각과 크기가 같으면 기한을 늘리지 않고 보존. 기록 본문과 백그라운드는 다시 읽지 않으며 후보 상한에 세지 않음(src/services/dispatched_sessions/idle_candidates.rs:480) |
 | 거부 → 재확인 | src/services/session_host/herdr_gate/hold_bound_capture.rs:120,152 에서 10분 뒤 재시도하고 같은 증거와 사유가 이어질 때 20분, 40분, 최대 60분 적용. 시간 경과만으로 풀리는 시간 미달도 이 기한에 다시 확인 |
@@ -49,5 +49,7 @@ stateDiagram-v2
 | endpoint 부재 | 자격 또는 증명 거부 | 시험 인스턴스의 등록 endpoint를 제외하고 후보 API와 정리 API 대조 |
 | CLI 링크 | 소켓 기반 판독을 유지하고 CLI로 강제 종료하지 않음 | 시험 인스턴스 PATH에서 Herdr CLI를 제외하고 소켓 판독 확인 |
 | 프로세스 수명 | 이미 끝난 실행은 추가 close 없이 퇴역 | herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg |
-| 대상 외 턴과 호스트 | 활성 턴, tmux 마커, 일반 스레드 보존 | herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg 및 herdr_idle_scan_retires_only_routine_created_threads_pg |
+| 대상 외 턴과 호스트 | 활성 턴, tmux 마커 보존 | herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg |
+| 스레드 종류 | 루틴 스레드는 1시간, 일반 스레드는 채널과 같은 한도로 정리. 일반 스레드의 대화 이어받기 정보는 행 GC가 지우지 않음 | herdr_idle_scan_retires_routine_threads_after_one_hour_pg 및 herdr_idle_scan_retires_an_ordinary_thread_and_keeps_its_conversation_pg |
+| 닫히지 않은 하위 행 | 완료 알림을 놓쳐 남은 행이 있어도 대화 기록상 비어 있으면 정리 | herdr_idle_scan_retires_a_session_with_background_rows_left_open_pg |
 | 새 입력과 교체 | 같은 증거의 거부만 지연하고 교체된 실행은 즉시 판정 | idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg |

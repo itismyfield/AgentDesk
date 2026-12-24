@@ -1,7 +1,7 @@
 use super::{HostCapabilities, HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
-    idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
+    idle_cleanup_minutes_sql, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use crate::services::session_host::TmuxSourceAuthority;
@@ -45,11 +45,6 @@ pub(super) fn cleanup(
 pub struct HostedIdlePolicy {
     pub local_owner_enabled: fn(&str) -> bool,
     pub minimum_idle_minutes: fn() -> u64,
-}
-
-impl HostedIdlePolicy {
-    pub const MINUTES_SQL: &str =
-        "CASE WHEN s.thread_channel_id IS NULL THEN $1::text::numeric ELSE 60 END";
 }
 
 pub fn idle_cleanup_support(
@@ -171,17 +166,13 @@ pub async fn eligible_hosted_pg(
          WHERE s.id = ANY($3) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
            AND s.hosted_execution->'ownership' IS NULL
-           AND {}
-           AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
-           AND NOT EXISTS (SELECT 1 FROM sessions child
-                           WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)
+           AND s.active_dispatch_id IS NULL
            AND EXTRACT(EPOCH FROM COALESCE(s.last_heartbeat, s.created_at))
                <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL
                 OR BTRIM(s.instance_id) = s.hosted_execution->'owner'->>'owner_node'
                 OR (BTRIM(s.instance_id) = 'single-node' AND $4))",
-        HostedIdlePolicy::MINUTES_SQL,
-        idle_cleanup_channel_scope(),
+        idle_cleanup_minutes_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((policy.minimum_idle_minutes)().to_string())

@@ -17,7 +17,7 @@ use crate::app_state::AppState;
 use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::hosted_execution::{
-    CleanupRow, idle_cleanup_channel_scope, load_idle_cleanup_rows_pg,
+    CleanupRow, idle_cleanup_minutes_sql, load_idle_cleanup_rows_pg,
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::session_forwarding::{
@@ -536,15 +536,13 @@ async fn read_scan_page(
             AND s.active_dispatch_id IS NULL
             AND s.hosted_execution->>'state' = 'bound'
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
-            AND {}
             AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - latest.minutes * 60
             AND ($2::text IS NULL OR NULLIF(BTRIM(s.instance_id), '') IS NULL
                  OR BTRIM(s.instance_id) = ANY($3::text[]))
             AND ($4::timestamptz IS NULL OR (latest.seen, s.id) > ($4, $5))
           ORDER BY latest.seen, s.id
           LIMIT $6",
-        HostedIdlePolicy::MINUTES_SQL,
-        idle_cleanup_channel_scope(),
+        idle_cleanup_minutes_sql(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind((HOSTED_IDLE_POLICY.minimum_idle_minutes)().to_string())
