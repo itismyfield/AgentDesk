@@ -400,10 +400,20 @@ pub(super) struct NativeSources {
     retry: RetrySources,
     #[cfg(unix)]
     source_revision: u64,
+    failed_openers: Vec<(SourceId, u64)>,
     anchors: super::super::reply_anchor::Anchors,
     gauge: crate::services::process_boot::Gauge<
         { crate::services::process_boot::cache::NATIVE_SOURCES },
     >,
+}
+
+#[cfg(unix)]
+fn failed_openers(ends: &[(SourceId, u64)], source: &SourceId) -> Vec<u64> {
+    let same = crate::services::tui_o::shadow::capture::same_file;
+    ends.iter()
+        .filter(|(ended, _)| same(ended, source))
+        .map(|(_, opener)| *opener)
+        .collect()
 }
 
 pub(super) fn open_native(
@@ -421,10 +431,11 @@ pub(super) fn open_native(
             provider,
             source: cursor.source.clone(),
         };
-        let (capture, seed) = super::super::input_facts::native::Projection::reopen(
+        let (capture, seed) = super::super::input_facts::native::Projection::reopen_with_failures(
             binding,
             cursor.captured_through,
             &cursor.prefix_hash,
+            failed_openers(&native.failed_openers, &cursor.source),
         )?;
         native.deferred.remove(&cursor.source);
         native.anchors.track(&cursor.source);
@@ -597,6 +608,13 @@ impl NativeSources {
 
 #[cfg(unix)]
 impl<B: BindingEvents> Sources<B> {
+    pub(in crate::services::tui_o::writer) fn native_failed_openers(
+        &self,
+        source: &SourceId,
+    ) -> Vec<u64> {
+        (self.native.as_ref()).map_or_else(Vec::new, |n| failed_openers(&n.failed_openers, source))
+    }
+
     pub(in crate::services::tui_o::writer) fn notice_projection(
         &self,
         cursor: &crate::services::tui_o::store::spool::Cursor,
@@ -630,6 +648,25 @@ impl<B: BindingEvents> Sources<B> {
             self.native = Some(NativeSources::default());
         }
         self
+    }
+
+    pub(in crate::services::tui_o::writer) fn install_failures(
+        &mut self,
+        openers: Vec<(SourceId, u64)>,
+    ) {
+        let Some(native) = (self.native.as_mut()).filter(|native| native.failed_openers != openers)
+        else {
+            return;
+        };
+        native.failed_openers = openers;
+        #[cfg(unix)]
+        {
+            let mut closed = false;
+            for (source, seed) in &mut native.seeds {
+                closed |= seed.install_failures(failed_openers(&native.failed_openers, source));
+            }
+            native.source_revision = native.source_revision.wrapping_add(u64::from(closed));
+        }
     }
 
     pub(super) fn reopen_native(

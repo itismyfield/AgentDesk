@@ -19,7 +19,7 @@ RULES = {
     "prompts/tool-output-efficiency.md": ("tool_output_efficiency", ""),
 }
 SHA = re.compile(r"[0-9a-f]{40}")
-SKILL_SCOPE = re.compile(r"skills/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/.+")
+SKILL_SCOPE = re.compile(r"skills/[A-Za-z0-9_-][A-Za-z0-9_.-]*/.+")
 SKILL = re.compile(r"skills/[A-Za-z0-9_-][A-Za-z0-9_.-]*/SKILL\.md")
 FRAMED = re.compile(r"(?s)(<adk:([a-z-]+)>\n).*(\n</adk:\2>)")
 MAX_TEXT_BYTES = 1024 * 1024
@@ -35,7 +35,7 @@ def is_prompt(path):
 
 
 def changes(files):
-    result, projected = {}, {}
+    result = {}
     sides = {"added": (False, True), "copied": (False, True), "removed": (True, False),
              "modified": (True, True), "changed": (True, True)}
 
@@ -45,10 +45,8 @@ def changes(files):
         if status not in sides:
             raise PullRequestError("unsupported changed prompt or skill status")
         if not is_prompt(path) and not SKILL.fullmatch(path):
-            match = SKILL_SCOPE.fullmatch(path)
-            if not match:
+            if not SKILL_SCOPE.fullmatch(path):
                 raise PullRequestError("unsupported changed prompt or skill path")
-            projected[f"skills/{match[1]}/SKILL.md"] = (None, None)
             return
         if path in result:
             raise PullRequestError("conflicting prompt changes")
@@ -60,7 +58,7 @@ def changes(files):
             add(item["previous_filename"], "removed")
             status = "added"
         add(item["filename"], status)
-    return projected | result
+    return result
 
 
 def tree_entry(api, repository, parent, path, cache):
@@ -95,7 +93,7 @@ def read_side(api, repository, commit, paths, side):
     cache, content = {}, {}
     for path, expected in paths.items():
         entry = tree_entry(api, repository, response["tree"]["sha"], path, cache)
-        if expected[side] is not None and (entry is not None) != expected[side]:
+        if (entry is not None) != expected[side]:
             raise PullRequestError("changed file does not match pinned commit tree")
         if entry is None:
             content[path] = None

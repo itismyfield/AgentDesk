@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -181,7 +182,7 @@ class HarnessCli(unittest.TestCase):
 async fn handler() {}
 """)
         self.write("src/server/web_surface.rs", "pub fn router() -> Router { Router::new() }\n")
-        self.write("src/server/worker_registry.rs", "pub(crate) const WORKER_SPECS: &[WorkerSpec] = [\n];\n")
+        self.write("src/server/worker_registry.rs", "pub(crate) const WORKER_SPECS: [WorkerSpec; 0] = [\n];\n")
         self.write("src/cli/mod.rs", "pub mod args;\n")
         self.write("src/cli/args.rs", """#[derive(Parser)]
 pub struct Cli {
@@ -214,6 +215,14 @@ pub enum Commands { Fixture }
         return {path.relative_to(self.root).as_posix(): path.read_bytes()
                 for path in self.root.rglob("*")
                 if path.is_file() and ".git" not in path.relative_to(self.root).parts}
+
+    def test_worker_inventory_rejects_unparsed_registration(self):
+        source = (ROOT / "src/server/worker_registry.rs").read_text()
+        unparsed = source.replace("worker_spec!(", "worker_spec! (", 1)
+        self.assertNotEqual(unparsed, source)
+        with patch.object(inventory, "read_text", return_value=unparsed):
+            with self.assertRaisesRegex(inventory.ParseError, "every registered spec"):
+                inventory.collect_workers()
 
     def test_push_hook_real_generators_write_only_five_docs(self):
         for existing in (False, True):

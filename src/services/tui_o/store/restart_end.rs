@@ -1,5 +1,3 @@
-//! Immutable physical ends for a same-source restart; these never claim a native closer.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -36,6 +34,15 @@ pub struct RestartEnd {
     pub prefix_hash: String,
     pub open_after: u64,
     pub native_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<TurnFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnFailure {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,7 +270,7 @@ pub(crate) fn checked_snapshot(
 
 fn verify_source_eof(witness: &RestartEnd, observed: Option<&Fingerprint>) -> Result<(), String> {
     let (stamp, tail) = checked_snapshot(witness, 0).map_err(|e| e.to_string())?;
-    (stamp.len == witness.cutoff
+    ((witness.failure.is_some() || stamp.len == witness.cutoff)
         && observed.map_or(
             tail.is_none() && (stamp.dev, stamp.ino) == (witness.source.dev, witness.source.ino),
             |seen| *seen == stamp,

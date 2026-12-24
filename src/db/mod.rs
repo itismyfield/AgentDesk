@@ -1,5 +1,6 @@
 pub mod agent_read;
 pub mod agents;
+pub mod calendar;
 pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
@@ -25,7 +26,9 @@ pub mod intake_outbox_dispatched_audit;
 pub mod intake_outbox_force_fail;
 pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;
+pub mod integration_sync;
 pub(crate) mod message_outbox;
+pub mod my_tasks;
 pub mod o_channel_activation;
 // Stays at its allowlisted path: its forwarding loop waits on a channel without a cap.
 #[cfg(any(test, feature = "test-support"))]

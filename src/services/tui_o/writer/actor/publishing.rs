@@ -158,7 +158,11 @@ where
         )
         .await
         {
-            Ok(()) => true,
+            Ok(()) => {
+                let openers = actor.deriver.restart_projection().failed_openers();
+                actor.sources.install_failures(openers);
+                true
+            }
             Err(alarm) => {
                 if !sources_resumed {
                     resumed.send_replace(false);

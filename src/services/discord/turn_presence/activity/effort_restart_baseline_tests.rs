@@ -60,6 +60,7 @@ impl Fixture {
             prefix_hash: hex::encode(Sha256::digest(&bytes[..cutoff as usize])),
             open_after,
             native_turn_id: Some(id.into()),
+            failure: None,
         }
     }
 
@@ -141,11 +142,9 @@ pub(super) fn append(path: &Path, records: &[Value]) -> u64 {
     file.metadata().unwrap().len()
 }
 
-#[path = "../../commands/effort_restart/witness.rs"]
-mod witness;
-
 use crate::services::tui_o::writer::{
     input_facts::Ordered,
+    physical_end as witness,
     restart_end::validated_durable as validated,
     test_support::{append as write_bytes, row},
 };
