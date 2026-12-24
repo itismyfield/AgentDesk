@@ -137,7 +137,6 @@ fn adapter() -> &'static dyn GitHubAdapter {
     &ADAPTER
 }
 
-// Read-only callers outside this module reuse the CLI adapter's timeout and kill-on-drop.
 pub fn run_async(
     args: Vec<String>,
     timeout: Duration,
@@ -268,7 +267,6 @@ fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
     Err("gh body temp file: unable to allocate unique path".to_string())
 }
 
-/// Check whether the `gh` CLI is available on this system.
 pub fn gh_available() -> bool {
     adapter().is_available()
 }
