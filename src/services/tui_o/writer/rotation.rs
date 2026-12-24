@@ -291,6 +291,27 @@ impl<B: BindingEvents> Sources<B> {
         self
     }
 
+    pub(super) fn torn_tail(&self, source: &SourceId, through: u64, len: u64) -> bool {
+        self.readers
+            .iter()
+            .find(|reader| reader.source == *source && reader.pending.is_none())
+            .and_then(|reader| reader.capture.as_ref())
+            .is_some_and(|capture| {
+                let tail = capture.tail();
+                let prefix = match std::str::from_utf8(tail) {
+                    Ok(_) => tail,
+                    Err(error) if error.error_len().is_none() && error.valid_up_to() > 0 => {
+                        &tail[..error.valid_up_to()]
+                    }
+                    Err(_) => return false,
+                };
+                capture.captured_through() == through
+                    && capture.read_through() == len
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(prefix)
+                        .is_err_and(|error| error.is_eof())
+            })
+    }
+
     pub fn is_parked(&self, source: &SourceId) -> bool {
         self.readers
             .iter()

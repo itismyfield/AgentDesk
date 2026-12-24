@@ -147,6 +147,18 @@ pub async fn input_hold(
 }
 
 #[cfg(unix)]
+pub async fn provider_exit(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    nonce: &str,
+) -> Result<i64, String> {
+    let key = format!("provider-exit:{nonce}");
+    let body = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답이 끝났습니다. 이어서 진행하려면 새 메시지를 보내 주세요.";
+    enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
+}
+
+#[cfg(unix)]
 pub fn hold_bound_notice_dir(provider: &str, token_hash: &str) -> Option<std::path::PathBuf> {
     Some(
         crate::services::discord::runtime_store::runtime_root()?

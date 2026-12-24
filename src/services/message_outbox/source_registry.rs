@@ -1,5 +1,3 @@
-//! Authorization combines static source policy with the live agent registry.
-
 use crate::domain::outbound::outbox::source::{RETIRED_SEND_SOURCES, is_allowed_static_source};
 use crate::services::discord::org_schema;
 
@@ -51,7 +49,6 @@ fn config_knows_agent(role_id: &str) -> Option<bool> {
     Some(config.agents.iter().any(|agent| agent.id == role_id))
 }
 
-/// The runtime config answers when it is loaded; the org schema answers only without one.
 pub fn is_known_agent(role_id: &str) -> bool {
     if let Some(known) = config_knows_agent(role_id) {
         return known;
@@ -64,7 +61,6 @@ pub fn is_known_agent(role_id: &str) -> bool {
     false
 }
 
-/// Exact, case-sensitive and fail-closed source authorization.
 pub fn validate_send_source_for(
     source: &str,
     caller: SendCallerClass,
