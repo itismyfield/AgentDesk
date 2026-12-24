@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use super::{Cause, Completion, Leaf, NoKey, Wait, refused};
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::queue_io::human_input::CodexLedger;
 
 /// One input as main's Codex busy transaction takes it, whichever host the pane runs on.
@@ -39,8 +39,6 @@ impl CodexInput {
         )))
     }
 
-    /// `inject` on main's request and ledger, its outcome or panic mapped as `run_codex` maps it;
-    /// `probe` reads the pane once a modal refused it.
     fn run(
         &self,
         inject: impl FnOnce(
@@ -79,7 +77,7 @@ impl CodexInput {
 
 /// A busy Codex pane: the owner's adapter on its execution, held to the physical pane it runs on.
 pub struct BusyCodexHerdr {
-    pub target: Arc<dyn HostedPane>,
+    pub target: Arc<dyn CodexPane>,
     /// The pane's physical writer `socket_path#pane_id`, as its host names it.
     pub writer: String,
     pub input: CodexInput,
@@ -97,12 +95,11 @@ impl BusyCodexHerdr {
                 return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
-            let target = self.target.clone();
-            let vetoed = |screen: &str| codex_inject::screen::delivery_veto(screen).is_some();
-            let probe = move || match target.dialog_screen() {
-                Some(Some(capture)) if vetoed(&capture) => Screen::Blocked,
-                Some(None) => Screen::Unknown,
-                Some(Some(_)) | None => Screen::Ready,
+            let (target, rollout) = (self.target.clone(), self.input.rollout.clone());
+            let probe = move || match target.admit(&rollout) {
+                Ok(()) => Screen::Ready,
+                Err(codex_inject::Veto::Modal) => Screen::Blocked,
+                Err(_) => Screen::Unknown,
             };
             Ok(self.input.run(
                 |request, ledger| busy(self.target.as_ref(), request, ledger),

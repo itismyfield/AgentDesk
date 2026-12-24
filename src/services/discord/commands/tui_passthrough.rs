@@ -433,9 +433,6 @@ mod host_guard_tests {
             .on_thread_start(install)
             .build()
             .unwrap();
-        let codex_ready = "› \n\n  gpt-5.4 · Fast off · Context 100% left";
-        let codex_draft = "› my unsent draft\n  • Working (esc to interrupt)\n\n  gpt-5.4 · Fast off · Context 100% left";
-        let codex_staged = codex_draft.replace("\n\n", "/compact\n\n");
         let border = "─".repeat(160);
         let view = |body: &str| {
             format!(
@@ -481,6 +478,26 @@ mod host_guard_tests {
             if codex {
                 rig.provider_seen_without_children(&context);
                 rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::PROVIDER]);
+                let source = crate::config::runtime_root().unwrap().join(format!("{native}.jsonl"));
+                let ended = ["task_started", "task_complete"].map(|kind| {
+                    crate::services::session_host::herdr_socket_rig_tests::codex_turn_event(
+                        kind,
+                        chrono::Utc::now(),
+                    )
+                });
+                std::fs::write(&source, ended.concat()).unwrap();
+                crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+                    &logical,
+                    crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                        runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+                        output_path: source.display().to_string(),
+                        relay_output_path: None,
+                        input_fifo_path: None,
+                        session_id: Some(native.clone()),
+                        last_offset: 0,
+                        relay_last_offset: None,
+                    },
+                );
             } else {
                 rig.run_provider(&context, false);
                 std::fs::write(
@@ -522,15 +539,15 @@ mod host_guard_tests {
                 crate::services::session_host::session_temp_path(&logical, "host_kind"),
                 "herdr",
             ).unwrap();
-            rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));
+            let set_title = |title: &str| rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work","terminal_title":title}}));
+            set_title("work");
             let screen_reply = |screen: &str| {
                 json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1",
-                    "source":"recent_unwrapped",
-                    "format":if codex { "ansi" } else { "text" },
+                    "source":"recent_unwrapped","format":"text",
                     "text":screen,"revision":1,"truncated":false}})
             };
             let set_screen = |screen: &str| rig.answer("pane.read", screen_reply(screen));
-            set_screen(if codex { codex_ready } else { &ready });
+            set_screen(&ready);
 
             let mock = discord_mock::DiscordMockState::new();
             mock.add_thread(thread.get(), parent.get());
@@ -552,14 +569,12 @@ mod host_guard_tests {
                 assert!(foreign.starts_with("/compact를 전달하지 않았어요"), "{foreign}");
                 assert!(compact::prepare(&shared, &provider, parent, &logical).await.is_err());
                 assert!(rig.sends().is_empty());
-                set_screen("Approval required\n› 1. Yes\ngpt-5.4 xhigh · /work");
+                set_title("[ ! ] Action Required | work");
                 let refusal = compact::notice(&shared, &provider, thread, &logical).await;
                 assert!(!refusal.contains("전달했습니다"), "{refusal}");
                 assert!(rig.sends().is_empty());
                 assert!(retired_transport.take_calls().is_empty());
-                set_screen(codex_draft);
-                rig.answer_after_send("pane.read", screen_reply(&codex_staged));
-                rig.answer_after_key("enter", "pane.read", screen_reply(codex_ready));
+                set_title("work");
             } else {
                 rig.answer_after_send("pane.read", screen_reply(&view("/compact")));
                 rig.answer_after_key("enter", "pane.read", screen_reply(&ready));
@@ -587,42 +602,6 @@ mod host_guard_tests {
                 set_screen(&ready);
             }
 
-            if codex {
-                let mut failures = Vec::new();
-                for blocked in [
-                    "",
-                    "user@host:~$ ",
-                    "• Working (1s • esc to interrupt)\n› \n\n  gpt-5.4 · Fast off · Context 100% left",
-                    "Approval required\n› 1. Yes\n\n  gpt-5.4 · Fast off · Context 100% left",
-                ] {
-                    set_screen(blocked);
-                    let before = rig.sends();
-                    let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
-                    let result = approved.send(&shared, thread).await;
-                    if !matches!(result, Outcome::Refused(_)) || rig.sends() != before {
-                        failures.push(("before paste", blocked, result));
-                    }
-
-                    set_screen(codex_ready);
-                    rig.answer_after_send("pane.read", screen_reply(blocked));
-                    let before = rig.sends().len();
-                    let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
-                    let result = approved.send(&shared, thread).await;
-                    let sent = rig.sends();
-                    if !matches!(result, Outcome::Indeterminate(_))
-                        || !matches!(&sent[before..], [paste] if paste["text"] == "\x1b[200~/compact\x1b[201~")
-                    {
-                        failures.push(("before Enter", blocked, result));
-                    }
-                }
-                assert!(failures.is_empty(), "{failures:?}");
-                set_screen(codex_ready);
-                let completion = "› /compact  summarize conversation\n\n› /compact\n\n  gpt-5.4 · Fast off · Context 100% left";
-                rig.answer_after_send("pane.read", screen_reply(completion));
-                let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
-                assert_eq!(approved.send(&shared, thread).await, Outcome::Sent);
-                set_screen(codex_ready);
-            }
             let sends = rig.sends();
             let approved = compact::prepare(&shared, &provider, thread, &logical).await.unwrap();
             rig.run_provider(&context, true);

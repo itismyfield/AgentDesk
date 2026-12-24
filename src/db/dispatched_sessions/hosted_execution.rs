@@ -25,6 +25,10 @@ pub mod record;
 pub mod resume_plan;
 pub use record::*;
 
+pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'aborted')
+    AND s.active_dispatch_id IS NULL AND COALESCE(s.active_children, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
+
 pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
     s.hosted_execution->'owner'->>'channel_id' = s.channel_id
     AND s.thread_channel_id = s.channel_id
@@ -299,23 +303,26 @@ pub async fn list_local_unplaced_pending_pg(
 pub async fn lock_idle_workspace_channel(
     connection: &mut sqlx::PgConnection,
     channel: &str,
-) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
-    let rows = sqlx::query(
+) -> Result<(Vec<(HostedRecord, bool)>, bool), sqlx::Error> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
-                active_dispatch_id IS NOT NULL AS dispatch_in_flight
-         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
-         ORDER BY id FOR UPDATE NOWAIT",
-    )
+                active_dispatch_id IS NOT NULL AS dispatch_in_flight, {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
+                ({UNOCCUPIED}) IS TRUE AS unoccupied
+         FROM sessions s WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE OF s NOWAIT"
+    )))
     .bind(channel)
     .fetch_all(connection)
     .await?;
-    let mut dispatch_in_flight = false;
+    let mut busy = false;
     let mut records = Vec::new();
     for row in &rows {
-        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
-        records.push(observe_listed(row)?.record);
+        let routine = row.try_get("routine")?;
+        busy |= row.try_get::<bool, _>("dispatch_in_flight")?
+            || (routine && !row.try_get::<bool, _>("unoccupied")?);
+        records.push((observe_listed(row)?.record, routine));
     }
-    Ok((records, dispatch_in_flight))
+    Ok((records, busy))
 }
 
 /// A listed row's record; one naming another owner than its row reads as Unknown.

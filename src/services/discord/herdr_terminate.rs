@@ -848,6 +848,10 @@ async fn terminate_with_scope(
             }
             CloseTarget::Retired => {}
             CloseTarget::Core(core) => {
+                if idle_only {
+                    let nonce = &record.execution_nonce;
+                    require_resume_idle(&shared, &provider, channel, nonce).await?;
+                }
                 end_core(core, unsent).await?;
                 retire_confirmed(pool, &row, record).await?;
             }

@@ -133,6 +133,7 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
             cwd: None,
             foreground_cwd: None,
             agent_status: None,
+            terminal_title: None,
         };
         let result = match &call.request {
             HerdrRequest::SessionSnapshot {} => HerdrResult::SessionSnapshot {

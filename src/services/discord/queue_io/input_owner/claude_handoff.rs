@@ -2,15 +2,13 @@
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::host_input::busy::{self, BusyObservation, BusyState};
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::turn_host::{HerdrTurnPlan, TurnHost};
 use adk_runtime::services::session_host::registry::CoreExecution;
 
 /// A Bound row's pane on the host that runs it, its physical writer and attempt target.
-pub fn bound_pane(
-    plan: &HerdrTurnPlan,
-) -> Option<(Arc<dyn HostedPane>, String, serde_json::Value)> {
+pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, serde_json::Value)> {
     let HostedRecord::Known(record) = &plan.row.as_ref()?.record else {
         return None;
     };
@@ -18,7 +16,7 @@ pub fn bound_pane(
         .location
         .as_ref()
         .filter(|_| record.state == HostedState::Bound)?;
-    let pane: Arc<dyn HostedPane> = match CoreExecution::of(record) {
+    let pane: Arc<dyn CodexPane> = match CoreExecution::of(record) {
         Some(core) => Arc::new(core),
         None => Arc::new(crate::services::session_host::herdr_endpoints().target(record)?),
     };
@@ -59,12 +57,12 @@ pub fn observe_busy(
     {
         return BusyObservation::only(BusyState::Held);
     }
-    let Some(target) = bound_pane(plan) else {
+    let Some((pane, writer, target)) = bound_pane(plan) else {
         return BusyObservation::only(BusyState::Held);
     };
     busy::observe_herdr(
         (channel, logical, &record.execution_nonce),
-        target,
+        (pane, writer, target),
         busy_output_ready,
     )
 }

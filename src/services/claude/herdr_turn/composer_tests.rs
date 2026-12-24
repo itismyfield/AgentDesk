@@ -785,7 +785,7 @@ const WORKSPACE_TRUST: &str = "Quick safety check\nAccessing workspace:\n\n/tmp/
 #[test]
 fn session_paused_screen_holds_the_first_key() {
     use crate::services::claude_tui::busy_inject::Screen;
-    use crate::services::claude_tui::dialog::{DialogKind, dialog_kind};
+    use crate::services::claude_tui::dialog::DialogKind;
     use crate::services::claude_tui::readiness::{self, WaitCause};
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
     use serde_json::json;
@@ -996,8 +996,6 @@ Sonnet 5.5's safeguards flagged this session.
         let reads = requests.iter().filter(|req| req["method"] == "pane.read");
         assert_eq!(reads.count(), 2, "{name}");
         assert_eq!(captures(), kept, "{name}: kept once while paused");
-        rig.answer("pane.read", read("visible", &screen));
-        assert_eq!(dialog_kind(&target.capture(0).unwrap()), kind, "{name}");
         if kind == Some(DialogKind::SessionPaused) {
             use std::os::unix::fs::MetadataExt;
             let meta = std::fs::metadata(&path).unwrap();
@@ -1035,7 +1033,6 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
     .unwrap();
     let meta = std::fs::metadata(&path).unwrap();
     record_settled(&path, (meta.dev(), meta.ino()), meta.len(), None);
-    assert!(crate::services::claude_tui::dialog::dialog_kind(EFFORT_SELECTOR).is_none());
     let active = root.path().join("active.jsonl");
     let held = |matched_line| {
         Some(Screen::Modal {

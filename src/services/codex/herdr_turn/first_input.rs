@@ -9,7 +9,7 @@ mod submitted {
     pub struct Submitted<T = HerdrTarget> {
         pub(super) target: T,
         pub(super) logged: tokio::sync::watch::Receiver<u64>,
-        pub(super) hold_id: String,
+        pub(super) held: Option<super::input_hold::Own>,
     }
 }
 #[cfg(not(any(test, feature = "test-support")))]
@@ -152,7 +152,9 @@ fn write<T: CodexSeat>(
             })?,
     );
     let target = target()?;
-    target.composer_ready(cancel, working_dir, owned)?;
+    target
+        .await_start(cancel, working_dir)
+        .inspect_err(|reason| crate::services::claude_tui::owner_input::vetoed(reason))?;
     restore().inspect_err(|_| {
         if owned {
             crate::services::claude_tui::owner_input::vetoed("pending_restore_refused");
@@ -160,7 +162,7 @@ fn write<T: CodexSeat>(
     })?;
     crate::services::tui_prompt_dedupe::register_provider_session("codex", logical, logical);
     crate::services::tui_prompt_dedupe::register_codex_herdr_placeholder(logical, channel);
-    let hold_id = target.hold((logical, nonce), prompt, None)?;
+    let held = target.hold((logical, nonce), prompt, None)?;
     let at = (logical, channel, nonce);
     if !write_guarded(at, cancel, epoch, &target, &plan, None)? {
         return Ok(None);
@@ -168,7 +170,7 @@ fn write<T: CodexSeat>(
     Ok(Some(Submitted {
         target,
         logged,
-        hold_id,
+        held,
     }))
 }
 
@@ -204,11 +206,10 @@ pub(super) fn observe<T: CodexSeat>(
     sender: Sender<StreamMessage>,
     submitted: Submitted<T>,
 ) -> Result<(), String> {
-    let logical = turn.owner.logical_key.as_str();
     let Submitted {
         target,
         mut logged,
-        hold_id,
+        held,
     } = submitted;
     let source = wait_for_source(turn, runtime, nonce, &mut logged, SOURCE_WAIT)?;
     let context =
@@ -248,13 +249,13 @@ pub(super) fn observe<T: CodexSeat>(
         submitted_at: None,
     };
     record_turn_start(turn.cancel.as_deref(), start)?;
-    input_hold::release_own(logical, nonce, &hold_id);
     read_reply(
         turn,
         &target,
         &source.path,
         offset,
         source.session_id.clone(),
+        held,
         sender,
     )
 }

@@ -555,6 +555,16 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
                 self.assertEqual({row["rule"] for row in rows if row["path"] == owner}, {"herdr_endpoints"})
                 self.write(owner, "")
 
+    def test_the_registry_behind_its_reexport_is_the_same_accessor(self):
+        self.write("src/lib.rs", "mod services { mod session_host; } mod consumer;")
+        self.write("src/services/session_host.rs",
+                   "mod herdr_registry; pub use herdr_registry::registry as herdr_endpoints;")
+        self.write("src/services/session_host/herdr_registry.rs", "pub fn registry() {}")
+        for call in ("herdr_endpoints", "herdr_registry::registry"):
+            with self.subTest(call=call):
+                rows = self.scan(f"fn list() {{ crate::services::session_host::{call}(); }}")
+                self.assertEqual([row["rule"] for row in rows], ["herdr_endpoints"])
+
     def test_owner_prefix_does_not_exempt_a_similarly_named_module(self):
         self.write("src/lib.rs", "mod config { mod session_hosts_copy; }\nmod consumer;\n")
         self.write("src/config/session_hosts_copy.rs", "fn caller() { herdr_endpoint(channel); }")

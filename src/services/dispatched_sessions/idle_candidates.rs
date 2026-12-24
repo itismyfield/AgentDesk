@@ -63,15 +63,13 @@ impl Decision {
         }
     }
 
-    fn for_row(row: &CleanupRow, eligible: &[i64]) -> Self {
+    fn for_row(row: &CleanupRow, eligible: &[(i64, i64)]) -> Self {
         match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_owner_enabled) {
-            Ok(()) if row.is_legacy() || !eligible.contains(&row.id) => {
-                Self::refused("session_occupied_or_recent")
-            }
-            Ok(()) => Self {
+            Ok(()) if eligible.iter().any(|(id, _)| *id == row.id) => Self {
                 supported: true,
                 reason: None,
             },
+            Ok(()) => Self::refused("session_occupied_or_recent"),
             Err(refusal) => Self::refused(refusal.candidate_reason()),
         }
     }
@@ -171,12 +169,8 @@ async fn local_decisions(
     headers: &HeaderMap,
     local_id: Option<&str>,
 ) -> DecisionMap {
-    let ids = rows
-        .iter()
-        .filter(|(row, _)| !row.is_legacy())
-        .map(|(row, _)| row.id)
-        .collect::<Vec<_>>();
-    let eligible = eligible_hosted_pg(pool, &ids, idle_cleanup_threshold().minutes()).await;
+    let ids: Vec<_> = rows.iter().map(|(row, _)| row.id).collect();
+    let eligible = eligible_hosted_pg(pool, &ids, HOSTED_IDLE_POLICY, 0).await;
     rows.into_iter()
         .filter_map(|(row, owner)| {
             let decision = if enforce_receiver_fence(headers, owner.as_deref(), local_id).is_ok() {
@@ -295,15 +289,13 @@ async fn cleanup_with_context(
     }
     let channel = runtime_channel_id.as_deref().unwrap_or(session_key);
     let preserve = |reason| preserved(pool, session_key, channel, reason);
-    let hosted_threshold = Some(minimum_idle_minutes.unwrap_or_default())
-        .filter(|_| primary && active_dispatch_id.is_none());
-    let Some(hosted_threshold) = hosted_threshold else {
+    if !primary || active_dispatch_id.is_some() {
         return preserve("session_occupied_or_recent").await;
-    };
+    }
     let guard = match confirm_idle_cleanup_key_pg(
         pool,
         session_key,
-        Some(hosted_threshold),
+        Some(minimum_idle_minutes.unwrap_or_default()),
         HOSTED_IDLE_POLICY,
     )
     .await
@@ -381,6 +373,7 @@ const SUPPORTED_LIMIT: usize = 50;
 const KILL_LIMIT: usize = 3;
 
 type Cursor = (chrono::DateTime<chrono::Utc>, i64);
+type ScanRow = (String, chrono::DateTime<chrono::Utc>, i64, i64);
 
 const PROMPT_RETRIES: u32 = 4;
 const FIRST_DELAY: Duration = Duration::from_secs(10 * 60);
@@ -458,24 +451,23 @@ impl IdleCleanupScan {
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let owners = eligible_owners(context, pool, local_id).await?;
-        let minimum_idle_minutes = idle_cleanup_threshold().minutes();
         let headers = HeaderMap::new();
         let mut checked = 0;
         let mut kill_attempts = 0;
 
         loop {
-            let page =
-                read_scan_page(pool, minimum_idle_minutes, local_id, &owners, self.after).await?;
+            let page = read_scan_page(pool, local_id, &owners, self.after).await?;
             if page.is_empty() {
                 self.after = None;
                 return Ok(());
             }
-            let keys = page.iter().map(|(key, _, _)| key.clone()).collect();
+            let keys = page.iter().map(|(key, ..)| key.clone()).collect();
             let Json(reply) = classify_page(context, pool, &headers, CandidatePage { keys })
                 .await
                 .map_err(|(_, Json(body))| body.to_string())?;
             let last_page = page.len() < PAGE_KEYS;
-            for (key, seen, id) in page {
+            for (key, seen, id, minutes) in page {
+                let minimum_idle_minutes = minutes as u64;
                 if Instant::now() >= deadline {
                     self.log_deadline();
                     return Ok(());
@@ -570,31 +562,31 @@ async fn eligible_owners(
 // supported-candidate or kill slots, so scanning can continue beyond that page.
 async fn read_scan_page(
     pool: &PgPool,
-    minimum_idle_minutes: u64,
     local_id: Option<&str>,
     owners: &[String],
     after: Option<Cursor>,
-) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>, i64)>, String> {
+) -> Result<Vec<ScanRow>, String> {
     let query = format!(
-        "SELECT s.session_key, latest.seen, s.id
+        "SELECT s.session_key, latest.seen, s.id, latest.minutes::bigint
            FROM sessions s
-           CROSS JOIN LATERAL (SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen) latest
+           CROSS JOIN LATERAL (SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen, {} AS minutes) latest
           WHERE s.status = 'idle'
             AND s.provider IN ('claude', 'codex')
             AND s.active_dispatch_id IS NULL
             AND s.hosted_execution->>'state' = 'bound'
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
             AND {}
-            AND EXTRACT(EPOCH FROM latest.seen) < EXTRACT(EPOCH FROM NOW()) - $1::text::numeric * 60
+            AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - latest.minutes * 60
             AND ($2::text IS NULL OR NULLIF(BTRIM(s.instance_id), '') IS NULL
                  OR BTRIM(s.instance_id) = ANY($3::text[]))
             AND ($4::timestamptz IS NULL OR (latest.seen, s.id) > ($4, $5))
           ORDER BY latest.seen, s.id
           LIMIT $6",
+        HostedIdlePolicy::MINUTES_SQL,
         idle_cleanup_channel_scope(),
     );
     sqlx::query_as(sqlx::AssertSqlSafe(query))
-        .bind(minimum_idle_minutes.to_string())
+        .bind((HOSTED_IDLE_POLICY.minimum_idle_minutes)().to_string())
         .bind(local_id)
         .bind(owners)
         .bind(after.map(|(seen, _)| seen))

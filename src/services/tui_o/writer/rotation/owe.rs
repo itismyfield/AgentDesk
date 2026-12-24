@@ -650,6 +650,13 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
+    pub(super) fn owes_ticketless(&self, source: &SourceId) -> bool {
+        self.native_seed(source).is_some_and(|seed| {
+            !(seed.saved.try_lock()).is_ok_and(|saved| seed.closed_through() <= *saved)
+        })
+    }
+
+    #[cfg(unix)]
     fn native_tail(&self) -> u64 {
         self.notice
             .has_changed()
@@ -714,6 +721,11 @@ impl<B: BindingEvents> Sources<B> {
         self.native
             .as_ref()
             .map_or((0, false), |n| (n.source_revision, n.in_progress()))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::tui_o::writer) fn unsettled_source(&self) -> Option<&SourceId> {
+        self.native.as_ref()?.unsettled.iter().next()
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -886,6 +898,26 @@ impl<B: BindingEvents> Sources<B> {
                 unsettled.insert(source.clone());
                 continue;
             };
+            let settle = |snapshot: &super::super::actor::native_input::Snapshot| {
+                let registrations = &snapshot.registrations;
+                let generation = (registrations, snapshot.registry_revisions.as_slice());
+                if !native.settle_anchors(scope, &source, generation) {
+                    return None;
+                }
+                if registrations
+                    .iter()
+                    .any(|r| r.candidate && r.ticket.source.is_none())
+                {
+                    return Some(true);
+                }
+                let seed = native.seeds.get(&source)?;
+                let runs = native.anchors.ticketless(&source);
+                let done = port.inner.save_ticketless(&origin, runs, &seed.saved);
+                if done && let Ok(mut saved) = seed.saved.try_lock() {
+                    *saved = seed.closed_through();
+                }
+                Some(done)
+            };
             if !has_open_barrier
                 && observed.receipts.is_empty()
                 && observed.evidence.is_empty()
@@ -894,12 +926,11 @@ impl<B: BindingEvents> Sources<B> {
                 && binding_tail != u64::MAX
                 && self.native_tail() == binding_tail
             {
-                let settled = native.settle_anchors(
-                    scope,
-                    &source,
-                    (&kept.registrations, &kept.registry_revisions),
-                );
-                let quiet = settled;
+                let settled = settle(&kept);
+                if settled == Some(false) {
+                    unsettled.insert(source.clone());
+                }
+                let quiet = settled == Some(true);
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -919,9 +950,6 @@ impl<B: BindingEvents> Sources<B> {
                 });
                 continue;
             }
-            let Some(native) = self.native.as_ref() else {
-                continue;
-            };
             let mut index = 0;
             while let Some(receipt) = observed.receipts.get(index) {
                 let ticket = receipt.identity().1;
@@ -996,12 +1024,8 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 (observed, barriers) = fresh;
             }
-            native.settle_anchors(
-                scope,
-                &source,
-                (&kept.registrations, &kept.registry_revisions),
-            );
-            if !observed.evidence.is_empty()
+            if settle(&kept) == Some(false)
+                || !observed.evidence.is_empty()
                 || !barriers.is_empty()
                 || (has_open_barrier && self.native_idle(&source))
                 || incomplete_capture

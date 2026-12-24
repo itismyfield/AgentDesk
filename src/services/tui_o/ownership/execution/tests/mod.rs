@@ -1,9 +1,25 @@
 use super::*;
-use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+use crate::services::cluster::intake_router_hook::owner_record::{
+    custody, output, plan, snapshot::tests::Fixture,
+};
 
 pub async fn admission(pool: &PgPool, provider: &str, channel: u64, target: &str) -> i64 {
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','owner fixture',$1) ON CONFLICT(id) DO NOTHING")
         .bind(provider).execute(pool).await.unwrap();
+    admit(pool, provider, channel, target, None).await
+}
+
+pub async fn thread_admission(parent: &Fixture, channel: u64, target: &str) -> i64 {
+    admit(&parent.pool, "claude", channel, target, Some(parent)).await
+}
+
+async fn admit(
+    pool: &PgPool,
+    provider: &str,
+    channel: u64,
+    target: &str,
+    parent: Option<&Fixture>,
+) -> i64 {
     let mut payload = output::tests::payload(&channel.to_string(), "90100", "gateway");
     payload.provider = provider.into();
     let id = custody::stage(
@@ -17,6 +33,19 @@ pub async fn admission(pool: &PgPool, provider: &str, channel: u64, target: &str
     )
     .await
     .unwrap();
+    if let Some(parent) = parent {
+        let identity = OwnerIdentity::new(provider, &payload.channel_id);
+        let mut context = parent.context();
+        context.fixed = true;
+        context.pair = [target.into(), target.into()];
+        let observed = parent.observe(&identity, &context).await;
+        let mut tx = pool.begin().await.unwrap();
+        plan::save_on_tx(&mut tx, &identity, id, &observed)
+            .await
+            .unwrap()
+            .expect("thread reply must have an execution home");
+        tx.commit().await.unwrap();
+    }
     assert!(
         custody::promote(pool, id, target, None, custody::SwitchReadiness::Wait)
             .await

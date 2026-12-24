@@ -7,11 +7,12 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::super::translate::warn_failure;
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
 use super::plan::{
     DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
 };
-use super::translate::{ThoughtPiece, Translations, warn_failure};
+use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
@@ -202,7 +203,7 @@ pub(super) fn finish_translations(replay: &Replay<'_>, port: &impl LatePort) {
                 let request = port.edit_activity(channel, id, &before, &after);
                 if !matches!(tokio::time::timeout(POST_TIMEOUT, request).await, Ok(Post::Created(ack)) if ack == id)
                 {
-                    warn_failure("late edit");
+                    warn_failure("agy", "late edit");
                 }
             }
         }
@@ -491,15 +492,16 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let reply = self
+        let (spoken, rest) = self
             .cards()
             .iter()
             .rev()
             .find(|card| card.piece >= SPEECH_PIECE)
-            .and_then(|card| full.get(card.body_offset..))
-            .filter(|tail| dialect.streams() || !tail.trim().is_empty())
-            .unwrap_or(full);
-        let mut body = discord_body(reply);
+            .and_then(|card| full.split_at_checked(card.body_offset))
+            .unwrap_or(("", full));
+        let mut body = discord_body(spoken);
+        let posted = body.len();
+        body.push_str(&discord_body(rest));
         if !body.trim().is_empty()
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
@@ -539,6 +541,7 @@ impl<'a> LiveReplay<'a> {
                         sha256: hash(&body),
                         body,
                         split_version: DONE_SPLIT_VERSION,
+                        posted,
                     },
                     footer,
                 )
@@ -560,6 +563,7 @@ impl<'a> LiveReplay<'a> {
                         sha256: hash(&body),
                         body,
                         split_version: DONE_SPLIT_VERSION,
+                        posted,
                     },
                     footer,
                 )

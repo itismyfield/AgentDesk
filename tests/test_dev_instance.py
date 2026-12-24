@@ -123,7 +123,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(settings(), {**default, "enabled": True})
         self.assertEqual(settings()["dir"], str(root / "routines"))
 
-    def test_herdr_claude_test_profile_binds_only_declared_claude_channel(self):
+    def test_herdr_claude_binds_both_tui_channels(self):
         from scripts.dev_instance.config import build_config
 
         selected = profile()
@@ -135,9 +135,10 @@ class InstanceDeclarationTests(unittest.TestCase):
         validate_profile(selected)
         declared = config()
         self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
-                         {selected["channels"][0]: "test-" + self.instance_id})
+                         dict.fromkeys(selected["channels"], "test-" + self.instance_id))
         self.assertEqual(declared["runtime"], {
             "herdr_turn_enabled": True,
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         })
@@ -386,6 +387,44 @@ allowed_bot_ids: [900003]
             [sys.executable, "-E", "-s", "-m", "scripts.dev_instance", *map(str, args)],
             cwd=REPOSITORY, env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
             text=True, capture_output=True, check=False)
+
+    def codex_prepare_args(self):
+        slot = self.home / ".adk/dev/codex-login/slot-1"
+        slot.mkdir(mode=0o700, parents=True)
+        auth = slot / "auth.json"
+        auth.write_bytes(b"synthetic test login")
+        auth.chmod(0o600)
+        selected = self.home / "profile.json"
+        selected.write_text(json.dumps(profile()))
+        default = self.home / ".local/bin/codex"
+        default.parent.mkdir(parents=True)
+        default.write_bytes(bytes.fromhex("7f454c46"))
+        default.chmod(0o700)
+        return ("prepare", self.worktree, "--profile", selected, "--instance", self.instance_id,
+                "--codex-login", "--codex-slot", "1", "--codex-cli")
+
+    def test_prepare_selects_explicit_codex_cli(self):
+        cli = self.home / ".adk/dev/codex-0.179.0/bin/codex"
+        cli.parent.mkdir(parents=True)
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o700)
+        result = self.cli(*self.codex_prepare_args(), cli)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        manifest = validate(self.base, self.instance_id, {})
+        self.assertEqual(manifest["codex_login"]["cli"], str(cli))
+        self.assertEqual(child_environment(manifest, {})["AGENTDESK_CODEX_PATH"], str(cli))
+
+    def test_prepare_rejects_invalid_codex_cli(self):
+        args = self.codex_prepare_args()
+        cli = self.home / "codex"
+        cli.write_bytes(bytes.fromhex("7f454c46"))
+        cli.chmod(0o600)
+        for path in (self.home / "codex-missing", cli, "codex"):
+            with self.subTest(path=path):
+                result = self.cli(*args, path)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(json.loads(result.stdout)["reason"], "Codex native executable is unavailable")
+                self.assertFalse((self.base / self.instance_id).exists())
 
     def witness(self, manifest):
         return {

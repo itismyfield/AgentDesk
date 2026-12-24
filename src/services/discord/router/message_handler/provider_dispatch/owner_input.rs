@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use super::StreamingTurn;
 use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::claude_tui::host_input::HostedPane;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_pane;
@@ -55,7 +55,7 @@ pub(super) struct Registration {
     sources: Vec<String>,
     transcript: PathBuf,
     /// The Bound pane and its physical writer `socket_path#pane_id`.
-    pane: Option<(Arc<dyn HostedPane>, String)>,
+    pane: Option<(Arc<dyn CodexPane>, String)>,
     author: String,
     name: String,
     clock: Clock,

@@ -516,7 +516,7 @@ fn prepare(
     let native = observation.session_id().ok_or_else(unavailable)?;
     let target = observation.target().ok_or_else(unavailable)?;
     let source = observation.source().ok_or_else(unavailable)?;
-    let pane = observation.pane().ok_or_else(unavailable)?;
+    observation.pane().ok_or_else(unavailable)?;
     let mut registered = Registration::observed(
         mailbox,
         (provider.as_str(), origin, true),
@@ -536,7 +536,6 @@ fn prepare(
     }
     registered.attempt["source"] = source;
     registered.transcript = transcript.into();
-    registered.pane = Some(pane);
     registered.until_done = None;
     registered.observation = Some(observation);
     Ok(registered)

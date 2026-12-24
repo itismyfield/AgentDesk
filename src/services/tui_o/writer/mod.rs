@@ -43,6 +43,7 @@ pub(crate) use tool_cards::render_activity_thought;
 pub use tool_cards::render_activity_tool;
 pub(crate) mod tool_images;
 mod tool_results;
+mod translate;
 pub(crate) mod turn_summary;
 #[cfg(test)]
 mod turn_summary_tests;
@@ -180,6 +181,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         >,
         reply_to: Option<u64>,
         _nonce: Option<String>,
+        _: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
         self.post_origin(channel, content, origin)

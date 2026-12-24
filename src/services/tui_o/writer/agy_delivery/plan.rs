@@ -6,7 +6,7 @@ use crate::db::turns::TerminalOutcome;
 use crate::domain::message_split::split_with_source_ranges;
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
-use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
+use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
 use crate::utils::format::is_no_reply_only;
@@ -56,6 +56,10 @@ impl State {
         self.validate_plan(plan.stamp())?;
         Ok(plan)
     }
+
+    pub(crate) fn delivered(&self) -> bool {
+        self.is_terminal() && (self.ended != Some(Stage::Complete) || self.restore_plan().is_ok())
+    }
 }
 
 impl Plan {
@@ -83,7 +87,11 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 5 } else { 3 },
+            version: match self.recorded.terminal {
+                Terminal::Done { posted: 1.., .. } => 6,
+                _ if self.recorded.footer.is_some() => 5,
+                _ => 3,
+            },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -122,12 +130,13 @@ impl Plan {
         let silent = recorded_footer.as_deref() == Some("")
             && !crate::services::tui_input::input_key::is_discord_key(seal.key.id.get())
             && matches!(&seal.terminal, Terminal::Done { body, split_version: DONE_SPLIT_VERSION, .. } if body.is_empty());
-        let (body, footer) = match &seal.terminal {
+        let (body, posted, footer) = match &seal.terminal {
             Terminal::Done {
                 conversation,
                 body,
                 sha256,
                 split_version: version @ (1 | DONE_SPLIT_VERSION),
+                posted,
             } if !conversation.is_nil()
                 && (silent || !body.trim().is_empty())
                 && hash(body) == *sha256 =>
@@ -135,15 +144,18 @@ impl Plan {
                 fingerprint.update([*version as u8]);
                 fingerprint.update(conversation.as_bytes());
                 fingerprint.update(sha256);
-                let pieces = if *version == DONE_SPLIT_VERSION && is_no_reply_only(body) {
+                let rest = body.get(*posted..).ok_or("invalid agy posted offset")?;
+                let pieces = if *version == DONE_SPLIT_VERSION
+                    && (rest.trim().is_empty() || is_no_reply_only(rest))
+                {
                     Vec::new()
                 } else {
-                    split_with_source_ranges(body)
+                    split_with_source_ranges(rest)
                 };
-                (pieces, DONE_FOOTER)
+                (pieces, *posted, DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
-            Terminal::Failed => (Vec::new(), FAILED_FOOTER),
+            Terminal::Failed => (Vec::new(), 0, FAILED_FOOTER),
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)
@@ -175,7 +187,8 @@ impl Plan {
             .map(|(index, (payload, range))| {
                 let mut key = identity.clone();
                 key.update((index as u64).to_be_bytes());
-                Piece::new(key, range, payload, output_origin)
+                let source = posted + range.start..posted + range.end;
+                Piece::new(key, source, payload, output_origin)
             })
             .collect();
         let footer_key = identity.clone().chain_update(b"footer");

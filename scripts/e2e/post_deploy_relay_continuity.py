@@ -242,16 +242,16 @@ def _channel_id_from_config(config: Any, cell: str, path: Path) -> str:
 
 def _herdr_endpoint(config: Any, config_path: Path, cell: str, channel_id: str) -> str | None:
     if _channel_id_from_config(config, cell, config_path) != str(channel_id):
-        raise SmokeConfigError("cell channel changed during smoke")
+        raise SmokeConfigError("cell channel changed during smoke: outside configured E2E allowlist")
     hosts = config.get("session_hosts", {})
     herdr = hosts.get("herdr", {}) if isinstance(hosts, dict) else None
     channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
     if not isinstance(channels, dict):
         raise SmokeConfigError("Herdr channels mapping unreadable")
-    matches = [endpoint for key, endpoint in channels.items() if str(key) == str(channel_id)]
-    if not matches:
+    if not cell_driver.channel_reset.configured_channel(channel_id, [str(key) for key in channels]):
         default = herdr.get("default_endpoint")
         return default.strip() if isinstance(default, str) and default.strip() else None
+    matches = [endpoint for key, endpoint in channels.items() if str(key) == str(channel_id)]
     if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
         raise SmokeConfigError("Herdr endpoint mapping invalid or ambiguous")
     return matches[0]

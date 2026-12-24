@@ -609,7 +609,7 @@ pub(super) async fn resume_with_gateway(
                             }
                         }
                     } else {
-                        Box::pin(TurnGateway::send_message(gateway, channel, chunk)).await?
+                        Box::pin(TurnGateway::send_message(gateway, channel, chunk, true)).await?
                     };
                     if super::super::headless_delivery::is_synthetic_headless_message_id(id) {
                         return Err("terminal POST returned no real Discord receipt".into());

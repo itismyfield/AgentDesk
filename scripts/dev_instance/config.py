@@ -265,12 +265,21 @@ def validate_codex_login(value, root):
     return dict(value)
 
 
-def host_codex_login(home, slot, root):
+def host_codex_login(home, slot, root, cli=None):
     directory = codex_slot_dir(home, slot)
     value = {'mode': 'test_slot', 'account_slot': slot, 'login_home': str(directory),
              'codex_home': str(provider_home(root, 'codex'))}
     check_codex_slot(value)
-    return validate_codex_login({**value, 'cli': discover_codex_cli(home)}, root)
+    if cli is None:
+        cli = discover_codex_cli(home)
+    else:
+        try:
+            valid = _native_codex(cli, home)
+        except (OSError, ValueError):
+            valid = False
+        if not valid:
+            raise InstanceError('Codex native executable is unavailable')
+    return validate_codex_login({**value, 'cli': str(cli)}, root)
 
 
 class BlockedAgyLogin(InstanceError):
@@ -388,9 +397,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     ids = [int(channel) for channel in channels]
     herdr_claude = features.get("herdr_claude") is True
     herdr_codex = features.get("herdr_codex") is True
-    herdr_channels = channels if recorded_acp else [
-        channel for channel, enabled in zip(channels, (herdr_claude, herdr_codex)) if enabled
-    ]
+    herdr_channels = channels if recorded_acp or herdr_claude else channels[1:] if herdr_codex else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     capacity = features["capacity_aware"]
@@ -505,7 +512,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
         **({"runtime": {
             **({"herdr_turn_enabled": True} if herdr_claude else {}),
-            **({"herdr_codex_turn_enabled": True} if herdr_codex else {}),
+            "herdr_codex_turn_enabled": True,
             "herdr_cancel_enabled": True,
             "herdr_terminate_enabled": True,
         }} if herdr_claude or herdr_codex else {}),

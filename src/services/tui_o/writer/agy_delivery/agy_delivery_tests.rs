@@ -90,6 +90,7 @@ impl Fixture {
                     body: body.into(),
                     sha256: hash(body),
                     split_version: 1,
+                    posted: 0,
                 },
             },
             None,
@@ -322,6 +323,7 @@ impl Projection for Settled {
 pub(super) struct Effects {
     usage_pool: Option<sqlx::PgPool>,
     delivered_usage: Cell<Option<crate::db::turns::TurnTokenUsage>>,
+    transcript: RefCell<Option<String>>,
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
@@ -350,11 +352,12 @@ impl Projection for Effects {
         _: TurnLease,
         _: (Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
-        _: Option<&str>,
+        body: Option<&str>,
         _: (&[u64], [u8; 32]),
         usage: Option<crate::db::turns::TurnTokenUsage>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
+        *self.transcript.borrow_mut() = body.map(str::to_owned);
         std::future::ready(Ok(()))
     }
 
@@ -468,6 +471,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
                 body: body.into(),
                 sha256: hash(body),
                 split_version: 1,
+                posted: 0,
             },
         },
         Some(&origin),
@@ -862,6 +866,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
                 body: "final reply".into(),
                 sha256: hash("final reply"),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2023,6 +2028,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
                 sha256: hash(&body),
                 body: body.clone(),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2211,6 +2217,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
                 body: output.into(),
                 sha256: hash(output),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
@@ -2994,11 +3001,71 @@ fn derive(body: &str) -> Plan {
                 body: body.into(),
                 sha256: hash(body),
                 split_version: 1,
+                posted: 0,
             },
         },
         None,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn posted_offset_is_sealed_with_the_body_and_left_out_of_its_pieces() {
+    let fixture = Fixture::new();
+    let spoken = "먼저 확인합니다. ";
+    let body = format!("{spoken}{}", "가나🙂\n".repeat(900));
+    let plan = |posted| {
+        let terminal = Terminal::Done {
+            conversation: fixture.key.nonce,
+            body: body.clone(),
+            sha256: hash(&body),
+            split_version: super::plan::DONE_SPLIT_VERSION,
+            posted,
+        };
+        let seal = Seal {
+            steered: Vec::new(),
+            key: fixture.key,
+            last_seq: 8,
+            terminal,
+        };
+        Plan::derive(seal, None)
+    };
+    for outside in [1, body.len() + 1] {
+        assert!(plan(outside).is_err());
+    }
+    let whole = serde_json::to_value(plan(0).unwrap().stamp().recorded).unwrap();
+    assert_eq!(whole["terminal"]["Done"].get("posted"), None);
+
+    let split = plan(spoken.len()).unwrap();
+    assert!(split.body.len() > 1);
+    let mut end = spoken.len();
+    for piece in &split.body {
+        assert_eq!(piece.source.start, end);
+        assert_eq!(piece.payload, body[piece.source.clone()]);
+        end = piece.source.end;
+    }
+    assert_eq!(end, body.len());
+    assert_eq!(split.done_body(), Some(body.as_str()));
+
+    let mut store = fixture.open_store();
+    let (gate, epoch) = (&fixture.gate, fixture.epoch());
+    let mut replay = Replay::open(&mut store, gate, epoch, fixture.lease, &split).unwrap();
+    let (wire, effects) = (Wire::default(), Effects::default());
+    let step = replay.advance(&wire, &Delivery, &effects).await;
+    assert_eq!(step.unwrap(), Progress::More);
+    drop(replay);
+    let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+    let mut journal: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let restore = |journal: &serde_json::Value| {
+        serde_json::from_value::<State>(journal.clone())
+            .unwrap()
+            .restore_plan()
+    };
+    assert_eq!(restore(&journal).unwrap(), split);
+    for moved in [0, spoken.len() - 1, body.len()] {
+        journal["recorded"]["terminal"]["Done"]["posted"] = moved.into();
+        assert!(restore(&journal).is_err(), "{moved}");
+    }
 }
 
 fn without_display_fences<'a>(payload: &'a str, source: &str) -> Option<&'a str> {

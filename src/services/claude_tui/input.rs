@@ -12,17 +12,13 @@ pub use user_receipt::native_read_byte_total;
 pub use user_receipt::revalidate_native_pin;
 pub use user_receipt::{ReceiptSourceIdentity, UserReceipt};
 
-pub use crate::services::tui_input::prompt_plan::{
-    PromptReadinessSnapshot, TuiInputAction, plan_prompt_submit,
-};
+pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
 pub(crate) const PASTE_STEP: &str = "paste-buffer";
 
 pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
 pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
 
-const PROMPT_READY_DEBUG_TAIL_LINES: usize =
-    crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES;
 pub const FRESH_PROMPT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub use crate::services::tui_input::prompt_plan::FOLLOWUP_PROMPT_READY_TIMEOUT;
 const PROMPT_READY_TIMEOUT_ERROR_PREFIX: &str = "timeout waiting for claude tui";
@@ -80,22 +76,6 @@ pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
 }
 
-pub fn prompt_readiness_snapshot_from_capture(
-    pane: Option<&str>,
-    tmux_pane_alive: bool,
-) -> PromptReadinessSnapshot {
-    PromptReadinessSnapshot::from_capture(pane, tmux_pane_alive, |pane| {
-        let pane = super::prompt_readiness::normalize_prompt_readiness_panel_in_capture(pane);
-        (
-            crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(&pane),
-            crate::services::tui_input::prompt_plan::debug_tail(
-                &pane,
-                PROMPT_READY_DEBUG_TAIL_LINES,
-            ),
-        )
-    })
-}
-
 pub(super) fn literal_action_needs_post_settle(
     current: &TuiInputAction,
     next: Option<&TuiInputAction>,
@@ -104,23 +84,6 @@ pub(super) fn literal_action_needs_post_settle(
         (current, next),
         (TuiInputAction::Literal(_), Some(TuiInputAction::Enter))
     )
-}
-
-pub(super) fn prompt_marker_confirms_prompt_ready(
-    _readiness: PromptReadinessKind,
-    snapshot: &PromptReadinessSnapshot,
-) -> bool {
-    snapshot.prompt_marker_detected
-        && (!snapshot.capture_available
-            || !crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(
-                &snapshot.pane_tail,
-            ))
-}
-
-/// A live, captured pane whose marker passes the follow-up send's draft and busy vetoes.
-pub fn final_prompt_ready(snapshot: &PromptReadinessSnapshot) -> bool {
-    snapshot.live_capture()
-        && prompt_marker_confirms_prompt_ready(PromptReadinessKind::Followup, snapshot)
 }
 
 #[cfg(test)]
@@ -149,38 +112,10 @@ mod tests {
         assert_eq!(error, "prompt must contain non-whitespace text");
     }
 
-    #[test]
-    fn prompt_marker_confirms_readiness_with_text() {
-        for (pane, alive, live, tail) in [
-            (None, true, false, "<capture unavailable>"),
-            (Some(""), true, true, ""),
-            (Some(""), false, false, ""),
-        ] {
-            let snapshot = prompt_readiness_snapshot_from_capture(pane, alive);
-            assert_eq!(snapshot.capture_available, pane.is_some());
-            assert_eq!(snapshot.live_capture(), live);
-            assert!(!snapshot.live_marker());
-            assert_eq!(snapshot.pane_tail, tail);
-        }
-        let snapshot = PromptReadinessSnapshot {
-            prompt_marker_detected: true,
-            tmux_pane_alive: true,
-            capture_available: true,
-            pane_tail: "\u{276f} stale draft".to_string(),
-        };
-
-        assert!(prompt_marker_confirms_prompt_ready(
-            PromptReadinessKind::Followup,
-            &snapshot,
-        ));
-    }
-
     // An MCP auth banner above an empty composer, at full or wrapped narrow width, no longer
     // holds the first key; the same submit's receipt window settles a dropped prompt unconfirmed.
     #[test]
     fn mcp_banner_does_not_block_prompt_submission() {
-        use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
-        use crate::services::tui_o::shadow::ShadowProvider;
         let rule = "─".repeat(52);
         let wide = format!(
             "╭─── Claude Code v2.1.195 ───╮\n╰────────────────────────────\n\n \
@@ -194,22 +129,7 @@ mod tests {
              (shift+tab to cycle)"
         );
         for (width, pane) in [("wide", &wide), ("narrow", &narrow)] {
-            let snapshot = prompt_readiness_snapshot_from_capture(Some(pane), true);
-            for readiness in [
-                PromptReadinessKind::FreshTurn,
-                PromptReadinessKind::Followup,
-                PromptReadinessKind::ProvenWarmFollowup,
-            ] {
-                assert!(
-                    prompt_marker_confirms_prompt_ready(readiness, &snapshot),
-                    "{width} banner must not hold {readiness:?}: {snapshot:?}"
-                );
-            }
-            assert_eq!(
-                judge_pane(ShadowProvider::Claude, pane),
-                PaneVerdict::Ready,
-                "{width} banner is chrome, not a modal"
-            );
+            assert!(!super::super::busy_inject::modal(pane), "{width}");
         }
         use crate::services::claude_tui::busy_inject::{ReceiptError, await_receipt, frame};
         let _runtime = crate::config::TestRuntimeRootGuard::new();
@@ -243,42 +163,6 @@ mod tests {
             await_receipt((&transcript, 0, nonce, &text), settled, poll),
             Ok(())
         );
-    }
-
-    #[test]
-    fn suffix_free_spinner_at_depth_31_vetoes_prompt_readiness_4888() {
-        let mut lines = vec![
-            "✳ Compacting conversation…".to_string(),
-            "────────────────────────────────────────────────────".to_string(),
-            "❯".to_string(),
-        ];
-        lines.extend((0..29).map(|index| {
-            format!(
-                "  footer/status row {index:02} {}",
-                "wide-pane-padding".repeat(9)
-            )
-        }));
-        let pane = lines.join("\n");
-        let snapshot = prompt_readiness_snapshot_from_capture(Some(&pane), true);
-
-        assert!(
-            pane.len() > 4096,
-            "fixture must exceed the removed byte suffix so restoring it loses the spinner"
-        );
-        assert_eq!(
-            pane.lines()
-                .rev()
-                .position(|line| line.starts_with('✳'))
-                .expect("spinner depth"),
-            31,
-            "fixture must place the suffix-free spinner beyond the former 24-line tail"
-        );
-        assert!(snapshot.prompt_marker_detected);
-        assert!(snapshot.pane_tail.contains("✳ Compacting conversation…"));
-        assert!(!prompt_marker_confirms_prompt_ready(
-            PromptReadinessKind::Followup,
-            &snapshot,
-        ));
     }
 
     #[test]

@@ -248,7 +248,6 @@ impl Pane {
 fn owner_herdr_busy_codex_pastes_and_enters_once() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Pane::start(7_272_541);
-    pane.rig.answer("pane.read", screen(""));
     let (completion, snapshot) = pane.attempt(T);
     assert_eq!(completion, Completion::Submitted, "{snapshot}");
     let sends = pane.rig.sends();
@@ -293,7 +292,6 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     let pane = Pane::start(7_272_545);
     let _registry = pane.rig.registry_on_this_thread();
     open();
-    pane.rig.answer("pane.read", screen(""));
     let pinned = Arc::new(Mutex::new(Vec::new()));
     let seen = pinned.clone();
     let target = json!({"host":"herdr","owner":pane.logical,
@@ -341,9 +339,8 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Pane::start(7_272_547);
     let _registry = pane.rig.registry_on_this_thread();
-    let mut modal = screen("");
-    modal["read"]["text"] = json!("Approval required\n› 1. Yes\ngpt-5.4 xhigh · /tmp");
-    pane.rig.answer("pane.read", modal);
+    pane.rig
+        .show_titles(&[Some("[ ! ] Action Required | work")]);
     pane.with_owner(|runtime, mailbox, prepared| {
         let refused = Arc::new(AtomicBool::new(false));
         let observed = refused.clone();
@@ -418,7 +415,7 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
             assert_eq!(held["admission_receipts"].as_array().unwrap().len(), 1);
             assert!(pane.rig.sends().is_empty());
             assert!(pane.ledger_free());
-            pane.rig.answer("pane.read", screen(""));
+            pane.rig.show_titles(&[Some("work")]);
             drive::wake(drive);
             loop {
                 let done = mailbox
@@ -454,7 +451,6 @@ fn a_pre_write_herdr_gate_refusal_has_no_unknown_attempt() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Arc::new(Pane::start(7_676_160));
     let _registry = pane.rig.registry_on_this_thread();
-    pane.rig.answer("pane.read", screen(""));
     pane.with_owner(|runtime, mailbox, prepared| {
         let replacement = pane.clone();
         let counted = AtomicUsize::new(0);
@@ -502,7 +498,6 @@ fn a_possible_herdr_paste_stays_owned_through_purge_until_explicit_clear() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pane = Arc::new(Pane::start(7_272_549));
     let _registry = pane.rig.registry_on_this_thread();
-    pane.rig.answer("pane.read", screen(""));
     pane.rig.leave_sends_unanswered(true);
     pane.with_owner(|runtime, mailbox, prepared| {
         let clock: super::super::Clock = Arc::new(|| 10_000);

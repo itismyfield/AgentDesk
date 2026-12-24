@@ -37,7 +37,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::host_input::{
-    HerdrTrust, HostedPane, InputRefusal, InputRun, PlanRun, StopCause,
+    HerdrTrust, HostedPane, InputRefusal, InputRun, PlanRun, StopCause, past_completion,
 };
 use crate::services::claude_tui::input::{EffectPhase, PreparationHold};
 use crate::services::claude_tui::owner_input::{Lineage, first_key_held};
@@ -45,6 +45,7 @@ use crate::services::codex::herdr_turn::{
     self as codex_turn, CodexHerdrPorts, CodexHerdrTurn, CodexSeat, hook_logged, verified_start,
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
+use crate::services::codex_tui::signal::CodexPane;
 use crate::services::discord::runtime_store::channel_prefs::save_terminal;
 use crate::services::herdr_launch::{
     ChildLaunchPlan, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchError, HerdrLaunchOutcome,
@@ -449,8 +450,11 @@ impl HostedPane for CoreExecution {
         !self.gone()
     }
 
-    fn paste(&self, _: &ProviderKind, frame: &str) -> InputRun {
-        typed(self.submit(frame))
+    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
+        typed(match provider {
+            ProviderKind::Codex => self.submit(&past_completion(frame)),
+            _ => self.submit(frame),
+        })
     }
 }
 
@@ -530,6 +534,8 @@ impl Seat for CoreExecution {
     }
 }
 
+impl CodexPane for CoreExecution {}
+
 impl CodexSeat for CoreExecution {
     fn type_in(
         &self,
@@ -538,7 +544,8 @@ impl CodexSeat for CoreExecution {
         first: bool,
         cancel: Option<&CancelToken>,
     ) -> PlanRun {
-        let prompt = plan_text(plan);
+        let text = plan_text(plan);
+        let prompt = past_completion(&text);
         let run = if first {
             let recorded = || hook_logged(channel, logical, nonce).unwrap_or(true);
             first_prompt(self, cancel, &recorded, &prompt).unwrap_or_else(|why| {

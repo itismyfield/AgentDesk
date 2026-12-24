@@ -1,10 +1,8 @@
-//! The busy Codex Herdr composer is empty only as a dimmed placeholder on the colored capture;
-//! any other screen, or a failed read before the owner's ready, sends no key and asks no ready.
 use super::*;
 use crate::services::herdr_admission::{Admission, force_for_test};
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, IdleCodex, PANE};
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, IdleCodex};
 use crate::services::session_host::{self, HerdrTarget};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -14,11 +12,6 @@ const T: &str = "01a11d88-ef31-7860-9d48-88926c4b1809";
 fn fixture(name: &str) -> String {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
     std::fs::read_to_string(dir.join(name)).unwrap()
-}
-
-fn read(text: &str, truncated: bool) -> Value {
-    json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1",
-        "source":"recent_unwrapped","format":"ansi","text":text,"revision":1,"truncated":truncated}})
 }
 
 struct Rig {
@@ -50,13 +43,9 @@ fn rig() -> Rig {
     }
 }
 
-/// Registers the nonce; `then` runs while it registers, as a person typing meanwhile would.
-struct Typing<'a>(Option<Box<dyn Fn() + 'a>>);
-impl crate::services::codex_tui::busy_inject::Ledger for Typing<'_> {
+struct Registered;
+impl crate::services::codex_tui::busy_inject::Ledger for Registered {
     fn register(&self) -> bool {
-        if let Some(then) = &self.0 {
-            then();
-        }
         true
     }
     fn withdraw(&self) {}
@@ -107,24 +96,6 @@ fn attempt(
 }
 
 #[test]
-fn a_draft_typed_before_the_ready_is_delivered_once() {
-    let rig = rig();
-    let empty = fixture("busy_empty.ansi");
-    rig.rig.answer("pane.read", read(&empty, false));
-    let typing = Typing(Some(Box::new(|| {
-        rig.rig
-            .answer("pane.read", read(&fixture("busy_draft.ansi"), false));
-    })));
-    let (outcome, readies) = attempt(&rig, 200, &typing);
-    assert_eq!(outcome, Outcome::Injected);
-    assert!(
-        readies > 0,
-        "the owner's ready still fences the draft delivery"
-    );
-    assert_eq!(rig.rig.sends().len(), 2);
-}
-
-#[test]
 fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
     use crate::services::codex_tui::busy_inject::Ledger;
     use std::cell::Cell;
@@ -146,8 +117,6 @@ fn completion_or_pane_replacement_during_preparation_cannot_open_a_new_turn() {
 
     for (index, replaced) in [false, true].into_iter().enumerate() {
         let rig = rig();
-        rig.rig
-            .answer("pane.read", read(&fixture("busy_empty.ansi"), false));
         let ledger = Change {
             change: &|| {
                 if replaced {
@@ -198,40 +167,25 @@ fn native_busy_modal_and_full_ledger_refuse_without_sending() {
         }
     }
 
-    for (index, (screen, veto, reservations)) in [
-        ("overlay.ansi", Veto::Modal, 0),
-        ("review_picker.ansi", Veto::Modal, 0),
-        ("busy_empty.ansi", Veto::LedgerFull, 1),
+    for (index, (title, asked, veto, reservations)) in [
+        ("[ ! ] Action Required | work", false, Veto::Modal, 0),
+        ("⠋ work", true, Veto::Modal, 0),
+        ("⠋ work", false, Veto::LedgerFull, 1),
     ]
     .into_iter()
     .enumerate()
     {
         let rig = rig();
-        rig.rig.answer("pane.read", read(&fixture(screen), false));
+        rig.rig.show_titles(&[Some(title)]);
+        if asked {
+            super::super::composer_tests::ask_permission(&rig.idle);
+        }
         let full = Full::default();
         let (outcome, readies) = attempt(&rig, 240 + index, &full);
-        assert_eq!(outcome, Outcome::NotSent(veto), "{screen}");
+        assert_eq!(outcome, Outcome::NotSent(veto), "{title}");
         assert_eq!(readies, 0);
         assert_eq!(full.0.get(), reservations);
-        assert!(rig.rig.sends().is_empty(), "{screen}");
-    }
-
-    let update = "Update available · 0.160.0 → 9.9.9\n› 1. Update now (runs npm install)\n  2. Skip\n  3. Skip until next version\nenter continue · esc skip";
-    for (index, shown) in [
-        update.to_string(),
-        format!("{update}\n›\ngpt-5.4 xhigh · /tmp"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rig = rig();
-        rig.rig.answer("pane.read", read(&shown, false));
-        let full = Full::default();
-        let (outcome, readies) = attempt(&rig, 244 + index, &full);
-        assert_eq!(outcome, Outcome::NotSent(Veto::Modal));
-        assert_eq!(readies, 0);
-        assert_eq!(full.0.get(), 0);
-        assert!(rig.rig.sends().is_empty());
+        assert!(rig.rig.sends().is_empty(), "{title}");
     }
 }
 
@@ -269,8 +223,6 @@ fn native_busy_missing_receipt_and_unacknowledged_writes_never_repeat_enter() {
     {
         let rig = rig();
         let before = std::fs::read(&rig.rollout).unwrap();
-        rig.rig
-            .answer("pane.read", read(&fixture("busy_empty.ansi"), false));
         rig.rig.answer_sends_then_leave_unanswered(answered);
         let ledger = ReceiptPending::default();
         let (outcome, _) = attempt(&rig, 250 + index, &ledger);
@@ -308,9 +260,7 @@ fn native_busy_model_turn_during_compaction_sends_one_prompt() {
         crate::services::codex_tui::busy_inject::read_turn(&rig.rollout),
         Some(crate::services::codex_tui::busy_inject::TurnVerdict::KnownModelTurn(T.into())),
     );
-    let capture = format!("• Compacting context\n{}", fixture("busy_empty.ansi"));
-    rig.rig.answer("pane.read", read(&capture, false));
-    let (outcome, readies) = attempt(&rig, 260, &Typing(None));
+    let (outcome, readies) = attempt(&rig, 260, &Registered);
     assert_eq!(outcome, Outcome::Injected);
     assert!(readies > 0);
     let sends = rig.rig.sends();
@@ -370,8 +320,6 @@ fn native_busy_unowned_reader_refuses_non_model_and_changed_turns_before_reserva
     ] {
         let rig = rig();
         let _registry = rig.rig.registry_on_this_thread();
-        rig.rig
-            .answer("pane.read", read(&fixture("busy_empty.ansi"), false));
         std::fs::write(&rig.rollout, format!("{records}\n")).unwrap();
         let request = Request {
             session: &rig.idle.row.owner.logical_key,

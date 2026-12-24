@@ -28,7 +28,6 @@ pub enum InputRefusal {
     Waits(super::readiness::WaitCause),
     Conflict,
     IdentityMismatch,
-    Composer(crate::services::tui_input::submission::Refusal),
     Herdr(HerdrGateRefusal),
 }
 
@@ -87,7 +86,6 @@ pub(crate) enum Protocol {
         post_paste_settle: std::time::Duration,
     },
     Codex,
-    GuardedCodex,
 }
 
 pub(crate) enum Step<'a> {
@@ -272,7 +270,6 @@ impl Plan<'_> {
             return Err(InputRun::Cancelled { confirmed: 0 });
         }
         self.outcome.enter_attempted |= enter;
-        self.outcome.composer_mutated |= self.protocol == Protocol::GuardedCodex && key.is_none();
         if claude {
             self.written = self.gate.writes() + 1;
         }
@@ -678,6 +675,18 @@ pub fn run_herdr(
     run_plan(&plan_target, target, actions, cancel_token)
 }
 
+/// `text` with a space after a last word that opens Codex's completion list, which would take the
+/// Enter that follows.
+#[cfg(unix)]
+pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
+    let last = text.split_whitespace().next_back();
+    if last.is_some_and(|word| word.starts_with(['@', '$'])) {
+        format!("{text} ").into()
+    } else {
+        text.into()
+    }
+}
+
 /// A Codex plan on a Herdr pane; only a confirmed write succeeds.
 #[cfg(unix)]
 pub(crate) fn run_codex_herdr(
@@ -685,6 +694,15 @@ pub(crate) fn run_codex_herdr(
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> PlanRun {
+    let mut actions = actions.to_vec();
+    if let [
+        ..,
+        TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text),
+        TuiInputAction::Enter,
+    ] = actions.as_mut_slice()
+    {
+        *text = past_completion(text).into_owned();
+    }
     writer(
         target.pane_id(),
         target,
@@ -692,7 +710,7 @@ pub(crate) fn run_codex_herdr(
         cancel_token,
         Protocol::Codex,
     )
-    .run(actions, |_, _, _| Ok(()))
+    .run(&actions, |_, _, _| Ok(()))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

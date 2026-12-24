@@ -132,7 +132,9 @@ where
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]
-        let native_work = native.as_ref().map(|port| (port, before_sources));
+        let native_work = native
+            .as_ref()
+            .map(|port| (port, before_sources, actor.sources.unsettled_source()));
         #[cfg(not(unix))]
         let native_work = None;
         let (needs_work, _offer) =
@@ -319,6 +321,14 @@ where
         }
         if !card_staged {
             actor.edit_tool_cards().await;
+        }
+        if restart_ready
+            && sources_resumed
+            && let Some(summary) = &mut actor.deriver.summary
+        {
+            for thoughts in summary.thoughts() {
+                actor.writer.advance_thoughts(thoughts).await;
+            }
         }
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();

@@ -7,6 +7,7 @@ impl TurnGateway for HeadlessGateway {
         &'a self,
         _channel_id: ChannelId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move { Ok(next_headless_message_id()) })
     }
@@ -29,6 +30,7 @@ impl TurnGateway for HeadlessGateway {
         _channel_id: ChannelId,
         _message_id: MessageId,
         _content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move { Ok(()) })
     }

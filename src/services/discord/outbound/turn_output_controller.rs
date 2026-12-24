@@ -853,8 +853,13 @@ mod tests {
                         origin: Some(&artifact),
                         body: "answer",
                     };
-                    assert!(guarded.send_message(channel, "answer").await.is_err());
-                    assert!(guarded.edit_message(channel, msg, "answer").await.is_err());
+                    assert!(guarded.send_message(channel, "answer", true).await.is_err());
+                    assert!(
+                        guarded
+                            .edit_message(channel, msg, "answer", true)
+                            .await
+                            .is_err()
+                    );
                     assert!(guarded.delete_message(channel, msg).await.is_err());
                     assert_eq!(gateway.send_step.load(Ordering::SeqCst), 0);
                     assert_eq!(gateway.delete_calls.load(Ordering::SeqCst), 0);
@@ -1165,6 +1170,7 @@ mod tests {
             &'a self,
             _c: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async move {
                 // transport send: record whether the lease is ALREADY committed
@@ -1187,6 +1193,7 @@ mod tests {
             _c: ChannelId,
             _m: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 // FIRST post-send await point (driven by post_send_finalize via
@@ -1592,6 +1599,7 @@ mod tests {
             &'a self,
             _c: ChannelId,
             _x: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async move {
                 self.entered_send.store(true, Ordering::SeqCst);
@@ -1604,6 +1612,7 @@ mod tests {
             _c: ChannelId,
             _m: MessageId,
             _x: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async move { Ok(()) })
         }

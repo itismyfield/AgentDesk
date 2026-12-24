@@ -81,6 +81,8 @@ def _sites(path, text, production, *, module=(), exports=None):
         scope, function = metadata[i]
         names = resolve(names, scope, aliases, module=module, exports=exports)
         accessor = names[-1]
+        if accessor == "registry" and "herdr_registry" in names:
+            accessor = "herdr_endpoints"
         rule = accessor if accessor in RULES and accessor != "boot_channels" else None
         if names[-2:-1] == ["HostKind"]:
             rule = "HostKind"
@@ -141,7 +143,7 @@ def scan(repo):
         module = min(inventory.modules[path])
         exports.update(exports_for(ts, metadata, aliases, module))
         views[path] = (ts, aliases, module)
-    names = {config["accessor"] for config in RULES.values()}
+    names = {"herdr_registry", *(config["accessor"] for config in RULES.values())}
     for key, target in exports.items():
         if resolve(target, (), {}, exports=exports)[-1] in names:
             names.add(key[-1])
