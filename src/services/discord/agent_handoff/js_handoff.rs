@@ -4,7 +4,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::start_agent_handoff_turn;
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
+use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind};
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::health::HealthRegistry;
 
@@ -26,7 +26,7 @@ impl AgentHandoffPort for HealthRegistry {
                 to_agent_id,
                 prompt,
                 channel_kind,
-                prefix,
+                prefix.then_some(HandoffMessageKind::Request),
                 None,
                 Some("js:turn.start".to_string()),
                 None,
