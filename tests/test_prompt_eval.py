@@ -174,13 +174,16 @@ class PromptEvalTests(unittest.TestCase):
         corrected = event | {"turn_id": "correction", "user_message": "use circles"}
         draft, = extract_candidates.extract_candidates([event, corrected], decide=Mock(return_value=True))
         promoted = {key: value for key, value in draft.items() if key not in ("status", "correction_turn_id")}
-        case = parse_case(promoted | dict(surface="system_prompt", tags=[]), 1)
-        api = Mock()
-        api.post.return_value = dict(answer=True, confidence=.9)
-        run_eval.compare([case], ["before"], ["after"], generator=lambda **_: "reply",
-                         judge=adapters.DecisionApiJudge(api))
-        state = api.post.call_args.args[1]["state"]
-        self.assertEqual((state.get("must_follow"), state.get("user_correction")), (["use circles"], "use circles"))
+        for stored in ({}, {"judge_question": adapters.JUDGE_QUESTION}):
+            with self.subTest(stored=stored):
+                case = parse_case(promoted | stored | dict(surface="system_prompt", tags=[]), 1)
+                api = Mock()
+                api.post.return_value = dict(answer=True, confidence=.9)
+                run_eval.compare([case], ["before"], ["after"], generator=lambda **_: "reply",
+                                 judge=adapters.DecisionApiJudge(api))
+                state = api.post.call_args.args[1]["state"]
+                self.assertEqual((state.get("must_follow"), state.get("user_correction")),
+                                 (["use circles"], "use circles"))
 
     def dry_watch(self, *diffs):
         repo, base = "fixture/source", "a" * 40
@@ -273,10 +276,11 @@ class PromptEvalTests(unittest.TestCase):
         usage = dict.fromkeys(("input_tokens", "output_tokens", "cache_read_input_tokens",
                                "cache_creation_input_tokens"), 1_000_000)
         done = subprocess.CompletedProcess([], 0, json.dumps(dict(result="ok", usage=usage)), "")
-        subject = adapters.ClaudeCliGenerator()
-        with patch("subprocess.run", return_value=done):
-            subject(prompt="p", input_text="i")
-        self.assertEqual(subject.cost_usd, 29.2)
+        for selected, expected in (({}, 29.2), ({"model": "claude-haiku-4-5"}, 7.35), ({"model": "unpriced"}, None)):
+            with self.subTest(selected=selected), patch("subprocess.run", return_value=done):
+                subject = adapters.ClaudeCliGenerator(**selected)
+                subject(prompt="p", input_text="i")
+                self.assertEqual(subject.cost_usd, expected)
 
     def test_private_terms_file_must_stay_outside_git_and_may_use_home(self):
         (self.root / "terms").write_text("Fixture Name\n")
