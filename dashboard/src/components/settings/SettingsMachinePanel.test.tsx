@@ -18,9 +18,8 @@ const evidence = (ms: number, version: string, present: boolean) => ({
 });
 const runner = {
   instance_id: "runner-example", hostname: "Build runner", effective_role: "worker", role: "runner", status: "online",
-  active_session_count: 0, execution_active: 1, execution_occupied: 1,
+  active_session_count: 0,
   capabilities: {
-    execution_capacity: { version: 1, slots: 2 },
     execution_readiness: { os: "linux", arch: "aarch64", runtime_profile: "runner", backends: ["process"], boot_id: "runner-boot",
       observed_at_ms: observed, expires_at_ms: observed + 120_000, providers: { codex: { cli_installed: true, cli_usable: true } } },
   },
@@ -91,7 +90,6 @@ afterEach(async () => {
 it("lists machines on one line and reads sessions only after one is opened", async () => {
   expect(container.textContent).toContain("1 of 2 offline");
   expect(text(0)).toContain("Build runner");
-  expect(text(0)).toContain("1/2 in use");
   expect(text(0)).not.toContain("Linux / aarch64");
   expect(reads.every((url) => url.endsWith("/nodes"))).toBe(true);
   await click(card(0).querySelector("button")!);

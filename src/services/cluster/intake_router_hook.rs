@@ -190,43 +190,29 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
         attachments: !ctx.attachment_refs.is_empty(),
         message: Some(ctx.user_msg_id),
     };
-    let mut excluded = Vec::new();
-    loop {
-        let (selected, destination) = match resolve_target(pool, &query, true, &excluded).await {
-            Ok(plan) => plan,
-            Err(decision) => return decision,
-        };
-        match destination {
-            Destination::Local(reason) => return selected.local(pool, ctx, reason).await,
-            Destination::Remote(target, labels, kind, requirements) => {
-                let decision = route_to_instance(
-                    pool,
-                    ctx,
-                    &target,
-                    &labels,
-                    selected.agent_id.as_deref().unwrap_or_default(),
-                    kind,
-                    &requirements,
-                )
-                .await;
-                if selected.capacity_ranked
-                    && matches!(&decision, IntakeRouterDecision::Blocked{reason:IntakeBlockedReason::RoutingDependencyFailed{detail}} if detail==super::execution_capacity::EXHAUSTED)
-                {
-                    excluded.push(target);
-                    continue;
-                }
-                return selected.record(pool, ctx, decision).await;
-            }
+    let (selected, destination) = match resolve_target(pool, &query, true).await {
+        Ok(plan) => plan,
+        Err(decision) => return decision,
+    };
+    match destination {
+        Destination::Local(reason) => selected.local(pool, ctx, reason).await,
+        Destination::Remote(target, labels, kind, requirements) => {
+            let decision = route_to_instance(
+                pool,
+                ctx,
+                &target,
+                &labels,
+                selected.agent_id.as_deref().unwrap_or_default(),
+                kind,
+                &requirements,
+            )
+            .await;
+            selected.record(pool, ctx, decision).await
         }
     }
 }
 
-async fn resolve_target(
-    pool: &PgPool,
-    ctx: &Placement<'_>,
-    check_owner: bool,
-    excluded: &[String],
-) -> Resolution {
+async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -> Resolution {
     let policy = match admission_policy::for_intake(pool, ctx.policy_channel_id, ctx.mode).await {
         Ok(policy) => policy,
         Err(reason) => return Err(IntakeRouterDecision::Blocked { reason }),
@@ -380,7 +366,7 @@ async fn resolve_target(
     if let Some(target) = explicit_node_override {
         return route_node_override_without_owner(pool, ctx, target, &requirements).await;
     }
-    route_by_preference(pool, ctx, &requirements, agent_default.as_deref(), excluded).await
+    route_by_preference(pool, ctx, &requirements, agent_default.as_deref()).await
 }
 
 fn log_shadowed_owner_state(
@@ -564,9 +550,6 @@ async fn route_to_instance(
                 "[intake_router] duplicate Discord message — existing row already covers it; skipping local execution"
             );
             IntakeRouterDecision::SkippedDuplicate { resolved_owner }
-        }
-        None if super::execution_capacity::is_exhausted(&error) => {
-            required_block(super::execution_capacity::EXHAUSTED.into())
         }
         None => required_block(format!("insert_pending: {error}")),
     }

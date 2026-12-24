@@ -3,6 +3,7 @@
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{Channel, ChannelId, Http, MessageId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -51,7 +52,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         return None;
     }
     let channel = ChannelId::new(target);
-    let read = channel.message(http, MessageId::new(id));
+    let read = admitted(channel.message(http, MessageId::new(id)));
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel
         || msg.id.get() != id
@@ -72,7 +73,7 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     }
     let guild = match msg.guild_id {
         Some(guild) => Some(guild),
-        None => match timeout_at(until, channel.to_channel(http)).await {
+        None => match timeout_at(until, admitted(channel.to_channel(http))).await {
             Ok(Ok(Channel::Guild(c))) if c.id == channel => Some(c.guild_id),
             Ok(Ok(Channel::Private(c))) if c.id == channel => None,
             _ => return Some(detail),
@@ -113,9 +114,6 @@ pub async fn enqueue(
         }
         _ if identity["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
-        }
-        Some(crate::services::turn_orchestrator::queued_head::v2_types::RESTART_KEYED_NOTICE) => {
-            "⚠️ 재시작 시 이 입력의 전달 여부를 확인하지 못해 원문을 보관했습니다. 중복 실행을 막기 위해 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."
         }
         Some("retained_retry_required") => {
             "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 다시 보내 주세요."

@@ -110,26 +110,35 @@ fn provider_exec_registry_conformance_invariant() {
     assert_eq!(
         channels
             .get("codex")
-            .and_then(crate::config::AgentChannel::target)
+            .and_then(crate::config::AgentChannelConfig::target)
             .as_deref(),
         Some("ch-cdx")
     );
     assert_eq!(
         channels
             .get("future-cli")
-            .and_then(crate::config::AgentChannel::target)
+            .and_then(crate::config::AgentChannelConfig::target)
             .as_deref(),
         Some("ch-future"),
         "unknown provider keys must survive rolling upgrades"
     );
     let encoded_channels =
         serde_yaml::to_string(&channels).expect("provider-keyed channels should serialize");
-    assert!(encoded_channels.contains("future-cli: ch-future"));
+    let reloaded_channels: crate::config::AgentChannels =
+        serde_yaml::from_str(&encoded_channels).expect("saved channels should deserialize");
+    assert_eq!(
+        reloaded_channels
+            .get("future-cli")
+            .and_then(crate::config::AgentChannelConfig::target)
+            .as_deref(),
+        Some("ch-future"),
+        "saving must keep unknown provider keys"
+    );
 
     let mut normalized_channels = crate::config::AgentChannels::new();
     normalized_channels.insert(
         " CoDeX ",
-        crate::config::AgentChannel::from("ch-normalized"),
+        crate::config::AgentChannelConfig::from("ch-normalized"),
     );
     assert!(normalized_channels.contains_key("codex"));
     assert_eq!(

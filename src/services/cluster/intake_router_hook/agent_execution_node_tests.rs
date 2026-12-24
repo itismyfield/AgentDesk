@@ -60,7 +60,7 @@ async fn ready_primary_without_slots_starts_there_but_unbounded_others_never_abs
         try_route_intake(&pool, &ctx).await,
         IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::RoutingDependencyFailed { detail }
-        } if detail.starts_with("no ready runner has capacity")
+        } if detail.starts_with("no ready runner satisfies")
     ));
     let targets: Vec<String> =
         sqlx::query_scalar("SELECT target_instance_id FROM intake_outbox ORDER BY id")

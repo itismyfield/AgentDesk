@@ -9,6 +9,7 @@ mod owner_port;
 mod thread_lookup_tests;
 pub(super) use owner_port::prepare as prepare_owner_rest;
 type ExecutionPermits = BTreeMap<u64, Result<Arc<OwnerPermit>, String>>;
+use adk_runtime::services::discord_http::admitted;
 use std::future::Future;
 use std::time::Duration;
 
@@ -531,7 +532,8 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
             Box::pin(async move {
                 let http = shared.serenity_http_or_token_fallback();
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
-                match serenity::ChannelId::new(channel).to_channel(&http).await {
+                let channel = serenity::ChannelId::new(channel);
+                match admitted(channel.to_channel(&http)).await {
                     Ok(serenity::Channel::Guild(channel)) => Ok(Some(channel)),
                     Ok(_) => Ok(None),
                     Err(error) => Err(error.to_string()),

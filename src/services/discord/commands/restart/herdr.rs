@@ -1,4 +1,5 @@
 //! The restart command consumes the existing exact termination and preserves waiting input.
+use adk_runtime::services::discord_http::admitted;
 use std::sync::Arc;
 
 use futures::{FutureExt, future::BoxFuture};
@@ -818,7 +819,9 @@ async fn resume_channel_labels(
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let parent_id = parent.as_ref().map(|(id, _)| *id);
         let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {
-            let read = channel.to_channel(&http).await.map_err(|_| refuse())?;
+            let read = admitted(channel.to_channel(&http))
+                .await
+                .map_err(|_| refuse())?;
             if read.id() != channel {
                 return Err(refuse());
             }
@@ -846,7 +849,7 @@ async fn resume_channel_labels(
         };
         let parent = match (parent, checked_parent) {
             (Some((id, name @ Some(_))), _) => Some((id, name)),
-            (Some((id, None)), _) => match id.to_channel(&http).await {
+            (Some((id, None)), _) => match admitted(id.to_channel(&http)).await {
                 Ok(Channel::Guild(guild)) if guild.id == id => Some((id, Some(guild.name))),
                 _ => return Err(refuse()),
             },

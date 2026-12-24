@@ -279,3 +279,33 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
         host.close().await;
     });
 }
+
+#[tokio::test]
+async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
+    use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let blocked = |_: &axum::http::Method, _: &str| Some((429, serde_json::json!({})));
+    let discord = MockDiscord::start_with(Arc::new(blocked)).await;
+    let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx = test_fixtures::gateway_context_for_test(discord.http.clone(), gateway).await;
+    let mut guild = serde_json::to_value(serenity::model::guild::Guild::default()).unwrap();
+    guild["id"] = serde_json::json!("1074200");
+    guild["channels"] = serde_json::json!([{"id": "1074201", "guild_id": "1074200", "type": 0,
+        "name": "blocked-cc", "position": 0, "permission_overwrites": []}]);
+    guild["threads"] = serde_json::json!([{"id": "1074202", "guild_id": "1074200", "type": 11,
+        "name": "blocked-thread-cc", "parent_id": "1074201", "position": 0,
+        "permission_overwrites": []}]);
+    let mut created: serenity::model::event::GuildCreateEvent =
+        serde_json::from_value(guild).unwrap();
+    ctx.cache.update(&mut created);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    test_fixtures::ready_gateway_for_test(&shared, ctx);
+    let start = |channel| {
+        super::owner_start_pane(&shared, ChannelId::new(channel), &serde_json::Value::Null)
+    };
+    for cached in [1074201, 1074202] {
+        assert!(start(cached).await.is_ok(), "{cached}");
+    }
+    assert!(start(1074203).await.is_err());
+    server.abort();
+}

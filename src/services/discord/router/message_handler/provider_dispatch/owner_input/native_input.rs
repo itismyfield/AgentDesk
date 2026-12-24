@@ -266,20 +266,26 @@ fn retry_restart_notice(
                 if !settle_restart_notices(&shared, channel, &owner, &mailbox).await? {
                     return Ok(false);
                 }
-                let http = shared.serenity_http_or_token_fallback();
-                crate::services::discord::queue_io::input_owner::notice::retry_keyed(
+                let http = || shared.serenity_http_or_token_fallback();
+                crate::services::discord::queue_io::input_owner::notice::drain(
                     pool,
                     &mailbox,
                     shared.provider.as_str(),
                     channel.get(),
-                    http.as_deref(),
+                    Some(&http),
                 )
                 .await?;
                 owes_restart_notice(&mailbox).await
             }
             .await;
             match result {
-                Ok(false) => return,
+                Ok(false) => {
+                    crate::services::discord::queue_io::input_owner::early_pending::sweep_boot(
+                        &shared, channel,
+                    )
+                    .await;
+                    return;
+                }
                 Err(error) => {
                     tracing::warn!(channel_id = channel.get(), %error, "restart notice remains owed")
                 }
