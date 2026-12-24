@@ -195,12 +195,6 @@ pub(super) fn clear_channel_state(
         discarded_message_ids.push(item.message_id);
         discarded_message_ids.extend(item.source_message_ids.iter().copied());
     }
-    let (injected, unknown_reservation) = if active == ActivePolicy::Preserve {
-        super::injected_inputs::discard_waiting_reservation(state, &protected)
-    } else {
-        (None, false)
-    };
-    discarded_message_ids.extend(injected);
     if active == ActivePolicy::Preserve {
         discarded_message_ids.retain(|id| !protected.contains(id));
         state.remint_fence.note_discarded(&discarded_message_ids);
@@ -208,7 +202,7 @@ pub(super) fn clear_channel_state(
     state.begin_queue_clear(&persistence);
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
-    persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
+    persistence.count_unknown = marker_unreadable || queue_unreadable;
     let removed_inputs = (queue_exit_events.iter())
         .map(|event| event.intervention.clone())
         .collect();
@@ -238,8 +232,6 @@ fn reserved_ids(
 }
 
 impl super::ChannelMailboxSnapshot {
-    /// Whether a `Preserve` clear of this mailbox discards anything from memory: a queued input, a
-    /// dispatch reservation with an ID the running turn does not hold, or the injection reservation.
     pub fn preserve_clear_takes_anything(&self) -> bool {
         let protected = running_turn_ids(
             self.active_user_message_id,
@@ -253,7 +245,6 @@ impl super::ChannelMailboxSnapshot {
             &self.pending_user_dispatch_source_ids,
         );
         queued.chain(reserved).any(|id| !protected.contains(&id))
-            || self.clear_takes_injection_reservation
     }
 }
 

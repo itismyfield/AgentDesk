@@ -559,18 +559,6 @@ pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
         .find_map(|event| event.row.clone())
 }
 
-pub fn unique_attempt(id: &str, transcript: &Path, frame: &str) -> bool {
-    let Some(store) = path().ok().and_then(|path| readable(&path).ok()) else {
-        return false;
-    };
-    let matching: Vec<_> = store
-        .entries
-        .iter()
-        .filter(|entry| entry.path == transcript && entry.hash == hash(frame))
-        .collect();
-    matches!(matching.as_slice(), [entry] if entry.id == id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,10 +769,6 @@ mod tests {
                 PromptObservation::InjectedSteer
             );
         }
-        assert!(
-            !unique_attempt("ca720103", &transcript, &frame),
-            "ambiguous identical frames cannot mend by body alone"
-        );
         let (_cold_root, cold_transcript, cold_session, cold_frame) = setup("codex-cold");
         register(
             ("codex", &cold_session, "ca720108", "720101"),

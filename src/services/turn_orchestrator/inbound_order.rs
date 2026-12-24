@@ -80,10 +80,7 @@ pub(super) fn claim_yields(
     }
     let background = background_defers_claim(state, turn_kind);
     let order = inbound_order_defers_claim(state, user_message_id, admission_order);
-    // An injection reservation is held outside the fail-open and dequeued-head exceptions above.
-    let behind = admission_order == TurnAdmissionOrder::BehindQueue;
-    let injection = behind && super::injected_inputs::holds_order(state);
-    background || order || injection
+    background || order
 }
 
 /// #3167 BLOCKER-2 — a background cycle that wins the freed slot ahead of the

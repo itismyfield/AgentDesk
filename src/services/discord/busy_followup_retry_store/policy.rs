@@ -325,31 +325,3 @@ pub fn auto_pick(classes: &[RetryClass]) -> Option<usize> {
     }
     None
 }
-
-/// Whether nothing but parked inputs sits in one queue layer.
-pub fn parked_only(classes: &[RetryClass]) -> bool {
-    classes.iter().all(|class| *class == RetryClass::Parked)
-}
-
-/// One queue layer as the injection check read it.
-#[derive(Clone, Copy, Debug)]
-pub enum LayerSnapshot<'a> {
-    Classes(&'a [RetryClass]),
-    Unreadable,
-}
-
-/// The backlog a later input would pass. Both layers are required; one left unchecked refuses.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BacklogLayers<'a> {
-    pub memory: Option<LayerSnapshot<'a>>,
-    pub disk: Option<LayerSnapshot<'a>>,
-}
-
-impl BacklogLayers<'_> {
-    /// Only layers read as parked-only admit a later input past them.
-    pub fn admits_later_input(&self) -> bool {
-        [self.memory, self.disk].iter().all(
-            |layer| matches!(layer, Some(LayerSnapshot::Classes(classes)) if parked_only(classes)),
-        )
-    }
-}

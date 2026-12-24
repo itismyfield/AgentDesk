@@ -56,15 +56,10 @@ fn judge_head(
     let (queued, _) = load_channel_pending_queue_checked(provider, token, channel)?;
     let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel)?;
     let heads = [state.intervention_queue.first(), queued.first()];
-    let injecting = state
-        .injection_reserved
-        .as_ref()
-        .is_some_and(|(_, lease)| Arc::strong_count(lease) > 1);
     match (state.pending_user_dispatch, marker, heads) {
-        (None, None, [None, None]) if !injecting => Ok(QueueEvidence::CheckedEmpty),
+        (None, None, [None, None]) => Ok(QueueEvidence::CheckedEmpty),
         (None, None, [Some(live), Some(saved)])
-            if !injecting
-                && !holds_front(state)
+            if !holds_front(state)
                 && state
                     .remint_fence
                     .trusts_queue(&remint_fence::namespace(persistence))
