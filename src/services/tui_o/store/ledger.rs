@@ -445,6 +445,27 @@ impl LedgerState {
         }
     }
 
+    pub(super) fn foreign_posts_settled(&self, channel: u64) -> bool {
+        let posted = |key: &UnitKey, index| {
+            key.channel_id == channel
+                && (self.excluded(key).is_some()
+                    || self
+                        .latest_piece(key, index)
+                        .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_)))))
+        };
+        self.violation().is_none()
+            && self.unresolved().is_none()
+            && self.latest.keys().all(|(key, index)| posted(key, *index))
+            && self.tool_cards().all(|(key, _)| posted(key, 0))
+            && self.tool_images.delivery_keys().all(|key| posted(&key, 0))
+            && self.input_notices.unresolved.is_empty()
+            && self
+                .input_notices
+                .evidence
+                .iter()
+                .all(|(id, evidence)| self.input_notices.terminal(self, id, evidence))
+    }
+
     pub fn blocked(&self) -> Option<(u64, u16)> {
         self.pieces.values().find_map(|piece| {
             match self.disposition(&piece.unit_key, piece.piece_index) {
