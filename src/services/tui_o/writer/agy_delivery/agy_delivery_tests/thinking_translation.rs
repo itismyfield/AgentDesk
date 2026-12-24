@@ -355,6 +355,14 @@ printf '%s\n' '{}'"#,
         poll_within(shown, WAIT_CAP, thought).await.unwrap();
     }
 
+    async fn occupy_relay(&self, busy: bool) -> Option<Controller> {
+        if !busy {
+            return None;
+        }
+        let controller = Controller::attach(&self.relay_dir, &self.header).await;
+        Some(controller.unwrap())
+    }
+
     async fn recover(&self) -> bool {
         let host = Some(HostRecovery::SameExecution);
         recover_custody(
@@ -370,12 +378,23 @@ printf '%s\n' '{}'"#,
         .unwrap()
     }
 
+    fn attached_windows(&self) -> usize {
+        let log = std::fs::read(self.relay_dir.join("relay.log")).unwrap();
+        let attached = String::from_utf8_lossy(&log)
+            .matches(r#"{"kind":"barrier""#)
+            .count();
+        assert!(attached > 0, "the fixture attached once");
+        attached
+    }
+
     async fn settle(&self) {
-        let edits = self.edits();
-        while !self.recover().await {
-            assert_eq!(
-                self.edits(),
-                edits,
+        loop {
+            let (edits, attached) = (self.edits(), self.attached_windows());
+            if self.recover().await {
+                return;
+            }
+            assert!(
+                self.edits() == edits || self.attached_windows() == attached,
                 "the window closed before the turn ended"
             );
             tokio::task::yield_now().await;
@@ -840,10 +859,11 @@ async fn resumed_turn_keeps_observing_while_translation_edit_is_blocked() {
 
 #[tokio::test]
 async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
-    for (slow, translated, ended_between_windows) in [
-        (ENGLISH, KOREAN, false),
-        (ENGLISH, KOREAN, true),
-        (SECOND, SECOND_KO, true),
+    for (slow, translated, ended_between_windows, relay_busy) in [
+        (ENGLISH, KOREAN, false, false),
+        (ENGLISH, KOREAN, false, true),
+        (ENGLISH, KOREAN, true, false),
+        (SECOND, SECOND_KO, true, false),
     ] {
         let (_live, mut requests, answer) = delayed_translation(slow, translated).await;
         let resume = async {
@@ -860,13 +880,21 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                     content: thought(SECOND),
                 });
             }
-            let (settled, ()) = tokio::join!(turn.recover(), async {
+            let mut busy = turn.occupy_relay(relay_busy).await;
+            let translating = Cell::new(false);
+            let first_window = async {
+                while !translating.get() {
+                    assert!(!turn.recover().await);
+                    drop(busy.take());
+                }
+            };
+            tokio::join!(first_window, async {
                 while !await_within(requests.recv(), WAIT_CAP).await.unwrap() {}
+                translating.set(true);
                 tokio::time::pause();
                 tokio::time::advance(std::time::Duration::from_secs(11)).await;
                 tokio::time::resume();
             });
-            assert!(!settled);
             assert!(!turn.thoughts().iter().any(|text| text == translated));
             answer.send(()).unwrap();
             let mut others = Translations::default();
@@ -894,8 +922,10 @@ async fn translation_slower_than_one_recovery_window_reaches_the_next_window() {
                 turn.shows(translated).await;
                 assert!(Arc::try_unwrap(owner).is_ok());
             } else {
+                let busy = turn.occupy_relay(relay_busy).await;
                 tokio::join!(turn.settle(), async {
                     turn.shows(KOREAN).await;
+                    drop(busy);
                     turn.write_second().await;
                     turn.proceed();
                 });

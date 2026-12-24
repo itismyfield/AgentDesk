@@ -3,32 +3,12 @@ use std::sync::{LazyLock, RwLock};
 use url::Url;
 
 static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Horizontal whitespace only (`[ \t]`, never `\s`) so the optional scheme
-    // separator cannot consume a newline and mask the FOLLOWING line while
-    // leaving a scheme-less value (e.g. `authorization: secret\nnext`) exposed.
-    // The value alternation masks RFC 7230 obs-fold continuation lines (which
-    // START with horizontal whitespace) as part of the credential: EITHER
-    // same-line content + zero-or-more folds, OR one-or-more folds when the
-    // first header line is empty (`Authorization:\r\n token`). An ordinary
-    // unindented next line is NOT consumed; a value-less header is NOT matched.
     Regex::new(
         r"(?i)\b(authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
     )
     .unwrap()
 });
 static COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Cookie values have no authentication-scheme prefix. Preserve only the
-    // header name, colon, and surrounding horizontal whitespace, then mask the
-    // entire value. Reusing the Authorization prefix rule here would leak the
-    // first whitespace-delimited cookie token as a false "scheme".
-    //
-    // Match the same RFC 7230 obs-fold shapes as AUTH_HEADER_RE while leaving
-    // an ordinary unindented following line untouched.
-    // The leading boundary rejects every RFC `tchar`, preventing a suffix
-    // match inside distinct names such as `X-Cookie` or `CookieJar`. Quoted
-    // header arguments are handled by quote-aware rules below so the closing
-    // delimiter and following shell command are not consumed as header value.
-    // Multiline mode lets `^` recognize each header line.
     Regex::new(
         r#"(?im)((?:^|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
     )
@@ -38,10 +18,6 @@ const HEADER_OPTION_PATTERN: &str =
     r"(?:-[A-Za-z]*?H[ \t]*(?:\\\r?\n[ \t]*)*|(?i:--header)(?:[ \t]+|=[ \t]*)(?:\\\r?\n[ \t]*)*)";
 const CURL_COOKIE_OPTION_PATTERN: &str =
     r"(?:-[A-Za-z]*?b[ \t]*(?:\\\r?\n[ \t]*)*|(?i:--cookie)(?:[ \t]+|=[ \t]*)(?:\\\r?\n[ \t]*)*)";
-// A shell word can concatenate unquoted, single-quoted, double-quoted, and
-// ANSI-C-quoted fragments without whitespace. Backslash-newline is part of the
-// same logical word, and quoted fragments may contain literal newlines. Keep
-// this grammar shared so header and curl-cookie options cannot drift apart.
 const SHELL_WORD_FRAGMENT_PATTERN: &str = r#"(?:\\(?:\r?\n[ \t]*|[^\r\n])|[^ \t\r\n;&|()<>'"$\\]|'[^']*'|"(?:\\(?:\r?\n|[^\r\n])|[^"\\])*"|\$'(?:\\(?:\r?\n|[^\r\n])|[^'\\])*')"#;
 
 const COOKIE_NAME_PATTERN: &str = r"(?i:set-cookie|cookie)[ \t]*:[ \t]*";
@@ -107,34 +83,16 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     )
 });
 static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Prefix-only detector for a relay tail that begins mid-line. It never
-    // materializes the matched value; callers use it only to decide whether an
-    // already-bounded partial line must be dropped. Quotes are accepted as
-    // shell delimiters, including clustered/long curl header options, so
-    // `X-Cookie` remains distinct from a sensitive header name.
     Regex::new(&format!(
         r#"(?m)(?:^|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
         HEADER_OPTION_PATTERN
     ))
     .unwrap()
 });
-// Capture group 1 = key (+ optional surrounding `"`/`'` quote) + `=`/`:`
-// separator; group 2 = the value, EITHER a quoted string (whole body incl.
-// inner spaces, escape-aware so a `\"` inside cannot end the match early and
-// leak the tail) OR an unquoted run of non-whitespace. The unquoted branch is
-// `\S+` (NOT `[^\s,}]+`): in env/assignment forms a `,` or `}` is part of the
-// value (`PASSWORD=abc,def`), so stopping at them left the tail exposed — and
-// real JSON/object string values are quoted, so they take the quoted branch and
-// keep their `,`/`}` delimiter intact regardless. Handles `K=v`, `k: v`, JSON
-// `"k": "v"`, single-quoted `'k': 'v'` dict dumps, and quoted multi-token values.
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(['"]?[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*['"]?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)"#)
         .unwrap()
 });
-// PEM-encoded private keys span multiple whitespace-separated tokens and lines,
-// so the single-token ASSIGNMENT_RE value capture (`[^\s]+`) cannot mask the
-// whole body. Mask the entire `BEGIN..END ... PRIVATE KEY` block as one unit so
-// no portion of the key material survives in prompt/log paths.
 static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
         .unwrap()
@@ -205,8 +163,6 @@ pub fn register_common_env_secrets() {
     }
 
     for (key, value) in std::env::vars() {
-        // Normalize hyphens to underscores so hyphenated names exported via the
-        // `env 'GITHUB-PRIVATE-KEY=...'` form are matched just like underscore names.
         let upper = key.to_ascii_uppercase().replace('-', "_");
         if upper.contains("TOKEN")
             || upper.contains("SECRET")
@@ -284,10 +240,6 @@ fn replace_generic_cookie_headers(input: &str, marker: &str) -> String {
     let mut output = String::with_capacity(input.len());
     let mut cursor = 0;
 
-    // The specialized passes have already sanitized curl header arguments.
-    // Protect only their option/header prefix from the generic header matcher:
-    // the value and every surrounding span stay visible to generic matching,
-    // so a distinct Cookie header on the same physical line cannot be skipped.
     for option_prefix in SHELL_COOKIE_HEADER_OPTION_RE.find_iter(input) {
         output.push_str(&replace_header_value(
             &input[cursor..option_prefix.start()],
@@ -305,22 +257,11 @@ fn replace_generic_cookie_headers(input: &str, marker: &str) -> String {
     output
 }
 
-/// Redact sensitive HTTP header values while preserving useful header context.
-///
-/// Authorization keeps a recognized authentication scheme (for example,
-/// `Bearer`) so diagnostics remain actionable. Cookie and Set-Cookie values are
-/// always masked in full because their first token is secret material, not a
-/// scheme. `marker` lets each presentation surface retain its existing
-/// redaction vocabulary without duplicating the parsing rules.
 pub fn redact_sensitive_headers(input: &str, marker: &str) -> String {
     let redacted = replace_header_value(input, &AUTH_HEADER_RE, marker);
     redact_cookie_headers(&redacted, marker)
 }
 
-/// Redact Cookie and Set-Cookie values without applying Authorization parsing.
-///
-/// Compact command renderers use their own token-aware Authorization display
-/// rules, but still share this stricter whole-cookie contract.
 pub fn redact_cookie_headers(input: &str, marker: &str) -> String {
     let redacted = replace_each(input, &*COOKIE_HEADER_ARGUMENT_RES, marker);
     let redacted = redact_curl_cookie_options(&redacted, marker);
@@ -337,24 +278,12 @@ fn is_cookie_header_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
 }
 
-/// Serialize a JSON value compactly after redacting Cookie-bearing strings.
-///
-/// Redacting before serialization avoids JSON quote/escape boundaries blocking
-/// the text matcher. Cookie/Set-Cookie map values and contextual array values
-/// (for example `["Cookie", "session=secret"]`) are opaque credentials even
-/// when the value itself lacks a header prefix. Writing directly to the output
-/// also avoids cloning the complete Value, and sanitizes object keys without
-/// key-collision loss.
 pub fn serialize_json_with_redacted_cookie_headers(
     value: &serde_json::Value,
     marker: &str,
 ) -> String {
     fn push_redacted_cookie_value(output: &mut String, value: &serde_json::Value, marker: &str) {
         match value {
-            // Header maps commonly represent repeated Set-Cookie values as an
-            // array. Preserve its arity for useful diagnostics while treating
-            // every element as credential material. Objects remain opaque as a
-            // whole because their keys can themselves contain cookie data.
             serde_json::Value::Array(values) => {
                 output.push('[');
                 for (index, value) in values.iter().enumerate() {
@@ -435,9 +364,6 @@ pub fn redact_assignments(input: &str) -> String {
     ASSIGNMENT_RE
         .replace_all(input, |captures: &regex::Captures<'_>| {
             let key_sep = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            // `*_ID` / `*-ID` fields (e.g. `private_key_id`, `api-key-id`) are
-            // identifiers, not secrets — leave them intact instead of masking a
-            // non-secret value.
             let key_name = key_sep
                 .trim_end()
                 .trim_end_matches([':', '='])
@@ -462,8 +388,6 @@ pub fn redact_assignments(input: &str) -> String {
 }
 
 pub fn redact_known_secrets(input: &str) -> String {
-    // Mask whole PEM private-key blocks first so later single-token rules cannot
-    // leave the key body behind, and so the registered-secret pass is unaffected.
     let redacted = PRIVATE_KEY_BLOCK_RE.replace_all(input, "***");
     let redacted = POSTGRES_DSN_RE.replace_all(&redacted, |captures: &regex::Captures<'_>| {
         mask_dsn_password(captures.get(0).map(|m| m.as_str()).unwrap_or_default())
@@ -537,8 +461,6 @@ mod tests {
 
     #[test]
     fn auth_header_scheme_less_value_does_not_leak_into_next_line() {
-        // #3440 codex [High]: a scheme-less authorization value followed by a
-        // newline must mask the value, not consume the `\n` and expose it.
         let redacted = redact_known_secrets("authorization: plain-secret\nvisible next line");
         assert!(!redacted.contains("plain-secret"), "leaked: {redacted}");
         assert!(redacted.contains("authorization: ***"));
@@ -966,8 +888,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn private_key_colon_json_and_quoted_values_are_masked() {
-        // #3440 codex [High]: colon, JSON-quoted-key, and quoted multi-token
-        // values were slipping through the `=`-only single-token capture.
         let redacted = redact_known_secrets(
             "private_key: pk-colon-secret\n{\"private_key\": \"pk-json-secret\"}\nPRIVATE_KEY=\"abc def ghi\"\nAPI_KEY = 'quoted-api-secret'",
         );
@@ -992,8 +912,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn single_quoted_secret_keys_are_masked() {
-        // #3440 codex round 2 [High]: Python/JSON5 dict dumps quote the KEY with
-        // `'...'`, which the `"`-only key pattern let slip through entirely.
         let redacted = redact_known_secrets("{'private_key': 'pk-single', 'note': 'keep'}");
         assert!(
             !redacted.contains("pk-single"),
@@ -1007,9 +925,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn unquoted_value_with_comma_or_brace_is_fully_masked() {
-        // #3440 codex round 5 [High]: in env/assignment forms `,` and `}` are
-        // part of the value, so the unquoted branch must consume them rather
-        // than stop early and leak the tail.
         let redacted = redact_known_secrets("PASSWORD=abc,def\nPRIVATE_KEY=abc}def");
         assert!(
             !redacted.contains("def"),
@@ -1023,7 +938,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             redacted.contains("PRIVATE_KEY=***"),
             "key/sep lost: {redacted}"
         );
-        // A genuinely quoted JSON value still keeps its trailing delimiter.
         let json = redact_known_secrets("{\"api_key\": \"abc\", \"id\": 7}");
         assert!(!json.contains("abc"), "json value leak: {json}");
         assert!(json.contains("\"id\": 7"), "delimiter corrupted: {json}");
@@ -1031,8 +945,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn escaped_quote_in_quoted_value_does_not_leak_tail() {
-        // #3440 codex round 2 [High]: an escaped `\"` inside a quoted value ended
-        // the non-escape-aware match early, leaking the trailing secret bytes.
         let redacted = redact_known_secrets(r#"PASSWORD="abc\"tail-secret""#);
         assert!(
             !redacted.contains("tail-secret"),
@@ -1046,9 +958,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn folded_auth_header_continuation_is_masked() {
-        // #3440 codex round 2 [Medium]: an RFC 7230 obs-fold continuation line
-        // (starts with whitespace) carries the wrapped credential and must be
-        // masked too; an ordinary unindented next line stays visible.
         let redacted =
             redact_known_secrets("Authorization: Bearer\r\n token-on-continuation\nplain line");
         assert!(
@@ -1063,9 +972,6 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn folded_auth_header_with_empty_first_line_is_masked() {
-        // #3440 codex round 3 [High]: an obs-fold header whose first line is
-        // empty (`Authorization:\r\n token`) put the whole credential on the
-        // continuation line; the `[^\r\n]+`-first value missed it entirely.
         let redacted =
             redact_known_secrets("Authorization:\r\n token-on-empty-first-line\nplain line");
         assert!(
@@ -1080,14 +986,12 @@ curl --cookie 'session='adjacent-four https://four.test"#,
 
     #[test]
     fn identifier_id_fields_are_not_over_redacted() {
-        // #3440 codex [Low]: `*_ID` / `*-ID` are identifiers, not secrets.
         let redacted = redact_known_secrets("private_key_id=not-secret-id api-key-id: visible-id");
         assert!(
             redacted.contains("not-secret-id"),
             "over-redacted: {redacted}"
         );
         assert!(redacted.contains("visible-id"), "over-redacted: {redacted}");
-        // ...but a real PRIVATE_KEY adjacent to an _ID field is still masked.
         let mixed = redact_known_secrets("PRIVATE_KEY_ID=keep-id PRIVATE_KEY=mask-me");
         assert!(mixed.contains("keep-id"));
         assert!(!mixed.contains("mask-me"), "real key leaked: {mixed}");
@@ -1098,12 +1002,10 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         let pem = "context before\nGITHUB_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\nMIIBVAIBADANBgkqhkiG9w0BAQEF\nAASCAj8wggI7AgEAAoIBAQDLEAK=\n-----END RSA PRIVATE KEY-----\ncontext after";
         let redacted = redact_known_secrets(pem);
 
-        // The entire key body and PEM armor must be gone, including interior lines.
         assert!(!redacted.contains("MIIBVAIBADANBgkqhkiG9w0BAQEF"));
         assert!(!redacted.contains("AASCAj8wggI7AgEAAoIBAQDLEAK="));
         assert!(!redacted.contains("BEGIN RSA PRIVATE KEY"));
         assert!(!redacted.contains("END RSA PRIVATE KEY"));
-        // Surrounding non-secret context is preserved.
         assert!(redacted.contains("context before"));
         assert!(redacted.contains("context after"));
         assert!(redacted.contains("GITHUB_PRIVATE_KEY=***"));

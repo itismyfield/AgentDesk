@@ -387,6 +387,50 @@ pub(crate) fn codex_announced_body(record: &Value) -> Option<String> {
     codex_text(item).filter(|text| !text.trim().is_empty())
 }
 
+pub(crate) fn codex_async_question(value: &Value) -> bool {
+    let item = &value["payload"]["item"];
+    value["type"] == "event_msg"
+        && value["payload"]["type"] == "item_completed"
+        && item["type"] == "AgentMessage"
+        && item["delivery"] == "async"
+        && item["id"].as_str().is_some_and(|id| !id.is_empty())
+        && item.get("text").is_none()
+        && item["questions"].as_array().is_some_and(|questions| {
+            !questions.is_empty()
+                && questions
+                    .iter()
+                    .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
+        })
+}
+
+fn codex_rendered_question(questions: &[Value], content: &Value) -> bool {
+    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
+        return false;
+    };
+    let (Some(title), Some(options), Some(text)) = (
+        question["title"].as_str(),
+        question["options"].as_array(),
+        part["text"].as_str(),
+    ) else {
+        return false;
+    };
+    if part["type"] != "Text" || options.is_empty() {
+        return false;
+    }
+    let mut rendered = title.to_owned();
+    for option in options {
+        let Some(option) = option.as_str() else {
+            return false;
+        };
+        rendered.push_str("\n- ");
+        rendered.push_str(option);
+    }
+    text == rendered
+}
+
 fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {

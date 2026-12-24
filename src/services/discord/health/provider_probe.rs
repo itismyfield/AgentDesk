@@ -8,8 +8,8 @@ use serde::Serialize;
 use super::e2e_cells::E2eCells;
 use super::provider_reasons::{
     PROVIDER_DEFERRED_HOOKS_BACKLOG, PROVIDER_DISCONNECTED, PROVIDER_GATEWAY_STANDBY,
-    PROVIDER_PENDING_QUEUE_DEPTH, PROVIDER_RECONCILE_IN_PROGRESS, PROVIDER_RECONCILE_STALLED,
-    PROVIDER_RECOVERING_CHANNELS, PROVIDER_RESTART_PENDING,
+    PROVIDER_RECONCILE_IN_PROGRESS, PROVIDER_RECONCILE_STALLED, PROVIDER_RECOVERING_CHANNELS,
+    PROVIDER_RESTART_PENDING,
 };
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover};
@@ -64,7 +64,6 @@ struct ProviderProbeSignals {
     /// false, to bound how long the block stays anonymous (#5449).
     reconcile_age: Duration,
     deferred_hooks: usize,
-    queue_depth: usize,
     recovering_channels: usize,
     /// This node leaves some of the provider's writer channels to the gateway, cannot tell, or
     /// refuses the provider's intake outright.
@@ -157,7 +156,6 @@ pub(super) fn probe_provider(
             reconcile_done,
             reconcile_age,
             deferred_hooks,
-            queue_depth,
             recovering_channels,
             tui_output_requires_gateway: gateway_channels != Some(0),
             role_expected_standby: super::role_expected::configured_runner(),
@@ -261,13 +259,6 @@ fn classify_provider(
         degraded_reasons.push(format!(
             "provider:{provider_name}:{PROVIDER_DEFERRED_HOOKS_BACKLOG}:{}",
             signals.deferred_hooks
-        ));
-    }
-    if signals.queue_depth > 0 {
-        status = status.worsen(HealthStatus::Degraded);
-        degraded_reasons.push(format!(
-            "provider:{provider_name}:{PROVIDER_PENDING_QUEUE_DEPTH}:{}",
-            signals.queue_depth
         ));
     }
     if signals.recovering_channels > 0 {
@@ -486,12 +477,10 @@ mod tests {
         assert_eq!(mixed.queue_depth, 2);
         assert!(!mixed.fully_recovered);
         assert_eq!(mixed.status, HealthStatus::Degraded);
-        for reason in [
-            "provider:claude:pending_queue_depth:2",
-            "provider:claude:recovering_channels:1",
-        ] {
-            assert!(mixed.degraded_reasons.iter().any(|r| r == reason));
-        }
+        assert_eq!(
+            mixed.degraded_reasons,
+            ["provider:claude:recovering_channels:1"]
+        );
     }
 
     #[tokio::test]
@@ -559,6 +548,38 @@ mod tests {
             .map(str::to_string)
             .collect();
         (status, json, own)
+    }
+
+    #[tokio::test]
+    async fn queued_input_keeps_provider_health_healthy() {
+        if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::queued_input_keeps_provider_health_healthy"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let registry = HealthRegistry::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        shared.bot_connected.store(true, Ordering::Relaxed);
+        shared.restart.reconcile_done.store(true, Ordering::Relaxed);
+        registry.register("codex".to_string(), shared.clone()).await;
+        let channel = ChannelId::new(NEXT_STANDBY_TEST_CHANNEL.fetch_add(1, Ordering::Relaxed));
+        let queued = crate::services::discord::mailbox_enqueue_intervention(
+            &shared,
+            &crate::services::provider::ProviderKind::Codex,
+            channel,
+            crate::services::discord::health::test_support::queued(channel.get() + 1),
+        )
+        .await;
+        assert!(queued.enqueued);
+
+        let json = serde_json::to_value(build_health_snapshot(&registry).await).unwrap();
+
+        assert_eq!(json["providers"][0]["queue_depth"], 1);
+        assert_eq!(json["degraded_reasons"], serde_json::json!([]));
+        assert_eq!(json["status"], "healthy");
     }
 
     #[tokio::test]
@@ -635,7 +656,6 @@ mod tests {
             reconcile_done: false,
             reconcile_age,
             deferred_hooks: 0,
-            queue_depth: 0,
             recovering_channels: 0,
             tui_output_requires_gateway: false,
             role_expected_standby: false,
@@ -676,7 +696,6 @@ mod tests {
                 reconcile_done: false,
                 reconcile_age: RECONCILE_STALL_AFTER,
                 deferred_hooks: 1,
-                queue_depth: 1,
                 recovering_channels: 1,
                 tui_output_requires_gateway: true,
                 role_expected_standby: false,
@@ -691,7 +710,6 @@ mod tests {
                 reconcile_done: true,
                 reconcile_age: Duration::ZERO,
                 deferred_hooks: 0,
-                queue_depth: 0,
                 recovering_channels: 0,
                 tui_output_requires_gateway: false,
                 role_expected_standby: false,

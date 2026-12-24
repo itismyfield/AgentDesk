@@ -79,4 +79,5 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     .expect("the real supervisor never published its active Unbound observation");
     assert_eq!(status["reason"], "no_session");
     assert!(!status["observed_at"].is_null());
+    rig.close().await;
 }

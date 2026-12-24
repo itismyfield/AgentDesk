@@ -1028,10 +1028,6 @@ async fn drop_owned_test_database_with_options(
         best_effort_drop_test_database_with_options(admin_options, &ownership.database_name, label)
             .await;
     if let Err(error) = result {
-        // Keep the token available for the caller's unwind/backstop retry only
-        // when DROP was not confirmed. Once DROP succeeds, a later admin-pool
-        // close timeout is still an error, but the already-deleted database's
-        // ownership token must remain consumed.
         if !error.drop_succeeded {
             restore_test_database_ownership(ownership);
         }
@@ -1216,17 +1212,24 @@ async fn drop_test_database_with_options(
     database_name: &str,
     label: &str,
 ) -> Result<(), TestDatabaseDropError> {
-    let admin_pool = match connect_test_pool_with_options(
-        admin_options,
+    use sqlx::Connection;
+
+    let options =
+        admin_options.options([("statement_timeout", TEST_POSTGRES_OP_TIMEOUT.as_millis())]);
+    let admin_pool = connect_test_pool_with_options(
+        options,
         &format!("{label} admin"),
         TEST_POSTGRES_ADMIN_POOL_MAX_CONNECTIONS,
     )
     .await
-    {
-        Ok(pool) => pool,
-        Err(error) => return Err(TestDatabaseDropError::before_drop(error)),
-    };
-    if let Err(error) = run_test_postgres_sqlx_op(
+    .map_err(TestDatabaseDropError::before_drop)?;
+    let mut admin =
+        run_test_postgres_sqlx_op(&format!("{label} acquire admin"), admin_pool.acquire())
+            .await
+            .map_err(TestDatabaseDropError::before_drop)?
+            .detach();
+    drop(admin_pool);
+    run_test_postgres_sqlx_op(
         &format!("{label} terminate postgres test db sessions {database_name}"),
         sqlx::query(
             "SELECT pg_terminate_backend(pid)
@@ -1235,54 +1238,44 @@ async fn drop_test_database_with_options(
                AND pid <> pg_backend_pid()",
         )
         .bind(database_name)
-        .execute(&admin_pool),
+        .execute(&mut admin),
+    )
+    .await
+    .map_err(TestDatabaseDropError::before_drop)?;
+    let drop_sql = format!("DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)");
+    let reason = match tokio::time::timeout(
+        TEST_POSTGRES_OP_TIMEOUT,
+        sqlx::query(sqlx::AssertSqlSafe(drop_sql.as_str())).execute(&mut admin),
     )
     .await
     {
-        let message = match close_test_pool(admin_pool, &format!("{label} admin")).await {
-            Ok(()) => error,
-            Err(close_error) => {
-                format!("{error}; failed to close postgres admin pool: {close_error}")
-            }
-        };
-        return Err(TestDatabaseDropError::before_drop(message));
-    }
-    let drop_sql = format!("DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)");
-    let mut last_error = None;
-    for attempt in 1..=3 {
-        match run_test_postgres_sqlx_op(
-            &format!("{label} drop postgres test db {database_name}"),
-            sqlx::query(sqlx::AssertSqlSafe(drop_sql.as_str())).execute(&admin_pool),
-        )
-        .await
-        {
-            Ok(_) => {
-                last_error = None;
-                break;
-            }
-            Err(error) => {
-                last_error = Some(error);
-                if attempt < 3 {
-                    tokio::time::sleep(Duration::from_millis(100 * attempt)).await;
-                }
-            }
+        Ok(Ok(_)) => {
+            return run_test_postgres_sqlx_op(
+                &format!("{label} close postgres admin"),
+                admin.close(),
+            )
+            .await
+            .map_err(TestDatabaseDropError::after_drop);
         }
-    }
-    if let Some(error) = last_error {
-        let message = match close_test_pool(admin_pool, &format!("{label} admin")).await {
-            Ok(()) => error,
-            Err(close_error) => {
-                format!("{error}; failed to close postgres admin pool: {close_error}")
+        Ok(Err(error)) => {
+            if !matches!(
+                error
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref(),
+                Some("57014" | "55P03")
+            ) {
+                return Err(TestDatabaseDropError::before_drop(format!(
+                    "{label} drop postgres test db {database_name}: {error}"
+                )));
             }
-        };
-        return Err(TestDatabaseDropError::before_drop(message));
-    }
-    // The SQL DROP has succeeded at this point. A later pool-close failure is
-    // reported as an error, but must not make the caller restore the token for
-    // a database that is already gone.
-    if let Err(error) = close_test_pool(admin_pool, &format!("{label} admin")).await {
-        return Err(TestDatabaseDropError::after_drop(error));
-    }
+            error.to_string()
+        }
+        Err(_) => format!("timed out after {}s", TEST_POSTGRES_OP_TIMEOUT.as_secs()),
+    };
+    eprintln!(
+        "{label} DROP DATABASE {database_name}: {reason}; deferring to fixture reclamation without retry"
+    );
     Ok(())
 }
 

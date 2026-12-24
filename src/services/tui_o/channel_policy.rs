@@ -2,7 +2,7 @@
 //! PG execution authority is read separately before foreign-store diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -50,7 +50,8 @@ pub struct BootChannels {
     sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
-    foreign_stores: BTreeSet<u64>,
+    foreign_stores: BTreeMap<u64, Arc<Once>>,
+    store_root: Option<std::path::PathBuf>,
     execution: Arc<Mutex<BTreeMap<u64, super::ownership::execution::View>>>,
     execution_install: Arc<Mutex<()>>,
     execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
@@ -339,7 +340,8 @@ impl BootChannels {
             sites,
             configured_id,
             candidates: BTreeMap::new(),
-            foreign_stores: BTreeSet::new(),
+            foreign_stores: BTreeMap::new(),
+            store_root: None,
             execution: Arc::default(),
             execution_install: Arc::default(),
             execution_read_pool: Arc::default(),
@@ -383,7 +385,9 @@ impl BootChannels {
                 return true;
             }
             if *state != Adoption::Pending {
-                self.foreign_stores.insert(channel);
+                self.foreign_stores
+                    .entry(channel)
+                    .or_insert_with(|| Arc::new(Once::new()));
             }
             false
         });
@@ -428,8 +432,12 @@ impl BootChannels {
         Ok(self)
     }
 
-    fn foreign_store_alarm(&self, channel: u64) {
+    fn foreign_store_alarm(&self, channel: u64, reported: &Once) {
         if let Site::Foreign { home } = self.site(channel) {
+            if self.foreign_output_settled(channel) == Some(true) {
+                reported.call_once(|| tracing::info!(channel, %home, "[tui_o] non-home local O store has no undelivered output"));
+                return;
+            }
             AlarmRouter::for_process(None, None).raise_at(
                 channel,
                 &WriterAlarm::Halted {
@@ -654,8 +662,10 @@ impl BootChannels {
         remote_owner: Option<(String, bool)>,
     ) {
         use super::ownership::execution::View;
-        if self.foreign_stores.contains(&channel) && !matches!(&permit, Some(Ok(_))) {
-            self.foreign_store_alarm(channel);
+        if !matches!(&permit, Some(Ok(_)))
+            && let Some(reported) = self.foreign_stores.get(&channel)
+        {
+            self.foreign_store_alarm(channel, reported);
         }
 
         let _install = self
