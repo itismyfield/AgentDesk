@@ -120,6 +120,7 @@ fn crash_then_next_input(case: Left) {
     let writer = format!("{}#{}", rig.socket().display(), PANE);
     let leaf = |attached: Attached, notice: Option<Arc<Notice>>| {
         effect::created(
+            true,
             Box::new(move |frame: String| {
                 guarded_outcome::capture_preparation(|| {
                     let (sender, _receiver) = std::sync::mpsc::channel();

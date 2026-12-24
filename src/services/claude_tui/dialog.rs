@@ -1,38 +1,29 @@
-use crate::services::codex_tui::input::strip_ansi_escape_sequences;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
     SessionPaused,
-    Numbered,
-}
-
-pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
-    plain_dialog_kind(&strip_ansi_escape_sequences(pane))
 }
 
 pub(crate) fn session_dialog_kind(
+    root: Option<&Path>,
     session: &str,
     transcript: &Path,
-    pane: &str,
+    plain: &str,
 ) -> Option<DialogKind> {
-    let plain = strip_ansi_escape_sequences(pane);
-    let kind = plain_dialog_kind(&plain);
+    let kind = plain_dialog_kind(plain);
     let native = transcript.file_stem().unwrap_or_default().to_string_lossy();
     let event = format!("{session}-{native}");
-    keep_paused_screen(&event, &plain, kind == Some(DialogKind::SessionPaused));
+    keep_paused_screen(root, &event, plain, kind == Some(DialogKind::SessionPaused));
     kind
 }
 
 fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
-    if session_paused(plain) {
-        return Some(DialogKind::SessionPaused);
-    }
-    numbered_dialog(plain).then_some(DialogKind::Numbered)
+    session_paused(plain).then_some(DialogKind::SessionPaused)
 }
 
-fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
-    let Some(root) = crate::config::runtime_root() else {
+fn keep_paused_screen(root: Option<&Path>, session: &str, plain: &str, paused: bool) {
+    let Some(root) = root else {
         if paused {
             tracing::warn!(session, "session paused screen not kept: no runtime root");
         }
@@ -121,35 +112,6 @@ fn esc_to_cancel(row: &str) -> bool {
         .any(|hint| hint.trim().eq_ignore_ascii_case("Esc to cancel"))
 }
 
-fn numbered_dialog(plain: &str) -> bool {
-    let lines: Vec<&str> = plain
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let footer = lines
-        .iter()
-        .rposition(|line| line.to_ascii_lowercase().contains("esc to cancel"));
-    let Some(footer) = footer.filter(|at| lines.len() - at <= 2) else {
-        return false;
-    };
-    let above = &lines[footer.saturating_sub(12)..footer];
-    let Some(question) = above.iter().rposition(|line| line.ends_with('?')) else {
-        return false;
-    };
-    let numbers: Vec<&str> = (above[question + 1..].iter())
-        .filter_map(|line| {
-            let line = line.trim_start_matches('\u{276f}').trim_start();
-            let (number, rest) = line.split_once(". ")?;
-            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty())
-                .then_some(number)
-        })
-        .collect();
-    numbers.len() >= 2
-        && numbers[0] == "1"
-        && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{DialogKind, session_dialog_kind};
@@ -170,7 +132,12 @@ mod tests {
 
     fn observe_pause(transcript: &str) {
         assert_eq!(
-            session_dialog_kind(SESSION, Path::new(transcript), PAUSED),
+            session_dialog_kind(
+                crate::config::runtime_root().as_deref(),
+                SESSION,
+                Path::new(transcript),
+                PAUSED
+            ),
             Some(DialogKind::SessionPaused)
         );
     }
@@ -204,7 +171,12 @@ mod tests {
         observe_pause("s1.jsonl");
         observe_pause("s1.jsonl");
         assert_captures(root.path(), 1);
-        let baked = session_dialog_kind(SESSION, Path::new("s1.jsonl"), "✻ Baked for 2s");
+        let baked = session_dialog_kind(
+            crate::config::runtime_root().as_deref(),
+            SESSION,
+            Path::new("s1.jsonl"),
+            "✻ Baked for 2s",
+        );
         assert_eq!(baked, None);
         observe_pause("s1.jsonl");
         assert_captures(root.path(), 2);

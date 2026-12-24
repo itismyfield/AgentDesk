@@ -549,6 +549,15 @@ async fn create_routine_thread(
                 parent_channel_id.get()
             )
         })?;
+    if thread.parent_id == Some(parent_channel_id)
+        && thread.kind == poise::serenity_prelude::ChannelType::PublicThread
+        && thread.id != parent_channel_id
+    {
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            thread.id,
+            parent_channel_id,
+        );
+    }
     Ok((thread.id, resolved.bot))
 }
 

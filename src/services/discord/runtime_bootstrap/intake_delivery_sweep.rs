@@ -1,8 +1,7 @@
 //! Periodic recovery of stale open intake-delivery debt.
 
 use crate::db::intake_outbox_delivery_proof::{
-    DurableInflightLiveness, durable_inflight_liveness_sql, list_stale_dispatched,
-    list_stale_spawned, open_stamp_debt_exists, settle_dispatched_unknown, settle_spawned_unknown,
+    DurableInflightLiveness, SettlementPhase, durable_inflight_liveness_sql, open_stamp_debt_exists,
 };
 use crate::services::discord::SharedData;
 use chrono::{DateTime, Duration, Utc};
@@ -107,26 +106,17 @@ async fn stale_counts(pool: &PgPool, cutoffs: SweepCutoffs) -> Result<(i64, i64)
     .await
 }
 
-async fn settle_dispatched(
+async fn settle(
     pool: &PgPool,
+    phase: SettlementPhase,
     id: i64,
     cutoff: DateTime<Utc>,
     heartbeat_fresh: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let mut transaction = begin_settlement_transaction(pool).await?;
-    let won = settle_dispatched_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
-    transaction.commit().await?;
-    Ok(won)
-}
-
-async fn settle_spawned(
-    pool: &PgPool,
-    id: i64,
-    cutoff: DateTime<Utc>,
-    heartbeat_fresh: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let mut transaction = begin_settlement_transaction(pool).await?;
-    let won = settle_spawned_unknown(&mut transaction, id, cutoff, heartbeat_fresh).await?;
+    let won = phase
+        .settle(&mut transaction, id, cutoff, heartbeat_fresh)
+        .await?;
     transaction.commit().await?;
     Ok(won)
 }
@@ -164,56 +154,43 @@ pub(super) async fn sweep_once(
     }
     let limit = limit.clamp(1, 500);
     let totals = stale_counts(pool, cutoffs).await?;
-    let dispatched = list_stale_dispatched(pool, cutoffs.dispatched, limit).await?;
-    let spawned = list_stale_spawned(pool, cutoffs.spawned, limit).await?;
+    let dispatched = SettlementPhase::Dispatched
+        .stale(pool, cutoffs.dispatched, limit)
+        .await?;
+    let spawned = SettlementPhase::Spawned
+        .stale(pool, cutoffs.spawned, limit)
+        .await?;
     let mut stats = SweepStats {
         truncated_dispatched: (totals.0 - dispatched.len() as i64).max(0),
         truncated_spawned: (totals.1 - spawned.len() as i64).max(0),
         ..SweepStats::default()
     };
-    for row in dispatched {
-        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.dispatched).await;
-        match signal {
-            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
-            Err(error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
-                continue;
+    for (phase, cutoff, rows) in [
+        (SettlementPhase::Dispatched, cutoffs.dispatched, dispatched),
+        (SettlementPhase::Spawned, cutoffs.spawned, spawned),
+    ] {
+        let label = phase.status().as_str();
+        for id in rows {
+            let signal = live_signal(pool, id, cutoffs.heartbeat_fresh, cutoff).await;
+            match signal {
+                Ok(signal) if note_skip(&mut stats, signal, id) => continue,
+                Err(error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "intake delivery live signal was unreadable; deferring settlement");
+                    continue;
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        match settle_dispatched(pool, row.id, cutoffs.dispatched, cutoffs.heartbeat_fresh).await {
-            Ok(true) => stats.settled += 1,
-            Ok(false) => {}
-            Err(error) if is_lock_timeout(&error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "stale dispatched settlement lock timed out; deferring ambiguous row");
-            }
-            Err(error) => {
-                tracing::error!(outbox_id = row.id, %error, "stale dispatched settlement failed")
-            }
-        }
-    }
-    for row in spawned {
-        let signal = live_signal(pool, row.id, cutoffs.heartbeat_fresh, cutoffs.spawned).await;
-        match signal {
-            Ok(signal) if note_skip(&mut stats, signal, row.id) => continue,
-            Err(error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "intake delivery live signal was unreadable; deferring settlement");
-                continue;
-            }
-            _ => {}
-        }
-        match settle_spawned(pool, row.id, cutoffs.spawned, cutoffs.heartbeat_fresh).await {
-            Ok(true) => stats.settled += 1,
-            Ok(false) => {}
-            Err(error) if is_lock_timeout(&error) => {
-                stats.skipped_ambiguous += 1;
-                tracing::warn!(outbox_id = row.id, %error, "stale spawned settlement lock timed out; deferring ambiguous row");
-            }
-            Err(error) => {
-                tracing::error!(outbox_id = row.id, %error, "stale spawned settlement failed")
+            match settle(pool, phase, id, cutoff, cutoffs.heartbeat_fresh).await {
+                Ok(true) => stats.settled += 1,
+                Ok(false) => {}
+                Err(error) if is_lock_timeout(&error) => {
+                    stats.skipped_ambiguous += 1;
+                    tracing::warn!(outbox_id = id, %error, "stale {label} settlement lock timed out; deferring ambiguous row");
+                }
+                Err(error) => {
+                    tracing::error!(outbox_id = id, %error, "stale {label} settlement failed")
+                }
             }
         }
     }

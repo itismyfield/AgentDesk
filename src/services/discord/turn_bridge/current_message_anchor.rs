@@ -125,7 +125,7 @@ pub(super) async fn ensure_bridge_current_message_anchor<G: TurnGateway + ?Sized
         cleanup_unbound_bridge_anchor(gateway, provider, token_hash, channel_id, stale_candidate)
             .await;
     }
-    let candidate = match TurnGateway::send_message(gateway, channel_id, anchor_text).await {
+    let candidate = match TurnGateway::send_message(gateway, channel_id, anchor_text, false).await {
         Ok(candidate) => candidate,
         Err(error) => {
             tracing::warn!(
@@ -213,6 +213,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async move {
                 let mut durable = crate::services::discord::inflight::load_inflight_state(
@@ -255,6 +256,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

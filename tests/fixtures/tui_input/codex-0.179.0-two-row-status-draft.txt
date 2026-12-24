@@ -1,0 +1,80 @@
+field/.adk/release/runtime/sessions/agentdesk-1780a4491117-
+unknown-host-AgentDesk-codex-adk-codex-tui-e2e.sh'
+
+  >_ OpenAI Codex (v0.179.0)
+     ~/.adk/release/workspaces/adk-codex-tui-e2e
+  permissions: YOLO mode
+
+  Tip: Use the desktop app. Run codex app to open it. It
+  installs automatically if needed.
+
+
+› [직전 세션 provider=codex session_id=01a00000-0000-7000-
+  8000-000000000001 path="/Users/example/dev/.codex/
+  sessions/2026/12/24/rollout-2026-12-24T04-08-55-
+  01a00000-0000-7000-8000-000000000001.jsonl"]
+  필요하면 grep·tail로 이 파일의 필요한 부분만 읽으세요.
+
+  [이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 3쌍을
+  배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]
+
+  1. 사용자:
+     첫 줄에 [E2E:E51:f1b65f34974e-20261223T190556Z-93940-
+     E-51-codex-tui:RECALL]을 쓰고, 둘째 줄에 이 채널의 직
+     전 대화에서 내가 기억해 달라고 한 비밀 문자열을 그대
+     로 써줘.
+     어시스턴트:
+     [E2E:E51:f1b65f34974e-20261223T190556Z-93940-E-51-
+     codex-tui:RECALL]
+
+  2. 사용자:
+     응답에는 정확히 한 줄로 [E2E:E51:a4b29ac9afd8-
+     20261223T201252Z-53436-E-51-codex-tui:T1]만 출력해줘.
+     이 대화에서만 비밀 문자열 [E2E:E51:a4b29ac9afd8-
+     20261223T201252Z-53436-E-51-codex-tui:PRIOR_SECRET]를
+     기억하고 이번 응답에는 비밀을 쓰지 마. 나중에 다시 물
+     으면 그대로 알려줘.
+     어시스턴트:
+     [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-51-
+     codex-tui:T1]
+
+  3. 사용자:
+     응답에 정확히 한 줄로 [E2E:E51:a4b29ac9afd8-
+     20261223T201252Z-53436-E-51-codex-tui:T2] 만 출력해
+     줘.
+     어시스턴트:
+     [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-51-
+     codex-tui:T2]
+
+  [이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금
+  처리할 사용자 요청입니다.]
+
+  [User: 시험봇 (ID: 1000000000000000001)] 응답에 정확히
+  한 줄로 [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-
+  51-codex-tui:AFTER_CLEAR] 만 출력해줘.
+
+
+• [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-51-codex-
+  tui:AFTER_CLEAR]
+
+  Worked for 3s • 5:15 AM
+
+
+› [User: 시험봇 (ID: 1000000000000000001)] 첫 줄에
+  [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-51-codex-
+  tui:RECALL]을 쓰고, 둘째 줄에 이 채널의 직전 대화에서 내
+  가 기억해 달라고 한 비밀 문자열을 그대로 써줘.
+
+
+• [E2E:E51:a4b29ac9afd8-20261223T201252Z-53436-E-51-codex-
+  tui:RECALL]
+
+  Worked for 2s • 5:16 AM
+
+───────────────────────────────────────────────────────────
+› [User: 시험봇 (ID: 1000000000000000001)] 도구로 `date`
+  명령을 한 번 실행한 뒤, 마지막 줄에 T3CHK-codex-61046 만
+  써줘.
+───────────────────────────────────────────────────────────
+  GPT-6-Luna low · weekly 39% left · Standard · Context 95…
+                                 ⚠ 3 warnings · f2 to view

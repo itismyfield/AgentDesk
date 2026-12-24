@@ -23,9 +23,9 @@ pub mod termination;
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{
-    StaleFixedWorkingSession, delete_stale_thread_cleanup_row_pg,
+    StaleFixedWorkingSession, child_retirement_is_current_pg, delete_stale_thread_cleanup_row_pg,
     disconnect_stale_fixed_working_session_pg, load_stale_fixed_working_sessions_pg,
-    load_stale_thread_cleanup_rows_pg, thread_session_exists_pg,
+    load_stale_thread_cleanup_rows_pg,
 };
 
 async fn resolve_session_locator_pg(

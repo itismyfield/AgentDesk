@@ -68,6 +68,29 @@ async fn unsent_create_retire_reads_idle_no_session_pg() {
     db.drop().await;
 }
 
+#[test]
+fn history_without_a_live_herdr_record_reads_absent() {
+    let name = ProviderKind::Claude.build_tmux_session_name("s0u-host");
+    for result in [Scope::HerdrHistorical, Scope::HistoricalInventory] {
+        let host = |result| HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: name.clone(),
+            result,
+        };
+        let names = candidates(Some("s0u-host"), &[], vec![]);
+        assert_eq!(
+            decide_unbound(names.clone(), host(result.clone()), &BTreeMap::new()),
+            Verdict::Absent(Absence::HerdrFirstCreate),
+            "{result:?}"
+        );
+        assert_eq!(
+            decide_unbound(names, host(Scope::Hold("probe_failed")), &BTreeMap::new()),
+            Verdict::Hold("probe_failed")
+        );
+    }
+}
+
 #[tokio::test]
 async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

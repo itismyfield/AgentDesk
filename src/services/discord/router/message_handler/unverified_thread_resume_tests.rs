@@ -285,7 +285,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let text = answer.assistant_message;
     let expected = capture_native_transcript_revision(&pool, answer.turn_id, &id).await?;
     assert_eq!(
-        persist_native_completion_cas_db(pg, answer, true, &expected).await?,
+        persist_native_completion_cas_db(pg, answer, &[], true, &expected).await?,
         NativeTranscriptWrite::Committed
     );
     let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await?;

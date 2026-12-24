@@ -1,9 +1,7 @@
 #[cfg(unix)]
 use super::input::TuiInputAction;
 pub(crate) use crate::services::claude_tui::host_input::LegacyInput::Codex as LEGACY_INPUT;
-pub(crate) use crate::services::claude_tui::host_input::{
-    InputRefusal, InputRun, PlanRun, StopCause,
-};
+pub(crate) use crate::services::claude_tui::host_input::{InputRefusal, InputRun, PlanRun};
 #[cfg(unix)]
 use crate::services::claude_tui::host_input::{Protocol, writer};
 #[cfg(unix)]
@@ -26,78 +24,4 @@ pub(crate) fn run_herdr(
         Protocol::Codex,
     )
     .run(actions, |_, _, _| Ok(()))
-}
-
-#[cfg(unix)]
-pub(crate) fn run_guarded_herdr(
-    target: &HerdrTarget,
-    actions: &[TuiInputAction],
-    cancel: Option<&CancelToken>,
-) -> PlanRun {
-    use super::input::{composer_content::Composer, strip_ansi_escape_sequences};
-    use crate::services::claude_tui::host_input::PROMPT_INPUT_BEFORE_ENTER_SETTLE;
-    use crate::services::provider::cancel_requested;
-    use crate::services::tui_input::submission::Refusal;
-
-    if cancel_requested(cancel) {
-        return PlanRun::untouched(InputRun::Cancelled { confirmed: 0 });
-    }
-    let capture = || {
-        let screen = target
-            .capture_ansi(-80)
-            .ok_or(Refusal::CaptureUnavailable)?;
-        Composer::parse(&strip_ansi_escape_sequences(&screen))
-            .guarded_submit_shape()
-            .ok_or(Refusal::NotReady)
-    };
-    let (width, banner) = match capture() {
-        Ok(shape) => shape,
-        Err(reason) => {
-            return PlanRun::untouched(InputRun::Refused(InputRefusal::Composer(reason)));
-        }
-    };
-    let check = |action: &TuiInputAction, next: Option<&TuiInputAction>, confirmed| {
-        if !matches!(action, TuiInputAction::Escape) && !matches!(next, Some(TuiInputAction::Enter))
-        {
-            return Ok(());
-        }
-        std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
-        if cancel_requested(cancel) {
-            return Err(InputRun::Cancelled { confirmed });
-        }
-        let verdict = capture().and_then(|(after, banner)| {
-            if banner {
-                Err(Refusal::NotReady)
-            } else if after != width {
-                Err(Refusal::GeometryChanged)
-            } else {
-                Ok(())
-            }
-        });
-        verdict.map_err(|reason| {
-            if matches!(action, TuiInputAction::Escape) {
-                InputRun::Refused(InputRefusal::Composer(reason))
-            } else {
-                InputRun::Indeterminate {
-                    confirmed,
-                    cause: StopCause::Refused(InputRefusal::Composer(reason)),
-                }
-            }
-        })
-    };
-    let guarded = writer(
-        target.pane_id(),
-        target,
-        AuthorizedHostTarget::herdr(target),
-        cancel,
-        Protocol::GuardedCodex,
-    );
-    if banner {
-        let actions = std::iter::once(TuiInputAction::Escape)
-            .chain(actions.iter().cloned())
-            .collect::<Vec<_>>();
-        guarded.run(&actions, check)
-    } else {
-        guarded.run(actions, check)
-    }
 }

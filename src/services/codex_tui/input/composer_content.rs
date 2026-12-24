@@ -55,7 +55,6 @@ impl<'a> Composer<'a> {
         let modal = self.guarded(start);
         Submission {
             ready: start.is_some() && !modal && !self.outside_active(start),
-            modal,
         }
     }
 
@@ -77,19 +76,6 @@ impl<'a> Composer<'a> {
 
     pub(in crate::services::codex_tui) fn owned_modal(&self) -> bool {
         self.guarded(self.start()) || self.owned_overlay(true)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn guarded_submit_shape(&self) -> Option<(Option<usize>, bool)> {
-        use unicode_width::UnicodeWidthStr;
-
-        let start = self.start()?;
-        if !self.submission_state().ready || self.ready_header() || self.owned_overlay(true) {
-            return None;
-        }
-        let top = self.rows[start].trim();
-        let boxed_width = edge(top).then(|| top.width());
-        Some((boxed_width, self.dismissible_banner()))
     }
 
     #[cfg(unix)]
@@ -137,19 +123,9 @@ fn edge(line: &str) -> bool {
 
 pub(crate) struct Submission {
     pub(crate) ready: bool,
-    pub(crate) modal: bool,
-}
-
-pub(crate) fn submission(plain: &str) -> Submission {
-    Composer::parse(plain).submission_state()
 }
 
 pub fn submission_modal_in_pane(plain: &str) -> bool {
     let pane = Composer::parse(plain);
     pane.guarded(pane.start())
-}
-
-pub fn submission_busy_in_pane(plain: &str) -> bool {
-    let pane = Composer::parse(plain);
-    pane.outside_active(pane.start())
 }

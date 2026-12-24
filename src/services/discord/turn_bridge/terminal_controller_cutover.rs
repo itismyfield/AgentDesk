@@ -1341,6 +1341,7 @@ mod tests {
                 &'a self,
                 _c: ChannelId,
                 _x: &'a str,
+                _: bool,
             ) -> GatewayFuture<'a, Result<MessageId, String>> {
                 panic!("short-replace never sends a new message")
             }
@@ -1357,6 +1358,7 @@ mod tests {
                 _c: ChannelId,
                 _m: MessageId,
                 _x: &'a str,
+                _: bool,
             ) -> GatewayFuture<'a, Result<(), String>> {
                 panic!("Active lifecycle → post_send_finalize no-op → no edit")
             }
@@ -1585,6 +1587,7 @@ mod tests {
                 &'a self,
                 _c: ChannelId,
                 _x: &'a str,
+                _: bool,
             ) -> GatewayFuture<'a, Result<MessageId, String>> {
                 panic!("long-chunk helper uses send_long_message_with_rollback")
             }
@@ -1601,6 +1604,7 @@ mod tests {
                 _c: ChannelId,
                 _m: MessageId,
                 _x: &'a str,
+                _: bool,
             ) -> GatewayFuture<'a, Result<(), String>> {
                 panic!("long-chunk helper never edits")
             }

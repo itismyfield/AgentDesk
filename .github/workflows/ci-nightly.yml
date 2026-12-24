@@ -67,16 +67,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Rollback rehearsal executes the runbook's literal rg command.
-      - name: Install ripgrep
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: ripgrep
-
-      - name: Require ripgrep
-        shell: bash
-        run: rg --version
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -136,16 +126,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # Rollback rehearsal executes the runbook's literal rg command.
-      - name: Install ripgrep
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: ripgrep
-
-      - name: Require ripgrep
-        shell: bash
-        run: rg --version
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -422,26 +402,6 @@ jobs:
           path: ${{ runner.temp }}/nextest
       - name: Start PostgreSQL service
         run: ./scripts/ci/postgres-service.sh start
-      # Rollback rehearsal executes the runbook's literal rg command.
-      - name: Install ripgrep
-        id: ripgrep
-        continue-on-error: true
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: ripgrep
-      # A release download outage must not stop the workers; any packaged rg runs the runbook command.
-      - name: Install ripgrep from the OS package manager
-        if: steps.ripgrep.outcome != 'success'
-        shell: bash
-        run: |
-          echo "::warning title=ripgrep download failed::installing ripgrep from the ${RUNNER_OS} package manager"
-          case "$RUNNER_OS" in
-            Linux) sudo apt-get install -y ripgrep || { sudo apt-get update && sudo apt-get install -y ripgrep; } ;;
-            macOS) brew install ripgrep ;;
-            Windows) choco install ripgrep --yes --no-progress ;;
-          esac
-      - name: Require ripgrep
-        run: rg --version
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

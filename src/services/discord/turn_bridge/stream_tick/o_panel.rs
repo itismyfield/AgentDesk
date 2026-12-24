@@ -61,7 +61,7 @@ pub(super) async fn refresh_o_status_panel(
     let first = tool_label(last_edit_text).is_none();
     if !(unshown && (first || done) || edit_due && !done)
         || !changed
-        || TurnGateway::edit_message(gateway, channel_id, panel, &frame)
+        || TurnGateway::edit_message(gateway, channel_id, panel, &frame, false)
             .await
             .is_err()
     {

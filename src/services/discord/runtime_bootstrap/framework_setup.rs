@@ -7,13 +7,9 @@ pub(super) async fn run_bot_framework_setup(
     framework: &poise::Framework<Data, Error>,
     shared_for_migrate: Arc<SharedData>,
     shared_clone: Arc<SharedData>,
-    health_registry_for_setup: Arc<health::HealthRegistry>,
     provider_for_setup: ProviderKind,
-    token_for_ready: String,
     token_owned: String,
-    startup_reconcile_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    startup_doctor_started: Arc<std::sync::atomic::AtomicBool>,
-    api_port: u16,
+    reconcile: Arc<ReconcileBarrier>,
 ) -> Result<Data, Error> {
     // Register in each guild for instant slash command propagation
     // (register_globally can take up to 1 hour)
@@ -42,11 +38,8 @@ pub(super) async fn run_bot_framework_setup(
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = shared_for_migrate.http.cached_serenity_ctx.set(ctx.clone());
-    let _ = shared_for_migrate
-        .http
-        .cached_bot_token
-        .set(token_for_ready.clone());
-    super::super::chat_cards::recover(&shared_for_migrate, &health_registry_for_setup);
+    let health_registry_for_setup = &reconcile.health_registry;
+    super::super::chat_cards::recover(&shared_for_migrate, health_registry_for_setup);
     super::super::decisions::worker::spawn(&shared_for_migrate, health_registry_for_setup.clone());
     super::super::user_pairing::spawn(&shared_for_migrate);
     super::spawn_turn_completion_idle_queue_listener(
@@ -84,10 +77,7 @@ pub(super) async fn run_bot_framework_setup(
         &shared_for_tmux,
         &token_owned,
         &provider_for_setup,
-        &startup_reconcile_remaining,
-        &startup_doctor_started,
-        &health_registry_for_setup,
-        api_port,
+        &reconcile,
     );
     super::spawns::run_bot_spawn_periodic_catch_up(
         ctx.http.clone(),

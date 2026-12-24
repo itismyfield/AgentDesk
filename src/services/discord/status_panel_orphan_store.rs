@@ -535,7 +535,7 @@ async fn reclaim_subagent_card(
         let body = subagent_message(&text, target, parts.get(1).cloned());
         super::http::dispatch_channel_edit(http, channel, id, body).await
     } else {
-        super::http::edit_channel_message(http, channel, id, &text).await
+        super::http::edit_channel_message(http, channel, id, &text, false).await
     };
     edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| closed)
 }

@@ -11,8 +11,7 @@ mkdir -p "$WORK/tools" "$WORK/leader/bin" "$WORK/peer/bin" "$WORK/repo"
 export TRACE="$WORK/trace" PEER_ROOT="$WORK/peer"
 export EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
 export FIXTURE_BUNDLE_ID=org.example.agentdesk FIXTURE_CODESIGN_IDENTITY='Developer ID Application: Fixture Identity'
-export AGENTDESK_BUNDLE_ID="$FIXTURE_BUNDLE_ID" AGENTDESK_CODESIGN_IDENTITY="$FIXTURE_CODESIGN_IDENTITY"
-export AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0
+export AGENTDESK_BUNDLE_ID="$FIXTURE_BUNDLE_ID" AGENTDESK_CODESIGN_IDENTITY="$FIXTURE_CODESIGN_IDENTITY" AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0
 
 extract_function() {
     awk -v start="^$1[(][)] [{]$" '
@@ -64,7 +63,7 @@ case "${1:-}" in
         printf 'Identifier=%s\nAuthority=%s\nflags=0x10000(runtime)\n' \
             "$FIXTURE_BUNDLE_ID" "$FIXTURE_CODESIGN_IDENTITY" >&2
         case "$1" in
-            -dvvv*) printf '%s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' 'CMSDigest=fixture' >&2 ;;
+            -dvvv*) printf '%s\n%s\nCMSDigest=%*s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' "${FIXTURE_SIGNATURE_WIDTH:-7}" fixture >&2 ;;
         esac
         ;;
     *) exit 2 ;;
@@ -383,7 +382,8 @@ run_case() (
     unset PEER_RUNTIME_MACOS PEER_RUNTIME_HEAD EXPECTED_PEER_FALLBACK
     unset AGENTDESK_DEPLOY_BINARY AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR
     case "$scenario" in
-        success|codesign-verbosity|stages|concurrency|detach|leader-staged|leader-live|unavailable) ;;
+        success|stages|concurrency|detach|leader-staged|leader-live|unavailable) ;;
+        codesign-verbosity) export FIXTURE_SIGNATURE_WIDTH=524288 ;;
         default-success) export EXPECTED_PEER_FALLBACK=0 ;;
         fallback-value-not-one) export CORRUPT=hash EXPECTED_PEER_FALLBACK=true ;;
         no-fallback) export CORRUPT=hash ;;
@@ -418,10 +418,10 @@ run_case() (
     if [ "$scenario" = codesign-verbosity ]; then
         local details verbosity
         details="$(codesign -dvv "$DEPLOY_PEER_BINARY_SOURCE" 2>&1)"
-        ! printf '%s\n' "$details" | grep -q '^CDHash=' || fail "codesign -dvv unexpectedly emitted CDHash"
+        ! grep -q '^CDHash=' <<< "$details" || fail "codesign -dvv unexpectedly emitted CDHash"
         for verbosity in -dvvv -dvvvv; do
             details="$(codesign "$verbosity" "$DEPLOY_PEER_BINARY_SOURCE" 2>&1)"
-            printf '%s\n' "$details" | grep -q '^CDHash=.' || fail "codesign $verbosity omitted CDHash"
+            grep -q '^CDHash=.' <<< "$details" || fail "codesign $verbosity omitted CDHash"
         done
     fi
     if declare -F _peer_binary_platform >/dev/null; then

@@ -168,6 +168,7 @@ impl DiscordPort for FakePort {
         >,
         reply_to: Option<u64>,
         _nonce: Option<String>,
+        _: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         self.reply_to.lock().unwrap().push(reply_to);
         self.post_origin(channel, content, origin)

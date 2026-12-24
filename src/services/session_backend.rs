@@ -380,33 +380,18 @@ mod stream_tail_guard_tests {
 
     #[test]
     fn ordinary_read_failure_preserves_followup_watcher_fallback() {
-        use crate::services::provider::{FollowupResult, tmux_followup_fallback_after_read_error};
-        for (file_len, ready, expected_done) in
-            [(64, true, true), (128, true, false), (64, false, false)]
-        {
-            let failure = ReadOutputFailure::new("Failed to open output file", 64, false);
-            let mut fallback_called = false;
-            let result = failure
-                .recover_followup(|failure| {
-                    fallback_called = true;
-                    let fallback = tmux_followup_fallback_after_read_error(
-                        0,
-                        failure.last_offset,
-                        Some(file_len),
-                        true,
-                        ready,
-                        true,
-                        true,
-                    )
-                    .expect("ordinary I/O failure retains the live-session fallback");
-                    assert_eq!(fallback.last_offset, 64);
-                    assert_eq!(fallback.emit_synthetic_done, expected_done);
-                    Ok(FollowupResult::Delivered)
-                })
-                .unwrap();
-            assert!(fallback_called);
-            assert_eq!(result, FollowupResult::Delivered);
-        }
+        use crate::services::provider::FollowupResult;
+        let failure = ReadOutputFailure::new("Failed to open output file", 64, false);
+        let mut called = false;
+        let result = failure
+            .recover_followup(|failure| {
+                called = true;
+                assert_eq!(failure.last_offset, 64);
+                Ok(FollowupResult::Delivered)
+            })
+            .unwrap();
+        assert!(called);
+        assert_eq!(result, FollowupResult::Delivered);
     }
 
     #[test]

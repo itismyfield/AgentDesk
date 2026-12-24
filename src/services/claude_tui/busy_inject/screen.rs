@@ -5,7 +5,6 @@ mod paste_footer;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::services::claude_tui::prompt_readiness::normalize_prompt_readiness_panel_in_capture;
 use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
 use crate::services::tui_input::ansi::{sgr_faint, strip_ansi_escape_sequences};
@@ -84,7 +83,6 @@ fn row(raw: &str) -> Row {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
-    Submission,
     Typed,
     Measured,
 }
@@ -111,17 +109,12 @@ impl Layout {
 
     fn bounds(self, rows: &[impl AsRef<str>]) -> Option<(usize, usize)> {
         let prompt = self.prompt(rows)?;
-        let min = if self == Self::Submission {
-            1
-        } else {
-            MIN_BORDER
-        };
-        let bottom =
-            (prompt + 1..rows.len()).find(|&i| ruler(self.line(rows[i].as_ref()), '─', min))?;
+        let bottom = (prompt + 1..rows.len())
+            .find(|&i| ruler(self.line(rows[i].as_ref()), '─', MIN_BORDER))?;
         Some((prompt, bottom))
     }
 
-    fn body(self, index: usize, text: &str) -> Option<&str> {
+    fn body(index: usize, text: &str) -> Option<&str> {
         if index != 0 {
             return text
                 .strip_prefix("  ")
@@ -129,7 +122,7 @@ impl Layout {
         }
         let rest = text.strip_prefix('❯')?;
         rest.strip_prefix([' ', '\u{00a0}'])
-            .or_else(|| (rest.is_empty() || self == Self::Submission).then_some(rest))
+            .or_else(|| rest.is_empty().then_some(rest))
     }
 }
 
@@ -203,15 +196,6 @@ pub(super) fn typed_body(capture: &str) -> Option<String> {
         .then(|| body.join("\n").trim_end().to_owned())
 }
 
-pub(crate) fn interrupt_footer(capture: &str) -> bool {
-    let rows: Vec<Row> = capture.lines().map(row).collect();
-    box_bounds(&rows).is_some_and(|(_, bottom)| {
-        rows[bottom + 1..]
-            .iter()
-            .any(|row| claude_footer::bypass_interrupt(&row.plain) == Some(true))
-    })
-}
-
 pub const CLAUDE_TUI_READINESS_SCAN_LINES: usize = 36;
 
 fn bottom_rows(capture: &str) -> impl Iterator<Item = &str> {
@@ -228,10 +212,6 @@ pub(crate) fn recent(capture: &str) -> Vec<&str> {
     lines
 }
 
-pub(crate) fn has_prompt(lines: &[&str]) -> bool {
-    Layout::Submission.prompt(lines).is_some()
-}
-
 pub(crate) struct Controls {
     pub(crate) selector: bool,
     pub(crate) modal: bool,
@@ -246,10 +226,6 @@ fn overlay(capture: &str) -> Option<&'static str> {
     box_bounds(&rows)
         .is_none_or(|(_, bottom)| bottom < bar)
         .then_some("Overlay panel")
-}
-
-pub(crate) fn controls(capture: &str) -> Controls {
-    read_controls(capture, bottom_rows(capture).map(str::trim))
 }
 
 fn read_controls<'a>(capture: &str, lines: impl Iterator<Item = &'a str>) -> Controls {
@@ -280,65 +256,6 @@ fn read_controls<'a>(capture: &str, lines: impl Iterator<Item = &'a str>) -> Con
     }
 }
 
-fn adjacent(lines: &[&str]) -> usize {
-    lines
-        .iter()
-        .rposition(|s| s.trim().is_empty())
-        .map_or(0, |i| i + 1)
-}
-
-pub(crate) struct Submission<'a> {
-    lines: Vec<&'a str>,
-    bounds: Option<(usize, usize)>,
-    pub(crate) modal: bool,
-}
-
-pub(crate) fn submission(plain: &str) -> Submission<'_> {
-    let lines: Vec<_> = plain.lines().collect();
-    let bounds = Layout::Submission.bounds(&lines);
-    let (above, below) = match bounds {
-        Some((start, end)) => {
-            let above = &lines[..start];
-            (&above[adjacent(above)..], &lines[end + 1..])
-        }
-        None => (&lines[..], &[][..]),
-    };
-    let modal = detect_claude_startup_dialog(plain).is_some()
-        || ModalScan::Submit
-            .panel_controls(plain, above.iter().chain(below).copied())
-            .modal;
-    Submission {
-        lines,
-        bounds,
-        modal,
-    }
-}
-
-impl<'a> Submission<'a> {
-    pub(crate) fn rows(&self) -> Option<Vec<&'a str>> {
-        let (start, end) = self.bounds?;
-        if self.modal || self.lines[end].starts_with(char::is_whitespace) {
-            return None;
-        }
-        self.lines[start..end]
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(index, line)| Layout::Submission.body(index, line))
-            .collect()
-    }
-
-    pub(crate) fn without_body(&self) -> Option<String> {
-        let (start, end) = self.bounds?;
-        self.rows()?;
-        Some(
-            [&self.lines[..start], &["❯"], &self.lines[end..]]
-                .concat()
-                .join("\n"),
-        )
-    }
-}
-
 pub(crate) enum ModalScan {
     Focus,
     Submit,
@@ -356,8 +273,7 @@ pub fn focus_modal(capture: &str) -> bool {
 impl ModalScan {
     pub(crate) fn blocked(&self, capture: &str) -> bool {
         let plain = strip_ansi_escape_sequences(capture);
-        let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
-        detect_claude_startup_dialog(&normalized).is_some() || self.measured_controls(capture).modal
+        detect_claude_startup_dialog(&plain).is_some() || self.measured_controls(capture).modal
     }
 
     pub(crate) fn measured_controls(&self, capture: &str) -> Controls {
@@ -450,8 +366,8 @@ fn composer(rows: &[Row]) -> Composer {
     let mut lines = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         let (Some(plain), Some(solid)) = (
-            Layout::Measured.body(index, &row.plain),
-            Layout::Measured.body(index, &row.solid),
+            Layout::body(index, &row.plain),
+            Layout::body(index, &row.solid),
         ) else {
             return Composer::Unknown;
         };
@@ -486,6 +402,17 @@ fn measured_placeholder(raw: &str) -> bool {
     let run = rest.trim_end().strip_prefix("\x1b[2m");
     let text = run.and_then(|run| run.strip_suffix("\x1b[0m"));
     text.is_some_and(|text| !text.trim().is_empty() && !text.contains('\x1b'))
+}
+
+pub(crate) fn composer_empty(capture: &str) -> bool {
+    control_body(capture) == Composer::Empty
+}
+
+pub(in crate::services::claude_tui) fn control_body(capture: &str) -> Composer {
+    let rows: Vec<Row> = capture.lines().map(row).collect();
+    box_bounds(&rows).map_or(Composer::Unknown, |(start, end)| {
+        composer(&rows[start..end])
+    })
 }
 
 pub(crate) fn typed(capture: &str) -> Option<bool> {

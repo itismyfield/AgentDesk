@@ -56,18 +56,28 @@ impl<'a> FooterViewWriter<'a> {
         }
     }
 
+    async fn edit_registered(
+        self,
+        channel_id: ChannelId,
+        edit: &registry::CompletionFooterEdit,
+    ) -> Result<(), String> {
+        self.edit_channel_message(channel_id, edit.message_id, &edit.text, edit.carries_body)
+            .await
+    }
+
     async fn edit_channel_message(
         self,
         channel_id: ChannelId,
         msg_id: MessageId,
         text: &str,
+        carries_body: bool,
     ) -> Result<(), String> {
         match self {
             Self::Bridge { shared } => {
                 let Some(http) = shared.serenity_http_or_token_fallback() else {
                     return Err("no Discord HTTP available for completion footer edit".to_string());
                 };
-                super::http::edit_channel_message(&http, channel_id, msg_id, text)
+                super::http::edit_channel_message(&http, channel_id, msg_id, text, carries_body)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string())
@@ -118,6 +128,7 @@ impl FooterViewTestSink {
 
 #[derive(Debug, Clone)]
 struct CompletionFooterTerminalEdit {
+    carries_body: bool,
     message_id: MessageId,
     owner: CompletionFooterOwner,
     text: String,
@@ -210,6 +221,7 @@ async fn prepare_turn_completed_footer(
     );
     let terminal_edit =
         (!text.trim().is_empty() && text != terminal_text).then(|| CompletionFooterTerminalEdit {
+            carries_body: !body.trim().is_empty(),
             message_id: msg_id,
             owner,
             text,
@@ -265,8 +277,7 @@ pub(in crate::services::discord) async fn note_turn_completed_footer(
     ))
     .await;
     if let Some(edit) = plan.supersede_edit
-        && let Err(error) =
-            Box::pin(writer.edit_channel_message(channel_id, edit.message_id, &edit.text)).await
+        && let Err(error) = Box::pin(writer.edit_registered(channel_id, &edit)).await
     {
         tracing::warn!(
             "[footer_view_reconciler] failed to supersede completion footer message {} in channel {} from {}: {}",
@@ -283,6 +294,7 @@ pub(in crate::services::discord) async fn note_turn_completed_footer(
         channel_id,
         terminal_edit.message_id,
         &terminal_edit.text,
+        terminal_edit.carries_body,
     ))
     .await
     {
@@ -334,7 +346,7 @@ pub(in crate::services::discord) async fn note_footer_superseded(
     else {
         return false;
     };
-    match Box::pin(writer.edit_channel_message(channel_id, edit.message_id, &edit.text)).await {
+    match Box::pin(writer.edit_registered(channel_id, &edit)).await {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
@@ -369,13 +381,7 @@ pub(in crate::services::discord) async fn note_background_refresh_due(
     if !registry::completion_footer_edit_still_registered(channel_id, &edit) {
         return false;
     }
-    let edited = match Box::pin(writer.edit_channel_message(
-        channel_id,
-        edit.message_id,
-        &edit.text,
-    ))
-    .await
-    {
+    let edited = match Box::pin(writer.edit_registered(channel_id, &edit)).await {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
@@ -414,7 +420,14 @@ pub(in crate::services::discord) async fn note_footer_suppressed_for_tui_mirror(
     else {
         return true;
     };
-    match Box::pin(writer.edit_channel_message(channel_id, msg_id, &finalized)).await {
+    match Box::pin(writer.edit_channel_message(
+        channel_id,
+        msg_id,
+        &finalized,
+        !finalized.trim().is_empty(),
+    ))
+    .await
+    {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(
@@ -639,6 +652,17 @@ mod tests {
         ) {
             return;
         }
+        let mut config = crate::config::Config::default();
+        for case in 4_049_451..=4_049_455 {
+            config.agents.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("footer-{case}"), "name": format!("Footer {case}"),
+                    "provider": "claude", "channels": {"claude": case.to_string()}, "link_previews": true,
+                }))
+                .unwrap(),
+            );
+        }
+        crate::config_live_reload::install(config);
         let provider = ProviderKind::Claude;
         let mock =
             recording::Mock::start((0..24).map(|_| recording::message(4_049_999)).collect()).await;
@@ -701,7 +725,7 @@ mod tests {
                 super::super::inflight::save_inflight_state(&state).unwrap();
             }
             let writer = FooterViewWriter::bridge(&shared);
-            let before = mock.requests().len();
+            let start = mock.requests().len();
             assert!(
                 note_turn_completed_footer(
                     writer,
@@ -717,7 +741,7 @@ mod tests {
                 )
                 .await
             );
-            assert_eq!(mock.requests().len() - before, 1);
+            assert_eq!(mock.requests().len() - start, 1);
 
             let before = mock.requests().len();
             for indicator in ["⠼", "⠇"] {
@@ -738,6 +762,17 @@ mod tests {
                 refresh
             );
             assert_eq!(mock.requests().len() - before, 3 * usize::from(refresh));
+            for (_, request) in &mock.requests()[start..] {
+                let wire: serde_json::Value = serde_json::from_slice(request).unwrap();
+                assert_eq!(
+                    wire["flags"],
+                    if body.is_empty() {
+                        serenity::MessageFlags::SUPPRESS_EMBEDS.bits()
+                    } else {
+                        0
+                    }
+                );
+            }
         }
     }
 
