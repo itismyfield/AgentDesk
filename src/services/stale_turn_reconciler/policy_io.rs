@@ -23,7 +23,6 @@ fn session_fields(row: &PgRow) -> Value {
     let text = |name: &str| row.try_get::<Option<String>, _>(name).ok().flatten();
     json!({
         "session_key": text("session_key"),
-        "active_dispatch_id": text("active_dispatch_id"),
         "active_turn_nonce": text("active_turn_nonce"),
     })
 }
@@ -71,7 +70,6 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
     async fn working(&mut self, minutes: i32) -> Result<Vec<Value>, String> {
         let rows = sqlx::query(
             "SELECT s.session_key,
-                s.active_dispatch_id,
                 s.active_turn_nonce
          FROM sessions s
          WHERE s.status IN ('turn_active', 'working')
@@ -91,7 +89,6 @@ impl PolicyMaintenanceIo for PolicyPg<'_> {
         let rows = sqlx::query(
             "SELECT session_key,
                 agent_id,
-                active_dispatch_id,
                 active_turn_nonce,
                 last_heartbeat
          FROM sessions

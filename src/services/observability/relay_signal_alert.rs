@@ -148,7 +148,6 @@ fn report_threshold_crossings(
             None,
             None,
             None,
-            None,
             Some(signal.key),
             CounterDelta::default(),
             json!({
@@ -232,7 +231,6 @@ fn record_idle_cleanup_preserved_with(
     }
     super::emit::emit_event(
         IDLE_CLEANUP_PRESERVED_EVENT_TYPE,
-        None,
         None,
         None,
         Some(session_key),

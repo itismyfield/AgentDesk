@@ -43,7 +43,6 @@ pub async fn post_terminal_idle(
         session_info: None,
         tokens: context_tokens(usage),
         cwd: None,
-        dispatch_id: None,
         thread_channel_id: turn
             .thread_id
             .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
@@ -83,7 +82,6 @@ pub(super) async fn record_metadata(
     crate::services::observability::emit_turn_finished_with_dispatch_kind(
         provider.as_str(),
         turn.channel_id,
-        None,
         key,
         Some(&turn_id),
         "completed",
@@ -99,7 +97,6 @@ pub(super) async fn record_metadata(
         provider: Some(provider.as_str().to_owned()),
         channel_id: Some(turn.channel_id.to_string()),
         card_id: None,
-        dispatch_id: None,
         event_type: "turn_complete".to_owned(),
         payload: serde_json::json!({
             "turn_id": turn_id,
@@ -125,7 +122,6 @@ pub(super) async fn record_metadata(
             session_id: session
                 .map(str::to_owned)
                 .or_else(|| turn.session_id.clone()),
-            dispatch_id: None,
             started_at: Some(turn.started_at.clone()),
             finished_at: Some(chrono::Utc::now().to_rfc3339()),
             duration_ms: Some(duration),
@@ -185,7 +181,6 @@ async fn writer_memory(
         let context = ApiFrictionRecordContext {
             channel_id: turn.channel_id,
             session_key: turn.session_key.as_deref(),
-            dispatch_id: None,
             provider: provider.as_str(),
         };
         match record_api_friction_reports(pool, &settings, context, &friction.reports).await {
@@ -230,7 +225,6 @@ async fn writer_memory(
                     role_id,
                     channel_id: turn.channel_id,
                     session_id: session.to_owned(),
-                    dispatch_id: None,
                     user_text: turn.user_text.clone(),
                     assistant_text: friction.cleaned_response,
                 };

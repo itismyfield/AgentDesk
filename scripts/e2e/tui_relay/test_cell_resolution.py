@@ -91,7 +91,7 @@ class CellHelpers(unittest.TestCase):
                         session_rows.append(dict(
                             id="42", session_key=row_key, thread_channel_id=thread, resolved_thread_channel_id=thread,
                             provider="claude", agent_id="claude", instance_id=instance,
-                            active_dispatch_id=None, status="turn_active",
+                            status="turn_active",
                         ))
                         private.append(post(original, thread, notify, body["content"]))
                         return private[-1]

@@ -32,7 +32,6 @@ pub struct DispatchedSessionListResponse {
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 struct DashboardDispatchedSession {
-    active_dispatch_id: Option<String>,
     agent_id: Option<String>,
     avatar_emoji: String,
     connected_at: Option<i64>,
@@ -64,7 +63,6 @@ struct DashboardDispatchedSession {
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 struct DashboardRecoveryIdentifiers {
-    active_dispatch_id: Option<String>,
     session_key: Option<String>,
     thread_channel_id: Option<String>,
     tmux_session: Option<String>,
@@ -79,7 +77,7 @@ pub async fn list_dispatched_sessions<R>(
     let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
         (Some("live"), _) => SessionListingMode::Live,
         (_, Some("1")) => SessionListingMode::IncludeMerged,
-        _ => SessionListingMode::Dispatched,
+        _ => SessionListingMode::Working,
     };
     let pool = state.database_pool()?;
     let mut sessions = list_dispatched_sessions_with_mode_pg(pool, mode, turn_busy)
@@ -121,7 +119,7 @@ pub async fn list_dispatched_sessions_pg(
     let mode = if include_all {
         SessionListingMode::IncludeMerged
     } else {
-        SessionListingMode::Dispatched
+        SessionListingMode::Working
     };
     list_dispatched_sessions_with_mode_pg(pool, mode, |_| None)
         .await?
@@ -137,10 +135,6 @@ async fn list_dispatched_sessions_with_mode_pg(
 ) -> Result<Vec<DashboardDispatchedSession>, String> {
     let snapshots =
         dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, mode).await?;
-    let resolve_activity = match mode {
-        SessionListingMode::Live => SessionActivityResolver::resolve_db_only,
-        _ => SessionActivityResolver::resolve,
-    };
     let mut resolver = SessionActivityResolver::new();
     let mut sessions = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
@@ -151,7 +145,6 @@ async fn list_dispatched_sessions_with_mode_pg(
             agent_id,
             provider,
             status,
-            active_dispatch_id,
             model,
             tokens,
             cwd,
@@ -161,25 +154,17 @@ async fn list_dispatched_sessions_with_mode_pg(
             avatar_emoji,
             channel_id,
             thread_channel_id,
-            dispatch_thread_id,
         } = snapshot;
         let last_heartbeat = last_heartbeat.map(|value| value.to_rfc3339());
         let tmux_session = tmux_session_name_from_session_key(session_key.as_deref());
-        let resolved_thread_channel_id = normalize_thread_channel_id(dispatch_thread_id.as_deref())
-            .or_else(|| normalize_thread_channel_id(thread_channel_id.as_deref()))
+        let resolved_thread_channel_id = normalize_thread_channel_id(thread_channel_id.as_deref())
             .or_else(|| {
                 session_key
                     .as_deref()
                     .and_then(parse_thread_channel_id_from_session_key)
             });
 
-        let mut effective = resolve_activity(
-            &mut resolver,
-            session_key.as_deref(),
-            status.as_deref(),
-            active_dispatch_id.as_deref(),
-            last_heartbeat.as_deref(),
-        );
+        let mut effective = resolver.resolve(status.as_deref(), last_heartbeat.as_deref());
         if mode == SessionListingMode::Live {
             let channel = thread_channel_id
                 .as_deref()
@@ -187,15 +172,11 @@ async fn list_dispatched_sessions_with_mode_pg(
                 .or(resolved_thread_channel_id.as_deref());
             effective.apply_presence(status.as_deref(), turn_busy(channel));
         }
-        if mode == SessionListingMode::Dispatched
-            && !effective.is_working
-            && (effective.active_dispatch_id.is_none() || thread_channel_id.is_some())
-        {
+        if mode == SessionListingMode::Working && !effective.is_working {
             continue;
         }
 
         sessions.push(DashboardDispatchedSession {
-            active_dispatch_id: effective.active_dispatch_id.clone(),
             agent_id: agent_id.clone(),
             avatar_emoji: avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
             connected_at: None,
@@ -210,7 +191,6 @@ async fn list_dispatched_sessions_with_mode_pg(
             owner: None,
             provider,
             recovery_identifiers: DashboardRecoveryIdentifiers {
-                active_dispatch_id: effective.active_dispatch_id,
                 session_key: session_key.clone(),
                 thread_channel_id: resolved_thread_channel_id.clone(),
                 tmux_session: tmux_session.clone(),

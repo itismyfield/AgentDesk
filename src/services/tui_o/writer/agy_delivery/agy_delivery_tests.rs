@@ -2020,7 +2020,6 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             channel_id: Some("7"),
             agent_id: Some(agent),
             provider: Some("antigravity"),
-            dispatch_id: None,
             user_message: &source.user_text,
             assistant_message: &body,
             events: &events,
