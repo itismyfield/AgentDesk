@@ -2,12 +2,10 @@ use std::collections::HashSet;
 use std::env::VarError;
 use std::sync::{LazyLock, Mutex};
 
-/// Read a boolean env override, falling back on empty, missing or invalid values.
 pub fn env_flag(name: &str, default: bool) -> bool {
     read_env_flag(name, default).0
 }
 
-/// Pair the value with Unicode presence from the same environment read.
 pub(crate) fn read_env_flag(name: &str, default: bool) -> (bool, bool) {
     match std::env::var(name) {
         Ok(value) => (parse_value(name, &value, default), true),
