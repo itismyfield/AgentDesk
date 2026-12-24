@@ -13,6 +13,10 @@ OWNER_PATHS = (
     "src/services/turn_orchestrator/queued_head/v2",
 )
 LEDGER = ROOT / "src/services/tui_input/human_frame/history"
+SHARED_LEDGER = re.compile(
+    r"\bRegistry\b|\bkeyless\b|\bwith_attempt\s*\(\s*&?\s*history"
+    r"|\b(?:history|append)::(?:register|mark|withdraw|receipt|settle|bind_\w*record\w*)\s*\("
+)
 
 
 def production(path):
@@ -42,10 +46,18 @@ class RecordedSettlementIsolation(unittest.TestCase):
             files = product_files(ROOT / base)
             self.assertTrue(files, base)
             for path in files:
-                found = re.search(r"\bhistory::v2::Registry\b|\bv2::Registry\b|\bwith_attempt\s*\(\s*&?\s*history", production(path))
+                found = SHARED_LEDGER.search(production(path))
                 self.assertIsNone(found, f"{path.relative_to(ROOT)} uses the shared frame ledger")
 
     def test_the_shared_ledger_has_no_keyed_writer(self):
         for path in product_files(LEDGER / "v2.rs") + product_files(LEDGER / "v2"):
             found = re.search(r"\bfn\s+(prepare|project|receipt|with_attempt|transaction)\b", production(path))
             self.assertIsNone(found, f"{path.relative_to(ROOT)} writes keyed attempts")
+
+    def test_only_the_direct_injection_ledger_reaches_the_keyless_writer(self):
+        callers = {
+            path.relative_to(ROOT).as_posix()
+            for path in product_files(ROOT / "src")
+            if re.search(r"\bkeyless::", path.read_text()) and re.search(r"\bkeyless::", production(path))
+        }
+        self.assertEqual(callers, {"src/services/tui_input/human_frame/history.rs"})

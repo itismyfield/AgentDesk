@@ -3,7 +3,7 @@
 //! Finalization used to be a distributed handshake (`mailbox_finish_turn`
 //! called from ~17 sites, a per-handle `mailbox_finalize_owed` CAS, ≥10
 //! `global_active` decrement sites) whose races caused the recurring "turn
-//! never finalizes / inflight stuck" bug. This module is ONE actor that OWNS
+//! never finalizes / inflight stuck" bug. This module is ONE actor per channel that OWNS
 //! the side-effects of finalize as an atomic, exactly-once unit: (1) inflight
 //! clear (honouring `PlannedRestartSkipped`), (2) mailbox cancel_token release
 //! via `mailbox_finish_turn`, (3) `global_active` decrement gated on
@@ -13,7 +13,7 @@
 //!
 //! Exactly-once is decided in one place — the actor task's `Terminal` handling
 //! — via a per-turn ledger phase gate (`Pending → Finalizing → Finalized`)
-//! inside a single task, so no CAS arbitrates who finalizes. Because
+//! inside a single task per channel, so no CAS arbitrates who finalizes. Because
 //! `mailbox_finish_turn` is idempotent and the counter decrement is gated on
 //! `removed_token.is_some()`, a double-finalize is a harmless no-op — never an
 //! underflow, never a double Discord notice.
@@ -36,6 +36,7 @@ use super::SharedData;
 #[cfg(unix)]
 pub mod active_supply;
 pub mod actor_state;
+mod channel_lanes;
 #[cfg(unix)]
 pub mod native_control;
 #[cfg(unix)]
@@ -306,29 +307,15 @@ pub enum PolicyCloseOutcome {
     Unconfirmed(PolicyStage),
 }
 
-/// A per-runtime actor, held as `Arc<TurnFinalizer>` on `SharedData`. One
-/// owning task drains the `mpsc`; all public methods are cheap
-/// submit-or-await wrappers.
 pub struct TurnFinalizer {
-    pub tx: mpsc::UnboundedSender<FinalizeMsg>,
+    lanes: channel_lanes::ChannelLanes,
     guarded_finish_residues: guarded_finish_residue::GuardedFinishResidues,
 }
 
 impl TurnFinalizer {
-    /// Spawn the owning actor task and return the handle. Cheap and idle until
-    /// the first submission, so it is safe to construct unconditionally at
-    /// every `SharedData` construction site (incl. tests). The actor task is
-    /// only spawned when a Tokio runtime handle is available: synchronous unit
-    /// tests build `SharedData` outside any runtime (`tokio::spawn` would
-    /// panic), so without a reactor the unbounded sender just buffers and the
-    /// dormant finalizer stays inert.
     pub fn spawn() -> Arc<Self> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(actor_loop(rx));
-        }
         Arc::new(Self {
-            tx,
+            lanes: channel_lanes::ChannelLanes::on_current_runtime(),
             guarded_finish_residues: Default::default(),
         })
     }
@@ -344,7 +331,8 @@ impl TurnFinalizer {
         key: TurnKey,
         shared: Arc<SharedData>,
     ) {
-        let _ = self.tx.send(FinalizeMsg::MailboxReleased { key, shared });
+        self.lanes
+            .send(key.channel_id, FinalizeMsg::MailboxReleased { key, shared });
     }
 
     pub fn note_terminal_projection_settled(
@@ -353,11 +341,14 @@ impl TurnFinalizer {
         allow_queue: bool,
         shared: Arc<SharedData>,
     ) {
-        let _ = self.tx.send(FinalizeMsg::TerminalProjectionSettled {
-            key,
-            allow_queue,
-            shared,
-        });
+        self.lanes.send(
+            key.channel_id,
+            FinalizeMsg::TerminalProjectionSettled {
+                key,
+                allow_queue,
+                shared,
+            },
+        );
     }
 
     pub fn note_terminal_disposition_settled(
@@ -366,11 +357,14 @@ impl TurnFinalizer {
         allow_queue: bool,
         shared: Arc<SharedData>,
     ) {
-        let _ = self.tx.send(FinalizeMsg::TerminalDispositionSettled {
-            key,
-            allow_queue,
-            shared,
-        });
+        self.lanes.send(
+            key.channel_id,
+            FinalizeMsg::TerminalDispositionSettled {
+                key,
+                allow_queue,
+                shared,
+            },
+        );
     }
 
     /// Submit a terminal event and await the exactly-once decision. Returns
@@ -455,15 +449,12 @@ impl TurnFinalizer {
     /// in place of the legacy `mailbox_finalize_owed.load()` consumer.
     pub async fn has_live_watcher_pending(&self, channel_id: ChannelId, generation: u64) -> bool {
         let (ack, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(FinalizeMsg::QueryWatcherPending {
-                channel_id,
-                generation,
-                ack,
-            })
-            .is_err()
-        {
+        let query = FinalizeMsg::QueryWatcherPending {
+            channel_id,
+            generation,
+            ack,
+        };
+        if !self.lanes.send_if_open(channel_id, query) {
             return false;
         }
         rx.await.unwrap_or(false)
@@ -473,17 +464,15 @@ impl TurnFinalizer {
     pub async fn pending_channels_for_health(
         &self,
     ) -> Option<std::collections::HashSet<ChannelId>> {
-        let (ack, rx) = oneshot::channel();
-        self.tx.send(FinalizeMsg::QueryHealthPending(ack)).ok()?;
-        rx.await.ok()
+        self.lanes.pending_channels().await
     }
 }
 
-/// The single owning task. Owns the ledger and a NON-owning cached handle to
+/// The channel's single owning task. Owns the ledger and a NON-owning cached handle to
 /// `SharedData`, and drives the reconcile timer in the same task via `select!`
 /// so the deadline-armed gate-timeout finalize fires deterministically (no
 /// cross-task nudge ordering to reason about).
-async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
+async fn actor_loop(mut inbox: channel_lanes::LaneInbox) {
     let mut ledger: HashMap<LedgerKey, LedgerEntry> = HashMap::new();
     let mut pending_admission: HashMap<LedgerKey, PendingCompletionAdmission> = HashMap::new();
     // A `Weak` (NOT `Arc`) so the actor never keeps `SharedData` alive: the
@@ -492,13 +481,17 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
     // provider restart. The reconcile pass upgrades on demand; if the upgrade
     // fails the runtime is shutting down and there is nothing left to finalize.
     let mut cached_shared: Option<std::sync::Weak<SharedData>> = None;
-    let mut reconcile_timer = tokio::time::interval(RECONCILE_INTERVAL);
+    let mut reconcile_timer =
+        tokio::time::interval_at(Instant::now() + RECONCILE_INTERVAL, RECONCILE_INTERVAL);
     reconcile_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
-            maybe_msg = rx.recv() => {
+            maybe_msg = inbox.rx.recv() => {
                 let Some(msg) = maybe_msg else { break };
+                if let Some(shared) = msg.shared() {
+                    cached_shared = Some(shared);
+                }
                 match msg {
                     msg @ FinalizeMsg::Start { .. } => {
                         actor_state::handle_start(msg, &mut ledger, &mut pending_admission);
@@ -521,9 +514,8 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                         shared,
                         ack,
                     } => {
-                        cached_shared = Some(Arc::downgrade(&shared));
-                        // #3866: the actor is a single, never-respawned task that
-                        // owns finalize for the whole process. The crate unwinds
+                        // #3866: the actor is the channel's single, never-respawned task
+                        // and owns its finalize. The crate unwinds
                         // (not `panic = "abort"`), so without this guard ONE panic
                         // in a finalize side-effect would silently kill the loop
                         // and every subsequent turn would fall through to
@@ -566,7 +558,6 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                                 continue;
                             }
                         }
-                        cached_shared = Some(Arc::downgrade(&shared));
                         let work = handle_policy_close(&mut ledger, *intent, &shared);
                         #[cfg(any(test, feature = "test-support"))]
                         let work = trace.settled(work);
@@ -580,12 +571,10 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                     }
                     #[cfg(unix)]
                     FinalizeMsg::QueryHealthPending(ack) => {
-                        let pending = ledger.iter()
-                            .filter(|(_, entry)| entry.phase != Phase::Finalized)
-                            .map(|(key, _)| key.channel_id)
-                            .chain(pending_admission.keys().map(|key| key.channel_id))
-                            .collect();
-                        let _ = ack.send(pending);
+                        let _ = ack.send(
+                            !pending_admission.is_empty()
+                                || ledger.values().any(|entry| entry.phase != Phase::Finalized),
+                        );
                     }
                     // #3016 S1: pure read of the actor-owned ledger — no mutation.
                     FinalizeMsg::QueryWatcherPending {
@@ -616,6 +605,7 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                     // guard additionally contains the non-finalize reconcile
                     // surface and keeps the loop alive.
                     if let Err(payload) = AssertUnwindSafe(reconcile(
+                        inbox.channel,
                         &mut ledger,
                         &mut pending_admission,
                         &shared,
@@ -628,6 +618,16 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                             "TurnFinalizer reconcile panicked; actor loop contained the panic \
                              and stays alive (#3866)"
                         );
+                    }
+                    if ledger.is_empty()
+                        && pending_admission.is_empty()
+                        && !shared
+                            .turn_finalizer
+                            .guarded_finish_residues()
+                            .contains_key(&inbox.channel)
+                        && inbox.retire_if_empty()
+                    {
+                        break;
                     }
                 }
             }

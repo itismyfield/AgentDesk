@@ -8,10 +8,10 @@ struct BridgeTurn {
     token: Arc<CancelToken>,
 }
 
-async fn start(shared: &Arc<SharedData>, channel: u64) -> BridgeTurn {
+async fn start(shared: &Arc<SharedData>, channel: u64, message: u64) -> BridgeTurn {
     let key = TurnKey::new(
         ChannelId::new(channel),
-        channel + 1,
+        message,
         shared.restart.current_generation,
     );
     let token = Arc::new(CancelToken::new());
@@ -64,8 +64,8 @@ fn released(outcome: &FinalizeOutcome, turn: &BridgeTurn) -> bool {
 async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let a = start(&shared, 9_054_100).await;
-    let b = start(&shared, 9_054_200).await;
+    let a = start(&shared, 9_054_100, 9_054_101).await;
+    let b = start(&shared, 9_054_200, 9_054_201).await;
 
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let (entered, holding) = oneshot::channel();
@@ -105,4 +105,19 @@ async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
             FinalizeOutcome::AlreadyFinalized
         ));
     }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_channel_settles_again_after_its_idle_actor_retired() {
+    test_support::with_isolated_runtime_root(|| async {
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        for message in [9_054_301, 9_054_302] {
+            let turn = start(&shared, 9_054_300, message).await;
+            assert!(released(&finish(&shared, turn.key).await, &turn));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            tokio::time::sleep(COMPLETION_ADMISSION_TTL + RECONCILE_INTERVAL * 3).await;
+            assert!(!shared.turn_finalizer.lanes.is_open(turn.key.channel_id));
+        }
+    })
+    .await;
 }
