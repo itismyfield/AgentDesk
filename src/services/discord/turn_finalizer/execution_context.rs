@@ -72,10 +72,7 @@ impl ExecutionContext {
             followup_preserve_on_cancel: false,
         }
     }
-}
 
-#[cfg(unix)]
-impl ExecutionContext {
     pub fn stored(&self) -> serde_json::Value {
         serde_json::json!({
             "session_key": self.session_key,
@@ -92,7 +89,10 @@ impl ExecutionContext {
             "request_owner_user_id": self.request_owner_user_id
         })
     }
+}
 
+#[cfg(unix)]
+impl ExecutionContext {
     pub(super) fn of_claim(
         provider: &ProviderKind,
         claim: &crate::services::turn_orchestrator::native_settlement::EffectClaim,
