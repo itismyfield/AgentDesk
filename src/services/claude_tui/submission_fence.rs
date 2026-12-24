@@ -21,23 +21,6 @@ pub trait SubmissionFence: Send + Sync {
     fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused>;
     /// The refusal that closed this attempt's input, if any.
     fn refusal(&self) -> Option<PreSubmitPersistenceRefused>;
-    fn idle_stash_context(&self) -> Option<IdleStashContext> {
-        None
-    }
-    fn idle_stash_admits(&self, _target: &str) -> bool {
-        false
-    }
-    fn claim_idle_stash(&self, _target: &str) -> Result<(), PreSubmitPersistenceRefused> {
-        Err(PreSubmitPersistenceRefused {
-            reason: "no managed idle-stash authority".into(),
-        })
-    }
-}
-
-pub struct IdleStashContext {
-    pub channel: u64,
-    pub target: String,
-    pub available: bool,
 }
 
 thread_local! {
