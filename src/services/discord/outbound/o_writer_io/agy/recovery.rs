@@ -80,7 +80,7 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
 
 pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
     use crate::services::discord::{
-        increment_global_active, mailbox_clear_recovery_marker, serenity,
+        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
     };
     use serenity::{ChannelId, UserId};
 
