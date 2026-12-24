@@ -336,7 +336,7 @@ pub mod native_supply;
 
 #[cfg(unix)]
 impl SharedData {
-    pub(super) fn stage_native_placeholder(
+    pub(in crate::services::discord) fn stage_native_placeholder(
         &self,
         provider: &ProviderKind,
         current: &inflight::InflightTurnState,
