@@ -1,6 +1,5 @@
 use crate::services::codex::CodexLaunchOptions;
 use crate::services::codex_tui::session::{self, LaunchEvidenceFile};
-use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -284,12 +283,10 @@ pub(crate) fn judge_snapshot(
     ))
 }
 
-pub(crate) fn skips_approvals(nonce: &str) -> bool {
-    execution_context("codex", nonce).is_ok_and(|launch| {
-        stored_digest(&launch.tmux_session, nonce)
-            .ok()
-            .and_then(|digest| stored_launch_options_snapshot(&launch.tmux_session, &digest).ok())
-            .and_then(|stored| stored.fields.get("readonly_mode").cloned())
-            .is_some_and(|readonly| readonly == ["false"])
-    })
+pub(crate) fn skips_approvals(tmux_session_name: &str, nonce: &str) -> bool {
+    stored_digest(tmux_session_name, nonce)
+        .ok()
+        .and_then(|digest| stored_launch_options_snapshot(tmux_session_name, &digest).ok())
+        .and_then(|mut stored| stored.fields.remove("readonly_mode"))
+        .is_some_and(|readonly| readonly == ["false"])
 }
