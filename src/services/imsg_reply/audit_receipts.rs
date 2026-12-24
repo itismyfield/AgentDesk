@@ -1,5 +1,3 @@
-//! Runtime receipts for actions whose PostgreSQL audit is still pending.
-
 use std::{fs, io, path::PathBuf};
 
 use serde_json::{Value, json};

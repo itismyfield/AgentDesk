@@ -30,7 +30,12 @@ fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
             model: None,
             resume: true,
         };
-        let files = prepare_claude_tui_launch_with_fast(&config, fast).unwrap();
+        let launch = ClaudeTuiLaunchSettings {
+            fast_mode: fast,
+            ..Default::default()
+        };
+        let files =
+            prepare_claude_tui_launch_with_continuation_owner(&config, launch, false).unwrap();
         let settings: serde_json::Value =
             serde_json::from_slice(&fs::read(&files.hook_settings_path).unwrap()).unwrap();
         assert_eq!(

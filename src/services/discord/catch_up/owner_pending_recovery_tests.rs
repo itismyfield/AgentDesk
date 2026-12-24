@@ -150,13 +150,12 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
     std::fs::write(&path, seed.to_string()).unwrap();
     let seeded = std::fs::read(&path).unwrap();
     let http = Arc::new(serenity::Http::new("unit-test-token"));
-    let stale = crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+    crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
         &http,
         &fx.shared,
         &fx.provider,
     )
     .await;
-    assert!(stale.is_empty());
     // A terminal identity is delivered history: boot leaves the file to the next input's owner.
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
@@ -515,10 +514,9 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             "terminal fixture expired: {age} ms old at boot {boot}, past the 24 h retention"
         );
         runtime.block_on(async {
-        let stale = crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
+        crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
             &http, &fx.shared, &fx.provider,
         ).await;
-        assert!(stale.is_empty());
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
             let handle = fx.shared.mailbox(channel);

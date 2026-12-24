@@ -30,7 +30,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_tmux2,
                 &provider_for_restore,
             );
-            let stale_cards_to_delete = boot_catch_up(
+            boot_catch_up(
                 &http_for_tmux,
                 &shared_for_tmux2,
                 &provider_for_restore,
@@ -51,22 +51,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_restart_reports,
                 &token_for_kickoff,
                 &provider_for_restore,
-            )
-            .await;
-
-            // codex review round-7 P2 (#1332): now that the
-            // gateway has had a chance to settle and live
-            // queues have been kicked off, best-effort
-            // delete any `📬 메시지 대기 중` Discord cards
-            // whose mapping the round-6 filter pruned.
-            // Without this loop the cards stay forever (the
-            // owning mapping was just removed, so no future
-            // dispatch / queue-exit event can reach them).
-            // #5035 (A8): the helper re-decides each card through the gate.
-            delete_stale_queued_placeholder_cards(
-                &http_for_tmux,
-                &shared_for_tmux2,
-                &stale_cards_to_delete,
             )
             .await;
 
