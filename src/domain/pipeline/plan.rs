@@ -121,7 +121,6 @@ impl Case {
                     None => self.best_round(stage, key, slot),
                 };
                 let judges = self.definition.judges_of(stage);
-                let judges = judges.filter(|_| slot.appeal.is_some());
                 let missed = judges.filter_map(|judge| board.slot(&judge.id, key)?.failing);
                 let missed = missed.flat_map(|judge| self.runs[judge].failures.iter().flatten());
                 let missed: Vec<_> = missed.cloned().collect();
