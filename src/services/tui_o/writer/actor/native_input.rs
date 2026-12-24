@@ -113,7 +113,7 @@ pub trait EvidencePort: Send + Sync {
     fn save_ticketless(
         &self,
         _origin: &super::super::input_notices::NoticeOrigin,
-        _runs: Vec<(u64, u64)>,
+        _runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
         _saved: &Arc<tokio::sync::Mutex<u64>>,
     ) -> bool {
         true

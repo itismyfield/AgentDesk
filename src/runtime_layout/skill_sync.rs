@@ -198,7 +198,6 @@ fn workspace_targets_for_names(
 }
 
 fn skill_target_identity(provider: &str, target: &Path) -> (bool, PathBuf) {
-    // Directory aliases share entries, while Claude command links use a different filename.
     (
         provider == "claude",
         target
@@ -446,8 +445,6 @@ pub(super) fn ensure_managed_skill_dir(
     source_skill_dir: &Path,
 ) -> Result<PathBuf, String> {
     let managed_dir = managed_skills_root(root).join(skill_name);
-    // Never copy a skill onto itself; otherwise re-copy whenever the managed cache no
-    // longer reflects the source (#4256: it used to be copy-once, ignoring later edits).
     if !same_canonical_path(&managed_dir, source_skill_dir)
         && managed_skill_dir_is_stale(source_skill_dir, &managed_dir)?
     {
@@ -456,8 +453,6 @@ pub(super) fn ensure_managed_skill_dir(
     Ok(managed_dir)
 }
 
-/// Returns `true` when the managed cache must be re-copied: never populated, drifted
-/// from the source, or carrying a file the source dropped (mirrors `rsync -aL --delete`).
 fn managed_skill_dir_is_stale(source_skill_dir: &Path, managed_dir: &Path) -> Result<bool, String> {
     if !managed_dir.join("SKILL.md").is_file() {
         return Ok(true);
@@ -729,8 +724,6 @@ mod skill_cache_freshness_tests {
         fs::write(path, contents).unwrap();
     }
 
-    /// Pins a file's mtime far in the past so a subsequent no-op sync can be proven
-    /// to have left the file untouched (no re-copy, no rewrite).
     fn pin_mtime(path: &Path) -> FileTime {
         let past = FileTime::from_unix_time(1_000_000, 0);
         filetime::set_file_mtime(path, past).unwrap();
@@ -749,7 +742,6 @@ mod skill_cache_freshness_tests {
         write_file(&source.join("SKILL.md"), "version-1\n");
         write_file(&source.join("references").join("notes.md"), "alpha\n");
 
-        // (a) first sync performs the initial copy.
         let managed = ensure_managed_skill_dir(root, "demo", &source).unwrap();
         assert_eq!(managed, managed_skills_root(root).join("demo"));
         assert_eq!(
@@ -761,7 +753,6 @@ mod skill_cache_freshness_tests {
             "alpha\n"
         );
 
-        // (b) after the source changes, the next sync re-copies the updated content.
         write_file(&source.join("SKILL.md"), "version-2\n");
         write_file(&source.join("references").join("notes.md"), "beta\n");
         ensure_managed_skill_dir(root, "demo", &source).unwrap();
@@ -774,7 +765,6 @@ mod skill_cache_freshness_tests {
             "beta\n"
         );
 
-        // A file deleted upstream is pruned from the managed cache on refresh.
         fs::remove_file(source.join("references").join("notes.md")).unwrap();
         ensure_managed_skill_dir(root, "demo", &source).unwrap();
         assert!(!managed.join("references").join("notes.md").exists());
@@ -783,7 +773,6 @@ mod skill_cache_freshness_tests {
             "version-2\n"
         );
 
-        // No transient staging directory is left behind.
         assert!(!root.join(".skill-refresh").exists());
     }
 
@@ -798,7 +787,6 @@ mod skill_cache_freshness_tests {
         let skill_md = managed.join("SKILL.md");
         let pinned = pin_mtime(&skill_md);
 
-        // (c) an unchanged source must not trigger a re-copy or rewrite.
         ensure_managed_skill_dir(root, "demo", &source).unwrap();
         assert_eq!(fs::read_to_string(&skill_md).unwrap(), "stable\n");
         assert_eq!(mtime(&skill_md), pinned, "unchanged source must not churn");
@@ -848,7 +836,6 @@ mod skill_cache_freshness_tests {
         assert!(refresh_lock_path(root, "demo").is_file());
     }
 
-    /// #4256: a failure during the swap must not leak the staging dir.
     #[test]
     fn refresh_cleans_up_staging_on_error() {
         let temp = tempfile::tempdir().unwrap();
@@ -856,8 +843,6 @@ mod skill_cache_freshness_tests {
         let source = root.join("source-skills").join("demo");
         write_file(&source.join("SKILL.md"), "x\n");
 
-        // Make the managed parent a regular file so the swap fails *after* the staging copy
-        // succeeds, exercising the error cleanup path.
         let managed_parent = managed_skills_root(root);
         write_file(&managed_parent, "not a dir\n");
         let managed_dir = managed_parent.join("demo");
@@ -867,7 +852,6 @@ mod skill_cache_freshness_tests {
             "swap must fail when the managed parent is a file"
         );
 
-        // No staging dir may leak on the error path.
         let refresh_dir = root.join(".skill-refresh");
         let leaked: Vec<_> = fs::read_dir(&refresh_dir)
             .into_iter()
