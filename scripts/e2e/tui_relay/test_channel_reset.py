@@ -111,7 +111,7 @@ class ChannelResetTests(unittest.TestCase):
                 root = Path(tmp)
                 before = self.seed(root, api.channel)
                 target = "042" if name == "noncanonical-channel" else api.channel
-                args = Namespace(cell="claude-herdr", channel_id=target, thread_channel_id=None,
+                args = Namespace(cell="claude-tui", channel_id=target, thread_channel_id=None,
                                  base_url=api.base_url, dry_run=False, reset_before_each=True,
                                  queue_runtime_root=tmp, allow_destructive=False)
                 scenario = {"id": "E-RESET", "agent_mode": "real_live", "coverage_class": "live",
