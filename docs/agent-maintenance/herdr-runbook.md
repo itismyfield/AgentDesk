@@ -476,9 +476,9 @@ admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 
 --herdr-status-bin <same-runtime-adk>
 ```
 
-하네스와 status CLI는 API 대상 노드의 같은 runtime에서 실행한다. readiness 검사는 모든 configured endpoint가 local인지도 요구한다. local endpoint 하나만 선택해 mixed/remote endpoint 구성을 승인할 수 없다.
+하네스와 status CLI는 API 대상 노드의 같은 runtime에서 실행한다. readiness 검사는 배포된 서버의 `herdr.channel_endpoints[채널 ID]`가 지정한 `--herdr-endpoint`와 같고 해당 endpoint의 `local`이 `true`일 때만 통과한다. 다른 채널에 원격 endpoint가 있어도 대상 채널 판정에는 영향을 주지 않는다.
 
-근거: `scripts/e2e/tui_relay/herdr.py:88`, `:158`; `scripts/e2e/run_tui_relay.py:251`.
+근거: `scripts/e2e/tui_relay/herdr.py`의 `local_channel_endpoint`와 `ready`.
 
 운영 정책상 첫 gate는 E-1 → E-3 → E-2 → E-15 → E-50을 순서대로 한 번씩 실행하고 시나리오별 `status=pass`를 확인한다. 종료 코드 0, `known_gap`, `unexpected_pass`, `not_applicable`을 pass로 바꾸지 않는다. 각 실행에 고유 run ID와 output을 사용한다.
 
