@@ -400,6 +400,8 @@ async fn attached_rollout_completes_without_reinterpreting_startup_screen() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused@127.0.0.1/unused")
         .unwrap();
+    let token = Arc::new(CancelToken::new());
+    token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner: idle.row.owner.clone(),
@@ -419,7 +421,7 @@ async fn attached_rollout_completes_without_reinterpreting_startup_screen() {
         effort: None,
         fast_mode: None,
         compact_token_limit: None,
-        cancel: None,
+        cancel: Some(token),
         bootstrap: false,
     };
     let session_id = "81280700-0000-0000-0000-000000000001";
@@ -653,6 +655,8 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
         assert_eq!(source["transcript"], seen_path);
         submit("native warm".into()).map_err(SubmissionError::into_legacy)
     }));
+    let token = Arc::new(CancelToken::new());
+    token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
         pool: &pool,
         owner,
@@ -672,7 +676,7 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
         effort: None,
         fast_mode: None,
         compact_token_limit: None,
-        cancel: None,
+        cancel: Some(token),
         bootstrap: false,
     };
     let (sender, receiver) = std::sync::mpsc::channel();

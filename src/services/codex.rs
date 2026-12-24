@@ -721,7 +721,7 @@ mod verified_admission_tests {
         OwnerPort, launch_herdr_session,
         policy::{PermitFuture, UserDefaultCreateRequest, fixture},
     };
-    use crate::services::provider::CancelToken;
+    use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::session_host::EvidenceGap;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, IdleCodex, KEY, NODE, SESSION,
@@ -938,6 +938,7 @@ mod verified_admission_tests {
             let before = std::fs::read(&idle.context).unwrap();
             let rollout = std::fs::read(&idle.rollout).unwrap();
             let token = Arc::new(CancelToken::new());
+            token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
             let row = HostedRecord::Known(Box::new(idle.row.clone()));
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://fixture:fixture@127.0.0.1:1/refused")
