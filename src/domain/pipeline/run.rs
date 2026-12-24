@@ -10,6 +10,8 @@ use crate::domain::decision_options::AskOption;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunKind"))]
 pub enum Kind {
     #[default]
     Work,
@@ -21,6 +23,8 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunState"))]
 pub enum State {
     #[default]
     Reserved,
@@ -32,6 +36,8 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunOutcome"))]
 pub enum Outcome {
     Passed,
     Rejected,
@@ -48,6 +54,8 @@ pub enum Outcome {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectOwner"))]
 pub enum Owner {
     #[default]
     Server,
@@ -56,6 +64,8 @@ pub enum Owner {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemStatus"))]
 pub enum ItemStatus {
     #[default]
     Draft,
@@ -70,6 +80,8 @@ pub enum ItemStatus {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemSpec"))]
 pub struct Spec {
     pub body: String,
     pub acceptance: Vec<Criterion>,
@@ -78,6 +90,8 @@ pub struct Spec {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectArtifact"))]
 pub struct Artifact {
     pub kind: OutputKind,
     pub hash: String,
@@ -85,6 +99,8 @@ pub struct Artifact {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectDraft"))]
 pub struct Draft {
     pub name: String,
     pub outputs: BTreeMap<String, Artifact>,
@@ -92,6 +108,8 @@ pub struct Draft {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRef"))]
 pub struct Ref {
     pub stage: String,
     pub key: String,
@@ -102,6 +120,8 @@ pub struct Ref {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectAsk"))]
 pub struct Ask {
     pub question: String,
     pub options: Vec<AskOption>,
@@ -112,6 +132,8 @@ pub struct Ask {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunInput"))]
 pub struct Input {
     pub refs: Vec<Ref>,
     pub element: Option<Value>,
@@ -121,6 +143,8 @@ pub struct Input {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunExecutor"))]
 pub enum Executor {
     Agent(Candidate),
     Tool(ToolCall),
@@ -130,6 +154,8 @@ pub enum Executor {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunFailure"))]
 pub struct Failure {
     pub class: String,
     pub keys: Vec<String>,
@@ -140,6 +166,8 @@ pub struct Failure {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRunVerdict"))]
 pub struct Verdict {
     pub scores: BTreeMap<String, usize>,
     pub passing: Vec<String>,
@@ -150,6 +178,8 @@ pub struct Verdict {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectRun"))]
 pub struct Run {
     pub id: Uuid,
     pub item_uid: Uuid,

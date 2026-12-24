@@ -14,14 +14,14 @@ use axum::http::request::Parts;
 use axum::{Extension, Json};
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 
 use adk_discord::services::discord::session_runtime::timed_channel_read;
 
 use super::request_actor::{DashboardState, OriginRule, RequestActor, resolve, same_origin};
-use super::respond::{Reply, ok, strict_body};
+use super::respond::strict_body;
 use crate::app_state::AppState;
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::{
@@ -196,14 +196,61 @@ impl Scope {
     }
 }
 
-pub async fn workspaces(scope: Scope) -> Reply {
-    let listed = scope.config.workspaces.iter().map(|(id, by)| {
-        json!({
-            "id": id, "name": by.name, "decision_agent": by.decision_agent, "nodes": by.nodes,
-            "tools": by.tools.keys().collect::<Vec<_>>(),
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct ProjectWorkspace {
+    id: String,
+    name: String,
+    decision_agent: String,
+    nodes: Vec<String>,
+    tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectWorkspacesResponse {
+    workspaces: Vec<ProjectWorkspace>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectListResponse {
+    projects: Vec<Project>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectResponse {
+    project: Project,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectStopResponse {
+    project: Project,
+    cancel: Vec<uuid::Uuid>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectEventsResponse {
+    events: Vec<events::Event>,
+}
+
+pub async fn workspaces(scope: Scope) -> Json<ProjectWorkspacesResponse> {
+    let workspaces = scope
+        .config
+        .workspaces
+        .iter()
+        .map(|(id, by)| ProjectWorkspace {
+            id: id.clone(),
+            name: by.name.clone(),
+            decision_agent: by.decision_agent.clone(),
+            nodes: by.nodes.clone(),
+            tools: by.tools.keys().cloned().collect(),
         })
-    });
-    ok(json!({"workspaces": listed.collect::<Vec<_>>()}))
+        .collect();
+    Json(ProjectWorkspacesResponse { workspaces })
 }
 
 #[derive(Serialize)]
@@ -222,13 +269,15 @@ pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::resp
     .into_response())
 }
 
-pub async fn list(scope: Scope) -> AppResult<Reply> {
-    let listed = projects::list(&scope.pool).await.map_err(error)?;
-    Ok(ok(json!({"projects": listed})))
+pub async fn list(scope: Scope) -> AppResult<Json<ProjectListResponse>> {
+    let projects = projects::list(&scope.pool).await.map_err(error)?;
+    Ok(Json(ProjectListResponse { projects }))
 }
 
-pub async fn get(scope: Scope, Path(id): Path<String>) -> AppResult<Reply> {
-    Ok(ok(json!({"project": scope.project(&id).await?})))
+pub async fn get(scope: Scope, Path(id): Path<String>) -> AppResult<Json<ProjectResponse>> {
+    Ok(Json(ProjectResponse {
+        project: scope.project(&id).await?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -239,7 +288,11 @@ pub struct Create {
     pipeline_from: Option<String>,
 }
 
-pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> AppResult<Reply> {
+pub async fn create(
+    scope: Scope,
+    Author(actor): Author,
+    body: Body<Create>,
+) -> AppResult<(StatusCode, Json<ProjectResponse>)> {
     let body = strict_body(body)?;
     let definition = match (body.pipeline, body.pipeline_from) {
         (Some(definition), None) => definition,
@@ -255,7 +308,7 @@ pub async fn create(scope: Scope, Author(actor): Author, body: Body<Create>) -> 
     scope.asks(workspace, agent).await?;
     let project = projects::create(&scope.pool, &body.project, &definition, &actor).await;
     let project = project.map_err(error)?;
-    Ok((StatusCode::CREATED, Json(json!({"project": project}))))
+    Ok((StatusCode::CREATED, Json(ProjectResponse { project })))
 }
 
 #[derive(Deserialize)]
@@ -270,7 +323,7 @@ pub async fn patch(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Patch>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     if let Some(agent) = body.fields.get("decision_agent") {
         let project = scope.project(&id).await?;
@@ -278,7 +331,9 @@ pub async fn patch(
     }
     let expected = body.expected_revision;
     let project = projects::patch(&scope.pool, &id, expected, body.fields, &actor).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    Ok(Json(ProjectResponse {
+        project: project.map_err(error)?,
+    }))
 }
 
 async fn current(scope: &Scope, id: &str) -> AppResult<pipelines::Revision> {
@@ -367,13 +422,13 @@ pub async fn stop(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Stop>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let workspaces = &scope.config.workspaces;
     let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
     let (project, cancel) = stopped.map_err(error)?;
-    Ok(ok(json!({"project": project, "cancel": cancel})))
+    Ok(Json(ProjectStopResponse { project, cancel }))
 }
 
 #[derive(Deserialize)]
@@ -387,11 +442,13 @@ pub async fn resume(
     Author(actor): Author,
     Path(id): Path<String>,
     body: Body<Reason>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let project = control::resume(&scope.pool, &id, &actor, reason).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    Ok(Json(ProjectResponse {
+        project: project.map_err(error)?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -406,7 +463,7 @@ pub async fn own(
     Author(actor): Author,
     Path((id, stage)): Path<(String, String)>,
     body: Body<Own>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
     let reason = explained(&body.reason)?;
     let to = (&*stage, body.owner);
@@ -416,7 +473,9 @@ pub async fn own(
     }
     let workspaces = &scope.config.workspaces;
     let project = control::own(&scope.pool, workspaces, &id, to, &actor, reason).await;
-    Ok(ok(json!({"project": project.map_err(error)?})))
+    Ok(Json(ProjectResponse {
+        project: project.map_err(error)?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -429,7 +488,9 @@ pub async fn shadow(
     scope: Scope,
     Path(id): Path<String>,
     Query(query): Query<After>,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectEventsResponse>> {
     let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
-    Ok(ok(json!({"events": listed.map_err(error)?})))
+    Ok(Json(ProjectEventsResponse {
+        events: listed.map_err(error)?,
+    }))
 }
