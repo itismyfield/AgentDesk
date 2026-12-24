@@ -4,7 +4,7 @@ pub use receipt::{exact as exact_receipt, pasted_inner};
 #[cfg(test)]
 mod receipt_interleave_tests;
 
-use crate::services::tui_input::human_frame::history;
+use crate::services::tui_input::human_frame::{history, question_answer};
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -98,8 +98,8 @@ pub(super) fn transcript_submission(
             if !has_nontext && receipt::exact(&text, expected) {
                 let kind = match record.get("type").and_then(|v| v.as_str()) {
                     Some("queue-operation") => "enqueue",
-                    Some("attachment") => "command",
-                    _ => "user",
+                    Some("user") if question_answer(&record).is_none() => "user",
+                    _ => "command",
                 };
                 let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
                     record
@@ -162,7 +162,10 @@ fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
             text_of(attachment.get("prompt")?)
         }
         "user" if record.get("isMeta").and_then(|v| v.as_bool()) != Some(true) => {
-            text_of(record.get("message")?.get("content")?)
+            match question_answer(record) {
+                Some(answer) => Some((answer.to_string(), false)),
+                None => text_of(record.get("message")?.get("content")?),
+            }
         }
         _ => None,
     }

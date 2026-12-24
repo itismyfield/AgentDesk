@@ -9,6 +9,7 @@ use super::{ShadowProvider, SourceBinding};
 use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
+use crate::services::tui_input::human_frame::question_answer;
 use serde_json::Value;
 #[cfg(unix)]
 mod codex;
@@ -69,7 +70,10 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
                 false => Some(QueueRecord::Command(prompt)),
             }
         }
-        "user" => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        "user" => match question_answer(value) {
+            Some(answer) => Some(QueueRecord::Human(answer.trim().to_string())),
+            None => body(&value["message"]["content"]).map(QueueRecord::Prompt),
+        },
         _ => None,
     }
 }
@@ -110,7 +114,10 @@ pub(super) fn receipt_body(value: &Value) -> Option<(&'static str, &str, String)
         return None;
     }
     let (kind, body) = match value["type"].as_str()? {
-        "user" => ("user", exact_body(&value["message"]["content"])?),
+        "user" => match question_answer(value) {
+            Some(answer) => ("command", answer.to_string()),
+            None => ("user", exact_body(&value["message"]["content"])?),
+        },
         "queue-operation" if value["operation"] == "enqueue" => {
             ("enqueue", exact_body(&value["content"])?)
         }

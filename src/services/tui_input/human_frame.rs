@@ -137,6 +137,12 @@ pub fn parse(text: &str) -> Option<(Header<'_>, &str)> {
     ))
 }
 
+pub(crate) fn question_answer(record: &serde_json::Value) -> Option<&str> {
+    let answers = record["toolUseResult"]["answers"].as_object()?;
+    let mut texts = answers.values().filter_map(serde_json::Value::as_str);
+    texts.find(|text| text.starts_with(USER))
+}
+
 /// Whether `text` opens with a durable-owned plain frame.
 pub(crate) fn opens_inject(text: &str) -> bool {
     let text = text.trim();
