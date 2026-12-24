@@ -262,6 +262,9 @@ pub mod projection {
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
+    #[cfg(unix)]
+    use crate::db::session_transcripts::SessionTranscriptEvent;
+
     pub struct AgyProjection(pub Arc<SharedData>);
 
     impl AgyProjection {
@@ -327,13 +330,16 @@ pub mod projection {
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
             (steered, fingerprint): (&[u64], [u8; 32]),
-            (usage, model): (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
+            (usage, events): (
+                Option<crate::db::turns::TurnTokenUsage>,
+                &[SessionTranscriptEvent],
+            ),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
-                NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
-                SessionTranscriptEventKind, capture_native_transcript_revision,
-                discord_message_started_at_millis, persist_native_completion_cas_db,
+                NativeTranscriptWrite, PersistSessionTranscript,
+                capture_native_transcript_revision, discord_message_started_at_millis,
+                persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
@@ -386,16 +392,13 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
+            if let Some(row) = source
+                && !events.is_empty()
+            {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
                 );
-                let result = SessionTranscriptEvent {
-                    content: body.to_owned(),
-                    model: model.map(str::to_owned),
-                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
-                };
                 let channel_text = channel.to_string();
                 let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
                     .await
@@ -410,8 +413,8 @@ pub mod projection {
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
-                        assistant_message: body,
-                        events: &[result],
+                        assistant_message: body.unwrap_or_default(),
+                        events,
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
