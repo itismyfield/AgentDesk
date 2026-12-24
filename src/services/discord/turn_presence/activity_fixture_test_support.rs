@@ -432,72 +432,73 @@ pub async fn installed(watch: &Mutex<Watch>) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn exercise_tail_switch_entry_order(expected: bool, supervisor_first: bool) {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let _runtime = crate::config::TestRuntimeRootGuard::new();
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            if supervisor_first {
-                super::super::supervisor::spawn(shared.clone(), provider.clone());
-            }
-            let unbound = ChannelId::new(69_183_700);
-            let watch = lock(&WATCHES).entry(unbound.get()).or_default().clone();
-            let generation = lock(&watch).generation;
-            let reading = reading_now(&shared, &provider, unbound).await;
-            assert_eq!(
-                lock(&watch).generation,
-                generation + 1,
-                "Tail off bypassed Unbound invalidation"
-            );
-            assert!(reading.session().is_none() && reading.source().is_none());
-            if !supervisor_first {
-                super::super::supervisor::spawn(shared.clone(), provider.clone());
-            }
-            assert_eq!(tail::enabled(), expected);
-            drop(shared);
-            drop(_runtime);
-            let channel = 69_183_701;
-            let rig =
-                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
-            let limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
-            let path = rig.root.path().join("cold.jsonl");
-            write(&path, &[prompt("A"), end()]);
-            let turn = rig.bind_transcript(&provider, &path).await;
-            assert_eq!(
-                settled_reason(&rig.shared, &provider, channel).await,
-                if expected {
-                    "closed"
-                } else {
-                    "transcript_too_large"
-                }
-            );
-            drop(turn);
-            drop(limits);
-            drop(rig);
-            let channel = 69_183_702;
-            let rig =
-                super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
-            let path = rig.root.path().join("full.jsonl");
-            write(&path, &[prompt("B"), end()]);
-            let size = std::fs::metadata(&path).unwrap().len();
-            let _limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
-            let _turn = rig.bind_transcript(&provider, &path).await;
-            assert_eq!(
-                settled_reason(&rig.shared, &provider, channel).await,
-                "closed"
-            );
-            write(&path, &[end()]);
-            assert!(std::fs::metadata(&path).unwrap().len() > size);
-            assert_eq!(
-                settled_reason(&rig.shared, &provider, channel).await,
-                "closed",
-                "Tail off stopped installed Full growth"
-            );
-        });
+pub async fn exercise_tail_switch_entry_order(
+    expected: bool,
+    supervisor_first: bool,
+) -> [sqlx::PgPool; 2] {
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = ProviderKind::Claude;
+    if supervisor_first {
+        super::super::supervisor::spawn(shared.clone(), provider.clone());
+    }
+    let unbound = ChannelId::new(69_183_700);
+    let watch = lock(&WATCHES).entry(unbound.get()).or_default().clone();
+    let generation = lock(&watch).generation;
+    let reading = reading_now(&shared, &provider, unbound).await;
+    assert_eq!(
+        lock(&watch).generation,
+        generation + 1,
+        "Tail off bypassed Unbound invalidation"
+    );
+    assert!(reading.session().is_none() && reading.source().is_none());
+    if !supervisor_first {
+        super::super::supervisor::spawn(shared.clone(), provider.clone());
+    }
+    assert_eq!(tail::enabled(), expected);
+    drop(shared);
+    drop(_runtime);
+    let channel = 69_183_701;
+    let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+    let limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 59);
+    let path = rig.root.path().join("cold.jsonl");
+    write(&path, &[prompt("A"), end()]);
+    let turn = rig.bind_transcript(&provider, &path).await;
+    assert_eq!(
+        settled_reason(&rig.shared, &provider, channel).await,
+        if expected {
+            "closed"
+        } else {
+            "transcript_too_large"
+        }
+    );
+    let cold_pool = rig.pool().clone();
+    drop(turn);
+    drop(limits);
+    rig.close().await;
+    let channel = 69_183_702;
+    let rig = super::unbound::live::fixture_tests::Rig::hosted_for(channel, &provider).await;
+    let path = rig.root.path().join("full.jsonl");
+    write(&path, &[prompt("B"), end()]);
+    let size = std::fs::metadata(&path).unwrap().len();
+    let limits = tail::overrides::Guard::new(channel, size, 4096, 4096, 59);
+    let turn = rig.bind_transcript(&provider, &path).await;
+    assert_eq!(
+        settled_reason(&rig.shared, &provider, channel).await,
+        "closed"
+    );
+    write(&path, &[end()]);
+    assert!(std::fs::metadata(&path).unwrap().len() > size);
+    assert_eq!(
+        settled_reason(&rig.shared, &provider, channel).await,
+        "closed",
+        "Tail off stopped installed Full growth"
+    );
+    let full_pool = rig.pool().clone();
+    drop(turn);
+    drop(limits);
+    rig.close().await;
+    [cold_pool, full_pool]
 }
 
 pub struct HandoffMutation(tail::handoff::HandoffHook);

@@ -15,11 +15,21 @@ type Channel = Arc<ChannelOwner>;
 pub struct ChannelOwner {
     store: tokio::sync::Mutex<ChannelStore>,
     pub clear_driver: tokio::sync::Mutex<()>,
+    restart_notice_retry: Arc<tokio::sync::Mutex<()>>,
     pub(in crate::services::discord) reactions: tokio::sync::Mutex<()>,
     pub(in crate::services::discord) drive: tokio::sync::Mutex<()>,
 }
 
 impl ChannelOwner {
+    pub fn claim_restart_notice_retry(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.restart_notice_retry.clone().try_lock_owned().ok()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_for_restart_notice_retry_for_tests(&self) {
+        let _guard = self.restart_notice_retry.lock().await;
+    }
+
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ChannelStore> {
         self.store.lock().await
     }
@@ -161,6 +171,7 @@ impl<C> ChannelOwners<C> {
             Ok(Arc::new(ChannelOwner {
                 store: tokio::sync::Mutex::new(store),
                 clear_driver: Default::default(),
+                restart_notice_retry: Default::default(),
                 drive: Default::default(),
                 reactions: Default::default(),
             }))

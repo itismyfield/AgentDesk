@@ -1,11 +1,14 @@
 import { ChevronDown, Library, Plus, Rocket, Wrench, type LucideIcon } from "lucide-react";
 import { useId, type Dispatch, type RefObject, type SetStateAction } from "react";
 
+import { Select } from "../../kit/free/select-clean";
 import { Cap, cn } from "../common/KitPrimitives";
 import type { AgentDef } from "../onboardingDraft";
+import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
 import { TEMPLATES } from "./templates";
 import {
   ChecklistPanel,
+  secretaryDescription,
   StepIntro,
   WizardSection,
   type ChecklistItem,
@@ -132,6 +135,27 @@ export function Step3AgentSelection({
                       <ChevronDown size={15} aria-hidden className={cn("shrink-0 text-[var(--fg-faint)] transition-transform motion-reduce:transition-none", open && "rotate-180")} />
                     </button>
                     {agent.custom ? <button type="button" onClick={() => removeAgent(agent.id)} className="min-h-11 min-w-11 shrink-0 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-[13px] text-[var(--err)] hover:underline">{tr("삭제", "Del")}</button> : null}
+                  </div>
+                  <div className="min-w-0 pb-3">
+                    <Select
+                      label={tr("에이전트 종류", "Agent kind")}
+                      aria-label={tr(`${agent.name} 에이전트 종류`, `Agent kind for ${agent.nameEn || agent.name}`)}
+                      size="lg"
+                      className={`${SELECT_TOKEN_CLASS} w-full min-w-0 [&_[class$=option-hint]]:whitespace-normal! [&_[class$=option-hint]]:[overflow-wrap:anywhere]`}
+                      value={agent.kind ?? ""}
+                      onChange={(value) => {
+                        const kind = value === "general" || value === "secretary" ? value : undefined;
+                        setAgents((current) => current.map((candidate) =>
+                          candidate.id === agent.id ? { ...candidate, kind } : candidate,
+                        ));
+                      }}
+                      options={[
+                        { value: "", label: tr("기본값 (기존 설정 유지)", "Default (keep existing)") },
+                        { value: "general", label: tr("일반", "General") },
+                        { value: "secretary", label: tr("비서", "Secretary"), description: secretaryDescription(tr) },
+                      ]}
+                      hint={secretaryDescription(tr) + (agent.kind === undefined ? ` ${tr("기본값은 기존 종류를 유지하고 새 에이전트는 일반으로 만들어요.", "Default keeps the existing kind, or uses General for a new agent.")}` : "")}
+                    />
                   </div>
                   {open && (
                     <div className="flex min-w-0 flex-col gap-2 pb-4">

@@ -117,37 +117,10 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
         }
     }
 
-    let origin = &row["origin"]["kind"];
-    let native_notice = row["type"] == "user" && origin == "task-notification";
-    let text = match row["type"].as_str() {
-        Some("user") if native_notice || (row["isMeta"] == true && origin != "human") => {
-            let content = &row["message"]["content"];
-            content
-                .as_str()
-                .or_else(|| content.as_array()?.first()?["text"].as_str())
-        }
-        Some("attachment")
-            if row["attachment"]["type"] == "queued_command"
-                && row["attachment"]["commandMode"] == "task-notification" =>
-        {
-            row["attachment"]["prompt"].as_str()
-        }
-        _ => None,
-    };
-    let Some(text) = text.filter(|text| {
-        super::session_notice::injected_prompt_policy::is_start_anchored_task_notification(text)
-    }) else {
+    let Some(note) = task_notice(row) else {
         return;
     };
-    let note = tui_task_card::parse_task_notification(text);
-    let waiting = note.summary.as_deref().is_some_and(|summary| {
-        summary
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-            .ends_with(" is waiting on its own background work")
-    });
+    let waiting = notice_is_waiting(&note);
     if note.kind() == "subagent"
         && let Some(status) = note.status.filter(|s| notification_is_terminal(s))
     {
@@ -172,6 +145,41 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
             }),
         });
     }
+}
+
+pub(crate) fn task_notice(row: &Value) -> Option<tui_task_card::TaskNotification> {
+    let origin = &row["origin"]["kind"];
+    let native_notice = row["type"] == "user" && origin == "task-notification";
+    let text = match row["type"].as_str() {
+        Some("user") if native_notice || (row["isMeta"] == true && origin != "human") => {
+            let content = &row["message"]["content"];
+            content
+                .as_str()
+                .or_else(|| content.as_array()?.first()?["text"].as_str())
+        }
+        Some("attachment")
+            if row["attachment"]["type"] == "queued_command"
+                && row["attachment"]["commandMode"] == "task-notification" =>
+        {
+            row["attachment"]["prompt"].as_str()
+        }
+        _ => None,
+    };
+    text.filter(|text| {
+        super::session_notice::injected_prompt_policy::is_start_anchored_task_notification(text)
+    })
+    .map(tui_task_card::parse_task_notification)
+}
+
+pub(crate) fn notice_is_waiting(note: &tui_task_card::TaskNotification) -> bool {
+    note.summary.as_deref().is_some_and(|summary| {
+        summary
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+            .ends_with(" is waiting on its own background work")
+    })
 }
 
 pub(crate) fn read_complete_lines(

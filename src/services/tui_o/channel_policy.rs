@@ -284,6 +284,12 @@ impl BootChannels {
     pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
         let remote = &config.remote_agents;
         remote.validate(config.cluster.enabled)?;
+        for caller in remote.callers.values().flatten() {
+            ensure!(
+                config.agents.iter().any(|agent| agent.id == *caller),
+                "remote_agents caller {caller} is not a configured agent"
+            );
+        }
         for binding in &remote.bindings {
             let channel = binding.channel_id;
             let id = channel.to_string();
