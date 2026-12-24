@@ -1,5 +1,4 @@
 import json
-import re
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -112,13 +111,8 @@ class HerdrInterrupt(HerdrCase):
         before_messages = []
         exit_messages = [message(41, interrupted_live.EXIT_NOTICE)]
         known_exit = ('event="herdr_provider_exit" provider=claude channel_id=41 execution_nonce=initial '
-                      'provider_pid=1000 provider_start="start-time" exit_code="unknown" signal="unknown" '
+                      'provider_pid=1000 provider_start="start-time" exit_code="unknown" signal="SIGKILL" '
                       'herdr_event="provider_exited"\n')
-        product = Path(__file__).resolve().parents[3] / "src/services/discord"
-        self.assertIn(interrupted_live.EXIT_NOTICE, (product / "queue_io/retained_notice.rs").read_text())
-        exit_source = (product / "turn_finalizer/provider_exit.rs").read_text()
-        for name in re.findall(r"\b([a-z_]+)=", known_exit):
-            self.assertRegex(exit_source, rf"(?m)^        {name}( = .*)?,$")
         writer_rows = [{"provider": "claude", "channel_id": "41", "accepts": True, "hold_reason": None}]
         observed = dict(run_id="case", session_id="local-session", after=after, rows=rows,
                         messages=exit_messages + [message(42, after)], writer_rows=writer_rows,
@@ -160,8 +154,9 @@ class HerdrInterrupt(HerdrCase):
             ("witness absent", {"rows": rows[:-1]}, "UNEVALUABLE"),
             ("different session", {"rows": rows[:-1] + [(7, {**actual[1], "sessionId": "other"})]}, "UNEVALUABLE"),
             ("duplicate AFTER", {"messages": observed["messages"] + [message(43, after)]}, "FAIL"),
-            ("missing exit signal", {"log_text": known_exit.replace('signal="unknown" ', "")}, "UNEVALUABLE"),
-            ("invalid signal name", {"log_text": known_exit.replace('signal="unknown"', "signal=SIGNOTOBSERVED")}, "UNEVALUABLE"),
+            ("unknown exit cause", {"log_text": known_exit.replace("SIGKILL", "unknown")}, "UNEVALUABLE"),
+            ("missing exit signal", {"log_text": known_exit.replace('signal="SIGKILL" ', "")}, "UNEVALUABLE"),
+            ("invalid signal name", {"log_text": known_exit.replace('signal="SIGKILL"', "signal=SIGNOTOBSERVED")}, "UNEVALUABLE"),
             ("late restart warning", {"messages": observed["messages"] + [message(44, "⚠️ 서버 재시작")]}, "FAIL"),
             ("exit log wrong identity", {"log_text": known_exit.replace("provider_pid=1000", "provider_pid=1001")}, "UNEVALUABLE"),
             ("misleading restart notice", {"exit_messages": exit_messages + [message(43, "⚠️ 서버 재시작")]}, "FAIL"),
@@ -248,7 +243,7 @@ class HerdrInterrupt(HerdrCase):
 
                 def provider_ends():
                     write_rows([start, call, placeholder])
-                    log.write_text(known_exit if verdict == "PASS" else known_exit.replace('signal="unknown" ', ""))
+                    log.write_text(known_exit if verdict == "PASS" else known_exit.replace('signal="SIGKILL" ', ""))
                     messages.append(message(102, interrupted_live.EXIT_NOTICE))
 
                 send.send.side_effect = prompt

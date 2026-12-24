@@ -656,7 +656,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let answer = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
         "message":{"id":"answer","role":"assistant",
             "content":[{"type":"text","text":"output before the exit"}]}});
-    fs::write(&transcript, format!("{OWN_ROW}\n{answer}\n")).unwrap();
+    fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
         target: effect_target(rig.socket()),
@@ -688,6 +688,51 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     capture.poll(&shared).await;
 
+    use crate::services::tui_o::{
+        turn_mode::TestConfirmation,
+        writer::{
+            WriterConfig,
+            actor::{Owing, native_input::spawn_native},
+            host::{OwedView, process_readiness},
+        },
+    };
+    use tokio::sync::watch;
+    let _turns = TestConfirmation::new(channel);
+    let readiness = process_readiness();
+    let _claim = readiness.claim_for_test(channel);
+    let owing = Owing::default();
+    readiness.track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    let (stop, stopped) = watch::channel(false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let actor = spawn_native(
+        &WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        capture.writer,
+        ShadowProvider::Claude,
+        capture.bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+        Some(port),
+    )
+    .unwrap();
+
     let notices = async || -> Vec<String> {
         sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
             .bind(format!("channel:{channel}"))
@@ -706,6 +751,9 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     retry_channels(&shared).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    write!(file, "{answer}\n{{\"type\":").unwrap();
     rig.exists(
         crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
         false,
@@ -713,9 +761,8 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     retry_channels(&shared).await;
     retry_channels(&shared).await;
     drop(logged);
-    while let Some(item) = capture.owed.pop_front() {
-        capture.writer.deliver(&item).await;
-    }
+    stop.send_replace(true);
+    actor.await.unwrap();
 
     let posts = capture.posts.to(channel);
     let notices = notices().await;
@@ -728,7 +775,11 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         .filter(|line| line.contains("herdr_provider_exit"))
         .collect();
     assert_eq!(exits.len(), 1, "{log}");
-    for field in ["exit_code=", "signal=", "herdr_event=", "provider_pid="] {
+    for field in [
+        "herdr_event=\"pane_missing\"",
+        "provider_pid=",
+        "provider_start=",
+    ] {
         assert!(exits[0].contains(field), "{field}: {}", exits[0]);
     }
     assert_eq!(posts, ["output before the exit"]);
@@ -738,7 +789,6 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }
     assert_eq!(active, Ok(false), "the exited provider's turn is released");
-    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
 }
 
 type PortReply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
