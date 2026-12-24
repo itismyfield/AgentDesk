@@ -88,18 +88,8 @@ enum Witness {
 struct RolloutWitness {
     rollout_path: PathBuf,
     session_id: Option<String>,
-    codex_ownership: Option<RolloutProof>,
     #[serde(skip)]
     source: Option<(u64, u64)>,
-}
-
-#[cfg(unix)]
-#[derive(serde::Deserialize, PartialEq, Eq)]
-struct RolloutProof {
-    execution_nonce: String,
-    proof_seq: u64,
-    dev: u64,
-    ino: u64,
 }
 
 #[cfg(unix)]
@@ -959,22 +949,13 @@ mod tests {
         let _state = dedupe::TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for change in [
-            "nonce",
-            "proof_seq",
-            "path",
-            "session",
-            "declared_source",
-            "source",
-        ] {
+        for change in ["path", "session", "source"] {
             let session = format!("fence-rollout-{change}-{}", uuid::Uuid::new_v4());
             let source = root.path().join(format!("{change}.jsonl"));
             std::fs::write(&source, "same transcript").unwrap();
             let metadata = std::fs::metadata(&source).unwrap();
             let mut value = serde_json::json!({
-                "rollout_path": source, "session_id": "native", "rollout_start_offset": 0,
-                "codex_ownership": {"execution_nonce": "nonce", "proof_seq": 7,
-                    "dev": metadata.dev(), "ino": metadata.ino()}
+                "rollout_path": source, "session_id": "native", "rollout_start_offset": 0
             });
             let _ = agentdesk_temp_dir();
             let marker = session_temp_path(&session, "codex-tui-rollout.json");
@@ -982,13 +963,8 @@ mod tests {
             let alternative = root.path().join("other.jsonl");
             before_lock(move || {
                 match change {
-                    "nonce" => value["codex_ownership"]["execution_nonce"] = "successor".into(),
-                    "proof_seq" => value["codex_ownership"]["proof_seq"] = 8.into(),
                     "path" => value["rollout_path"] = alternative.display().to_string().into(),
                     "session" => value["session_id"] = "successor".into(),
-                    "declared_source" => {
-                        value["codex_ownership"]["ino"] = (metadata.ino() + 1).into()
-                    }
                     "source" => {
                         std::fs::rename(&source, source.with_extension("previous")).unwrap();
                         std::fs::write(&source, "same transcript").unwrap();

@@ -29,8 +29,6 @@ use crate::services::tui_o::store::ledger::{
     LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
     SettledCoord, Unsent,
 };
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
 
 mod card_edits;
 #[path = "input_notices/migration.rs"]
@@ -58,12 +56,8 @@ pub enum Step {
     /// The gateway is not Owned; retry this item once ownership returns.
     NoGateway,
     Stopped,
-    /// The exact episode permit refused the piece before its `Prepared`; it stays owed.
     Withheld,
 }
-
-/// Verified owed work's exact permit, checked under the gate before `Prepared` is appended.
-pub(crate) type Admission<'a> = (&'a EpisodePermissionRecord, &'a OwedOrigin);
 
 /// Highest message id O posted per channel in this process; Legacy keeps its live panel below it.
 static LAST_POSTED: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
@@ -110,16 +104,6 @@ fn shared_post_count(store: &ChannelStore) -> Arc<AtomicUsize> {
 
 /// Counts one POST from before its request exists until the request is dropped, ended or aborted.
 struct Running(Arc<AtomicUsize>);
-
-pub(super) fn source_delivery_allowed(
-    channel: u64,
-    sources: impl IntoIterator<Item = SourceId>,
-) -> bool {
-    crate::services::tui_prompt_dedupe::codex_verified_channel_delivery_allowed(channel)
-        && sources.into_iter().all(|source| {
-            crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(channel, &source)
-        })
-}
 
 impl Running {
     fn start(count: Arc<AtomicUsize>) -> Self {
@@ -340,19 +324,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.repost_stops.iter().any(|stop| *stop.borrow())
     }
 
-    /// Outstanding ordinary pieces pin retired cursors; re-post turns have nothing owed.
-    pub fn delivery_allowed(&self, owing: bool) -> bool {
-        source_delivery_allowed(
-            self.channel,
-            self.store
-                .cursors()
-                .filter(|cursor| {
-                    (!cursor.retired || owing) && !self.suspension.contains(&cursor.source)
-                })
-                .map(|cursor| cursor.source.clone()),
-        )
-    }
-
     pub(super) fn boot_capture_ready(&self) -> bool {
         self.stale_backlog
             .as_ref()
@@ -507,14 +478,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     }
 
     pub async fn deliver(&mut self, item: &Derived) -> Step {
-        self.deliver_admitted(item, None, None).await
+        self.deliver_at(item, None).await
     }
 
-    /// As [`Self::deliver`]; a piece with an admission posts only while its exact permit holds.
-    pub(crate) async fn deliver_admitted(
+    pub(crate) async fn deliver_at(
         &mut self,
         item: &Derived,
-        admission: Option<Admission<'_>>,
         settled_coord: Option<SettledCoord>,
     ) -> Step {
         if self.is_stopped() {
@@ -569,11 +538,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 })
                 .map_or_else(|step| step, |()| Step::Done)
             }
-            Derived::Piece(piece) => {
-                Box::pin(self.deliver_piece(piece, admission, settled_coord)).await
-            }
+            Derived::Piece(piece) => Box::pin(self.deliver_piece(piece, settled_coord)).await,
             Derived::Image(piece, attachment) => {
-                Box::pin(self.deliver_image(piece, attachment, admission, settled_coord)).await
+                Box::pin(self.deliver_image(piece, attachment, settled_coord)).await
             }
         }
     }
@@ -582,19 +549,17 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) async fn send_piece(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
         settled_coord: Option<SettledCoord>,
     ) -> Step {
-        self.send_prepared(piece, admission, local_retry, approved, None, settled_coord)
+        self.send_prepared(piece, local_retry, approved, None, settled_coord)
             .await
     }
 
     async fn send_prepared(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
         local_retry: Option<LocalRetryMark>,
         approved: Option<u64>,
         attachment: Option<&ImageAttachment>,
@@ -639,65 +604,53 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     return Err(Refusal::Later);
                 }
                 super::input_notices::admission::admit_notice(piece, store, Some(owners), native, settled_coord.as_ref(), |store| {
-                    // The exact permit is checked first and its lock held through the first poll.
-                    let mut start = || {
-                        let prepared = || LedgerEntry::Prepared {
-                            tool_card_members: piece.tool_card_members.clone(),
-                            notice_origin: piece.notice_origin.clone(),
-                            serial,
-                            unit_key: piece.unit_key.clone(),
-                            piece_index: piece.index,
-                            payload: piece.payload.clone(),
-                            anchor_id,
-                            epoch,
-                            nonce: nonce.clone(),
-                            local_retry: local_retry.clone(),
-                            reply_to: Some(reply_to),
-                        };
-                        if attachment.is_some() {
-                            // The live port still receives the origin for authorization. Persisting
-                            // it separately here could leave it attached to a later body after a crash.
-                            store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
-                                Refusal::Store { detail: format!("{error:?}"), unsent: None }
-                            })?;
-                        } else {
-                            prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
-                                .map_err(Refusal::Violation)?;
-                        }
-                        store
-                            .append_ledger(prepared())
-                            .map_err(|error| Refusal::Store {
-                                detail: format!("{error:?}"),
-                                unsent: Unsent::new(prepared()).map(Box::new),
-                            })?;
-                        if let Some(detail) = store.ledger().violation() {
-                            return Err(Refusal::Violation(detail.to_string()));
-                        }
-                        if let Some(rejected_serial) = approved {
-                            tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
-                                "[tui_o] operator approval consumed by Prepared");
-                        }
-                        let running = posts.take().map(Running::start);
-                        let post: Request = match attachment {
-                            Some(image) => Box::pin(port.post_unit_attachment(
-                                channel, piece.payload.clone(), piece.output_origin.clone(),
-                                image.bytes.clone(), image.filename.clone(),
-                            )),
-                            None => Box::pin(port.post_origin_reply(
-                                channel, piece.payload.clone(), piece.output_origin.clone(),
-                                reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
-                            )),
-                        };
-                        boot.first_post(serial, epoch);
-                        Ok(Started::poll(post, running, cx))
+                    let prepared = || LedgerEntry::Prepared {
+                        tool_card_members: piece.tool_card_members.clone(),
+                        notice_origin: piece.notice_origin.clone(),
+                        serial,
+                        unit_key: piece.unit_key.clone(),
+                        piece_index: piece.index,
+                        payload: piece.payload.clone(),
+                        anchor_id,
+                        epoch,
+                        nonce: nonce.clone(),
+                        local_retry: local_retry.clone(),
+                        reply_to: Some(reply_to),
                     };
-                    match admission {
-                        None => start(),
-                        Some((record, origin)) => {
-                            let started = record.admit(origin, start);
-                            started.unwrap_or_else(|reason| Err(Refusal::Withheld(reason)))
-                        }
+                    if attachment.is_some() {
+                        store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
+                            Refusal::Store { detail: format!("{error:?}"), unsent: None }
+                        })?;
+                    } else {
+                        prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
+                            .map_err(Refusal::Violation)?;
                     }
+                    store
+                        .append_ledger(prepared())
+                        .map_err(|error| Refusal::Store {
+                            detail: format!("{error:?}"),
+                            unsent: Unsent::new(prepared()).map(Box::new),
+                        })?;
+                    if let Some(detail) = store.ledger().violation() {
+                        return Err(Refusal::Violation(detail.to_string()));
+                    }
+                    if let Some(rejected_serial) = approved {
+                        tracing::info!(channel, rejected_serial, serial, unit_key = ?piece.unit_key,
+                            "[tui_o] operator approval consumed by Prepared");
+                    }
+                    let running = posts.take().map(Running::start);
+                    let post: Request = match attachment {
+                        Some(image) => Box::pin(port.post_unit_attachment(
+                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            image.bytes.clone(), image.filename.clone(),
+                        )),
+                        None => Box::pin(port.post_origin_reply(
+                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
+                        )),
+                    };
+                    boot.first_post(serial, epoch);
+                    Ok(Started::poll(post, running, cx))
                 }).unwrap_or_else(|reason| Err(match reason {
                     // Notice-only contention rotates the notice; the delivery lease was not the cause.
                     super::input_notices::admission::NoticeRefusal::Busy => {
@@ -997,18 +950,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
     fn live(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let live = Arc::clone(&self.repost_live.0);
         let stops = self.repost_stops.clone();
-        let channel = self.channel;
-        let sources: Arc<[SourceId]> = self
-            .store
-            .cursors()
-            .filter(|cursor| !cursor.retired)
-            .map(|cursor| cursor.source.clone())
-            .collect();
-        Arc::new(move || {
-            live.load(Ordering::SeqCst)
-                && stops.iter().all(|stop| !*stop.borrow())
-                && source_delivery_allowed(channel, sources.iter().cloned())
-        })
+        Arc::new(move || live.load(Ordering::SeqCst) && stops.iter().all(|stop| !*stop.borrow()))
     }
 
     fn start_request(&self) -> Box<dyn Send> {

@@ -17,7 +17,6 @@ use crate::services::session_host::thread_host;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
-use crate::services::tui_prompt_dedupe::herdr_bootstrap_pin;
 
 #[derive(Debug)]
 pub enum TurnHost {
@@ -772,15 +771,13 @@ pub fn claude_missing_eligible(
         && admits(channel, &record.owner.logical_key, &record.execution_nonce)
 }
 
-/// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,
-/// the O store is seeded, the old pane is vacant, and this owner's Retired row has no hold.
 fn bootstrap_eligible(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,
     row: Option<&HostedObservation>,
 ) -> Result<(), &'static str> {
-    let pin = herdr_bootstrap_pin(channel)?;
+    crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel)?;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return Err("row_not_known");
     };
@@ -791,9 +788,6 @@ fn bootstrap_eligible(
         || expected_owner(provider, channel, session_key).as_ref() != Some(&record.owner)
     {
         return Err("owner_differs");
-    }
-    if record.execution_nonce == pin {
-        return Err("row_is_pin");
     }
     // A withheld listing of this very execution is what a failed marker write leaves behind.
     match crate::services::tui_prompt_dedupe::herdr_listing(CANARY_TMUX) {
@@ -867,8 +861,6 @@ pub enum HeldLook {
     Unread,
 }
 
-/// The turn host's own judgement for a held front; the row is not read while the pin, the vacant
-/// pane or the live actor already refuse.
 pub async fn held_look(
     pool: Option<&PgPool>,
     provider: &ProviderKind,
@@ -879,7 +871,8 @@ pub async fn held_look(
         return HeldLook::Ready;
     }
     if !o_writer_ready(channel, RuntimeHandoffKind::CodexTui)
-        && (herdr_bootstrap_pin(channel).is_err() || writer_refusal(channel).is_some())
+        && (crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).is_err()
+            || writer_refusal(channel).is_some())
     {
         return HeldLook::Wait;
     }
