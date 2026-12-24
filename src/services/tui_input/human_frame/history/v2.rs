@@ -22,6 +22,8 @@ pub(super) mod reader;
 mod retention;
 mod slots;
 pub mod transcript_evidence;
+#[cfg(any(test, feature = "test-support"))]
+mod writer_test_support;
 use slots::Slots;
 
 pub use crate::domain::human_input::native_source::{Expected, Extra, Key, Source};
@@ -198,6 +200,7 @@ pub struct Registry {
     pending: Arc<Mutex<PendingPublication>>,
     /// When a blocking transaction last pruned retired evidence.
     pruned: Arc<Mutex<Option<std::time::Instant>>>,
+    #[cfg(any(test, feature = "test-support"))]
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
@@ -208,6 +211,7 @@ impl Registry {
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             pruned: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
             capacity: CAPACITY,
         }
     }
@@ -231,21 +235,6 @@ impl Registry {
             shared.len() * size_of::<(PathBuf, Registry)>() + paths,
         );
         registry
-    }
-    #[track_caller]
-    fn transaction<T>(
-        &self,
-        apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
-    ) -> Result<T, String> {
-        self.transaction_checked(|_| Ok(()), apply)
-    }
-    #[track_caller]
-    fn transaction_checked<T>(
-        &self,
-        check: impl FnOnce(&Snapshot) -> Result<(), String>,
-        apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
-    ) -> Result<T, String> {
-        self.locked(false, check, apply)
     }
     #[track_caller]
     fn locked<T>(
@@ -290,212 +279,6 @@ impl Registry {
         }
         result
     }
-    pub fn prepare(&self, namespace: &str, input: &Value) -> Result<(), String> {
-        let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
-        let frame = input["payload"]["frame"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("unprepared frame")?;
-        let author = input["original"]["author_id"]
-            .as_u64()
-            .ok_or("missing author")?
-            .to_string();
-        let source = if let Some(source) = input.get("resolved_source").filter(|s| !s.is_null()) {
-            Some(serde_json::from_value::<Source>(source.clone()).map_err(|e| e.to_string())?)
-        } else if key["attempt"]["source"]["kind"] == "existing" {
-            let s = &key["attempt"]["source"];
-            Some(serde_json::from_value::<Source>(json!({"target":key["attempt"]["target"],
-                "provider":key["attempt"]["provider"],"session_id":s["session_id"],
-                "transcript":s["transcript"],"file":s["file"],"offset":s["offset"],"binding_watermark":null})).map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
-        let key = Key::from(key);
-        if let Some(source) = &source {
-            source.validate(&key)?;
-        }
-        if namespace.is_empty()
-            || key.nonce().is_none_or(str::is_empty)
-            || key.messages().is_empty()
-        {
-            return Err("missing full attempt identity".into());
-        }
-        let capacity = self.capacity;
-        let bind = self.transaction(|state| {
-            if let Some((registered, _)) = state.locate(namespace, &key) {
-                if registered.frame.hash != hash(frame)
-                    || registered
-                        .source
-                        .as_ref()
-                        .zip(source.as_ref())
-                        .is_some_and(|(a, b)| a != b)
-                {
-                    return Err("immutable history registration changed".into());
-                }
-                return Ok(registered.source.is_none() && source.is_some());
-            }
-            if state.live.len() + state.planned.len() >= capacity {
-                return Err("active frame slots full".into());
-            }
-            let registration = Registration {
-                namespace: namespace.into(),
-                key: key.clone(),
-                frame: Frame::new(&author, frame),
-                source: source.clone(),
-                native_settlement: None,
-            };
-            if let Some(source) = &registration.source {
-                state.live.push(Bound {
-                    entry: registration.frame.bind(&registration.key, source),
-                    registration,
-                });
-            } else {
-                state.planned.push(registration);
-            }
-            Ok(false)
-        })?;
-        if bind {
-            self.bind(
-                namespace,
-                &key,
-                source.as_ref().ok_or("missing resolved source")?,
-            )?;
-        }
-        Ok(())
-    }
-    pub fn bind(
-        &self,
-        namespace: &str,
-        key: impl Into<Key>,
-        source: &Source,
-    ) -> Result<(), String> {
-        let key = &key.into();
-        source.validate(key)?;
-        self.transaction(|state| {
-            if let Some((registered, _)) = state.locate(namespace, key)
-                && let Some(old) = &registered.source
-            {
-                return (old == source)
-                    .then_some(())
-                    .ok_or_else(|| "source already bound".into());
-            }
-            if let Some(at) = state.planned.find(namespace, key) {
-                let mut registration = state.planned.remove(at);
-                registration.source = Some(source.clone());
-                if let Some(native) = &mut registration.native_settlement {
-                    native.ticket.source = Some(source.clone());
-                }
-                state.live.push(Bound {
-                    entry: registration.frame.bind(key, source),
-                    registration,
-                });
-                return Ok(());
-            }
-            let at = (state.passive.find(namespace, key)).ok_or("attempt registration missing")?;
-            let mut slot = state.passive.item_mut(at);
-            let passive: &mut Passive = &mut slot;
-            let registration = passive.registration.as_mut().ok_or("legacy registration")?;
-            registration.source = Some(source.clone());
-            if let Some(native) = &mut registration.native_settlement {
-                native.ticket.source = Some(source.clone());
-            }
-            passive.entry = Some(registration.frame.bind(key, source));
-            Ok(())
-        })
-    }
-    pub fn project(&self, snapshot: &Value) -> Result<(), String> {
-        let namespace = snapshot["namespace"]
-            .as_str()
-            .ok_or("missing queue namespace")?;
-        self.transaction(|state| {
-            let disposition = |r: &Registration| -> Option<&'static str> {
-                if r.namespace != namespace {
-                    return None;
-                }
-                let same = |input: &Value| r.key.matches_input(input);
-                if same(&snapshot["head_injection"]) {
-                    return None;
-                }
-                if let Some(retained) = snapshot["retained_inputs"]
-                    .as_array()
-                    .and_then(|xs| xs.iter().find(|x| same(&x["input"])))
-                {
-                    // Only the queue's exact not-sent proof on a Reserved input frees the candidate.
-                    let abandoned = retained["disposition"] == "known_not_sent"
-                        && retained["input"]["phase"] == "reserved";
-                    return Some(if abandoned {
-                        collision::ABANDONED
-                    } else {
-                        "retained"
-                    });
-                }
-                // A refusal for good proved no paste, so its candidate is free as well.
-                if snapshot["refused_inputs"]
-                    .as_array()
-                    .is_some_and(|xs| xs.iter().any(|x| same(&x["input"])))
-                {
-                    return Some(collision::ABANDONED);
-                }
-                if snapshot["terminal_identities"]
-                    .as_array()
-                    .is_some_and(|xs| {
-                        let named =
-                            |x: &&Value| x["identity"]["primary"].as_u64() == r.key.primary();
-                        (xs.iter().filter(named)).any(|x| x["identity"] == r.key.identity())
-                    })
-                {
-                    return Some("settled");
-                }
-                Some("retained")
-            };
-            let remove_bound = state
-                .live
-                .extract_if(|bound| disposition(&bound.registration).is_some());
-            for bound in remove_bound {
-                let status = disposition(&bound.registration).ok_or("frame projection changed")?;
-                let mut passive = Passive {
-                    registration: Some(bound.registration),
-                    entry: Some(bound.entry),
-                    state: status.into(),
-                    retired_at: None,
-                };
-                passive.compact();
-                state.passive.push(passive.into());
-            }
-            let remove_planned = state
-                .planned
-                .extract_if(|registration| disposition(registration).is_some());
-            for registration in remove_planned {
-                let status = disposition(&registration).ok_or("frame projection changed")?;
-                let mut passive = Passive {
-                    registration: Some(registration),
-                    entry: None,
-                    state: status.into(),
-                    retired_at: None,
-                };
-                passive.compact();
-                state.passive.push(passive.into());
-            }
-            // Evidence only advances: retained to abandoned or settled, abandoned to settled.
-            let rank = |state: &str| {
-                ["retained", collision::ABANDONED, "settled"]
-                    .iter()
-                    .position(|s| *s == state)
-            };
-            let advanced: Vec<_> = (state.passive.iter().enumerate())
-                .filter_map(|(at, passive)| {
-                    let next = disposition(passive.registration.as_ref()?)?;
-                    (rank(next) > rank(&passive.state)).then_some((at, next))
-                })
-                .collect();
-            for (at, next) in advanced {
-                let mut passive = state.passive.item_mut(at);
-                passive.state = next.into();
-                passive.compact();
-            }
-            Ok(())
-        })
-    }
     #[track_caller]
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
@@ -524,85 +307,6 @@ impl Registry {
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
-    pub fn source(&self, namespace: &str, key: impl Into<Key>) -> Result<Source, String> {
-        let key = &key.into();
-        self.inspect(|state| {
-            state
-                .locate(namespace, key)
-                .and_then(|(r, _)| r.source.clone())
-                .ok_or_else(|| "source not bound".into())
-        })
-    }
-    fn registered(&self, namespace: &str, key: &Key, path: &Path, frame: &str) -> bool {
-        self.inspect(|state| {
-            Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
-                r.frame.hash == hash(frame)
-                    && e.is_some_and(|e| {
-                        e.path == path
-                            && std::fs::metadata(path).is_ok_and(|m| file_id(&m) == e.file)
-                    })
-            }))
-        })
-        .unwrap_or(false)
-    }
-    pub fn receipt(
-        &self,
-        namespace: &str,
-        key: impl Into<Key>,
-        (path, offset, kind, row, frame): (&Path, u64, &str, Option<&str>, &str),
-    ) -> Option<bool> {
-        let key = &key.into();
-        let file = file_id(&std::fs::metadata(path).ok()?);
-        self.transaction(|state| {
-            let Some((registration, Some(entry))) = state.locate(namespace, key) else {
-                return Ok(None);
-            };
-            if state.abandoned(namespace, key) {
-                return Ok(None);
-            }
-            if entry.path != path
-                || entry.file != file
-                || entry.offset > offset
-                || registration.frame.hash != hash(frame)
-            {
-                return Ok(None);
-            }
-            let event_key =
-                row.map_or_else(|| format!("{kind}:{offset}"), |row| format!("{kind}:{row}"));
-            let same = |e: &Entry| e.path == path && e.file == file;
-            if let Some((owner, _)) = state
-                .entries()
-                .find(|(_, e)| same(e) && e.events.iter().any(|event| event.key == event_key))
-            {
-                return Ok(owner
-                    .is_some_and(|r| r.namespace == namespace && r.key == *key)
-                    .then_some(true));
-            }
-            let collision =
-                collision::contested(state, (namespace, key, registration, entry), kind, offset);
-            if collision {
-                return Ok(None);
-            }
-            let event = Event {
-                key: event_key,
-                row: row.map(str::to_string),
-                kind: kind.into(),
-            };
-            if let Some(at) = state.live.find(namespace, key) {
-                state.live.item_mut(at).entry.events.push(event);
-            } else if let Some(at) = state.passive.find(namespace, key) {
-                (state.passive.item_mut(at))
-                    .entry
-                    .as_mut()
-                    .ok_or("unbound passive")?
-                    .events
-                    .push(event);
-            }
-            Ok(Some(true))
-        })
-        .ok()
-        .flatten()
-    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn json(&self) -> Result<Value, String> {
         self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
@@ -610,31 +314,11 @@ impl Registry {
 }
 
 #[derive(Clone)]
-enum ScopedAttempt {
-    Ledger(Registry),
-    #[cfg(unix)]
-    Channel {
-        ticket: Box<native::Ticket>,
-        frame_hash: String,
-        class_hash: String,
-    },
-}
-
-impl ScopedAttempt {
-    fn ledger(&self) -> Option<&Registry> {
-        match self {
-            Self::Ledger(registry) => Some(registry),
-            #[cfg(unix)]
-            Self::Channel { .. } => None,
-        }
-    }
-}
-
-#[derive(Clone)]
 struct Context {
-    attempt: ScopedAttempt,
+    ticket: Box<native::Ticket>,
+    frame_hash: String,
+    class_hash: String,
     namespace: String,
-    key: Key,
 }
 thread_local! { static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) }; }
 struct Scope(Option<Context>);
@@ -651,32 +335,6 @@ fn with_context<T>(context: Context, f: impl FnOnce() -> T) -> T {
     let _scope = Scope(previous);
     f()
 }
-pub fn with_attempt<T>(
-    registry: &Registry,
-    namespace: &str,
-    key: impl Into<Key>,
-    f: impl FnOnce() -> T,
-) -> Result<T, String> {
-    let key = &key.into();
-    let source = registry.inspect(|state| {
-        state
-            .locate(namespace, key)
-            .map(|(r, _)| r.source.clone())
-            .ok_or_else(|| "unregistered attempt scope".into())
-    })?;
-    if let Some(source) = source {
-        source.validate(key)?;
-    }
-    Ok(with_context(
-        Context {
-            attempt: ScopedAttempt::Ledger(registry.clone()),
-            namespace: namespace.into(),
-            key: key.clone(),
-        },
-        f,
-    ))
-}
-
 #[cfg(unix)]
 pub fn with_channel_attempt<T>(
     namespace: &str,
@@ -686,13 +344,10 @@ pub fn with_channel_attempt<T>(
 ) -> Result<T, String> {
     Ok(with_context(
         Context {
-            attempt: ScopedAttempt::Channel {
-                ticket: Box::new(ticket.clone()),
-                frame_hash: hash(frame),
-                class_hash: hash(frame.trim()),
-            },
+            ticket: Box::new(ticket.clone()),
+            frame_hash: hash(frame),
+            class_hash: hash(frame.trim()),
             namespace: namespace.into(),
-            key: ticket.key.clone(),
         },
         f,
     ))
@@ -701,170 +356,79 @@ pub fn with_channel_attempt<T>(
 #[cfg(unix)]
 pub fn scoped_channel_ticket() -> Result<(String, native::Ticket), String> {
     let context = context().ok_or("native attempt scope unavailable")?;
-    if let ScopedAttempt::Channel { ticket, .. } = context.attempt {
-        return Ok((context.namespace, *ticket));
+    Ok((context.namespace, *context.ticket))
+}
+
+impl Context {
+    fn source(&self) -> Result<&Source, String> {
+        let source = self.ticket.source.as_ref();
+        source.ok_or_else(|| "native attempt source unavailable".into())
     }
-    Err("native channel attempt scope unavailable".into())
+
+    fn registered(&self, id: &str, path: &Path, frame: &str) -> Option<&Source> {
+        self.ticket.source.as_ref().filter(|source| {
+            self.ticket.key.nonce() == Some(id)
+                && source.transcript == path
+                && self.frame_hash == hash(frame)
+                && source.validate(&self.ticket.key).is_ok()
+        })
+    }
 }
 
 pub(super) fn scoped_register(
-    args: (&str, &str, &str, &str),
+    (provider, session, nonce, _): (&str, &str, &str, &str),
     path: &Path,
     offset: u64,
     frame: &str,
 ) -> Option<Result<(), String>> {
     let c = context()?;
-    let (provider, session, nonce, _) = args;
-    let (registered, source) = match c.attempt {
-        ScopedAttempt::Ledger(registry) => (
-            registry.registered(&c.namespace, &c.key, path, frame),
-            registry.source(&c.namespace, &c.key),
-        ),
-        #[cfg(unix)]
-        ScopedAttempt::Channel {
-            ticket, frame_hash, ..
-        } => (
-            registered_source(&ticket, &frame_hash, path, frame).is_some(),
-            ticket
-                .source
-                .ok_or_else(|| "native attempt source unavailable".into()),
-        ),
-    };
-    Some(source.and_then(|s| {
-        (registered
-            && c.key.nonce() == Some(nonce)
-            && s.provider == provider
-            && s.target["owner"] == session
-            && offset >= s.offset)
+    Some(c.source().and_then(|source| {
+        (c.registered(nonce, path, frame).is_some()
+            && source.provider == provider
+            && source.target["owner"] == session
+            && offset >= source.offset)
             .then_some(())
             .ok_or_else(|| "adapter registration differs from prepared attempt".into())
     }))
 }
-#[cfg(unix)]
-fn registered_source<'a>(
-    ticket: &'a native::Ticket,
-    frame_hash: &str,
-    path: &Path,
-    frame: &str,
-) -> Option<&'a Source> {
-    ticket.source.as_ref().filter(|s| {
-        s.transcript == path && frame_hash == hash(frame) && s.validate(&ticket.key).is_ok()
-    })
-}
 
 pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bool> {
-    let c = context()?;
-    Some(
-        c.key.nonce() == Some(id)
-            && match c.attempt {
-                ScopedAttempt::Ledger(registry) => {
-                    registry.registered(&c.namespace, &c.key, path, frame)
-                }
-                #[cfg(unix)]
-                ScopedAttempt::Channel {
-                    ticket, frame_hash, ..
-                } => registered_source(&ticket, &frame_hash, path, frame).is_some(),
-            },
-    )
+    Some(context()?.registered(id, path, frame).is_some())
 }
+
 pub(super) fn scoped_receipt(
     id: &str,
     path: &Path,
     offset: u64,
-    kind: &str,
-    row: Option<&str>,
     frame: &str,
 ) -> Option<Option<bool>> {
     let c = context()?;
-    if c.key.nonce() != Some(id) {
-        return Some(None);
-    }
-    Some(match c.attempt {
-        ScopedAttempt::Ledger(registry) => {
-            registry.receipt(&c.namespace, &c.key, (path, offset, kind, row, frame))
-        }
-        #[cfg(unix)]
-        ScopedAttempt::Channel {
-            ticket, frame_hash, ..
-        } => registered_source(&ticket, &frame_hash, path, frame)
-            .filter(|source| offset >= source.offset)
-            .map(|_| true),
-    })
+    let source = c.registered(id, path, frame);
+    Some(source.filter(|s| offset >= s.offset).map(|_| true))
 }
-pub(super) fn scoped_receipt_row(id: &str, path: &Path) -> Option<Option<String>> {
-    let c = context()?;
-    let Some(registry) = c.attempt.ledger() else {
-        return Some(None);
-    };
-    Some(
-        registry
-            .inspect(|state| {
-                Ok(state
-                    .locate(&c.namespace, &c.key)
-                    .and_then(|(_, e)| e)
-                    .filter(|e| e.id == id && e.path == path)
-                    .and_then(|e| e.events.iter().find_map(|event| event.row.clone())))
-            })
-            .ok()
-            .flatten(),
-    )
-}
+
 pub(super) fn scoped_observed(
     provider: &str,
     session: &str,
     prompts: &[String],
-    row: Option<&str>,
 ) -> Option<ObservedAttempt> {
     let c = context()?;
-    let Some(registry) = c.attempt.ledger() else {
-        return Some(match c.attempt {
-            #[cfg(unix)]
-            ScopedAttempt::Channel {
-                ticket, class_hash, ..
-            } if ticket.source.as_ref().is_some_and(|source| {
-                source.provider == provider && source.target["owner"] == session
-            }) && prompts
-                .iter()
-                .flat_map(|p| class_hashes(p))
-                .any(|h| h == class_hash) =>
-            {
-                ObservedAttempt::Pending
-            }
-            _ => ObservedAttempt::None,
-        });
-    };
-    Some(
-        registry
-            .inspect(|state| {
-                let matching = (!state.abandoned(&c.namespace, &c.key))
-                    .then(|| state.locate(&c.namespace, &c.key))
-                    .flatten()
-                    .and_then(|(_, e)| e)
-                    .filter(|e| {
-                        e.provider == provider
-                            && e.session == session
-                            && prompts
-                                .iter()
-                                .flat_map(|p| class_hashes(p))
-                                .any(|hash| hash == e.class_hash)
-                    });
-                Ok(match matching {
-                    Some(e)
-                        if row.is_some_and(|row| {
-                            e.events
-                                .iter()
-                                .any(|event| event.row.as_deref() == Some(row))
-                        }) =>
-                    {
-                        ObservedAttempt::Known(e.id.clone())
-                    }
-                    Some(_) => ObservedAttempt::Pending,
-                    None => ObservedAttempt::None,
-                })
-            })
-            .unwrap_or(ObservedAttempt::Pending),
-    )
+    let ours = c
+        .ticket
+        .source
+        .as_ref()
+        .is_some_and(|source| source.provider == provider && source.target["owner"] == session)
+        && prompts
+            .iter()
+            .flat_map(|prompt| class_hashes(prompt))
+            .any(|hash| hash == c.class_hash);
+    Some(if ours {
+        ObservedAttempt::Pending
+    } else {
+        ObservedAttempt::None
+    })
 }
+
 pub(super) fn scoped() -> bool {
     context().is_some()
 }
@@ -940,15 +504,8 @@ mod tests;
 
 pub fn scoped_source() -> Option<Result<Source, String>> {
     let c = context()?;
-    let source = match c.attempt {
-        ScopedAttempt::Ledger(registry) => registry.source(&c.namespace, &c.key),
-        #[cfg(unix)]
-        ScopedAttempt::Channel { ticket, .. } => ticket
-            .source
-            .ok_or_else(|| "native attempt source unavailable".into()),
-    };
-    Some(source.and_then(|source| {
-        source.validate(&c.key)?;
-        Ok(source)
+    Some(c.source().and_then(|source| {
+        source.validate(&c.ticket.key)?;
+        Ok(source.clone())
     }))
 }

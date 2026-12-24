@@ -54,7 +54,7 @@ pub async fn submit_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = serde_json::json!({"sources": prepared.sources});
-    let unowned = Settler::Unowned;
+    let unowned = Settler::Unowned(clock.clone());
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, unowned).await
 }
 
@@ -132,7 +132,7 @@ pub async fn submit_native_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = intent.attribution(&prepared.sources);
-    let unowned = Settler::Unowned;
+    let unowned = Settler::Unowned(clock.clone());
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, unowned).await
 }
 

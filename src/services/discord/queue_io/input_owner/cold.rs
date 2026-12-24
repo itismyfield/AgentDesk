@@ -14,7 +14,7 @@ pub(super) type NativeOwner = Arc<crate::services::discord::native_owners::Chann
 pub(super) enum Settler {
     Native(NativeOwner),
     #[cfg(any(test, feature = "test-support"))]
-    Unowned,
+    Unowned(std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
 }
 
 pub(super) enum Settled {
@@ -61,12 +61,18 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
-    observe(mailbox, (now, clock), effect, Settler::Unowned, None)
-        .await
-        .map_err(|failure| match failure {
-            ColdFailure::BeforeLeaf(refusal) => refusal.into(),
-            ColdFailure::Worker(detail) => detail,
-        })
+    observe(
+        mailbox,
+        (now, clock.clone()),
+        effect,
+        Settler::Unowned(clock),
+        None,
+    )
+    .await
+    .map_err(|failure| match failure {
+        ColdFailure::BeforeLeaf(refusal) => refusal.into(),
+        ColdFailure::Worker(detail) => detail,
+    })
 }
 
 pub(super) enum ColdFailure {
@@ -130,7 +136,7 @@ pub(super) async fn observe<O: Send + 'static>(
             (permit, Settled::Native(NativeAttempt { owner, id, ticket }))
         }
         #[cfg(any(test, feature = "test-support"))]
-        Settler::Unowned => unowned::arm(mailbox, &key, channel, now).await?,
+        Settler::Unowned(_) => unowned::arm(mailbox, &key, channel, now).await?,
     };
     let identity = serde_json::to_value(&key)
         .map_err(|e| ColdFailure::BeforeLeaf(BeforeEffect::Other(e.to_string())))?;

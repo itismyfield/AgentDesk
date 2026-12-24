@@ -71,7 +71,8 @@ pub async fn run(
     clock: Clock,
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
-    run_with_owner(mailbox, clock, leaf, Settler::Unowned, None).await
+    let settler = Settler::Unowned(clock.clone());
+    run_with_owner(mailbox, clock, leaf, settler, None).await
 }
 
 async fn release(
@@ -79,13 +80,12 @@ async fn release(
     settler: Settler,
     key: AttemptRef,
     failure: &ColdFailure,
-    now: u64,
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
     let owner = match settler {
         Settler::Native(owner) => owner,
         #[cfg(any(test, feature = "test-support"))]
-        Settler::Unowned => return unowned::release(mailbox, key, died, now).await,
+        Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
     let mut store = owner.lock().await;
     let mut ended = store.release_unissued(mailbox, &key).await;
@@ -108,7 +108,7 @@ pub(super) async fn run_with_owner(
         Ok(observed) => observed,
         Err(failure) => {
             if let Some(key) = reserved
-                && let Err(error) = release(mailbox, settler, key, &failure, clock()).await
+                && let Err(error) = release(mailbox, settler, key, &failure).await
             {
                 tracing::warn!(%error, "an unsent attempt stays at the queue front");
             }
