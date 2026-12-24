@@ -7,6 +7,7 @@ use super::{Row, UnitKey, WINDOW, payload};
 #[derive(Default)]
 pub(in crate::services::tui_o::writer) struct Edits {
     cards: BTreeMap<UnitKey, Edit>,
+    settled: BTreeMap<UnitKey, Edit>,
     calls: HashMap<String, UnitKey>,
     due: Option<Instant>,
 }
@@ -25,11 +26,15 @@ impl Edit {
     pub(in crate::services::tui_o::writer) fn statuses(&self) -> Vec<char> {
         self.rows.iter().map(|row| row.status).collect()
     }
+
+    fn shows(&self, status: char) -> bool {
+        self.rows.iter().any(|row| row.status == status)
+    }
 }
 
 impl Edits {
     pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], statuses: &[char]) {
-        if rows.iter().all(|row| row.status != '?') {
+        if rows.iter().all(|row| !matches!(row.status, '?' | '·')) {
             return;
         }
         let original = payload(rows, false);
@@ -42,14 +47,39 @@ impl Edits {
                 .filter(|row| row.status == '?')
                 .map(|row| (row.meta.id.clone(), key.clone())),
         );
-        self.cards.insert(
-            key,
-            Edit {
-                rows,
-                original,
-                dirty: false,
-            },
-        );
+        let edit = Edit {
+            rows,
+            original,
+            dirty: false,
+        };
+        if edit.shows('?') {
+            self.cards.insert(key, edit);
+        } else {
+            self.settled.insert(key, edit);
+        }
+    }
+
+    pub(super) fn forget_settled(&mut self) {
+        self.settled.clear();
+    }
+
+    pub(super) fn fail_settled(&mut self, id: &str) {
+        let failed = |row: &Row| row.meta.id == id && row.status == '·';
+        let settled = self
+            .settled
+            .iter()
+            .find(|(_, edit)| edit.rows.iter().any(failed))
+            .map(|(key, _)| key.clone());
+        if let Some(entry) = settled.and_then(|key| self.settled.remove_entry(&key)) {
+            self.cards.extend([entry]);
+        }
+        for edit in self.cards.values_mut() {
+            if let Some(row) = edit.rows.iter_mut().find(|row| failed(row)) {
+                row.status = '✗';
+                edit.dirty = true;
+                self.due.get_or_insert_with(|| Instant::now() + WINDOW);
+            }
+        }
     }
 
     pub(super) fn resolve(&mut self, id: &str, status: char) {
@@ -93,10 +123,12 @@ impl Edits {
 
     pub(in crate::services::tui_o::writer) fn ack(&mut self, key: &UnitKey) {
         let edit = self.cards.get_mut(key).expect("in-flight tool card edit");
-        if edit.rows.iter().any(|row| row.status == '?') {
-            edit.dirty = false;
-        } else {
-            self.cards.remove(key);
+        edit.dirty = false;
+        if !edit.shows('?')
+            && let Some(edit) = self.cards.remove(key)
+            && edit.shows('·')
+        {
+            self.settled.insert(key.clone(), edit);
         }
         if self.cards.values().all(|edit| !edit.dirty) {
             self.due = None;
