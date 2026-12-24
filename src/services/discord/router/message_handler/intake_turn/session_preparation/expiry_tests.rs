@@ -495,8 +495,8 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
         }
         let old = capture().await.unwrap();
         assert_eq!(old.0[0].1.as_ref().unwrap().path(), path.as_path());
-        assert!(idle(&old, &nonce).await);
         assert!(!idle(&old, "different-execution").await);
+        assert!(idle(&old, &nonce).await, "expired idle {provider:?}");
         fs::write(&path, &rows).unwrap();
         assert!(!idle(&old, &nonce).await);
         fs::remove_file(&path).unwrap();
