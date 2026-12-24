@@ -44,6 +44,9 @@ impl Fixture {
         self.register_as(nonce, body, false)
     }
     fn register_as(&self, nonce: &str, body: &str, primary: bool) -> Ticket {
+        self.register_from(nonce, body, primary, 0)
+    }
+    fn register_from(&self, nonce: &str, body: &str, primary: bool, offset: u64) -> Ticket {
         let provider = if self.binding.provider == ShadowProvider::Codex {
             "codex"
         } else {
@@ -55,13 +58,13 @@ impl Fixture {
             session_id: "parent".into(),
             transcript: self.binding.source.path.clone(),
             file: [self.binding.source.dev, self.binding.source.ino],
-            offset: 0,
+            offset,
             binding_watermark: None,
         };
         let message_id = 8000000000000814811_u64 + u64::from(primary);
         let key = json!({"identity":{"primary":message_id,"sources":[{"message_id":message_id,"queued_generation":1}]},
             "attempt":{"nonce":nonce,"provider":provider,"target":source.target,
-                "source":{"kind":"existing","session_id":"parent","transcript":source.transcript,"file":source.file,"offset":0}}});
+                "source":{"kind":"existing","session_id":"parent","transcript":source.transcript,"file":source.file,"offset":offset}}});
         self.history
             .prepare(
                 "native-b1",
@@ -95,6 +98,31 @@ impl Fixture {
         for row in rows {
             writeln!(file, "{row}").unwrap();
         }
+    }
+    fn settle_with_receipt(&self, ticket: &Ticket, row: &str) -> Vec<Evidence> {
+        let ns = "native-b1";
+        let projection = self.reopen();
+        let registrations = self.history.native_classification_registrations().unwrap();
+        let receipts = projection.receipts(&registrations);
+        let receipt = receipts
+            .iter()
+            .find(|r| r.identity() == (ns, ticket))
+            .expect("the executed input has a receipt");
+        let (kind, found, range, hash) = receipt.record();
+        assert_eq!(found, row);
+        self.history
+            .try_native_receipt(
+                ns,
+                ticket,
+                (kind, found, range, projection.through(), hash),
+                &registrations_fingerprint(&registrations).unwrap(),
+            )
+            .unwrap();
+        let registrations = self.history.native_classification_registrations().unwrap();
+        projection
+            .analyze_for_settlement(&registrations, None)
+            .unwrap()
+            .evidence
     }
     fn reopen(&self) -> Projection {
         let bytes = std::fs::read(&self.binding.source.path).unwrap();
@@ -381,6 +409,24 @@ fn native_9054_fifo_terminal_boundary() {
                 dequeue(),
                 close(),
                 enqueue(),
+                prompt(),
+                close(),
+                queue("enqueue", "later"),
+                dequeue(),
+                user("c", "later"),
+                close(),
+            ],
+            None,
+        ),
+        (
+            "missing dequeue for an anonymous input",
+            "first",
+            vec![
+                empty.clone(),
+                user("a", "earlier"),
+                close(),
+                enqueue(),
+                dequeue(),
                 prompt(),
                 close(),
                 queue("enqueue", "later"),
@@ -781,5 +827,71 @@ fn native_8487_an_unfinished_slot_does_not_hide_an_executed_input() {
             assert_eq!(evidence.disposition, Disposition::Executed, "{case}");
             assert_eq!(evidence.membership_row.as_deref(), Some(row), "{case}");
         }
+    }
+}
+
+#[test]
+fn native_8487_dequeue_preserves_execution_before_late_enqueue() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "first", true);
+    f.register("second", "second");
+    f.append(&[
+        user("u1", "first"),
+        close(),
+        queue("enqueue", "first"),
+        queue("enqueue", "second"),
+        queue("dequeue", ""),
+        user("u2", "second"),
+        close(),
+    ]);
+    let results = f.read();
+    let evidence = results.iter().find(|e| e.ticket == first).unwrap();
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(evidence.membership_row.as_deref(), Some("u1"));
+}
+
+#[test]
+fn native_8487_rejected_prompt_keeps_the_next_ticket_queued() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "first", true);
+    let second = f.register("second", "second");
+    f.history.note_native_any_key("native-b1", &second).unwrap();
+    f.receipt(&first, "u1", "first");
+    f.append(&[
+        queue("enqueue", "first"),
+        queue("enqueue", "second"),
+        user("foreign", "first"),
+        close(),
+        queue("dequeue", ""),
+        user("other", "external"),
+        close(),
+        user("u2", "second"),
+        close(),
+    ]);
+    let results = f.read();
+    let evidence = results.iter().find(|e| e.ticket == second).unwrap();
+    assert_eq!(evidence.disposition, Disposition::Executed);
+    assert_eq!(evidence.membership_row.as_deref(), Some("u2"));
+    let settled = f.settle_with_receipt(&second, "u2");
+    let settled = settled.iter().find(|e| e.ticket == second).unwrap();
+    assert_eq!(settled.disposition, Disposition::Executed);
+    assert_eq!(settled.membership_row.as_deref(), Some("u2"));
+}
+
+#[test]
+fn native_8487_the_same_text_sent_twice_in_one_turn_settles_both() {
+    let f = Fixture::new();
+    let first = f.register_as("first", "again", true);
+    f.append(&[user("u1", "again")]);
+    f.receipt(&first, "u1", "again");
+    let offset = std::fs::metadata(&f.binding.source.path).unwrap().len();
+    let second = f.register_from("second", "again", false, offset);
+    f.history.note_native_any_key("native-b1", &second).unwrap();
+    f.append(&[user("u2", "again"), close()]);
+    let settled = f.settle_with_receipt(&second, "u2");
+    for (ticket, row) in [(first, "u1"), (second, "u2")] {
+        let evidence = settled.iter().find(|e| e.ticket == ticket).unwrap();
+        assert_eq!(evidence.disposition, Disposition::Executed);
+        assert_eq!(evidence.membership_row.as_deref(), Some(row));
     }
 }
