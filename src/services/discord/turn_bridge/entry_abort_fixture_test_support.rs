@@ -65,6 +65,7 @@ impl TurnGateway for Shown {
         &'a self,
         _: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.0.lock().unwrap().push(content.to_owned());
@@ -76,6 +77,7 @@ impl TurnGateway for Shown {
         _: ChannelId,
         _: MessageId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.0.lock().unwrap().push(content.to_owned());

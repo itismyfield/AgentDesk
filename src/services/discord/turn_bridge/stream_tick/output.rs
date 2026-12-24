@@ -33,6 +33,7 @@ pub(super) async fn refresh_status_panel(
             channel_id,
             status_msg_id,
             &panel_text,
+            false,
         ))
         .await
         {
@@ -183,6 +184,7 @@ pub async fn run_rollover_loop(
                     gateway.as_ref(),
                     channel_id,
                     visible_anchor,
+                    false,
                 ))
                 .await
                 {
@@ -291,6 +293,7 @@ pub async fn run_rollover_loop(
                                 channel_id,
                                 *tick.current_msg_id,
                                 &plan.display_snapshot,
+                                true,
                             ))
                             .await;
                             *tick.last_edit_text = plan.display_snapshot;
@@ -393,6 +396,7 @@ pub async fn refresh_streaming_response(
                 channel_id,
                 *tick.current_msg_id,
                 text,
+                !raw_current_portion.trim().is_empty(),
             ))
         };
         let claim = (!raw_current_portion.trim().is_empty()).then_some(body_claim);

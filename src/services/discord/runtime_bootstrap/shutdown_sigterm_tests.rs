@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -336,7 +337,7 @@ wait
     );
 }
 
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueuePersistenceContext};
+use crate::services::turn_orchestrator::QueuePersistenceContext;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -361,7 +362,6 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
     SIGTERM_FOR_TEST.with(|slot| {
         *slot.borrow_mut() = Some(SigtermForTest {
             signal: receive,
-            after_initial: Box::new(|| {}),
             before_final: Box::new(move || {
                 let restart = &shared_at_final.restart;
                 assert!(
@@ -480,7 +480,6 @@ fn c2b_sigterm_isolation_child() {
         SIGTERM_FOR_TEST.with(|slot| {
             *slot.borrow_mut() = Some(SigtermForTest {
                 signal: receive,
-                after_initial: Box::new(|| {}),
                 before_final: Box::new(|| {}),
             })
         });
@@ -533,25 +532,6 @@ fn c2b_sigterm_isolation_child() {
     }
 }
 
-fn item(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "shutdown input".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
 #[tokio::test]
 async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -567,7 +547,7 @@ async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
         .mailboxes
         .handle(legacy)
         .replace_queue(
-            vec![item(legacy.get() + 10)],
+            vec![item(legacy.get() + 10, "shutdown input")],
             QueuePersistenceContext::new(&provider, &shared.token_hash, None),
         )
         .await;
@@ -585,28 +565,22 @@ async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
         .join(format!("{}.txt", legacy.get()));
     std::fs::remove_file(queue_path(legacy)).unwrap();
 
-    let drains = persist_sigterm_state_with_boundaries(
-        &shared,
-        &provider,
-        || {
-            assert!(
-                queue_path(legacy).exists(),
-                "initial queue snapshot missing"
-            );
-            assert_eq!(
-                std::fs::read_to_string(&checkpoint).unwrap().trim(),
-                (legacy.get() + 30).to_string()
-            );
-            std::fs::remove_file(queue_path(legacy)).unwrap();
-            shared.last_message_ids.insert(legacy, legacy.get() + 31);
-        },
-        || {
-            assert!(
-                !queue_path(legacy).exists(),
-                "final snapshot ran before the second drain"
-            );
-        },
-    )
+    let drains = persist_sigterm_state(&shared, &provider, || {
+        assert!(
+            queue_path(legacy).exists(),
+            "initial queue snapshot missing"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&checkpoint).unwrap().trim(),
+            (legacy.get() + 30).to_string()
+        );
+        std::fs::remove_file(queue_path(legacy)).unwrap();
+        shared.last_message_ids.insert(legacy, legacy.get() + 31);
+        assert!(
+            !queue_path(legacy).exists(),
+            "final snapshot ran before the second drain"
+        );
+    })
     .await;
 
     for drain in drains {

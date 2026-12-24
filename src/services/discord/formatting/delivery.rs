@@ -258,17 +258,9 @@ pub(super) async fn send_channel_message_with_optional_reference(
     reference: Option<(ChannelId, MessageId)>,
 ) -> serenity::Result<serenity::Message> {
     let Some((reference_channel_id, reference_message_id)) = reference else {
-        return super::super::http::send_channel_message(http, channel_id, content).await;
+        return super::super::http::send_channel_message(http, channel_id, content, true).await;
     };
-    match super::super::http::send_channel_message_with_reference(
-        http,
-        channel_id,
-        content,
-        reference_channel_id,
-        reference_message_id,
-    )
-    .await
-    {
+    match super::super::http::send_agent_text(http, channel_id, content, reference, None).await {
         Ok(message) => Ok(message),
         Err(error) => {
             tracing::warn!(
@@ -278,7 +270,7 @@ pub(super) async fn send_channel_message_with_optional_reference(
                 error = %error,
                 "discord referenced send failed; falling back to plain message"
             );
-            super::super::http::send_channel_message(http, channel_id, content).await
+            super::super::http::send_channel_message(http, channel_id, content, true).await
         }
     }
 }
