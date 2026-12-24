@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{Adoption, BootChannels, Candidate, Site};
@@ -362,7 +362,7 @@ pub(super) fn seeded_from_store(
                     && let Some(parent) = init.policy_parent
                 {
                     if boot.site(parent) != &Site::Home {
-                        foreign.push(channel);
+                        foreign.push((channel, Arc::new(Once::new())));
                     }
                     boot.children.record(&boot, &init, state, None);
                     boot.children.rehydrate(channel, &store);
@@ -377,9 +377,7 @@ pub(super) fn seeded_from_store(
     };
     let mut seeded = boot.clone().seeded(config, states)?;
     seeded.store_root = root.map(Path::to_path_buf);
-    seeded
-        .foreign_stores
-        .extend(foreign.into_iter().map(|channel| (channel, Arc::default())));
+    seeded.foreign_stores.extend(foreign);
     if let Some(root) = root {
         seeded.report_agy_conflicts(root);
     }

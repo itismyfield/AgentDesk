@@ -2,7 +2,7 @@
 //! PG execution authority is read separately before foreign-store diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -50,7 +50,7 @@ pub struct BootChannels {
     sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
-    foreign_stores: BTreeMap<u64, Arc<std::sync::Once>>,
+    foreign_stores: BTreeMap<u64, Arc<Once>>,
     store_root: Option<std::path::PathBuf>,
     execution: Arc<Mutex<BTreeMap<u64, super::ownership::execution::View>>>,
     execution_install: Arc<Mutex<()>>,
@@ -385,7 +385,9 @@ impl BootChannels {
                 return true;
             }
             if *state != Adoption::Pending {
-                self.foreign_stores.entry(channel).or_default();
+                self.foreign_stores
+                    .entry(channel)
+                    .or_insert_with(|| Arc::new(Once::new()));
             }
             false
         });
@@ -430,7 +432,7 @@ impl BootChannels {
         Ok(self)
     }
 
-    fn foreign_store_alarm(&self, channel: u64, reported: &std::sync::Once) {
+    fn foreign_store_alarm(&self, channel: u64, reported: &Once) {
         if let Site::Foreign { home } = self.site(channel) {
             if self.foreign_output_settled(channel) == Some(true) {
                 reported.call_once(|| tracing::info!(channel, %home, "[tui_o] non-home local O store has no undelivered output"));
