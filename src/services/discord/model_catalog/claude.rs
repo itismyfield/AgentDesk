@@ -192,8 +192,7 @@ fn model_entry(id: String, label: String, source: &'static str) -> ModelCatalogE
     ModelCatalogEntry::owned(
         id,
         truncate_catalog_text(&label, "Claude model"),
-        source.to_string(),
-        "Local bounded cache".to_string(),
+        format!("{source} | Local bounded cache"),
     )
 }
 
@@ -208,8 +207,7 @@ fn curated_entries(observations: &Observations) -> Vec<ModelCatalogEntry> {
             ModelCatalogEntry::owned(
                 alias.selector.to_string(),
                 truncate_catalog_text(&label, alias.label),
-                "Evergreen Claude Code selector".to_string(),
-                "Claude Code alias".to_string(),
+                "Evergreen Claude Code selector | Claude Code alias".to_string(),
             )
         })
         .collect()
