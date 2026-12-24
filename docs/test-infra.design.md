@@ -660,11 +660,130 @@ Herdr 사용자 기본 엔드포인트의 동의 시험은 실제 서버의 설�
 | 12-20 #9054·#9969 Pending → Bound 뒤 native 영수증 불일치 | `fake_discord_replay_incident_20261220_native_receipt_settles_pg` | 풀 `i9969-fx-red3`: `4aaa33f621`에서 첫 ✅·뒤 입력 미도달 → `5282d2531c` 수리. PR #10080. |
 | 12-21 #9985 직접 TUI 턴에 합류한 원문이 ➕에 머묾 | `fake_discord_ownerless_tui_turn_completes_the_joined_message_pg`: 직접 입력, Discord 합류 영수증, ➕ → ✅만 남음 | 단위 RED `dfd347f39e` → 수리 `31909ecc84`. 알림으로 열린 #9884의 턴이 아닌 평문 TUI 경로는 별도 E2E다. |
 
-분모 11건 중 감사에서 **같은 재생의 수리 전 실패·수리 후 통과**까지 확인한 하한은 2건(#8800, #9969)이다. 단위 RED, 재현 대본 추가, 새 head의 미실행 시험을 그 수에 보태지 않는다. 사고 전수와 100% 재현율은 미확정이다. #8322·#8323은 기간 전의 별도 기준(#8332, `2b5e8f6ce8` → `f55bd28bfe`), #8587은 지연·중복 주입·신규 스레드의 공통 시험 기준이므로 분모에서 제외했다.
+이전 표본 11건 중 당시 감사에서 **같은 재생의 수리 전 실패·수리 후 통과**까지 확인한 하한은 2건(#8800, #9969)이다. 단위 RED, 재현 대본 추가, 새 head의 미실행 시험을 그 수에 보태지 않는다. 사고 전수와 100% 재현율은 미확정이다. #8322·#8323은 기간 전의 별도 기준(#8332, `2b5e8f6ce8` → `f55bd28bfe`), #8587은 지연·중복 주입·신규 스레드의 공통 시험 기준이므로 분모에서 제외했다.
 
-#8691은 #9284가 보류 판정을 제거하기 직전인 `9233392cd5^`(`7005e4527d`)의 바이너리를 `FAKE_E2E_AGENTDESK`로 지정해 위 시험을 한 번 실행하고 현행 바이너리와 비교한다. 이 부모에도 `background_parent_completed` 수리가 있으므로 양쪽 모두 통과하면 수리 전 단위 시험 커밋 `abf8625381`의 바이너리를 대조군으로 쓴다. 같은 대본에서 부모 종료와 B 발송까지 확인하고 B가 기한 안에 도달하지 않은 경우만 RED로 기록한다. 옛 바이너리와 현행 시험 도구의 호환성 및 실행 결과는 미확인이다.
+#8691은 #9284가 보류 판정을 제거하기 직전인 `9233392cd5^`(`7005e4527d`)의 바이너리를 `FAKE_E2E_AGENTDESK`로 지정해 위 시험을 한 번 실행하고 현행 바이너리와 비교한다. 이 부모에도 `background_parent_completed` 수리가 있으므로 양쪽 모두 통과하면 수리 전 단위 시험 커밋 `abf8625381`의 바이너리를 대조군으로 쓴다. 같은 대본에서 부모 종료와 B 발송까지 확인하고 B가 발송 후 2초 안에 도달하지 않은 경우만 RED로 기록한다. 옛 바이너리와 현행 시험 도구의 호환성 및 실행 결과는 아래에 분리한다.
 
-12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691의 2초는 부모 마지막 transcript 행과 Discord 입력 B **발송** 사이이고, B의 프로바이더 **수신**까지는 기존 10초 상한을 쓴다. 40초 backstop을 기다려 통과시키지 않는다.
+#### 2026-12-24 13:23 KST 기준 전수 대조
+
+[#8324의 12-19 결정](https://github.com/itismyfield/AgentDesk/issues/8324)에 따라 입력·릴레이·세션에서 실제 발생한 장애의 **사고 이슈**를 센다. 전체 이용자의 비공개 대화 건수를 추정한 수치가 아니다. 감사 창은 이슈 생성 시각 `2026-11-24 13:23:00`부터 `2026-12-24 13:23:00`까지(KST, 30×24시간)로 고정했다. 상태·라벨·제목 키워드로 후보를 먼저 줄이지 않았다.
+
+```sh
+gh issue list -R itismyfield/AgentDesk --state all --limit 1000 --search 'created:2026-11-24T04:23:00Z..2026-12-24T04:23:00Z sort:created-asc' --json number,title,body
+```
+
+11:28 감사(`cd241e7ed8`)는 368건의 본문과 필요한 댓글·커밋·격리 시험 결과를 읽어 92건을 채택했다. 13:23 창으로 다시 조회하면 앞 경계의 #8372–#8378 일곱 이슈가 빠지고 뒤 경계의 신규 이슈는 0건이다. 이 중 #8372만 실제 입력 사고였다. 새 창은 361건, 구간별 조회/채택은 #8385–#8677 **128/34**, #8678–#9429 **139/26**, #9430–#10484 **94/31**이다. 확정 분모 **91건**, 같은 사고 시나리오가 수리 전에 해당 판정점에서 실패하고 수리 후 통과한 것을 확인한 분자 **3건(3.30%)**이다. 나머지 **88건은 같은 재생 쌍 미확인**이지 88번 실행해서 실패했다는 뜻이 아니다. 100%로 체크하지 않는다.
+
+- #8430/#8432, #8652/#8653, #8614/#8672/#8681, #8700/#8731/#8818, #9285/#9299는 같은 발생·흡수 보고를 한 번만 셌다. #8513과 #8521은 관련됐지만 #8521은 별도 날짜에도 재발했다. #9474와 #9583의 08:12 입력을 두 개로 세지 않았다. #9583에는 다른 시각의 반복 실패가 있다. #9935의 clear 거절과 #9937의 복구 후 재게시처럼 발생 단계와 이용자 영향이 다르면 구분한다. #9054의 전역 경합과 #9969에서 가리킨 12-20 영수증 불일치도 서로 다른 사고다.
+- 나머지 270건에는 위의 중복 7건, 기능·목표·구조·CI 문제, 실제 입력 손실을 보고하지 않은 시험·예방·정리 건이 포함된다. 경계를 정한 예: #9484·#9879·#9997은 시험에서만 재현했고, #9624는 운영 채널의 **시험** 6턴, #9765는 코드 대조, #10199는 통제된 실험이다. #9469·#9774·#10217·#10394는 유휴 자원·상태 패널·저장 공간 문제, #9758은 외부 기억 도구 인증, #8897은 외부 Moshi 화면이다. #9240은 시험 오케스트레이터에서 난 오류로 일상 입력 여부 미확인, #10130·#10203은 노드 상태를 확인했지만 해당 시점에 처리되지 않은 실제 입력은 미확인이다. 별도 패널·수집 장애나 새 기능만으로 분모에 넣지 않는다.
+- 아래 **G1**은 [#10467 CI 51383339031, 잡 158758970647](https://github.com/itismyfield/AgentDesk/actions/runs/51383339031/job/158758970647)의 시험명별 `ok`(`477c3b801d`, 68 PASS/0 FAIL/5 filtered), **G2**는 [#10566 CI 51489176674, 잡 159120668770](https://github.com/itismyfield/AgentDesk/actions/runs/51489176674/job/159120668770)(`8c1275ec95`, 65/0/5), **G3**는 [#10569 CI 51495410394, 잡 159141231933](https://github.com/itismyfield/AgentDesk/actions/runs/51495410394/job/159141231933)(`fdca3571f5`, 65/0/5), **G4**는 [#10577 CI 51505744428, 잡 159175111152](https://github.com/itismyfield/AgentDesk/actions/runs/51505744428/job/159175111152)(`346c016402`, 65/0/5)다. `—`는 **사고와 같은 시험명·수리 전후 실행 SHA가 확인되지 않음**이다. 단위·PG·인접 시나리오가 있더라도 동일 재생으로 승격하지 않는다. 운영 원문·토큰은 이 표에 없다.
+
+| 사고 이슈 | 사고 재생에서 비교할 최초 판정점 | 시험·수리 전/후 실행 근거 |
+| --- | --- | --- |
+| [#8398](https://github.com/itismyfield/AgentDesk/issues/8398) | 사람의 실제 입력 접수 표시가 10초 이상 늦음 | — |
+| [#8399](https://github.com/itismyfield/AgentDesk/issues/8399) | 서버 재시작 뒤 세션 확인에 실패해 후속 입력이 막힘 | `fake_discord_claude_session_start_timeout_recovers_inputs_pg` 등 G1; 운영의 연속 재시작 전체 RED는 미확인 |
+| [#8422](https://github.com/itismyfield/AgentDesk/issues/8422) | 죽은 Herdr 바인딩 때문에 자동 깨우기 입력이 전달되지 않음 | PG `a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg`; 동일 E2E 쌍 미확인 |
+| [#8426](https://github.com/itismyfield/AgentDesk/issues/8426) | clear 뒤 바쁜 Codex가 직접 합류시킬 입력까지 보류함 | — |
+| [#8432](https://github.com/itismyfield/AgentDesk/issues/8432) | 끝난 Claude의 lease와 inflight가 남아 다음 글이 보류됨 | — |
+| [#8435](https://github.com/itismyfield/AgentDesk/issues/8435) | 회수한 Herdr 실행의 inflight가 남아 입력을 막고 복구 안내가 반복됨 | — |
+| [#8437](https://github.com/itismyfield/AgentDesk/issues/8437) | 바쁜 Claude에 넣은 글의 입력 안내가 나오지 않음 | — |
+| [#8441](https://github.com/itismyfield/AgentDesk/issues/8441) | 첫 키 전 거절이 자기 실행 행을 남겨 재시도도 거절됨 | — |
+| [#8448](https://github.com/itismyfield/AgentDesk/issues/8448) | 배포를 가로질러 완료된 턴이 이후 사람 입력을 수분간 보류함 | — |
+| [#8457](https://github.com/itismyfield/AgentDesk/issues/8457) | 유휴 tmux Claude에서 합성 입력이 약 22시간 대기로 남음 | PG `held_snapshot_front_waits_on_its_own_key_and_lets_a_later_person_bootstrap_pg`; 동일 재생 SHA 미확인 |
+| [#8459](https://github.com/itismyfield/AgentDesk/issues/8459) | 키를 넣기 전 준비 시간 초과로 사람 입력이 보관만 되고 시작되지 않음 | — |
+| [#8485](https://github.com/itismyfield/AgentDesk/issues/8485) | Codex 설정 메타데이터에서 작성기가 멈춰 완료 답변 두 건이 누락됨 | — |
+| [#8487](https://github.com/itismyfield/AgentDesk/issues/8487) | 재시작 후 다른 노드의 거절·중복 안내·완료되지 않은 ⏳가 남음 | PG `managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg` RED `292d336c46`; 별도 11/11을 동일 재생 GREEN으로 쓰지 않음 |
+| [#8496](https://github.com/itismyfield/AgentDesk/issues/8496) | 롤백한 서버가 새 원장을 읽지 못해 실제 Claude 출력을 잃음 | — |
+| [#8498](https://github.com/itismyfield/AgentDesk/issues/8498) | 중간에 합류한 입력에 첫 본문뿐 아니라 도구·푸터까지 전부 답장으로 연결됨 | 운영 전후 관측은 [있음](https://github.com/itismyfield/AgentDesk/issues/8498#issuecomment-7304910662). 동일 재생은 미확인 |
+| [#8505](https://github.com/itismyfield/AgentDesk/issues/8505) | 이미 완료한 턴들에 재시작으로 응답을 잃었단 경고가 뜸 | [전후 기록](https://github.com/itismyfield/AgentDesk/issues/8505#issuecomment-7344154632): `2273724a37` / 배포 `ffa29e3b6d`. 동일 재생 이름 미확인 |
+| [#8510](https://github.com/itismyfield/AgentDesk/issues/8510) | Claude가 끝났고 답이 왔는데 사람 원글의 ⏳가 남음 | — |
+| [#8512](https://github.com/itismyfield/AgentDesk/issues/8512) | 살아 있는 유휴 Bound Claude가 실제 입력을 반복 폐기함 | — |
+| [#8513](https://github.com/itismyfield/AgentDesk/issues/8513) | 기동한 pane이 Pending에 남아 이후 입력을 계속 거절함 | PG `placed_unproven_pending_recovery_pg`; 같은 사고 재생 쌍 미확인 |
+| [#8521](https://github.com/itismyfield/AgentDesk/issues/8521) | 호환되지 않는 세션 재개를 반복해 새 입력을 시작하지 못함 | PG `claude_resume_whose_provider_exits_twice_starts_the_same_original_fresh_pg` (`f8381378f0`); 같은 재생 RED 미확인 |
+| [#8529](https://github.com/itismyfield/AgentDesk/issues/8529) | 분할 답의 경계 공백을 Discord가 바꿔 게시 확인과 표시가 어긋남 | — |
+| [#8536](https://github.com/itismyfield/AgentDesk/issues/8536) | 재부팅 후 노드 신원이 어긋나 Claude 채널 입력이 거절됨 | — |
+| [#8551](https://github.com/itismyfield/AgentDesk/issues/8551) | 프로바이더가 바꾼 유니코드 줄 구분자로 영수증이 어긋나 다음 입력이 막힘 | [RED 1건과 GREEN 3건](https://github.com/itismyfield/AgentDesk/issues/8551#issuecomment-7304635585); 같은 대상의 이름과 양쪽 SHA 미확인 |
+| [#8591](https://github.com/itismyfield/AgentDesk/issues/8591) | 재시작 뒤 옛 세션을 근거로 첫 입력에 잘못된 경고를 보냄 | — |
+| [#8614](https://github.com/itismyfield/AgentDesk/issues/8614) | 차가운 시작·재시작 후 사람 입력이 거절되고 이후에도 유휴 대기로 남음 | — |
+| [#8620](https://github.com/itismyfield/AgentDesk/issues/8620) | DB·lease 교체 중에 실제 입력을 보관하지 않고 거절함 | — |
+| [#8621](https://github.com/itismyfield/AgentDesk/issues/8621) | 재시작하면서 실행 중인 agy 자식을 포기해 응답을 전달하지 못함 | — |
+| [#8635](https://github.com/itismyfield/AgentDesk/issues/8635) | agy의 반복 응답에서 내부 무응답 표식이 실제 메시지로 게시됨 | PG `antigravity_routine_posts_no_body_for_a_repeated_no_reply_pg` RED `a201546b20`; 뒤의 배포만으로 동일 재생 GREEN 판정 불가 |
+| [#8651](https://github.com/itismyfield/AgentDesk/issues/8651) | 실제 쿼터 실패를 복구할 수 없는 재시도·clear 안내로 표시함 | — |
+| [#8653](https://github.com/itismyfield/AgentDesk/issues/8653) | 새 작업 폴더 신뢰 선택이 종료를 골라 첫 입력이 사라짐 | — |
+| [#8654](https://github.com/itismyfield/AgentDesk/issues/8654) | 공급자 교체 뒤 저장된 writer가 충돌해 서버가 기동되지 않고 채널이 멈춤 | — |
+| [#8656](https://github.com/itismyfield/AgentDesk/issues/8656) | 유휴가 된 실행 행이 사람 입력과 결정 입력을 계속 막음 | PG `completed_idle_row_releases_front_after_terminal_delivery_pg`; 동일 재생 쌍 미확인 |
+| [#8666](https://github.com/itismyfield/AgentDesk/issues/8666) | 완료 반응이 붙었다 떨어지기를 반복함 | PG `native_completion_keeps_the_input_checkmark_across_reconciliation_pg` `8b21bb2d7b` → `2de6126674`; 원 tmux 재생과 현 Herdr #8691은 다름 |
+| [#8677](https://github.com/itismyfield/AgentDesk/issues/8677) | 재시작 직후 실제 입력이 40~134초 지연됨 | — |
+| [#8688](https://github.com/itismyfield/AgentDesk/issues/8688) | Herdr 모델 선택 뒤 반복 거절·미적용 | `fake_discord_herdr_model_save_does_not_refuse_three_followups_pg` G1; `5799e0e8b2` → `131f273f6d`는 단위 |
+| [#8691](https://github.com/itismyfield/AgentDesk/issues/8691) | 백그라운드 부모 정산 지연으로 후속 입력 보류·반응 깜빡임 | `fake_discord_background_parent_accepts_next_input_without_backstop_pg` G1–G4; 동일 대본 RED 미확인(아래) |
+| [#8721](https://github.com/itismyfield/AgentDesk/issues/8721) | 루틴 입력이 채널 대신 잘못된 기본 provider mailbox로 들어가 미전달 | — |
+| [#8734](https://github.com/itismyfield/AgentDesk/issues/8734) | 사용자 제보: Codex 턴 footer 쿼터 누락 | — |
+| [#8738](https://github.com/itismyfield/AgentDesk/issues/8738) | process Codex 루틴 출력 신원 충돌로 결과 스레드 멈춤 | — |
+| [#8748](https://github.com/itismyfield/AgentDesk/issues/8748) | 안전 분류기 종료 인식 실패로 10분 지연·입력 폐기 | `5a2f526335`의 transcript 시나리오 및 실제 수리 [확인](https://github.com/itismyfield/AgentDesk/issues/8748#issuecomment-7995072608); 동일 대본의 이전 실행 미확인 |
+| [#8761](https://github.com/itismyfield/AgentDesk/issues/8761) | HTTP start/wake 접수 성공 뒤 재시작 이전 Codex 턴 때문에 미전달 | — |
+| [#8769](https://github.com/itismyfield/AgentDesk/issues/8769) | Herdr 부모 persistent 루틴 session key 없음으로 입력 미전달 | — |
+| [#8776](https://github.com/itismyfield/AgentDesk/issues/8776) | 사람 간 멘션이 catch-up에 의해 에이전트에 잘못 주입 | — |
+| [#8794](https://github.com/itismyfield/AgentDesk/issues/8794) | 만료된 미시도 입력 Opaque bind가 종료 뒤에도 부팅 큐 격리 | — |
+| [#8800](https://github.com/itismyfield/AgentDesk/issues/8800) | 도구만 실행 시 첫 도구 카드 수분 지연 | **RED+GREEN** `replayed_three_minute_tool_posts_by_three_seconds_without_another_record`: `8ce49589bf` → `12ebbccc3b` |
+| [#8808](https://github.com/itismyfield/AgentDesk/issues/8808) | 소유 provider 전환 후 옛 provider 체크포인트가 같은 답을 중복 게시 | [단위 RED](https://github.com/itismyfield/AgentDesk/issues/8808#issuecomment-7553619390) `6177f42c04`, 수리 PR #8848; 동일 재생은 미확인 |
+| [#8818](https://github.com/itismyfield/AgentDesk/issues/8818) | 바쁜 세션 합성 wake 6건 미전달 | — |
+| [#8829](https://github.com/itismyfield/AgentDesk/issues/8829) | 게이트웨이 DB 연결 동시 EOF 후 이미 전달된 입력에 보관 안내 잔존 | [PG RED](https://github.com/itismyfield/AgentDesk/issues/8829#issuecomment-7553471047) `f2a9a8e284`, 수리 PR #8865; 운영 EOF 순서 재생 미확인 |
+| [#8832](https://github.com/itismyfield/AgentDesk/issues/8832) | 비ASCII 상태줄 때문에 판독 불가 상태가 영구 보류로 굳어 사람·핸드오프·wake 차단 | — |
+| [#8838](https://github.com/itismyfield/AgentDesk/issues/8838) | 루틴 실패 알림 Discord 403으로 폐기 | — |
+| [#8888](https://github.com/itismyfield/AgentDesk/issues/8888) | 안전 modal 미인식으로 사람 선택 불가·응답 불가 | [단위/PG](https://github.com/itismyfield/AgentDesk/issues/8888#issuecomment-7978382882) `9d1b04e060`·`b4d28b32c2` / PR #10304; 같은 중단 화면의 전후 재생 미확인 |
+| [#8905](https://github.com/itismyfield/AgentDesk/issues/8905) | Herdr stale 턴 해제가 legacy tmux 조건에 막혀 다음 메시지 유실 | `fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg` G1; `7a2ba7a881` → `885867f9f0`는 stale 판정 단위 |
+| [#8927](https://github.com/itismyfield/AgentDesk/issues/8927) | 실제 가족 루틴 스레드가 부모 역할 프롬프트를 상속하지 못함 | — |
+| [#9054](https://github.com/itismyfield/AgentDesk/issues/9054) | 전역 native 정산 lock 경합으로 사람 대화 30~40초 입력 대기·턴 닫힘 지연 | — |
+| [#9123](https://github.com/itismyfield/AgentDesk/issues/9123) | 공급자 프로세스만 대체되었으나 서버 재시작 안내 오표시 및 기작성 응답 유실 | — |
+| [#9206](https://github.com/itismyfield/AgentDesk/issues/9206) | 모델 선택 후 실행 옵션 fingerprint 불일치로 후속 입력 반복 거절 | — |
+| [#9284](https://github.com/itismyfield/AgentDesk/issues/9284) | 세션 초기화 뒤 유휴 입력도 보류되어 10분 유실 | `fake_discord_idle_thread_after_new_session_claude_pg` G1; `f0796b5874`는 대본, [#9939 fake 잡](https://github.com/itismyfield/AgentDesk/actions/runs/50644674518/job/156276214732)은 이미 수리 후 GREEN |
+| [#9285](https://github.com/itismyfield/AgentDesk/issues/9285) | 재부팅 전 유휴 세션 identity 변화 후 모든 입력이 거절 | — |
+| [#9291](https://github.com/itismyfield/AgentDesk/issues/9291) | !clear 접두사 일반 대화가 명령으로 실행되어 세션 초기화 | — |
+| [#9367](https://github.com/itismyfield/AgentDesk/issues/9367) | agy inline media 25MB 초과 반복 오류와 clear-session-id 캐시 불일치 | — |
+| [#9432](https://github.com/itismyfield/AgentDesk/issues/9432) | 턴 종료 후에도 레거시 처리 중 표시가 남음 | `fake_discord_first_input_after_writer_boot_pg` G1; `357438cfb3` → `fb0517e0a5`는 표시 제거 단위 |
+| [#9472](https://github.com/itismyfield/AgentDesk/issues/9472) | 근거 없는 모달 판정으로 사람 입력 세 건이 19분 보류됨 | — |
+| [#9474](https://github.com/itismyfield/AgentDesk/issues/9474) | ACP setup 미정착으로 발송 전에 입력을 버림 | [세 가지 PG/회귀](https://github.com/itismyfield/AgentDesk/issues/9474#issuecomment-7843057268)는 있음; setup 미정착·재시도의 같은 E2E 전후는 미확인 |
+| [#9483](https://github.com/itismyfield/AgentDesk/issues/9483) | 여러 운영 CLI가 동시에 종료되어 사용 중인 세션이 사라짐 | — |
+| [#9559](https://github.com/itismyfield/AgentDesk/issues/9559) | 없어진 transcript의 증거 대기 때문에 휴면 채널 입력에 답할 수 없음 | — |
+| [#9583](https://github.com/itismyfield/AgentDesk/issues/9583) | ACP 재개 실패 후 같은 세션으로 재시도해 다음 입력까지 반복 유실 | — |
+| [#9613](https://github.com/itismyfield/AgentDesk/issues/9613) | 빈 상주 pane이 옛 inflight를 보호해 실제 입력을 8분 넘게 막음 | — |
+| [#9628](https://github.com/itismyfield/AgentDesk/issues/9628) | 쿼터 푸터를 켜 둔 ACP 채널에서 수치가 빠짐 | — |
+| [#9629](https://github.com/itismyfield/AgentDesk/issues/9629) | ACP 턴이 끝났는데도 입력 중 표시가 꺼지지 않음 | — |
+| [#9742](https://github.com/itismyfield/AgentDesk/issues/9742) | 2,000 UTF-16 단위가 넘는 정기 루틴 두 건의 입력이 시작되지 않음 | — |
+| [#9743](https://github.com/itismyfield/AgentDesk/issues/9743) | 앞 공백이 있는 응답 조각을 Discord가 정규화하여 전송 확인이 끝나지 않음 | `i9743_split_reply_recovers_lost_tail_once` G1. [#9769](https://github.com/itismyfield/AgentDesk/actions/runs/50417547888/job/155565227716)도 GREEN, `693a944bb5`는 대본 이관 |
+| [#9802](https://github.com/itismyfield/AgentDesk/issues/9802) | 5분 넘은 활성 ACP 턴이 보류로 잘못 분류되어 진행 출력이 늦고 경고가 붙음 | — |
+| [#9804](https://github.com/itismyfield/AgentDesk/issues/9804) | 작업 폴더가 바뀌고 서버가 재시작한 뒤 살아 있는 세션을 만료로 거절함 | `fake_discord_herdr_restart_reuses_live_worktree_and_input_once_pg` `d2a04fcc6d`: [cwd 단언 RED](https://github.com/itismyfield/AgentDesk/issues/9804#issuecomment-7909210813), G1. RED는 후속 입력 전 중단하여 실제 만료 거절은 보지 못함 |
+| [#9824](https://github.com/itismyfield/AgentDesk/issues/9824) | agy 채널의 두 번째 clear가 지원하지 않는 호스트의 정리 실패라고 알림 | `fake_discord_agy_clear_twice_after_completed_turn_pg` G1; [운영 확인](https://github.com/itismyfield/AgentDesk/issues/9824#issuecomment-7931920458), 동일 대본 RED 미확인 |
+| [#9837](https://github.com/itismyfield/AgentDesk/issues/9837) | 진행 중 Claude의 이전 입력이 남은 채 버전 교체 시 새 서버가 기동을 거절함 | **RED+GREEN** `fake_discord_claude_upgrade_mid_turn_delivers_once_pg`: `1c9e854e62` → `720ce668c0`(아래) |
+| [#9884](https://github.com/itismyfield/AgentDesk/issues/9884) | 프로바이더가 연 턴의 후속 입력이 묶이고 자동 깨우기 뒤에도 유휴 시작이 막힘 | `fake_discord_background_9884_three_inputs_pg`·`fake_discord_background_9884_idle_after_modal_wake_pg` G1; `8096d8b1b3`는 대본, [#9908](https://github.com/itismyfield/AgentDesk/actions/runs/50595576539/job/156122155769)은 수리 후 GREEN |
+| [#9901](https://github.com/itismyfield/AgentDesk/issues/9901) | 재시작 뒤 agy 입력이 다른 입력 소유자에게 전달되어 지원하지 않는 공급자로 거절됨 | `fake_discord_agy_native_settlement_restart_accepts_announce_once_pg` G1; [`5e0ab89c44` 되돌림 RED](https://github.com/itismyfield/AgentDesk/issues/9901#issuecomment-7900920204)는 ingress·boot 시험 |
+| [#9935](https://github.com/itismyfield/AgentDesk/issues/9935) | Discord 400으로 정지한 writer가 성공한 clear 후에도 새 턴을 막음 | `i9935_clear_restarts_blocked_writer_pg`·`i9935_clear_survives_ledger_replay_pg` G1. `ff9d9f6a45` 대본의 RED 미확인; [#9951의 실패](https://github.com/itismyfield/AgentDesk/actions/runs/50659619587/job/156324363568)는 다른 시험 |
+| [#9937](https://github.com/itismyfield/AgentDesk/issues/9937) | 출력 막힘이 풀리자 이미 끝난 턴의 진행 표시가 뒤늦게 재게시됨 | — |
+| [#9969](https://github.com/itismyfield/AgentDesk/issues/9969) | Pending→Bound 재바인딩에서 native 영수증 불일치로 첫 완료 및 다음 입력이 막힘 | **RED+GREEN** `fake_discord_replay_incident_20261220_native_receipt_settles_pg`: 제품 `4aaa33f621` → `5282d2531c` 수리 포함판 G1 |
+| [#9985](https://github.com/itismyfield/AgentDesk/issues/9985) | TUI에서 연 턴에 합류한 Discord 원문이 완료 뒤에도 ➕로 남음 | `fake_discord_ownerless_tui_turn_completes_the_joined_message_pg` G1; [RED·GREEN](https://github.com/itismyfield/AgentDesk/issues/9985#issuecomment-7968829367)은 다른 PG 시험 |
+| [#10074](https://github.com/itismyfield/AgentDesk/issues/10074) | writer가 응답을 끝냈는데 세션 상태가 계속 turn_active로 남음 | — |
+| [#10118](https://github.com/itismyfield/AgentDesk/issues/10118) | SendMessage로 이어 실행한 서로 다른 작업의 완료 카드에 설명이 비어 있음 | [회귀 통과](https://github.com/itismyfield/AgentDesk/issues/10118#issuecomment-7946181941); 같은 카드 두 개의 대본과 양쪽 SHA 미확인 |
+| [#10181](https://github.com/itismyfield/AgentDesk/issues/10181) | 재시작 직후 실제 입력이 채널 전수 확인 뒤까지 1분 넘게 보류됨 | — |
+| [#10184](https://github.com/itismyfield/AgentDesk/issues/10184) | 실행 행이 없는 Claude 작업 중 clear가 두 번 거절되고 턴이 계속됨 | `fake_discord_claude_rowless_clear_within_five_seconds_and_stop_pg` G1. [#10218](https://github.com/itismyfield/AgentDesk/actions/runs/51097727887/job/157784699015)의 RED는 Codex 및 의도적 거절 후속 시나리오; 원 Claude 시험은 GREEN |
+| [#10193](https://github.com/itismyfield/AgentDesk/issues/10193) | Claude 선택창 문구 변경으로 실제 채널에서 effort 명령이 거절됨 | [휴면 채널 PG RED→GREEN](https://github.com/itismyfield/AgentDesk/issues/10193#issuecomment-7978106214)은 선택창 문구 거절의 같은 E2E 아님 |
+| [#10196](https://github.com/itismyfield/AgentDesk/issues/10196) | 6분 넘은 ACP 턴 뒤 대기 입력 두 건이 재시도 소진 뒤에도 실행되지 않음 | — |
+| [#10198](https://github.com/itismyfield/AgentDesk/issues/10198) | agy 무응답 표식이 게시되고 분할된 생각의 뒷부분이 답변처럼 표시됨 | [무응답·분할 단위 검증](https://github.com/itismyfield/AgentDesk/issues/10198#issuecomment-7975759602); 실제 시험 턴에서는 분할 조건 불충족 |
+| [#10262](https://github.com/itismyfield/AgentDesk/issues/10262) | agy 원문에 내부 시스템 안내·파일 링크 표기가 노출됨; 미리보기 설정 제안은 별도 집계하지 않음 | — |
+| [#10355](https://github.com/itismyfield/AgentDesk/issues/10355) | 첨부·답장 맥락이 붙은 과거 입력을 직접 TUI 입력으로 오인해 재게시함 | — |
+| [#10376](https://github.com/itismyfield/AgentDesk/issues/10376) | Discord에는 온 백그라운드 후속 응답이 실제 세션 기록에서 누락됨 | [저장 회귀 38/38](https://github.com/itismyfield/AgentDesk/issues/10376#issuecomment-8012693074); 응답은 나왔지만 기록이 빠진 원 사건의 같은 대본 RED 미확인 |
+
+**검증한 세 쌍.** #8800은 첫 도구 행 뒤 새 기록이 없는 3초 경계, #9969는 첫 ✅와 다음 입력으로 실패·통과를 구분한다. [기존 감사](https://github.com/itismyfield/AgentDesk/issues/9969#issuecomment-7994423749)와 G1의 native 영수증 재생 결과를 대조했다. #9837의 이전 제품은 두 실행 모두 `44bc6b327c`이다. `i9837-native-boot-fx-red-wsl`은 `1c9e854e62`에서 **0 PASS/1 FAIL (rc=101)**: 구버전 턴 생성과 후보 교체 뒤 제품이 `native_boot_refused:Reservation`으로 실제 기동을 거절했다. 시험 환경 기동 실패가 아니다. `i9837-native-boot-fx-reaction`의 `720ce668c0`은 같은 함수 본문·같은 입력으로 해당 E2E 묶음 **4 PASS/0 FAIL**. 전체 작업은 이 단계 **이후** 시간 초과했으므로 전체 성공으로 세지는 않는다. [#9862의 독립 잡](https://github.com/itismyfield/AgentDesk/actions/runs/50546144230/job/155969767761)에서도 같은 함수가 실행되고 27/27이 통과했다. 이후 `e01843f97b`의 정상 종료(drain)로 강화한 [후속 검증](https://github.com/itismyfield/AgentDesk/issues/9837#issuecomment-7885627433)도 통과했다. [처음 두 실행 중 환경 준비 실패와 실제 제품 RED를 분리한 기록](https://github.com/itismyfield/AgentDesk/issues/9837#issuecomment-7871792031)이 있다.
+
+**#8691: 기존 대본 GREEN만 확정.** B 발송→프로바이더 수신 실측은 G1 **524ms**, G2 **307ms**, G3 **655ms**, G4 **432ms**였다. 네 실행 모두 부모 종료 표시→B 발송 0~2,000ms 단언을 통과했다. 이 구간의 개별 실측값은 옛 출력에 없다. 이번 시험 보강에서는 부모 종료→B 발송과 B 발송→실제 프로바이더 영수증 두 구간을 분리해 각각 2,000ms 이내로 단언·출력한다. B 수신을 답 게시·반응 완료보다 먼저 확인해서 다른 출력 결함과 혼동하지 않으며 기존 입력·사건 대본·나머지 단언·대기 상한은 보존한다. 위 네 실측이 새 수신 기준을 수치상 만족하지만 보강된 시험 자체의 새 실행은 아직 없다. `7005e4527d`는 #9284 시험 커밋, `abf8625381`은 부모 정산 **단위** RED이며 이 E2E 대본은 그 뒤 `2771a7948e`에서 추가됐다. 두 SHA의 공개 Actions·check-run과 기존 비교 기록에서 해당 제품을 지정해 같은 대본이 목표 판정점에서 실패한 결과는 찾지 못했다. [#10467의 당시 조사](https://github.com/itismyfield/AgentDesk/commit/2dabc7afe701c2edf9b2358a2fcd1fc1acb1ebf9)도 구판 호환을 미확인으로 기록한다. #9884의 알림 턴과 단순 판독기 실패로 대체하지 않는다.
+
+12-24 추가 대조 기록의 제외 사유:
+- 12:35~12:53 비교는 양쪽 모두 loopback-only 사전조건에서 중단(각 0/1, rc=101). 부모 종료도 B 발송도 없다.
+- 13:07~13:18에는 #10569 포함 제품 `520c9b166a`의 비교용 GREEN 시도도 `herdr turn: no launch host`로 부모 종료 표시 이전에 중단(0/1, rc=101, 65.11초). 정상 E2E G3와 구별되는 시험 환경 실패로 분자에 넣지 않는다.
+- #10569 착지의 `07676762bf`는 서로 다른 Discord POST/PATCH 및 반응 요인의 교차 순서를 분리하면서 각 범주 안의 순서를 보존하는 재현성 수리다. 이전 CI Main `51491032466`의 재현성 비교 실패는 #9969 원래 입력 정산 장애의 수리 전 RED가 아니다.
+
+다음 허용된 격리 비교에서 현행 하네스의 정확한 이름 `smoke_test::fake_discord::fake_discord_background_parent_accepts_next_input_without_backstop_pg`, 선택 수 1, `FAKE_E2E_AGENTDESK` 제품 SHA를 남긴다. `7005e4527d`가 통과하면 `abf8625381`, 호환 실패이면 같은 현행 기반의 실제 수리만 되돌린 제품을 대조한다. 빌드·초기 기동·대본 불일치·0개 선택은 #8691 RED가 아니다. 이 대조 전에는 #8802의 두 사고 중 #8800 하나만 충족이다.
+
+12-20 비교는 프로세스·DB·증거 디렉터리가 다른 두 실행에서 바인딩의 전이/원인/훅, 실제 프로바이더 영수증의 입력 순서, Discord POST/PATCH·원본 답글 대상·반응 PUT/DELETE 순서를 수집한다. 독립 실행마다 다른 메시지 ID는 등장 순서로, 푸터의 벽시계 값은 종류로 치환한다. 본문·순서·동일 메시지 수정·반응 추가/삭제는 비교에 남는다. #8691은 부모 마지막 transcript 행→Discord 입력 B 발송 2초와 B 발송→실제 프로바이더 수신 2초를 별도로 확인한다. 공용 입력 지연의 10초 상한은 다른 시험에 그대로 남는다. 40초 backstop을 기다려 통과시키지 않는다.
 
 `person_origin_queue_replays_the_tlc_path`는 `PersonOriginQueue.cfg`에서 TLC가 만든 여섯 상태의 실제 간선을 따라간다. Rust 소유자에 입력 접수, 사람 우선 배치, 예약·전달·정산을 실행하고 매 상태의 대기 순서, 슬롯에 붙은 영수증, 전달 순서와 기계 단독 턴 수를 비교한다. Statecharts TLC의 0번 샤드가 아래와 같이 경로를 다시 뽑아 저장된 JSON과 비교한다. JSON만 바뀌어도 PR의 Rust 빌드와 시험을 선택한다. 모델/설정을 바꾸면 이 경로와 Rust 대응을 함께 검토한다.
 

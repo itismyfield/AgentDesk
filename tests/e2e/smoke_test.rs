@@ -2184,13 +2184,25 @@ mod fake_discord {
             let mark: Value = serde_json::from_slice(&std::fs::read(mark).unwrap()).unwrap();
             let ended: chrono::DateTime<chrono::Utc> = serde_json::from_value(mark["at"].clone()).unwrap();
             let sent: chrono::DateTime<chrono::Utc> = serde_json::from_value(next["d"]["timestamp"].clone()).unwrap();
-            assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
+            let dispatch_ms = (sent - ended).num_milliseconds();
+            assert!((0..=2000).contains(&dispatch_ms), "parent to send {dispatch_ms}ms");
+            eprintln!("parent8691 parent end to next send {dispatch_ms}ms");
+            let mut receipt = None;
+            t.until("next8691 provider receipt after parent end and send", || {
+                receipt = t.receipts("inputs").into_iter().find(|input| {
+                    input["current"].as_str().is_some_and(|value| value.contains("next8691"))
+                });
+                receipt.is_some()
+            }).await;
+            let got: chrono::DateTime<chrono::Utc> = serde_json::from_value(receipt.unwrap()["at"].clone()).unwrap();
+            let delay = (got - sent).num_milliseconds();
+            eprintln!("claude next8691 input delay {delay}ms");
+            assert!((0..=2000).contains(&delay), "next8691 injection {delay}ms");
             t.visible("parent-done8691").await;
             t.visible("next-done8691").await;
             t.upgrade_completed(&first).await;
             t.upgrade_completed(&next).await;
             t.assert_inputs(&["first8691", "next8691"]);
-            t.assert_injection_delay(&next, "next8691");
             let acks: Vec<_> = t.reaction_changes(&first).into_iter().filter(|(_, emoji)| emoji == "✅").map(|(added,_)| added).collect();
             assert_eq!(acks, [true]);
             assert_eq!(t.count("첫 전달 시도 중"), 0);
