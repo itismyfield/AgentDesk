@@ -536,15 +536,21 @@ mod projection {
             .filter(|receipt| {
                 let (namespace, ticket) = receipt.identity();
                 let (kind, row, range, _) = receipt.record();
+                let same_ticket =
+                    |r: &Registration| r.namespace == namespace && r.ticket == *ticket;
+                let confirmed = registrations.iter().find(|r| same_ticket(r));
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
+                    let confirming = same_ticket(registration);
                     let registration = std::sync::Arc::make_mut(registration);
-                    if registration.namespace == namespace && registration.ticket == *ticket {
+                    if confirming {
                         registration.candidate = true;
                         registration.barrier = None;
                         registration.receipts.clear();
                     } else {
-                        registration.candidate &= !registration.receipts.is_empty();
+                        registration.candidate &= !registration.receipts.is_empty()
+                            && confirmed
+                                .is_none_or(|own| own.frame_hash != registration.frame_hash);
                     }
                 }
                 let mut matched = false;
