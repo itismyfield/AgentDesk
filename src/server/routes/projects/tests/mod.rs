@@ -199,22 +199,6 @@ async fn registered_tools_receive_the_assigned_branch_and_close_policy_pg() {
 #[tokio::test]
 async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     let world = world::World::open().await;
-    let told = async |projects: &[&str]| {
-        let read = async || {
-            let rows = "SELECT target, content FROM message_outbox
-                        WHERE reason_code = 'project_done' ORDER BY id";
-            let rows = sqlx::query_as::<_, (String, String)>(rows).fetch_all(&world.site.pool);
-            let rows = rows.await.unwrap();
-            let ours = |((target, content), id): (&(String, String), &&str)| {
-                target == "channel:4242" && content.contains(*id)
-            };
-            let all = rows.len() == projects.len() && rows.iter().zip(projects).all(ours);
-            all.then_some(()).ok_or_else(|| format!("{rows:?}"))
-        };
-        poll_within(read, WAIT_CAP, "one notice for each project")
-            .await
-            .unwrap();
-    };
     world.flag("land-two.hold");
     let server = world.serve(world::SOON);
     world.project("code", world::headless()).await;
@@ -225,13 +209,70 @@ async fn a_finished_project_tells_its_owner_once_even_after_a_restart_pg() {
     world.called("land-two", 1).await;
     world.lift("land-two.hold");
     world.steps("code", "two").await;
-    told(&["code"]).await;
+    world.told(&[("4242", "code")]).await;
     drop(server);
     let server = world.serve(world::SOON);
-    world.project("next", world::headless()).await;
-    world.add("next", "three", "초안").await;
-    world.steps("next", "three").await;
-    told(&["code", "next"]).await;
+    world.project("followup", world::headless()).await;
+    world.add("followup", "three", "초안").await;
+    world.steps("followup", "three").await;
+    world.told(&[("4242", "code"), ("4242", "followup")]).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_project_that_takes_in_finished_work_tells_its_owner_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    for id in ["code", "tools"] {
+        world.project(id, world::headless()).await;
+    }
+    world.add("code", "one", "초안").await;
+    world.steps("code", "one").await;
+    world.told(&[("4242", "code")]).await;
+    let path = "/projects/code/items/one";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let to = json!({"to_project": "tools", "expected_revision": revision, "reason": "옮긴다"});
+    world.site.done("POST", &format!("{path}/move"), to).await;
+    world.told(&[("4242", "code"), ("4242", "tools")]).await;
+    world.close(server).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_project_tells_the_owner_it_was_just_given_pg() {
+    let world = world::World::open().await;
+    let server = world.serve(world::SOON);
+    world.project("code", world::headless()).await;
+    let reach = async |channel: Option<&str>| {
+        sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'lab-agent'")
+            .bind(channel)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+    };
+    reach(None).await;
+    world.add("code", "one", "초안").await;
+    world.steps("code", "one").await;
+    let mut change = world.site.pool.begin().await.unwrap();
+    sqlx::query("UPDATE projects SET decision_agent = 'loose' WHERE id = 'code'")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    reach(Some("4242")).await;
+    let telling = async || {
+        let blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                       WHERE datname = current_database() AND wait_event_type = 'Lock')";
+        let blocked = sqlx::query_scalar::<_, bool>(blocked).fetch_one(&world.site.pool);
+        let blocked = blocked.await.unwrap();
+        let idle = || "nothing waits for the change".to_owned();
+        blocked.then_some(()).ok_or_else(idle)
+    };
+    poll_within(telling, WAIT_CAP, "a notice held by the change")
+        .await
+        .unwrap();
+    change.commit().await.unwrap();
+    world.told(&[("4343", "code")]).await;
     world.close(server).await;
 }
 
