@@ -1,12 +1,9 @@
-//! Provider-specific session token validation.
-
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderSessionToken(String);
 
 impl ProviderSessionToken {
-    /// Opaque session token. Dialects validate the provider-specific shape.
     pub fn new_opaque(raw: impl Into<String>) -> Self {
         Self(raw.into())
     }
