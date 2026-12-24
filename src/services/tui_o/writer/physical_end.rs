@@ -28,11 +28,7 @@ impl Bound {
     }
 }
 
-pub fn bound(
-    provider: &ProviderKind,
-    channel: u64,
-    tmux: &str,
-) -> Result<Option<Bound>, String> {
+pub fn bound(provider: &ProviderKind, channel: u64, tmux: &str) -> Result<Option<Bound>, String> {
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
