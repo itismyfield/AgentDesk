@@ -55,7 +55,7 @@ GATE_BLOCK=$(awk '
 
 SCHEMA_A='tui_o:schema_blocked:1110000000000000000'
 SCHEMA_B='tui_o:schema_blocked:1110000000000000001'
-BEFORE="$SCHEMA_A,$SCHEMA_B,relay_verdict_idle"
+BEFORE="$SCHEMA_A,$SCHEMA_B,tui_o:released:1"
 KNOWN=$(body "[\"$SCHEMA_A\",\"$SCHEMA_B\"]")
 
 CURL_FIXTURE_BODY=""

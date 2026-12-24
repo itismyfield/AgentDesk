@@ -6,9 +6,6 @@ describe("describeDegradedReason", () => {
     expect(describeDegradedReason("db_slow", true)).toBe("데이터베이스 응답 지연");
     expect(describeDegradedReason("db_slow", false)).toBe("Database response slow");
     expect(describeDegradedReason("provider:codex:pending_queue_depth:2", true)).toBe("codex 처리 대기 2건");
-    expect(describeDegradedReason("relay_verdict_unknown_antigravity_1491250000180000000", true)).toBe(
-      "antigravity 응답 전달 확인 안 됨",
-    );
     expect(describeDegradedReason("tui_o:reader_retention_stalled:1479344291910000000", true)).toBe(
       "TUI 리더 보존 지연",
     );
@@ -57,26 +54,26 @@ describe("aggregateDegradedReasons", () => {
     expect(aggregated.some((item) => /\d{15,}/.test(item.summary))).toBe(false);
   });
 
-  it("merges duplicate relay_verdict_unknown, o_stall, and startup_doctor entries", () => {
+  it("merges duplicate tui_o, o_stall, and startup_doctor entries", () => {
     const rows = aggregateDegradedReasons(
       [
-        "relay_verdict_unknown_antigravity_1491250000180000000",
-        "relay_verdict_unknown_antigravity_1491250000180000001",
+        "tui_o:unresolved:1491250000180000000",
+        "tui_o:unresolved:1491250000180000001",
       ],
       true,
     );
     expect(rows).toEqual([
       {
-        groupKey: "label:antigravity 응답 전달 확인 안 됨",
-        label: "antigravity 응답 전달 확인 안 됨",
-        summary: "antigravity 응답 전달 확인 안 됨 2건",
+        groupKey: "label:TUI 출력 확인 필요",
+        label: "TUI 출력 확인 필요",
+        summary: "TUI 출력 확인 필요 2건",
         count: 2,
         rawKeys: [
-          "relay_verdict_unknown_antigravity_1491250000180000000",
-          "relay_verdict_unknown_antigravity_1491250000180000001",
+          "tui_o:unresolved:1491250000180000000",
+          "tui_o:unresolved:1491250000180000001",
         ],
         rawKey:
-          "relay_verdict_unknown_antigravity_1491250000180000000, relay_verdict_unknown_antigravity_1491250000180000001",
+          "tui_o:unresolved:1491250000180000000, tui_o:unresolved:1491250000180000001",
       },
     ]);
 
