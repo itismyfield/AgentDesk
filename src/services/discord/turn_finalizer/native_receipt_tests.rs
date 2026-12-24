@@ -735,6 +735,58 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
 }
 
 #[tokio::test]
+async fn a_restart_after_the_answer_clears_the_hourglass_without_another_input_pg() {
+    use crate::services::discord::turn_finalizer::active_supply::resume_at_boot;
+    use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewReconciler};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut live = r3_boot(&root, &authority, &pool, 1);
+    Arc::get_mut(&mut live).unwrap().turn_view_reconciler =
+        TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed; 16]);
+    let (channel, origin) = (940_000_000_008_487, "dlg:8487:restart");
+    let (f, id, owner, turn, _) = receipt_primary(&live, &root, channel, origin).await;
+    primary_rows(&f, true);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &live).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
+    assert_eq!(owner.lock().await.pending_reactions().len(), 1);
+    drop(owner);
+    drop(live);
+
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    resume_at_boot(shared.clone(), channel);
+    let settled = poll_within(
+        async || {
+            let ops = shared.turn_view_reconciler.ops();
+            let done = |emoji, add| {
+                ops.iter().any(|op| {
+                    (op.target.message_id.get(), op.emoji, op.add) == (turn.user_msg_id, emoji, add)
+                })
+            };
+            let owed = !active_owner(&shared, channel)
+                .await
+                .lock()
+                .await
+                .pending_reactions()
+                .is_empty();
+            (done('⏳', false) && done('✅', true) && !owed)
+                .then_some(())
+                .ok_or(format!("{ops:?}"))
+        },
+        Duration::from_secs(10),
+        "boot settles the answered input's reaction",
+    )
+    .await;
+    pool.close().await;
+    db.drop().await;
+    settled.unwrap();
+}
+
+#[tokio::test]
 async fn native_result_settles_once_across_restart_without_a_row_pg() {
     for down in [false, true] {
         let runtime = crate::config::TestRuntimeRootGuard::new();
