@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed kanban.rs src/server/routes/kanban.rs -->
 # #8339 antigravity 채널을 중계 + `agy acp`로 옮기는 설계
 <!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/host_recovery_guard.rs src/services/discord/inflight/model.rs -->

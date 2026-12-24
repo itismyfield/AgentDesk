@@ -560,22 +560,6 @@ async fn check_rejected_start(
     assert_eq!(body["terminal"], Value::Null, "{body}");
 }
 
-/// The body the agy headless codec reports as its terminal `Done`, from a real stream.
-fn agy_done_body(lines: &[Value]) -> String {
-    use crate::services::agent_protocol::StreamMessage;
-    use crate::services::stream_json_cli::codec::{AgyCodec, StreamJsonCodec};
-    let mut codec = AgyCodec::new();
-    let mut out = Vec::new();
-    for line in lines {
-        out.extend(codec.push_stdout_line(&line.to_string()).unwrap());
-    }
-    out.extend(codec.finish(Some(0), "").unwrap());
-    match out.pop() {
-        Some(StreamMessage::Done { result, .. }) => result,
-        other => panic!("agy stream did not finish: {other:?}"),
-    }
-}
-
 async fn commit_receipt(
     pool: &sqlx::PgPool,
     turn_id: &str,
@@ -627,12 +611,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let commentary = assistant("intermediate text never returned");
     let tool = json!({"kind":"tool_use", "tool_name":"Read"});
     let tool_error = json!({"kind":"error", "content":"Read failed"});
-    let agy_answer = agy_done_body(&[
-        json!({"event":"init", "init":{"conversation_id":"c0ffee00-0000-4000-8000-000000000001"}}),
-        json!({"event":"step_update", "step_update":{"step_type":"agent_response", "text_delta":"The answer is 42."}}),
-        json!({"event":"result", "result":{"status":"SUCCESS","conversation_id":"c0ffee00-0000-4000-8000-000000000001"}}),
-    ]);
-    assert_eq!(agy_answer, "The answer is 42.");
+    let agy_answer = "The answer is 42.";
     let answer = "Actual final answer.";
     let no_reply = json!({"kind":"result", "status":"no_reply", "content":answer});
     let error = json!({"kind":"result", "status":"success", "is_error":true, "content":answer});
@@ -647,19 +626,14 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
     let open_items = r#"{"status":"success","unresolved_items":["review"]}"#;
     let claude = |text, index| Some((text, "claude_terminal_result", "result_event_index", index));
-    let agy = Some((
-        agy_answer.as_str(),
-        "agy_terminal_result",
-        "result_event_index",
-        1,
-    ));
+    let agy = Some((agy_answer, "agy_terminal_result", "result_event_index", 1));
     let codex = Some((answer, "codex_terminal_message", "assistant_event_index", 2));
     #[rustfmt::skip]
     let cases = [
         ("claude-boundary", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
         ("codex-boundary", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
-        ("agy-compatibility", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
-        ("archive-single", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
+        ("agy-compatibility", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
+        ("archive-single", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("worker-declared-partial", "claude", Completed, json!([result(&declared)]), claude(&declared, 0), "partial"),
         ("worker-partial-alone", "claude", Completed, json!([result(partial_only)]), claude(partial_only, 0), "partial"),
         ("worker-unresolved-alone", "claude", Completed, json!([result(open_items)]), claude(open_items, 0), "partial"),
@@ -685,7 +659,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("claude-error-after-result", "claude", Completed, json!([result(answer), tool_error]), None, "partial"),
         ("thread-claude", "claude", Completed, json!([commentary, tool, result(answer)]), claude(answer, 2), "success"),
         ("thread-codex", "codex", Completed, json!([commentary, tool, assistant(&codex_final), result(&codex_done)]), codex, "success"),
-        ("thread-agy", "antigravity", Completed, json!([commentary, result(&agy_answer)]), agy, "success"),
+        ("thread-agy", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("thread-foreign-thread", "claude", Completed, json!([result(answer)]), None, "partial"),
         ("thread-parent-transcript", "claude", Completed, json!([result(answer)]), None, "partial"),
     ];
