@@ -11,16 +11,11 @@ pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crat
 
 pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value {
     use crate::config::session_hosts::{BootSessionHosts, with_boot, with_boot_migration};
-    fn channel_endpoints(boot: &BootSessionHosts) -> std::collections::BTreeMap<u64, &str> {
-        boot.channels()
-            .iter()
-            .map(|(id, endpoint)| (*id, endpoint.key.as_str()))
-            .collect()
-    }
 
     with_boot_migration(|metadata| {
         let view = |boot: &BootSessionHosts| {
-            let channels: Vec<String> = boot.channels().keys().map(u64::to_string).collect();
+            let channel_endpoints = boot.channel_endpoints();
+            let channels: Vec<String> = channel_endpoints.keys().map(u64::to_string).collect();
             let admission = match channels.is_empty() {
                 true => "not_evaluated".to_string(),
                 false => match crate::services::herdr_admission::check() {
@@ -42,7 +37,7 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
             }
             let mut view = serde_json::json!({
                 "configured_channels": channels,
-                "channel_endpoints": channel_endpoints(boot),
+                "channel_endpoints": channel_endpoints,
                 "admission": admission,
                 "endpoints": endpoints,
                 "restart_required": metadata.map_or(boot.config() != &config.session_hosts, |m| m.restart_required(config)),
@@ -55,7 +50,7 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
                     (migration.reason == "session_hosts_migration_refused").into();
                 view["migration"] = serde_json::json!(migration);
                 view["candidate"] = serde_json::json!(candidate.config());
-                view["candidate_channels"] = serde_json::json!(channel_endpoints(candidate));
+                view["candidate_channels"] = serde_json::json!(candidate.channel_endpoints());
                 view["applied"] = serde_json::json!(boot.config());
             }
             attach_local_herdr(&mut view);
