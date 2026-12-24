@@ -115,6 +115,13 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(status, 503, "{unstarted}");
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
 
+    let busy = async |channel: ChannelId, message: u64| {
+        let token = Arc::new(CancelToken::new());
+        let (user, message) = (UserId::new(1), MessageId::new(message));
+        mailbox_try_start_turn(&host.shared, channel, token, user, message).await
+    };
+    assert!(busy(thread, 7_336_101).await);
+
     host.mock.hold_accept.store(true, Ordering::SeqCst);
     let ((status, first), (retry_status, retry), ()) = {
         let first = delegate(AGENT, "G-1", Some(requester), Some("worker_direct"));
@@ -133,12 +140,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(first["channel_id"], thread.to_string());
     assert_eq!(first["status"], "accepted");
     assert_eq!(retry_status, 200, "{retry}");
-    let busy = async |channel: ChannelId, message: u64| {
-        let token = Arc::new(CancelToken::new());
-        let (user, message) = (UserId::new(1), MessageId::new(message));
-        mailbox_try_start_turn(&host.shared, channel, token, user, message).await
-    };
-    assert!(busy(thread, 7_336_101).await);
     let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
     assert_eq!(status, 403, "{refused}");
     assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
@@ -171,6 +172,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         .filter(|(channel, text)| *channel == requester && text.contains("위임 접수"))
         .count();
     assert_eq!(cards, 1);
+    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, thread).await;
     let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
