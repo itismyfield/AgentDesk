@@ -74,9 +74,9 @@ class CellThreads(discord_rest.Client):
             self.verify()
         self.deadline = time.monotonic() + 10
 
-    def create_thread(self, parent, name):
+    def create_thread(self, parent):
         self._refresh(True)
-        return super().create_thread(parent, name)
+        return super().create_thread(parent)
 
     def send_prompt(self, thread, text):
         self._refresh(True)

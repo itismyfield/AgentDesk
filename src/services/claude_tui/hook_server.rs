@@ -65,6 +65,7 @@ pub enum HookEventKind {
     PostCompact,
     Notification,
     SubagentStop,
+    SessionState,
     Unknown(String),
 }
 
@@ -81,6 +82,7 @@ impl HookEventKind {
             "post_compact" => Self::PostCompact,
             "notification" => Self::Notification,
             "subagent_stop" => Self::SubagentStop,
+            "session_state" => Self::SessionState,
             other => Self::Unknown(other.to_string()),
         }
     }
@@ -97,6 +99,7 @@ impl HookEventKind {
             Self::PostCompact => "post_compact",
             Self::Notification => "notification",
             Self::SubagentStop => "subagent_stop",
+            Self::SessionState => "session_state",
             Self::Unknown(value) => value.as_str(),
         }
     }
@@ -342,6 +345,16 @@ async fn receive_hook(
             return (response.status, Json(response.body));
         }
     };
+
+    if provider == "claude" && HookEventKind::from_path(&event) == HookEventKind::SessionState {
+        super::readiness::note_session_state(
+            hook_event::original_context(&headers).as_ref(),
+            activity_published_at(&headers),
+            &payload,
+        );
+        let body = json!({ "ok": true, "provider": provider, "event": event });
+        return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+    }
 
     let command_session_id = query.session_id.as_deref().and_then(non_empty_string);
     let observed_payload_session_id = payload_session_id(&payload);
