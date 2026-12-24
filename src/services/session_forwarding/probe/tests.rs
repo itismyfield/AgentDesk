@@ -176,7 +176,6 @@ async fn probe_receiver(
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let target = TrustedForwardTarget::for_test("worker", &origin).unwrap();
     let server = tokio::spawn(async move {
-        // No listener-derived ConnectInfo: a missing test injection must fail closed.
         axum::serve(listener, app.into_make_service())
             .await
             .unwrap();
@@ -243,8 +242,6 @@ async fn listed_builds(
     (build("new-node"), build("old-peer"))
 }
 
-/// A peer still on a binary that predates the build advertisement shows its verified build in the
-/// same listing, but only while its detailed health answers for the boot its registry row names.
 #[cfg(unix)]
 #[tokio::test]
 async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
@@ -303,7 +300,6 @@ async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
     let (new, old) = listed_builds(&state).await;
     assert_eq!(new["source_sha"], NEW_SHA);
     assert_eq!(old["source_sha"], OLD_SHA);
-    // The peer restarted; its health now speaks for a boot the registry row has not named.
     detail.lock().unwrap()["boot_incarnation"] = json!("restarted-boot");
     let (_, old) = listed_builds(&state).await;
     assert_eq!(
