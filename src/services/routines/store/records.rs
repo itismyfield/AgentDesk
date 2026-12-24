@@ -21,10 +21,6 @@ pub struct RoutineRecord {
     pub discord_thread_id: Option<String>,
     pub timeout_secs: Option<i32>,
     pub in_flight_run_id: Option<String>,
-    /// Cause of the most recent pause. Set when status transitions to 'paused'.
-    /// - `Some("failure")` → set by `fail_run_and_pause_routine` (run failed/timed-out).
-    /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
-    /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
     pub pause_reason: Option<String>,
     pub post_prompt: bool,
     pub wake_on_check: bool,
@@ -52,13 +48,11 @@ pub struct RoutineRunRecord {
     pub discord_log_error: Option<String>,
     pub discord_message_id: Option<String>,
     pub discord_log_sections: Value,
-    /// Definition pinned at claim; `None` for runs claimed before execution modes existed.
     pub run_spec: Option<Value>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// Incident state on a headless streak's first failed run; only `list_runs` reads it.
     #[sqlx(default)]
     pub failure_incident: Option<String>,
     #[sqlx(default)]

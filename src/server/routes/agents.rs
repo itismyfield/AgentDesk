@@ -507,7 +507,7 @@ pub async fn start_agent_turn(
         (StatusCode::OK, Json(response))
     };
     let _origin_guard = if let Some(origin) = origin {
-        use super::receipt::KeyedLocks;
+        use crate::server::single_flight::KeyedLocks;
         static STARTS: std::sync::LazyLock<KeyedLocks> =
             std::sync::LazyLock::new(KeyedLocks::default);
         let guard = STARTS

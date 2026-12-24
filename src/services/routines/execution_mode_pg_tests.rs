@@ -1,5 +1,3 @@
-//! Execution-mode definitions against PostgreSQL: claim snapshot, legacy provenance and the
-//! DB constraints behind the API checks.
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -111,7 +109,6 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
         assert!(spec.get(key).is_none(), "{key}: {spec}");
     }
 
-    // The run's own thread replacement follows the run; an operator PATCH does not.
     assert!(
         store
             .update_choice_discord_thread_id(
@@ -143,7 +140,6 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
 
     assert_eq!(run_spec(&pool, &run_id).await["discord_thread_id"], "333");
 
-    // The next claim takes the patched definition.
     assert!(
         store
             .fail_run(
@@ -271,7 +267,6 @@ async fn definition_constraints_reject_writes_that_race_past_the_api_pg() {
         .expect_err("limit below range");
     assert!(is_definition_constraint_violation(&error), "{error}");
 
-    // A client that predates the new columns still gets the null-mode contract and N = 3.
     sqlx::query(
         "INSERT INTO routines (id, script_ref, name, execution_strategy)
          VALUES ('old-client', 'old.js', 'old', 'fresh')",
@@ -295,7 +290,6 @@ async fn definition_constraints_reject_writes_that_race_past_the_api_pg() {
         (None, Some("thread"), "legacy_fresh")
     );
 
-    // The runner CHECK must refuse rows whose kind or mode is missing, not let them pass as UNKNOWN.
     let cases = [
         ("{}", None, false),
         (r#"{"kind": null}"#, None, false),
@@ -375,7 +369,6 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         .await
         .unwrap();
 
-    // A run claimed before snapshots existed keeps following the live row.
     let legacy = store
         .attach_routine(routine("legacy.js", "fresh", Some("3001")))
         .await
@@ -403,7 +396,6 @@ async fn session_cleanup_reads_the_routine_as_its_run_was_claimed_pg() {
         );
     }
 
-    // Boot recovery reads the same claim-time definition after closing the expired runs.
     sqlx::query("UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 second'")
         .execute(&pool)
         .await

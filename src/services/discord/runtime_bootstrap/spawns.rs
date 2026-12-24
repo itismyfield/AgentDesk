@@ -10,7 +10,6 @@ use super::deferred_restart::{
 #[cfg(test)]
 use super::gateway_lease_recovery::{TerminalProof, terminal_proof};
 /// Background work each turn-executing runtime (gateway, confirmed standby, REST runner) starts
-/// once its role is settled; each posts placeholders, so each consumes its own orphan deletes.
 pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -31,7 +30,7 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         tracing::warn!(
             provider = provider.as_str(),
-            "no Discord REST client; orphan message deletes stay queued"
+            "no Discord REST client; recorded subagent cards stay open"
         );
         return;
     };
@@ -53,7 +52,7 @@ fn run_bot_spawn_orphan_delete_retry(shared: &Arc<SharedData>, provider: &Provid
                 tracing::info!(
                     provider = provider.as_str(),
                     cleared,
-                    "orphan delete retry cleared queued messages"
+                    "settled recorded subagent cards"
                 );
             }
             tokio::time::sleep(interval).await;

@@ -1,5 +1,3 @@
-//! Boot-time routine reliability against PostgreSQL: start deferral, the startup grace, and
-//! the consecutive-failure alert.
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
@@ -519,7 +517,6 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     let loader = RoutineScriptLoader::new().unwrap();
     let mut routine = new_routine("oversized-checkpoint", None, Some("1479671300670000002"));
     routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
-    // A 64-byte checkpoint limit makes the store close the requested `complete` as `failed`.
     let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
         Arc::new(pool.clone()),
         "Asia/Seoul",

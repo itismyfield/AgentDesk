@@ -1,4 +1,3 @@
-//! Execution definition reads and the claim-time `run_spec` pin.
 use std::collections::HashMap;
 
 use super::*;
@@ -23,7 +22,6 @@ impl RoutineStore {
         Ok(run)
     }
 
-    /// Pins the definition the claiming transaction already locked onto the new run.
     pub(super) async fn pin_run_spec(
         tx: &mut Transaction<'_, Postgres>,
         run_id: &str,
@@ -71,7 +69,6 @@ impl RoutineStore {
         Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
     }
 
-    /// The explicit execution mode pinned on `run_id` at claim; `None` for a null-mode run.
     pub async fn run_execution_mode(&self, run_id: &str) -> Result<Option<String>> {
         let mode: Option<Option<String>> = sqlx::query_scalar(
             "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",

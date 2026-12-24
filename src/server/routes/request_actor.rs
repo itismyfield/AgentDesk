@@ -93,6 +93,7 @@ pub(in crate::server) fn origin_mismatch() -> AppError {
 pub(super) struct SignedIn {
     pub user: UserSession,
     pub is_owner: bool,
+    pub is_connected: bool,
     reissued: Option<HeaderValue>,
 }
 
@@ -106,8 +107,9 @@ impl SignedIn {
             && state
                 .owner
                 .is_some_and(|owner| owner.to_string() == user.discord_user_id);
+        let is_connected = is_owner || user.role == "member";
         let mut reissued = None;
-        if is_owner
+        if is_connected
             && user.renewal_due
             && let Some(expires_at) = user_sessions::renew(pool, &user_sessions::hash(token))
                 .await
@@ -119,6 +121,7 @@ impl SignedIn {
         Ok(Self {
             user,
             is_owner,
+            is_connected,
             reissued,
         })
     }

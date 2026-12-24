@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions};
 use sqlx::{Acquire, PgPool};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 pub const FALLBACK: Duration = Duration::from_secs(60);
@@ -86,6 +86,7 @@ pub(crate) struct Hub {
     user_pairing: Signal,
     project_engine: Signal,
     dashboard: broadcast::Sender<DashboardNotice>,
+    listening: watch::Sender<bool>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
@@ -125,6 +126,7 @@ impl Hub {
         self.project_engine.pulse();
         let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
+        self.listening.send_replace(true);
     }
 }
 
@@ -259,6 +261,10 @@ pub fn subscribe_dashboard(
     })
 }
 
+pub fn dashboard_listening(pool: &PgPool) -> watch::Receiver<bool> {
+    hub(pool).listening.subscribe()
+}
+
 fn hub(pool: &PgPool) -> Arc<Hub> {
     let options = pool.connect_options();
     let mut hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
@@ -288,6 +294,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         user_pairing: Signal::default(),
         project_engine: Signal::default(),
         dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
+        listening: watch::Sender::new(false),
         intake: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
@@ -321,12 +328,19 @@ async fn run_listener(pool: &PgPool, hub: &Weak<Hub>) {
         let Err(error) = receive(pool, hub).await else {
             return;
         };
+        stopped_listening(hub);
         tracing::warn!(%error, "postgres worker notifications disconnected");
         if started.elapsed() >= FALLBACK {
             delay = RECONNECT_MIN;
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(FALLBACK);
+    }
+}
+
+fn stopped_listening(hub: &Weak<Hub>) {
+    if let Some(hub) = hub.upgrade() {
+        hub.listening.send_replace(false);
     }
 }
 
@@ -355,6 +369,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
     loop {
         let notice = listener.try_recv().await?;
         if notice.is_none() {
+            stopped_listening(hub);
             (&mut listener).acquire().await?;
         }
         let Some(connected) = hub.upgrade() else {

@@ -1,12 +1,8 @@
-//! Consecutive-failure alert: one actionable notice when a routine's streak of failed runs
-//! reaches the configured threshold, independent of the pause and stale-paused knobs.
 use super::*;
 
 pub(crate) const CONSECUTIVE_FAILURES_REASON_CODE: &str = "routine_consecutive_failures";
 const CONSECUTIVE_FAILURES_ALERT_TTL_SECS: i64 = 24 * 60 * 60;
 
-/// Stored leading `failed` count (up to `limit`, `interrupted` ignored) and latest error;
-/// 0 unless `run_id` is the routine's latest terminal run.
 async fn consecutive_failed_runs(
     pool: &PgPool,
     routine_id: &str,
@@ -42,8 +38,6 @@ async fn consecutive_failed_runs(
 }
 
 impl RoutineDiscordLogger {
-    /// Alerts once when `outcome`'s run brings the stored failure streak to exactly `threshold`
-    /// (0 disables); stored status, since the store can fail a run the outcome calls succeeded.
     pub async fn alert_consecutive_failures(
         &self,
         store: &RoutineStore,
@@ -79,7 +73,6 @@ impl RoutineDiscordLogger {
         let subject = self
             .run_log_subject(store, &routine, &outcome.run_id)
             .await?;
-        // Keyed by the run that completed the streak, so re-logging that outcome cannot repeat it.
         let session_key = format!(
             "routine:{}:consecutive_failures:{}",
             routine.id, outcome.run_id

@@ -1,4 +1,3 @@
-//! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
 use super::super::{
@@ -18,7 +17,6 @@ impl RoutineStore {
             .await
     }
 
-    /// `None` keeps the legacy null-mode contract; an explicit definition stores a fresh routine.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine_with_execution(
         &self,

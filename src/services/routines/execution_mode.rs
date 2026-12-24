@@ -1,5 +1,3 @@
-//! Routine execution modes: request validation, the legacy (null-mode) projection and the
-//! definition snapshot pinned on every claimed run.
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -12,7 +10,6 @@ pub use provider_choice::ProviderChoice;
 pub use runner::RunnerSpec;
 use runner::validate_runner;
 
-/// DB constraints that back the API checks when a concurrent writer races past them.
 const DEFINITION_CONSTRAINTS: [&str; 7] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
@@ -66,7 +63,6 @@ pub struct ExecutionDefinition {
     pub runner: RunnerSpec,
 }
 
-/// Stored definition columns, as read from a `routines` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct StoredExecutionDefinition {
     pub id: String,
@@ -77,7 +73,6 @@ pub struct StoredExecutionDefinition {
     pub headless_failure_notice_limit: i32,
 }
 
-/// API projection of a routine's execution definition.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExecutionProjection {
@@ -160,7 +155,6 @@ fn reject_strategy_conflict(strategy: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// POST: an omitted mode keeps the legacy (null-mode) contract.
 pub fn definition_for_create(
     mode: Option<&str>,
     runner: Option<&Value>,
@@ -180,7 +174,6 @@ pub fn definition_for_create(
     definition(mode, runner, script_ref).map(Some)
 }
 
-/// PATCH: omitted fields keep the stored value; an explicit null never clears a mode or runner.
 pub fn definition_for_patch(
     mode: Option<Option<&str>>,
     runner: Option<Option<&Value>>,
@@ -249,7 +242,6 @@ pub fn is_definition_constraint_violation(error: &anyhow::Error) -> bool {
             .any(has_definition_constraint)
 }
 
-/// Routine fields a run reads after claim; pinned so a later PATCH applies from the next claim.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ClaimDefinitionRow {
     #[sqlx(flatten)]

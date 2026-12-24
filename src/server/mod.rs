@@ -3,6 +3,7 @@ mod campaign_deploy_checks;
 mod dashboard_auth;
 mod dashboard_events;
 mod dashboard_provision;
+mod dashboard_reads;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
 mod github_sync;
@@ -20,6 +21,7 @@ mod rate_limit_sync;
 use rate_limit_profiles::{sync_named_profile_rate_limits, upsert_rate_limit_cache_entry};
 pub mod routes;
 mod routine_runtime;
+mod single_flight;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -166,9 +168,9 @@ pub(crate) async fn run(
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
     let broadcast_tx = crate::eventbus::new_broadcast();
-    if modules.dashboard {
-        dashboard_events::spawn(runtime_pool, broadcast_tx.clone());
-    }
+    let dashboard_reads = modules
+        .dashboard
+        .then(|| dashboard_events::spawn(runtime_pool, broadcast_tx.clone()));
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
@@ -184,6 +186,10 @@ pub(crate) async fn run(
         &dashboard_dir,
         _claude_tui_hook_endpoint.is_some(),
     );
+    let app = match dashboard_reads {
+        Some(reads) => app.layer(axum::Extension(reads)),
+        None => app,
+    };
 
     // Auth is fail-open without `server.auth_token`, so a non-loopback bind would hand the
     // mutating control plane to any LAN peer. Force loopback rather than refuse to boot.
