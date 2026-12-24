@@ -252,3 +252,76 @@ fn korean_two_column_table_uses_mobile_labels() {
         "- **ID**: A · **상태**: 완료\n- **ID**: 항목 · **상태**: OK"
     );
 }
+
+fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
+    let mut nodes = vec![
+        json!({"id":"ask","component":"Modal","title":"의견","label":"입력","fields":fields}),
+        json!({"id":"go","component":"Button","child":"label","action":{"event":{"name":"go"}}}),
+        json!({"id":"label","component":"Text","text":"Go"}),
+    ];
+    if parent.is_null() {
+        nodes[0]["id"] = json!("root");
+    } else {
+        nodes.push(parent);
+    }
+    let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}))?;
+    surface.card("t", 0, false)?;
+    Surface::publication(&surface.snapshot())
+}
+
+#[test]
+fn modal_select_fields_become_card_menus() {
+    let select = |id: &str, count: usize| {
+        let options: Vec<_> = (0..count)
+            .map(|n| json!({"label":format!("option {n}"),"value":n.to_string()}))
+            .collect();
+        json!({"id":id,"label":"사유","type":"select","options":options})
+    };
+    let comment = json!({"id":"comment","label":"내용"});
+    let kinds = |surface: &Surface| {
+        let card = surface.card("t", 0, false).unwrap();
+        let mut kinds = Vec::new();
+        for part in card.message.components[0]["components"].as_array().unwrap() {
+            for item in part["components"].as_array().into_iter().flatten() {
+                kinds.push(item["type"].as_u64().unwrap());
+            }
+            if let Some(item) = part.get("accessory") {
+                kinds.push(item["type"].as_u64().unwrap());
+            }
+        }
+        kinds
+    };
+    let row = json!({"id":"root","component":"Row","children":["ask","go"]});
+    let list =
+        json!({"id":"root","component":"List","items":["first",{"text":"second","action":"ask"}]});
+    for (parent, mixed, only) in [
+        (Value::Null, vec![3, 2], vec![3]),
+        (row, vec![3, 2, 2], vec![3, 2]),
+        (list, vec![3, 10, 2], vec![3]),
+    ] {
+        let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
+        assert_eq!(kinds(&form), mixed);
+        let controls = form.card("t", 0, false).unwrap().controls;
+        let modal = controls.values().find_map(|control| match control {
+            Control::Modal { data, .. } => Some(data),
+            _ => None,
+        });
+        let rows = modal.unwrap()["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["components"][0]["custom_id"], "comment");
+
+        let mut menu = modal_card(json!([select("reason", 2)]), parent).unwrap();
+        assert_eq!(kinds(&menu), only);
+        let (action, _) = menu.activate(0, Some(&["1".to_owned()])).unwrap();
+        assert_eq!(action.unwrap()["action"]["context"]["values"], json!(["1"]));
+    }
+    for fields in [
+        json!([select("reason", 0), comment]),
+        json!([select("reason", 26), comment]),
+        json!([select("comment", 2), comment]),
+        json!([select("reason", 2), select("reason", 2)]),
+    ] {
+        assert!(modal_card(fields, Value::Null).is_err());
+    }
+}

@@ -7,7 +7,7 @@ mod render;
 mod tests;
 
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use render::{Control, DiscordMessage, OPENUI, RenderedSurface};
 
@@ -55,7 +55,7 @@ impl Surface {
         {
             return Err(SurfaceError("invalid version or oneShot"));
         }
-        Ok(Self {
+        let mut surface = Self {
             publication,
             catalog,
             one_shot: one_shot.and_then(Value::as_bool),
@@ -65,7 +65,90 @@ impl Surface {
                 .get("dataModel")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
-        })
+        };
+        if catalog == OPENUI {
+            surface.promote_modal_selects()?;
+        }
+        Ok(surface)
+    }
+
+    fn promote_modal_selects(&mut self) -> Result<(), SurfaceError> {
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            let Some(fields) = node["fields"].as_array().filter(|fields| {
+                node["component"] == "Modal" && fields.iter().any(|f| f["type"] == "select")
+            }) else {
+                continue;
+            };
+            let modal = text(&node["id"])?.to_owned();
+            let one_shot = node.get("oneShot").cloned();
+            let mut names = HashSet::new();
+            for field in fields {
+                if !names.insert(text(&field["id"])?) {
+                    return Err(SurfaceError("duplicate modal field"));
+                }
+            }
+            let (selects, inputs): (Vec<_>, Vec<_>) = fields
+                .iter()
+                .cloned()
+                .partition(|field| field["type"] == "select");
+            let one_shot = if selects.len() == 1 {
+                one_shot
+            } else {
+                Some(json!(false))
+            };
+            let mut selections = Vec::new();
+            for field in selects {
+                let (mut menu, selection) = self.promoted_select(&modal, field)?;
+                menu["submitOnSelect"] = json!(inputs.is_empty());
+                if let Some(one_shot) = &one_shot {
+                    menu["oneShot"] = one_shot.clone();
+                }
+                self.nodes.push(menu);
+                selections.push(selection);
+            }
+            self.nodes[index]["fields"] = json!(inputs);
+            self.nodes[index]["selections"] = json!(selections);
+        }
+        Ok(())
+    }
+
+    fn promoted_select(
+        &mut self,
+        modal: &str,
+        mut field: Value,
+    ) -> Result<(Value, Value), SurfaceError> {
+        text(self.resolve(&field["label"])?)?;
+        let required = field
+            .get("required")
+            .map_or(Some(true), Value::as_bool)
+            .ok_or(SurfaceError("invalid modal required flag"))?;
+        let selected = match field.get("value").map(|v| self.resolve(v)).transpose()? {
+            None => json!([]),
+            Some(Value::String(value)) if value.is_empty() => json!([]),
+            Some(Value::String(value)) => json!([value]),
+            Some(Value::Array(values)) => json!(values),
+            _ => return Err(SurfaceError("invalid modal initial value")),
+        };
+        let id = format!("{modal}.{}", text(&field["id"])?);
+        let model = self
+            .model
+            .as_object_mut()
+            .ok_or(SurfaceError("data model must be an object"))?;
+        if model.insert(id.clone(), selected).is_some() {
+            return Err(SurfaceError("modal selection path is already used"));
+        }
+        let value = json!({"@path": format!("/{}", id.replace('~', "~0").replace('/', "~1"))});
+        let selection = json!({"id":field["id"],"menu":id,"value":value,"required":required,
+            "multiple":field["variant"] == "multipleSelection"});
+        if let Some(field) = field.as_object_mut() {
+            field.remove("type");
+            field.remove("required");
+        }
+        field["id"] = json!(id);
+        field["component"] = json!("Select");
+        field["value"] = value;
+        Ok((field, selection))
     }
 
     pub fn id(&self) -> &str {
