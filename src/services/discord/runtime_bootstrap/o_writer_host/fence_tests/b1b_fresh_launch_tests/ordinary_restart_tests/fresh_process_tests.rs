@@ -158,6 +158,6 @@ async fn ordinary_fresh_process_missing_binding_stays_unpublished_pg() {
         module_path!(),
         "::ordinary_fresh_process_missing_binding_stays_unpublished_pg"
     )) {
-        restart_with_binding(Pending::Idle, BindingBoot::Missing).await;
+        restart_with_binding(Pending::Approval, BindingBoot::Missing).await;
     }
 }
