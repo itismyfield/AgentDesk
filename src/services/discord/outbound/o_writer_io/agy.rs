@@ -269,16 +269,6 @@ pub mod projection {
             let shared = &self.0;
             let channel = ChannelId::from(lease.key.destination);
             let id = lease.key.id.get();
-            let nonce = lease.key.nonce.to_string();
-            let key = discord::turn_finalizer::TurnKey::new(
-                channel,
-                id,
-                shared.restart.current_generation,
-            )
-            .with_episode_nonce(Some(&nonce));
-            shared
-                .turn_finalizer
-                .note_mailbox_released(key, shared.clone());
             if !crate::services::tui_o::cutover::owns_output(channel.get())
                 && discord::reaction_lifecycle::is_real_discord_message_id_value(id)
             {
@@ -286,7 +276,7 @@ pub mod projection {
                     shared,
                     channel,
                     lease.key.id.into(),
-                    key.generation,
+                    shared.restart.current_generation,
                     "agy_recorded_release",
                 )
                 .await;
@@ -689,6 +679,14 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            assert!(
+                !shared
+                    .turn_finalizer
+                    .pending_channels_for_health()
+                    .await
+                    .expect("finalizer running")
+                    .contains(&channel)
+            );
             assert!(
                 discord::mailbox_try_start_turn(&shared, channel, token_b.clone(), user, msg_b)
                     .await

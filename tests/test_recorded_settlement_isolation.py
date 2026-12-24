@@ -1,0 +1,51 @@
+import re
+import unittest
+from pathlib import Path
+
+from scripts.rust_production import production_lines
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "src/services/discord/outbound/o_writer_io/agy.rs"
+OWNER_PATHS = (
+    "src/services/discord/queue_io/input_owner",
+    "src/services/discord/router/message_handler/provider_dispatch",
+    "src/services/turn_orchestrator/queued_head/v2",
+)
+LEDGER = ROOT / "src/services/tui_input/human_frame/history"
+
+
+def production(path):
+    return "\n".join(line if live else "" for _, line, live in production_lines(path))
+
+
+def product_files(base):
+    files = [base] if base.is_file() else sorted(base.rglob("*.rs"))
+    return [
+        path
+        for path in files
+        if "tests" not in path.parts
+        and not path.stem.endswith(("_tests", "_test_support", "_support"))
+        and path.stem != "tests"
+    ]
+
+
+class RecordedSettlementIsolation(unittest.TestCase):
+    def test_recorded_release_does_not_notify_the_process_wide_finalizer(self):
+        code = "\n".join(line if live else "" for _, line, live in production_lines(SOURCE))
+        call = re.search(r"\.\s*note_mailbox_released\s*\(", code)
+        if call:
+            self.fail(f"{SOURCE.name}:{code.count(chr(10), 0, call.start()) + 1}: recorded release calls the old finalizer")
+
+    def test_owned_input_never_names_the_shared_frame_ledger(self):
+        for base in OWNER_PATHS:
+            files = product_files(ROOT / base)
+            self.assertTrue(files, base)
+            for path in files:
+                found = re.search(r"\bhistory::v2::Registry\b|\bv2::Registry\b|\bwith_attempt\s*\(\s*&?\s*history", production(path))
+                self.assertIsNone(found, f"{path.relative_to(ROOT)} uses the shared frame ledger")
+
+    def test_the_shared_ledger_has_no_keyed_writer(self):
+        for path in product_files(LEDGER / "v2.rs") + product_files(LEDGER / "v2"):
+            found = re.search(r"\bfn\s+(prepare|project|receipt|with_attempt|transaction)\b", production(path))
+            self.assertIsNone(found, f"{path.relative_to(ROOT)} writes keyed attempts")

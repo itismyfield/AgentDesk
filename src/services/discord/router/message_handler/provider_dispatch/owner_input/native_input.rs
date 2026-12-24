@@ -185,23 +185,22 @@ pub(super) fn submit(
     leaf: effect::Leaf,
     native: Option<Producer>,
 ) -> Attempt {
-    let completion = match native {
-        Some(native) => tokio::runtime::Handle::current()
-            .block_on(native.submit_front(mailbox, front, prepared, clock, leaf))?,
-        None => tokio::runtime::Handle::current()
-            .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
-    };
-    completion.for_handoff()
+    let native = native.ok_or_else(|| {
+        Failure::veto(NoKey::new(
+            Cause::OutputNotReady,
+            "native channel owner required",
+        ))
+    })?;
+    tokio::runtime::Handle::current()
+        .block_on(native.submit_front(mailbox, front, prepared, clock, leaf))?
+        .for_handoff()
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
-/// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
-/// projects history and posts owed notices, then wakes its drive.
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
-    use crate::services::tui_input::human_frame::history::v2::Registry;
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
@@ -212,17 +211,15 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
             && owners.is_some_and(|owners| owners.knows(channel.get())));
     let recovered = async {
         let queue = queue?;
-        let (history, owners) = if native {
-            (None, Some(owners.ok_or("native channel owner not active")?))
-        } else {
-            (Some(Registry::runtime()?), None)
-        };
+        let owners = native
+            .then(|| owners.ok_or("native channel owner not active"))
+            .transpose()?;
         let mailbox = shared.mailbox(channel);
         let at = (shared.provider.as_str(), channel.get(), now);
         let http = || shared.serenity_http_or_token_fallback();
         let notices = shared.pg_pool.as_ref();
         let notices = notices.map(|pool| (pool, Some(&http as HttpSource<'_>)));
-        recovery::recover_owner(&mailbox, queue, history, notices, at).await?;
+        recovery::recover_owner(&mailbox, queue, notices, at).await?;
         if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
