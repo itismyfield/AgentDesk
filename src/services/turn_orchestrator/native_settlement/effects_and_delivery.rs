@@ -46,6 +46,14 @@ impl TargetIdentity {
 }
 
 impl EffectCapture {
+    fn stopped(&self, outcome: Outcome) -> bool {
+        matches!(
+            outcome.disposition,
+            Disposition::Cancelled | Disposition::Withdrawn
+        ) && self.reason == EffectReason::Outcome
+            && self.proof.is_some()
+    }
+
     fn validate(&self, channel: u64, input: &Attempt, outcome: Outcome) -> Result<(), Refusal> {
         let attribution = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         match (&attribution.owning_episode, &self.row) {
@@ -403,8 +411,9 @@ impl ChannelSettlement {
                 if done {
                     debt.capture = None;
                 }
+                let ran = claim.outcome.disposition.ran();
                 if matches!(claim.step, TerminalReceipt | ObserveAck)
-                    && claim.outcome.disposition.ran()
+                    && (ran || claim.capture.stopped(claim.outcome))
                 {
                     let primary = match claim.step {
                         TerminalReceipt => Some(
@@ -429,7 +438,7 @@ impl ChannelSettlement {
                             self.channel,
                             DeliveryEvent::Receipt(delivery.clone()),
                         )?;
-                    } else if claim.step == TerminalReceipt {
+                    } else if ran && claim.step == TerminalReceipt {
                         return Err(Refusal::EffectMismatch);
                     }
                 }
@@ -510,7 +519,8 @@ impl ChannelSettlement {
         {
             return Err(Refusal::EffectMismatch);
         }
-        if executed
+        let stopped = capture.stopped(outcome);
+        if (executed || stopped)
             && !covered_by_owner
             && let Some(message) = delivery_primary(attr)
         {
@@ -538,6 +548,7 @@ impl ChannelSettlement {
                     .flat_map(|member| member.originals())
                     .filter(|id| is_real_discord_message_id_value(*id))
                     .collect(),
+                stopped,
             };
             next.delivery_event(self.channel, DeliveryEvent::Import(delivery))?;
         }
@@ -697,6 +708,8 @@ pub struct Delivery {
     pub execution: String,
     pub evidence: String,
     pub messages: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
