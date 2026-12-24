@@ -20,9 +20,15 @@ pub(crate) fn started(target: &HerdrTarget) -> bool {
     matches!(title(target), Ok(Some(title)) if !title.is_empty() && !asks_approval(&title))
 }
 
+pub fn awaits_answer(target: &HerdrTarget, rollout: &Path) -> Result<bool, HostError> {
+    Ok(title(target)?.is_some_and(|title| asks_approval(&title))
+        || permission_asked(rollout, target.execution_nonce()))
+}
+
 pub fn admit(target: &HerdrTarget, rollout: &Path) -> Result<(), Veto> {
-    let title = title(target).map_err(|_| Veto::PaneUnavailable)?;
-    let asks = title.is_some_and(|title| asks_approval(&title))
-        || permission_asked(rollout, target.execution_nonce());
-    if asks { Err(Veto::Modal) } else { Ok(()) }
+    match awaits_answer(target, rollout) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Veto::Modal),
+        Err(_) => Err(Veto::PaneUnavailable),
+    }
 }

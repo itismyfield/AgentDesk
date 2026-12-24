@@ -75,46 +75,8 @@ pub(super) async fn retain(
     report: &mut RetentionReport,
 ) -> Result<()> {
     for (table, aged, days) in CAPS {
-        delete_aged(pool, dry_run, report, table, aged, days).await?;
+        retain_table_by_where(pool, dry_run, report, table, aged, days).await?;
     }
-    Ok(())
-}
-
-// `table` and `aged` come only from `CAPS`, never from input.
-async fn delete_aged(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-    table: &'static str,
-    aged: &'static str,
-    days: i32,
-) -> Result<()> {
-    if dry_run {
-        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*)::BIGINT FROM {table} WHERE {aged}"
-        )))
-        .bind(days)
-        .fetch_one(pool)
-        .await?;
-        report.push(TableReport {
-            table_name: table,
-            action: "delete_would",
-            rows_affected: n,
-        });
-        return Ok(());
-    }
-
-    let del = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM {table} WHERE {aged}"
-    )))
-    .bind(days)
-    .execute(pool)
-    .await?;
-    report.push(TableReport {
-        table_name: table,
-        action: "delete",
-        rows_affected: del.rows_affected() as i64,
-    });
     Ok(())
 }
 
