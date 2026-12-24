@@ -6,7 +6,6 @@ from generate_inventory_docs import GIANT_FILE_THRESHOLD, line_count, split_prod
 HUB_PATHS = (
     ("config",),
     ("services", "discord"),
-    ("services", "discord", "inflight"),
     ("services", "provider"),
     ("services", "session_host"),
 )

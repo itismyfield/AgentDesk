@@ -76,24 +76,6 @@ pub(crate) fn observe_codex_record_prompt_at(
     )
 }
 
-#[cfg(unix)]
-pub(crate) fn observe_restored_codex_record_prompt_at(
-    tmux: &str,
-    (path, start, record): (&std::path::Path, u64, &RecordEvidence),
-    (prompt, entry, inferred): (&str, Option<&str>, Option<&str>),
-    at: DateTime<Utc>,
-) -> PromptObservation {
-    let pin = owner_channel_for_tmux_session(tmux)
-        .and_then(|channel| hosted_source::capture("codex", tmux, channel, path, None));
-    hosted_source::observe_codex_record_at(
-        tmux,
-        (path, start, record),
-        (prompt, entry, inferred),
-        at,
-        pin,
-    )
-}
-
 /// A held input, observed again once its handoff settled.
 pub(super) fn observe_held_prompt(
     provider: &str,
@@ -156,8 +138,7 @@ fn observe_prompt_candidates_by_tmux_inner(
     )
 }
 
-/// `(entry_id, prompt_id, native_turn)` of one observation.
-pub(super) type ObservationIds<'a> = (Option<&'a str>, Option<ClaudePromptId<'a>>, Option<&'a str>);
+pub(super) type ObservationIds<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
 
 pub(super) fn observe_inner(
     provider: &str,
@@ -175,7 +156,7 @@ pub(super) fn observe_inner(
     let provider = normalize_provider(provider);
     let tmux_session_name = tmux_session_name.trim();
     let entry_id = entry_id.map(str::trim).filter(|value| !value.is_empty());
-    let prompt_id = prompt_id.filter(|id| !id.value().trim().is_empty());
+    let prompt_id = prompt_id.map(str::trim).filter(|id| !id.is_empty());
     let native_turn = native_turn.map(str::trim).filter(|turn| !turn.is_empty());
     if provider == "codex"
         && crate::services::tui_input::human_frame::history::append::pending_candidate(
@@ -302,7 +283,6 @@ pub(super) fn observe_inner(
             external_input_lease_generation: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
             ssh_direct_observation_generation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
             hook_prompt_id: None,
-            row_prompt_id: None,
             native_turn_id: None,
             steer_echo: false,
             hosted_source,
@@ -310,17 +290,6 @@ pub(super) fn observe_inner(
         let _ = OBSERVED_PROMPTS.send(event);
         return PromptObservation::PublishedTaskNotification;
     }
-    // Check rows before uuid dedupe so rewritten rows still mark conflicting ids ambiguous.
-    // Hooks skip this check: separate queued submissions share the running prompt's id.
-    let prompt_id_match = match prompt_id {
-        Some(ClaudePromptId::TranscriptRow(prompt_id)) => {
-            let prompt_id = prompt_id.trim();
-            let found =
-                check_relayed_prompt_id(&provider, tmux_session_name, prompt_id, &candidates[0]);
-            Some((prompt_id, found))
-        }
-        _ => None,
-    };
     // #3540 (root cause): suppress by STABLE entry identity BEFORE any pending /
     // recent / lease bookkeeping or synthetic-turn mint. If this JSONL entry
     // `uuid` was already relayed for this `(provider, tmux)` pair it is a
@@ -335,25 +304,6 @@ pub(super) fn observe_inner(
             return PromptObservation::SuppressedReplayedEntry;
         }
     }
-    // Same input seen through its other native key: a hook-recorded prompt_id
-    // with identical text. The row uuid is recorded so later re-scans match it.
-    if let Some((prompt_id, found)) = prompt_id_match {
-        match found {
-            PromptIdMatch::Same => {
-                if let Some(entry_id) = entry_id {
-                    record_relayed_entry_id(&provider, tmux_session_name, entry_id);
-                }
-                return PromptObservation::SuppressedReplayedEntry;
-            }
-            PromptIdMatch::Ambiguous => tracing::warn!(
-                provider = %provider,
-                tmux_session_name,
-                prompt_id,
-                "prompt_id matched a relayed prompt with different text; not suppressed"
-            ),
-            PromptIdMatch::Absent | PromptIdMatch::Unannounced => {}
-        }
-    }
     if unvouched {
         tracing::info!(
             tmux_session_name,
@@ -366,32 +316,11 @@ pub(super) fn observe_inner(
         .and_then(|prompt| classify_local_only_slash_control(prompt));
     let record = match evidence {
         handoff::Evidence::Record(record) => Some(record),
-        #[cfg(unix)]
-        handoff::Evidence::Restored { record, .. } => Some(record),
         _ => None,
     };
     let (decision, released) = {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.purge_expired();
-        #[cfg(unix)]
-        if let handoff::Evidence::Restored {
-            record,
-            path,
-            start,
-            entry,
-        } = evidence
-            && !handoff::restored_record_allowed(
-                &state,
-                tmux_session_name,
-                path,
-                start,
-                &candidates[0],
-                (entry, native_turn),
-                record,
-            )
-        {
-            return PromptObservation::Ignored;
-        }
         let key = PromptKey::new(&provider, tmux_session_name);
         let released = record
             .map(|record| state.settle_handoff_for_record(&key, &candidates[0], record))
@@ -429,7 +358,6 @@ pub(super) fn observe_inner(
                         EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
                     ssh_direct_observation_generation: SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
                     hook_prompt_id: None,
-                    row_prompt_id: None,
                     native_turn_id: Some(turn),
                     steer_echo: true,
                     hosted_source,
@@ -446,22 +374,6 @@ pub(super) fn observe_inner(
         Decision::LeaseOnly => return PromptObservation::PublishedSshDirect,
         Decision::Own { lease, observation } => (lease, observation),
     };
-    // A hook's prompt_id is held unannounced and rides the event; the relay's
-    // POST result lets it suppress or withdraws it.
-    let hook_prompt_id = match prompt_id {
-        Some(ClaudePromptId::HookSubmit(prompt_id)) if local_only_control.is_none() => {
-            let prompt_id = prompt_id.trim();
-            record_observed_hook_prompt_id(
-                &provider,
-                tmux_session_name,
-                prompt_id,
-                &candidates[0],
-                ssh_direct_observation_generation,
-            );
-            Some(prompt_id.to_string())
-        }
-        _ => None,
-    };
     let prompt = candidates
         .first()
         .expect("non-empty candidates")
@@ -474,10 +386,9 @@ pub(super) fn observe_inner(
         observed_at,
         external_input_lease_generation,
         ssh_direct_observation_generation,
-        hook_prompt_id,
-        row_prompt_id: prompt_id_match
-            .filter(|(_, found)| *found == PromptIdMatch::Unannounced)
-            .map(|(prompt_id, _)| prompt_id.to_string()),
+        hook_prompt_id: prompt_id
+            .filter(|_| local_only_control.is_none())
+            .map(str::to_string),
         native_turn_id: native_turn.map(str::to_string),
         steer_echo: false,
         hosted_source,
@@ -488,14 +399,7 @@ pub(super) fn observe_inner(
     PromptObservation::PublishedSshDirect
 }
 
-/// Record an external-input relay lease for `(provider, tmux_session)` and return
-/// the EXACT lease that was stored, including the unique `generation` stamped at
-/// record time. Callers that need to later release THIS lease (e.g. an RAII
-/// guard) MUST capture the returned value, not the pre-record argument: only the
-/// returned value carries the recorded generation that
-/// [`clear_external_input_relay_lease_if_matches`] /
-/// [`clear_external_input_relay_lease_if_generation_matches`] compare against, so
-/// a guard never clobbers a newer (even value-identical `Unassigned`) lease.
+#[cfg(any(test, feature = "test-support"))]
 pub fn record_external_input_turn_lease(
     provider: &str,
     tmux_session_name: &str,
@@ -507,6 +411,8 @@ pub fn record_external_input_turn_lease(
     lease.generation = next_external_input_relay_lease_generation();
     live_state().store_external_input_lease(&key.provider, &key.key, lease)
 }
+
+#[cfg(any(test, feature = "test-support"))]
 pub fn external_input_relay_lease(
     provider: &str,
     tmux_session_name: &str,
@@ -523,6 +429,7 @@ pub fn external_input_relay_lease(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn external_input_relay_lease_present(
     provider: &str,
     tmux_session_name: &str,
@@ -550,28 +457,8 @@ fn clear_scoped_external_input_relay_lease(
     })
 }
 
-pub fn clear_external_input_relay_lease_if_matches(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    expected: &ExternalInputRelayLease,
-) -> bool {
-    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
-        lease == expected
-    })
-}
-
 /// Compare-and-clear the external-input relay lease for `(provider, tmux_session)`
 /// by its UNIQUE `generation` (and channel scope) rather than by full value.
-///
-/// This is the no-clobber primitive for the RAII release guards: the guard
-/// captures the generation of the EXACT lease it observed/recorded and on Drop
-/// clears only that generation. Two value-identical `Unassigned` leases (all
-/// trace fields `None`) for the same key receive distinct generations at record
-/// time, so an OLD guard's Drop leaves a NEWER lease — with a different
-/// generation — untouched. A guard whose captured lease was never recorded
-/// (generation == [`EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED`]) clears
-/// nothing.
 pub fn clear_external_input_relay_lease_if_generation_matches(
     provider: &str,
     tmux_session_name: &str,
@@ -586,61 +473,10 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
     })
 }
 
-/// True when an SSH-direct prompt has been observed for this
-/// `(provider, tmux_session)` pair within `SSH_DIRECT_OBSERVATION_TTL` and
-/// the matching anchor has not yet been consumed. Watchers use this to keep
-/// the post-terminal suppress guard from killing legitimate direct-input
-/// responses during the brief window before `record_prompt_anchor` lands.
+#[cfg(any(test, feature = "test-support"))]
 pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) -> bool {
     with_dedupe_key(provider, tmux_session_name, |state, key| {
         state.ssh_direct_observation_by_tmux.contains_key(&key)
-    })
-}
-
-pub(super) fn clear_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) {
-    if let Some(key) = PromptKey::valid(provider, tmux_session_name) {
-        STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ssh_direct_observation_by_tmux
-            .remove(&key);
-    }
-}
-/// Whether the hook relay announced this scanner row's prompt after the row was published. When
-/// it did, only the lease and marker this row's own observation recorded are released.
-pub fn withdraw_row_announced_by_its_hook(prompt: &ObservedTuiPrompt, channel_id: u64) -> bool {
-    let Some(prompt_id) = prompt.row_prompt_id.as_deref() else {
-        return false;
-    };
-    let (provider, tmux) = (prompt.provider.as_str(), prompt.tmux_session_name.as_str());
-    if check_relayed_prompt_id(provider, tmux, prompt_id, &prompt.prompt) != PromptIdMatch::Same {
-        return false;
-    }
-    let lease = prompt.external_input_lease_generation;
-    clear_external_input_relay_lease_if_generation_matches(provider, tmux, channel_id, lease);
-    let marker = prompt.ssh_direct_observation_generation;
-    clear_ssh_direct_observation_pending_if_generation_matches(provider, tmux, marker);
-    true
-}
-
-fn clear_ssh_direct_observation_pending_if_generation_matches(
-    provider: &str,
-    tmux_session_name: &str,
-    expected_generation: u64,
-) -> bool {
-    if expected_generation == SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED {
-        return false;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        if state
-            .ssh_direct_observation_by_tmux
-            .get(&key)
-            .is_none_or(|entry| entry.value != expected_generation)
-        {
-            return false;
-        }
-        state.ssh_direct_observation_by_tmux.remove(&key);
-        true
     })
 }
 

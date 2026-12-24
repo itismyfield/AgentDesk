@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::db::imsg_reply::{bind_episode, bind_queued, hand_back_busy, release_episode};
+use crate::db::imsg_reply::{bind_episode, bind_queued, release_episode};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 
 pub use admission::{AdmissionInput, AdmissionResponse};
@@ -104,12 +104,6 @@ impl ReplyObligation {
             bind_queued(&self.pool, &self.origin_id, &queued).await,
             "queue",
         )
-    }
-
-    pub async fn hand_back(&self, episode: &str, nonce: &str, queued_message_id: u64) -> bool {
-        let queued = queued_message_id.to_string();
-        let handed = hand_back_busy(&self.pool, &self.origin_id, (episode, nonce), &queued);
-        committed(handed.await, "handback")
     }
 }
 

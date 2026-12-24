@@ -211,25 +211,6 @@ async fn absorbed_sources_and_all_blocked_states_are_provider_and_channel_scoped
             receipt_disposition(&pool, id).await.unwrap().as_deref(),
             Some(state)
         );
-        let sources = ["earlier", "last", "new"].map(String::from);
-        assert_eq!(
-            unblocked_sources(&pool, "claude", &channel, &sources)
-                .await
-                .unwrap(),
-            ["new"]
-        );
-        assert_eq!(
-            unblocked_sources(&pool, "codex", &channel, &sources)
-                .await
-                .unwrap(),
-            sources
-        );
-        assert_eq!(
-            unblocked_sources(&pool, "claude", "other-channel", &sources)
-                .await
-                .unwrap(),
-            sources
-        );
         assert_fenced(
             legacy_on(&pool, &channel, "claude", "earlier", "pending").await,
             "absorbed first source must not forward again",

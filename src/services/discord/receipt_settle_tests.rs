@@ -1,368 +1,42 @@
-//! Receipts of the owners that end an execution outside the bridge, and the rows kept marked
-//! when that commit fails: who writes which terminal, before the row goes, and who settles it.
-use std::sync::Arc;
-use std::time::Duration;
-
-use poise::serenity_prelude::ChannelId;
+use chrono::{DateTime, Utc};
 
 use super::*;
-use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
-use crate::services::discord::turn_finalizer::{
-    FinalizeContext, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
-};
+use crate::db::turns::{TerminalOutcome, discord_turn_id};
 
-const ORIGIN: &str = "G-settle-origin";
-
-fn blocked_pool() -> PgPool {
-    sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(50))
-        .connect_lazy("postgres://agentdesk@127.0.0.1:1/blocked")
-        .unwrap()
-}
-
-fn row(provider: &ProviderKind, channel: u64, origin: Option<&str>) -> InflightTurnState {
-    let mut row = InflightTurnState::new(
-        provider.clone(),
-        channel,
-        None,
-        7,
-        channel + 100,
-        8,
-        "settle prompt".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.turn_nonce = Some(format!("nonce-{channel}"));
-    row.input_origin_ids = origin.map(str::to_string).into_iter().collect();
-    row
-}
-
-async fn receipt(pool: &PgPool, row: &InflightTurnState) -> Option<(Vec<String>, String)> {
-    sqlx::query_as(
-        "SELECT consumed_origin_ids, terminal_outcome FROM turns
-         WHERE turn_id = $1 AND terminal_outcome IS NOT NULL",
-    )
-    .bind(format!("discord:{}:{}", row.channel_id, row.user_msg_id))
-    .fetch_optional(pool)
-    .await
-    .unwrap()
-}
-
-fn on_disk(provider: &ProviderKind, row: &InflightTurnState) -> Option<InflightTurnState> {
-    inflight::load_inflight_state_read_only(provider, row.channel_id)
-}
-
-#[test]
-fn each_finalize_event_names_the_terminal_of_the_row_it_removes() {
-    let fixed = |event: &TerminalEvent, ctx: FinalizeContext| {
-        let clear = FinalizerClear::new(event, ctx);
-        (
-            clear.clear,
-            clear.outcome.map(|outcome| match outcome {
-                FinalizerOutcome::Body => None,
-                FinalizerOutcome::Fixed(outcome) => Some(outcome),
-            }),
-        )
-    };
-    let stale = FinalizeContext::stale_busy_mailbox();
-    let watcher = FinalizeContext::watcher();
-    assert_eq!(fixed(&TerminalEvent::Complete, stale), (true, Some(None)));
-    assert_eq!(
-        fixed(&TerminalEvent::Cancel, stale),
-        (true, Some(Some(TerminalOutcome::Failed))),
-        "a backstop cancel settles a host proven gone"
-    );
-    assert_eq!(
-        fixed(&TerminalEvent::Cancel, watcher),
-        (false, Some(Some(TerminalOutcome::Cancelled)))
-    );
-    let gate = TerminalEvent::GateTimeout {
-        pane_quiescent: None,
-    };
-    assert_eq!(fixed(&gate, stale).1, Some(Some(TerminalOutcome::Failed)));
-    assert_eq!(
-        fixed(&TerminalEvent::RelayMiss, stale).1,
-        Some(Some(TerminalOutcome::Empty))
-    );
-    #[cfg(unix)]
-    assert_eq!(
-        fixed(
-            &TerminalEvent::HostTerminated,
-            FinalizeContext::host_terminated()
-        ),
-        (true, Some(Some(TerminalOutcome::Cancelled)))
-    );
-    let (clear, plain) = true.split();
-    assert!(
-        clear && plain.outcome.is_none(),
-        "a plain claim records nothing"
-    );
-}
-
-/// A blocked commit marks only a row that owes an origin its receipt; a row without one is left
-/// to its removal as before, and an already marked row keeps its first mark.
-#[tokio::test(flavor = "current_thread")]
-async fn a_blocked_commit_marks_only_a_row_that_owes_an_origin() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Codex;
-    let pool = blocked_pool();
-    let owed = row(&provider, 7_340_901, Some(ORIGIN));
-    let plain = row(&provider, 7_340_902, None);
-    for state in [&owed, &plain] {
-        inflight::save_inflight_state(state).unwrap();
-    }
-
-    let may_clear = record_or_stamp(Some(&pool), &owed, TerminalOutcome::Cancelled).await;
-    assert!(!may_clear, "the owed row stays");
-    let mark = on_disk(&provider, &owed).unwrap().terminal_receipt.unwrap();
-    assert_eq!(mark.outcome, TerminalOutcome::Cancelled);
-
-    assert!(record_or_stamp(Some(&pool), &plain, TerminalOutcome::Failed).await);
-    assert!(
-        on_disk(&provider, &plain)
-            .unwrap()
-            .terminal_receipt
-            .is_none()
-    );
-
-    let marked = on_disk(&provider, &owed).unwrap();
-    assert!(!record_or_stamp(Some(&pool), &marked, TerminalOutcome::Failed).await);
-    assert_eq!(
-        on_disk(&provider, &owed).unwrap().terminal_receipt,
-        Some(mark)
-    );
-
-    // With no database there is nothing to keep for.
-    assert!(record_or_stamp(None, &plain, TerminalOutcome::Failed).await);
-}
-
-/// While the database is unreachable the origin of a marked row still reads terminal from its
-/// row, and a running row is still an error rather than a guess.
-#[tokio::test(flavor = "current_thread")]
-async fn a_marked_row_reads_terminal_without_the_database() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Codex;
-    let pool = blocked_pool();
-    let mut marked = row(&provider, 7_340_911, Some(ORIGIN));
-    let confirmed_at = chrono::Utc::now();
-    marked.terminal_receipt = Some(TerminalReceiptStamp {
-        outcome: TerminalOutcome::Empty,
-        confirmed_at,
-    });
-    inflight::save_inflight_state(&marked).unwrap();
-    let channels = [OriginChannel {
-        provider: "codex".into(),
-        channel_id: marked.channel_id,
-    }];
-    let Ok(Some(InputResult::Terminal(found))) = lookup(&pool, "agent", ORIGIN, &channels).await
-    else {
-        panic!("the mark answers");
-    };
-    assert_eq!(found.terminal_outcome, "empty");
-    assert_eq!(found.terminal_confirmed_at, confirmed_at);
-
-    marked.terminal_receipt = None;
-    inflight::save_inflight_state(&marked).unwrap();
-    assert!(lookup(&pool, "agent", ORIGIN, &channels).await.is_err());
-}
-
-async fn finalize(
-    shared: &Arc<SharedData>,
-    state: &InflightTurnState,
-    event: TerminalEvent,
-    ctx: FinalizeContext,
-) {
-    let key = TurnKey::new(
-        ChannelId::new(state.channel_id),
-        state.user_msg_id,
-        shared.restart.current_generation,
-    )
-    .with_episode_nonce(state.turn_nonce.as_deref());
-    shared
-        .turn_finalizer
-        .submit_terminal_with_claim_snapshot(
-            key,
-            state.provider_kind().unwrap(),
-            event,
-            ctx,
-            Some(SyntheticClaimSnapshot::from_row(state)),
-            shared.clone(),
-        )
-        .await;
-}
-
-/// A finalize that removes the row commits the terminal its own event names before the row
-/// goes; one that leaves the row to its reader records nothing; a blocked commit keeps it marked.
-#[tokio::test(flavor = "current_thread")]
-async fn a_finalizer_clear_commits_its_event_terminal_before_the_row_goes_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = shared.provider.clone();
-
-    let backstop = row(&provider, 7_340_921, Some(ORIGIN));
-    inflight::save_inflight_state(&backstop).unwrap();
-    finalize(
-        &shared,
-        &backstop,
-        TerminalEvent::Cancel,
-        FinalizeContext::stale_busy_mailbox(),
-    )
-    .await;
-    assert_eq!(
-        receipt(&pool, &backstop).await,
-        Some((vec![ORIGIN.to_string()], "failed".to_string()))
-    );
-    assert!(on_disk(&provider, &backstop).is_none());
-
-    #[cfg(unix)]
-    {
-        let terminated = row(&provider, 7_340_922, Some(ORIGIN));
-        inflight::save_inflight_state(&terminated).unwrap();
-        let ctx = FinalizeContext::host_terminated();
-        finalize(&shared, &terminated, TerminalEvent::HostTerminated, ctx).await;
-        assert_eq!(
-            receipt(&pool, &terminated).await.map(|found| found.1),
-            Some("cancelled".to_string())
-        );
-        assert!(on_disk(&provider, &terminated).is_none());
-    }
-
-    let kept = row(&provider, 7_340_923, Some(ORIGIN));
-    inflight::save_inflight_state(&kept).unwrap();
-    finalize(
-        &shared,
-        &kept,
-        TerminalEvent::Complete,
-        FinalizeContext::watcher(),
-    )
-    .await;
-    assert_eq!(
-        receipt(&pool, &kept).await,
-        None,
-        "the reader owns this ending"
-    );
-    assert!(on_disk(&provider, &kept).is_some());
-
-    let blocked =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(blocked_pool()));
-    let owed = row(&provider, 7_340_924, Some(ORIGIN));
-    inflight::save_inflight_state(&owed).unwrap();
-    finalize(
-        &blocked,
-        &owed,
-        TerminalEvent::Cancel,
-        FinalizeContext::stale_busy_mailbox(),
-    )
-    .await;
-    let mark = on_disk(&provider, &owed).and_then(|row| row.terminal_receipt);
-    assert_eq!(mark.map(|mark| mark.outcome), Some(TerminalOutcome::Failed));
-    pool.close().await;
-    db.drop().await;
-}
-
-/// A forced stop that removes the row records the cancel first; a stop that keeps the row for
-/// a hand-over records nothing.
-#[tokio::test(flavor = "current_thread")]
-async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = shared.provider.clone();
-    let cleared = row(&provider, 7_340_931, Some(ORIGIN));
-    let handed = row(&provider, 7_340_932, Some(ORIGIN));
-    for state in [&cleared, &handed] {
-        inflight::save_inflight_state(state).unwrap();
-    }
-    let clear = crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
-        termination_reason_code: Some("test"),
-    };
-    stopped(
-        &shared,
-        &provider,
-        ChannelId::new(cleared.channel_id),
-        clear,
-        None,
-    )
-    .await;
-    let preserve = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSessionAndInflight {
-        restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
-    };
-    stopped(
-        &shared,
-        &provider,
-        ChannelId::new(handed.channel_id),
-        preserve,
-        None,
-    )
-    .await;
-    assert_eq!(
-        receipt(&pool, &cleared).await.map(|found| found.1),
-        Some("cancelled".into())
-    );
-    assert_eq!(receipt(&pool, &handed).await, None);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut original = row(&ProviderKind::Claude, 7_340_951, Some(ORIGIN));
+    let channel = 7_340_951;
+    let origin = "G-settle-origin";
+    let mut original = ExecutionContext::new(
+        ProviderKind::Claude,
+        channel,
+        7,
+        channel + 100,
+        "settle prompt".into(),
+    );
     original.session_key = Some("native-lease-original".into());
-    original.hosted_execution_nonce = Some("native-execution".into());
     original.started_at = "2026-12-15T08:41:55.123456789+00:00".into();
-    let confirmed = chrono::DateTime::parse_from_rfc3339("2026-12-15T08:44:20Z")
+    let confirmed = DateTime::parse_from_rfc3339("2026-12-15T08:44:20Z")
         .unwrap()
         .to_utc();
-    original.terminal_receipt = Some(TerminalReceiptStamp {
-        outcome: TerminalOutcome::Completed,
-        confirmed_at: confirmed,
-    });
-    let mut carried = original.clone();
-    carried.terminal_receipt = None;
-    carried.started_at = "2026-12-15T08:40:00Z".into();
-    carried.input_origin_ids = vec!["A-carried".into()];
-    carry_retry_origins(Some(&pool), &carried).await;
-    let (turn_id, _) = execution_key(&carried);
-    let origins = &carried.input_origin_ids;
-    assert!(
-        crate::db::turns::turn_origins_carried(&pool, &turn_id, origins)
-            .await
-            .unwrap()
-    );
-    let retry_time = confirmed + chrono::Duration::seconds(5);
-    commit_native_receipt(
-        &pool,
-        &original,
-        &[ORIGIN.into()],
-        retry_time,
-        TerminalOutcome::Completed,
-    )
-    .await
-    .unwrap();
-    commit_native_receipt(
-        &pool,
-        &original,
-        &[ORIGIN.into()],
-        retry_time,
-        TerminalOutcome::Completed,
-    )
-    .await
-    .unwrap();
+    for at in [confirmed, confirmed + chrono::Duration::seconds(5)] {
+        commit_native_receipt(
+            &pool,
+            &original,
+            &[origin.into()],
+            at,
+            TerminalOutcome::Completed,
+        )
+        .await
+        .unwrap();
+    }
+    let turn_id = discord_turn_id(original.channel_id, original.user_msg_id);
     let stored: (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
         "SELECT started_at, finished_at, terminal_confirmed_at FROM turns WHERE turn_id = $1",
     )
-    .bind(execution_key(&original).0)
+    .bind(&turn_id)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -376,12 +50,9 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
         match axis {
             "session" => forged.session_key = Some("native-lease-other".into()),
             "started" => forged.started_at = "2026-12-15T08:41:55.123457Z".into(),
-            "terminal" => {
-                outcome = TerminalOutcome::Cancelled;
-                forged.terminal_receipt = None;
-            }
-            "channel" => forged.logical_channel_id = Some(7_340_952),
-            "provider" => forged.provider = ProviderKind::Codex.as_str().into(),
+            "terminal" => outcome = TerminalOutcome::Cancelled,
+            "channel" => forged.logical_channel_id = Some(channel + 1),
+            "provider" => forged.provider = ProviderKind::Codex,
             _ => unreachable!(),
         }
         assert_eq!(
@@ -392,16 +63,20 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
             "{axis}"
         );
     }
+    let receipt: (Vec<String>, String) = sqlx::query_as(
+        "SELECT consumed_origin_ids, terminal_outcome FROM turns WHERE turn_id = $1",
+    )
+    .bind(&turn_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
-        receipt(&pool, &original).await,
-        Some((
-            vec![
-                "A-carried".into(),
-                ORIGIN.into(),
-                "session".into(),
-                "started".into()
-            ],
+        receipt,
+        (
+            vec![origin.into(), "session".into(), "started".into()],
             "completed".into()
-        ))
+        )
     );
+    pool.close().await;
+    db.drop().await;
 }

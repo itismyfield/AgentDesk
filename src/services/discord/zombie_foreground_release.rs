@@ -14,7 +14,6 @@ use super::SharedData;
 pub struct ZombieForegroundEvidence {
     pub mailbox_holds_active_turn: bool,
     pub active_turn_cancelled: bool,
-    pub bridge_live: bool,
     pub tui_structurally_idle: Option<bool>,
 }
 
@@ -24,7 +23,6 @@ enum_labels!(
         Release => "release",
         HoldNoActiveTurn => "hold_no_active_turn",
         HoldTurnNotCancelled => "hold_turn_not_cancelled",
-        HoldLiveBridge => "hold_live_bridge",
         HoldTuiNotIdle => "hold_tui_not_idle",
     }
     pub const fn as_str(self) -> &'static str
@@ -42,7 +40,6 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
     if terminal_evidence_allows_mailbox_release(
         evidence.mailbox_holds_active_turn,
         evidence.active_turn_cancelled,
-        evidence.bridge_live,
         evidence.tui_structurally_idle,
     ) {
         return ZombieForegroundVerdict::Release;
@@ -52,9 +49,6 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
     }
     if !evidence.active_turn_cancelled {
         return ZombieForegroundVerdict::HoldTurnNotCancelled;
-    }
-    if evidence.bridge_live {
-        return ZombieForegroundVerdict::HoldLiveBridge;
     }
     if evidence.tui_structurally_idle != Some(true) {
         return ZombieForegroundVerdict::HoldTuiNotIdle;
@@ -95,14 +89,12 @@ pub fn collect_zombie_foreground_evidence(
         return ZombieForegroundEvidence {
             mailbox_holds_active_turn: false,
             active_turn_cancelled: false,
-            bridge_live: false,
             tui_structurally_idle: None,
         };
     };
     ZombieForegroundEvidence {
         mailbox_holds_active_turn: true,
         active_turn_cancelled: token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-        bridge_live: token.native_stop.has_live_bridge(),
         tui_structurally_idle: tui_structurally_idle(provider, token),
     }
 }
@@ -113,24 +105,9 @@ pub async fn release_zombie_foreground_turn(
     channel_id: ChannelId,
     surface: &str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_zombie_foreground_turn_guarded(shared, provider, channel_id, surface, |_| true).await
-}
-
-pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    surface: &str,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
-) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(
-        shared,
-        provider,
-        channel_id,
-        surface,
-        |snapshot| collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref()),
-        before_finish,
-    )
+    release_with_evidence(shared, provider, channel_id, surface, |snapshot| {
+        collect_zombie_foreground_evidence(provider, snapshot.cancel_token.as_ref())
+    })
     .await
 }
 
@@ -148,22 +125,16 @@ pub async fn release_cancelled_herdr_turn(
     {
         return;
     }
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "/stop",
-        |snapshot| ZombieForegroundEvidence {
+    release_with_evidence(shared, provider, channel, "/stop", |snapshot| {
+        ZombieForegroundEvidence {
             mailbox_holds_active_turn: snapshot
                 .cancel_token
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, expected)),
             active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
-            bridge_live: expected.native_stop.has_live_bridge(),
             tui_structurally_idle: Some(true),
-        },
-        |_| !expected.native_stop.has_live_bridge(),
-    )
+        }
+    })
     .await;
 }
 
@@ -173,7 +144,6 @@ async fn release_with_evidence(
     channel_id: ChannelId,
     surface: &str,
     collect: impl FnOnce(&ChannelMailboxSnapshot) -> ZombieForegroundEvidence + Send,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
@@ -190,7 +160,6 @@ async fn release_with_evidence(
             verdict = verdict.as_str(),
             mailbox_holds_active_turn = evidence.mailbox_holds_active_turn,
             active_turn_cancelled = evidence.active_turn_cancelled,
-            bridge_live = evidence.bridge_live,
             tui_structurally_idle = ?evidence.tui_structurally_idle,
             "[zombie-foreground] mailbox foreground ownership held"
         );
@@ -204,19 +173,6 @@ async fn release_with_evidence(
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::pause_after_evidence(channel_id).await;
-    if !before_finish(&snapshot) {
-        tracing::debug!(
-            channel_id = channel_id.get(),
-            surface,
-            "zombie release authority changed before finish"
-        );
-        return ZombieForegroundReleaseOutcome {
-            verdict: Some(verdict),
-            released: false,
-            queue_depth_after: snapshot.queue_depth(),
-            queue_kickoff_scheduled: false,
-        };
-    }
     let finish = super::mailbox_finish::mailbox_finish_judged_turn(
         shared,
         provider,
@@ -266,7 +222,6 @@ async fn release_with_evidence(
         released,
         queue_depth_after,
         queue_kickoff_scheduled,
-        bridge_live = evidence.bridge_live,
         tui_structurally_idle = ?evidence.tui_structurally_idle,
         "[zombie-foreground] evaluated terminal evidence after cancellation"
     );
@@ -294,7 +249,6 @@ mod tests {
         ZombieForegroundEvidence {
             mailbox_holds_active_turn: true,
             active_turn_cancelled: true,
-            bridge_live: false,
             tui_structurally_idle: Some(true),
         }
     }
@@ -309,16 +263,6 @@ mod tests {
 
     #[test]
     fn live_turn_is_never_released_by_any_single_missing_evidence() {
-        let bridge_running = ZombieForegroundEvidence {
-            bridge_live: true,
-            ..zombie()
-        };
-        assert_eq!(
-            classify_zombie_foreground(bridge_running),
-            ZombieForegroundVerdict::HoldLiveBridge,
-            "a turn-bridge loop still owns this turn"
-        );
-
         let streaming_pane = ZombieForegroundEvidence {
             tui_structurally_idle: Some(false),
             ..zombie()
@@ -343,7 +287,6 @@ mod tests {
         let fully_live = ZombieForegroundEvidence {
             mailbox_holds_active_turn: true,
             active_turn_cancelled: false,
-            bridge_live: true,
             tui_structurally_idle: Some(false),
         };
         assert!(!classify_zombie_foreground(fully_live).is_release());
@@ -354,7 +297,6 @@ mod tests {
         let idle = ZombieForegroundEvidence {
             mailbox_holds_active_turn: false,
             active_turn_cancelled: false,
-            bridge_live: false,
             tui_structurally_idle: Some(true),
         };
         assert_eq!(
@@ -366,7 +308,6 @@ mod tests {
             ZombieForegroundEvidence {
                 mailbox_holds_active_turn: false,
                 active_turn_cancelled: false,
-                bridge_live: false,
                 tui_structurally_idle: None,
             }
         );
@@ -553,45 +494,14 @@ mod tests {
                 "a turn nobody asked to stop must survive the release probe"
             );
         }
-
-        #[tokio::test]
-        async fn cancelled_turn_with_live_bridge_keeps_its_foreground_slot() {
-            let tmp = tempfile::tempdir().unwrap();
-            let _root = isolated_runtime_root(&tmp);
-
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(5_176_003);
-            let shared = crate::services::discord::make_shared_data_for_tests();
-            let token = seed_zombie_channel(&shared, &provider, channel_id, true).await;
-            let _bridge = token.native_stop.register_bridge();
-
-            let outcome =
-                release_zombie_foreground_turn(&shared, &provider, channel_id, "test/stop").await;
-
-            assert_eq!(
-                outcome.verdict,
-                Some(ZombieForegroundVerdict::HoldLiveBridge)
-            );
-            assert!(!outcome.released);
-            assert!(
-                shared
-                    .mailbox(channel_id)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &token)),
-                "a live turn-bridge loop owns the canonical exit; the release must not steal it"
-            );
-        }
     }
 
     #[test]
     fn verdict_labels_are_stable_for_operator_logs() {
         assert_eq!(ZombieForegroundVerdict::Release.as_str(), "release");
         assert_eq!(
-            ZombieForegroundVerdict::HoldLiveBridge.as_str(),
-            "hold_live_bridge"
+            ZombieForegroundVerdict::HoldTuiNotIdle.as_str(),
+            "hold_tui_not_idle"
         );
         assert_eq!(
             ZombieForegroundReleaseOutcome::default().verdict_str(),

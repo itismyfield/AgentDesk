@@ -107,7 +107,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 | 진입점 | `src/services/` 아래 file:line | 모델 사실/범위 |
 |---|---|---|
-| admission→turn mark | `discord/router/turn_start.rs:499`, `tui_o/cutover.rs:99-120`, `tui_o/channel_policy/adoption.rs:204-238` | first prompt/admission된 경계. clean과 secondInput 구분 |
+| admission→turn mark | `discord/router/turn_start.rs`, `tui_o/cutover.rs:99-120`, `tui_o/channel_policy/adoption.rs:204-238` | first prompt/admission된 경계. clean과 secondInput 구분 |
 | argv create / observe | [T3 이전 first input](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/tui_session_launch/first_input.rs#L45-L55), `:171`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L104) | modal 유무; provider 출력과 actor는 독립 |
 | fresh discovery | [T3 이전 handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/rollout_tail/handoff.rs#L70-L89) | binding absent/present; 발견 자체는 권한 아님 |
 | warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, [T3 이전 tail launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex_tui/tail_launch.rs#L75-L99) | 기존 resume proof/offset 유지 |

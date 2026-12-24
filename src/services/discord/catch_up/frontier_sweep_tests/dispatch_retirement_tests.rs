@@ -370,10 +370,10 @@ async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
     let _o = force_channels(&[(channel.get(), RuntimeHandoffKind::ClaudeTui)]);
     let o = OFixture::new(channel.get(), fx.provider.clone(), &["answer"]).await;
     let (_http, _http_guard) = o.http().await;
-    let mut row = o.row.clone();
-    let primary = MessageId::new(row.user_msg_id);
+    let mut turn = o.turn.clone();
+    let primary = MessageId::new(turn.user_msg_id);
     let alias = id(2, 410);
-    row.turn_nonce = Some(
+    turn.turn_nonce = Some(
         absorbed_active_tests::absorb_and_claim(
             &fx.shared,
             &fx.provider,
@@ -384,13 +384,15 @@ async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
         .await,
     );
     assert!(
-        row.source_message_ids.is_empty(),
+        turn.source_message_ids.is_empty(),
         "only the ledger knows the alias"
     );
     // The transcript is temporarily unavailable when the turn context is captured.
     let rotated = o.source.path.with_extension("rotated");
     std::fs::rename(&o.source.path, &rotated).unwrap();
-    completed_turn_ledger::o_pending::capture(&fx.provider, &row).await;
+    completed_turn_ledger::o_pending::store_for_tests(&fx.provider, &turn)
+        .await
+        .unwrap();
     discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel).await;
     std::fs::rename(rotated, &o.source.path).unwrap();
 

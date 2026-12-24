@@ -22,11 +22,10 @@ fn owner(path: std::path::PathBuf) -> Owner {
     owner
 }
 #[test]
-fn first_failure_retries_second_retains_and_pin_cas_wakes_once() {
+fn first_failure_retries_and_second_retains() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let temp = queue_dir();
     let mut owner = owner(temp.path().join("q.json"));
-    let pin = json!({"birth":"first"});
     let (front, n) = claim(&mut owner);
     assert_eq!(
         owner
@@ -34,14 +33,12 @@ fn first_failure_retries_second_retains_and_pin_cas_wakes_once() {
                 &front,
                 n,
                 std::slice::from_ref(&front.1),
-                Some(pin.clone()),
                 StartFailureKind::Opaque,
                 "first"
             )
             .unwrap(),
         Some(false)
     );
-    assert!(owner.front().is_none());
     assert!(owner.snapshot.retained_inputs.is_empty());
     assert_eq!(
         owner
@@ -49,16 +46,12 @@ fn first_failure_retries_second_retains_and_pin_cas_wakes_once() {
                 &front,
                 n,
                 std::slice::from_ref(&front.1),
-                Some(pin.clone()),
                 StartFailureKind::Opaque,
                 "duplicate"
             )
             .unwrap(),
         None
     );
-    assert!(!owner.start_cleanup_completed(&json!({"birth":"other"})));
-    assert!(owner.start_cleanup_completed(&pin));
-    assert!(!owner.start_cleanup_completed(&pin));
     let (front, n) = claim(&mut owner);
     assert_eq!(
         owner
@@ -66,15 +59,12 @@ fn first_failure_retries_second_retains_and_pin_cas_wakes_once() {
                 &front,
                 n,
                 std::slice::from_ref(&front.1),
-                Some(pin.clone()),
                 StartFailureKind::Opaque,
                 "different second error"
             )
             .unwrap(),
         Some(true)
     );
-    assert!(owner.front().is_none());
-    assert!(owner.start_cleanup_completed(&pin));
     assert_eq!(owner.front().unwrap().1.message_id, 7787902);
     let retained = &owner.snapshot.retained_inputs[0];
     assert!(retained.input.attempt.is_none());

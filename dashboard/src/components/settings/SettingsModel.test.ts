@@ -36,14 +36,14 @@ describe("settings catalog", () => {
 
   it("sends unknown keys to other with no description", () => {
     const items = configItems([
-      entry("context_compact_lower_bound_tokens", { value: "30", baseline: "3", baseline_source: "hardcoded", override_active: true }),
+      entry("kanban_relay_alert_threshold", { value: "30", baseline: "3", baseline_source: "hardcoded", override_active: true }),
       entry("brand_new_key"),
       entry("server_port", { editable: false, restart_behavior: "config-only" }),
-    ], { context_compact_lower_bound_tokens: "10" }, true);
-    expect(items.map((item) => item.key)).toEqual(["context_compact_lower_bound_tokens", "brand_new_key", "server_port"]);
+    ], { kanban_relay_alert_threshold: "10" }, true);
+    expect(items.map((item) => item.key)).toEqual(["kanban_relay_alert_threshold", "brand_new_key", "server_port"]);
     const [threshold, unknown, port] = items;
-    expect(threshold).toMatchObject({ category: "context", label: "context_compact_lower_bound_tokens 이름", draft: "10", overridden: true });
-    expect(threshold.description).toContain("압축 기준");
+    expect(threshold).toMatchObject({ category: "system", label: "kanban_relay_alert_threshold 이름", draft: "10", overridden: true });
+    expect(threshold.description).toContain("릴레이 누락 신호");
     expect(defaultText(threshold, ko)).toBe("3 · 코드");
     expect([rowNote(threshold, ko), rowNote({ ...threshold, draft: null }, ko), rowNote(unknown, ko)]).toEqual(["저장 전", "기본값과 다름 (3)", null]);
     expect(threshold.description.startsWith(shortDescription(threshold))).toBe(true);
@@ -66,34 +66,29 @@ describe("settings catalog", () => {
     expect(defaultText(items[0], ko)).toBe("3 · 서버 기본값");
   });
 
-  it("lets the Claude-only compact value go back to following the shared one", () => {
-    const claude = (value: string, baseline: string | null = null) => configItems([entry("context_compact_percent_claude", { value, baseline, override_active: value !== baseline })], {}, true)[0];
-    expect(claude("70")).toMatchObject({ resetTo: "", overridden: true });
-    expect(claude("")).toMatchObject({ resetTo: "", overridden: false });
-    expect(formatSettingValue("", claude(""), ko)).toBe("공통 값 따름");
-    const yaml = claude("", "70");
-    expect([formatSettingValue("", yaml, ko), yaml.overridden, isResetValue(yaml, "")]).toEqual(["설정 파일 기본값 70", false, true]);
-    const explicit = claude("70", "70");
-    expect([explicit.resetTo, isResetValue(explicit, "70"), resettable(explicit), resettable(yaml)]).toEqual(["", false, true, false]);
-    const [floor] = configItems([entry("context_compact_lower_bound_tokens")], {}, true);
-    expect(floor.description).toContain("20만 토큰 창이면 이 값이 30만이어도 13만 6천 토큰에서 압축해요");
+  it("resets a config value to its baseline", () => {
+    const codex = (value: string) => configItems([entry("context_compact_percent_codex", { value, baseline: "70", override_active: value !== "70" })], {}, true)[0];
+    const [changed, same] = [codex("80"), codex("70")];
+    expect(changed).toMatchObject({ resetTo: "70", overridden: true });
+    expect([isResetValue(changed, "70"), resettable(changed), resettable(same)]).toEqual([true, true, false]);
+    expect(formatSettingValue("", changed, ko)).toBe("없음");
   });
 
   it("counts and filters by difference, restart and search over name, key and description", () => {
     const items = configItems([
-      entry("context_compact_percent", { override_active: true }),
+      entry("context_compact_percent_codex", { override_active: true }),
       entry("server_port", { editable: false, restart_behavior: "config-only" }),
       entry("rateLimitWarningPct"),
     ], {}, true);
     expect(catalogCounts(items)).toMatchObject({ total: 3, differs: 1, restart: 1, byCategory: { context: 1, system: 1, usage: 1 } });
     const base = { category: "all" as const, query: "", differs: false, restart: false };
-    expect(filterCatalog(items, { ...base, differs: true }).map((item) => item.key)).toEqual(["context_compact_percent"]);
+    expect(filterCatalog(items, { ...base, differs: true }).map((item) => item.key)).toEqual(["context_compact_percent_codex"]);
     expect(filterCatalog(items, { ...base, restart: true }).map((item) => item.key)).toEqual(["server_port"]);
     expect(filterCatalog(items, { ...base, query: "주의 색으로" }).map((item) => item.key)).toEqual(["rateLimitWarningPct"]);
   });
 
   it("checks drafts and reads josa the way numbers sound", () => {
-    const [threshold] = configItems([entry("context_compact_lower_bound_tokens")], {}, true);
+    const [threshold] = configItems([entry("kanban_relay_alert_threshold")], {}, true);
     expect(draftProblem(threshold, "-1", ko)).toBe("0 이상인 숫자를 넣어 주세요.");
     expect(draftProblem(threshold, "", ko)).toBeNull();
     expect([draftProblem(threshold, "60.5", ko), draftProblem(threshold, "1e2", ko), configValue(threshold, "1e2")]).toEqual(["소수점 없는 정수를 넣어 주세요.", null, "100"]);

@@ -620,7 +620,7 @@ async fn session_catalog_fixture(network: Network, slow: bool, hosted: bool) {
         )
     });
     if hosted {
-        crate::services::discord::inflight::seed_session_row_hashed(
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
             &pool,
             &key,
             discord_mock::CHANNEL_ID,

@@ -10,23 +10,12 @@ pub fn historical_execution_ended(name: &str) -> bool {
 }
 
 /// Shared #5176 terminal-evidence conjunction.
-///
-/// Cancel surfaces pass `release_authorized = token.cancelled`.  The #5068
-/// finalizer reconciler passes an exact episode-nonce match between the
-/// terminal submission and the residual mailbox token.  Both callers must
-/// independently prove that no inflight bridge owns the turn and that the TUI
-/// is structurally terminal. Keeping the conjunction here prevents the two
-/// recovery surfaces from drifting toward different definitions of a zombie.
 pub const fn terminal_evidence_allows_mailbox_release(
     mailbox_holds_active_turn: bool,
     release_authorized: bool,
-    bridge_live: bool,
     tui_structurally_idle: Option<bool>,
 ) -> bool {
-    mailbox_holds_active_turn
-        && release_authorized
-        && !bridge_live
-        && matches!(tui_structurally_idle, Some(true))
+    mailbox_holds_active_turn && release_authorized && matches!(tui_structurally_idle, Some(true))
 }
 
 pub fn tui_structurally_idle(_: &ProviderKind, token: &Arc<CancelToken>) -> Option<bool> {
@@ -46,5 +35,3 @@ pub(in crate::services::discord) mod herdr_turn_end;
 
 #[cfg(test)]
 mod krx_discord_dl_tests;
-#[cfg(all(test, unix))]
-mod krx_discord_dl_unix_tests;

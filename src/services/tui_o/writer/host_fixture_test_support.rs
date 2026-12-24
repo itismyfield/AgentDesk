@@ -102,8 +102,6 @@ pub struct TestIo {
     /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
     pub(super) busy: std::sync::atomic::AtomicBool,
-    pub(super) relaying: std::sync::atomic::AtomicBool,
-    pub(super) relay_shared: Mutex<Option<Arc<crate::services::discord::SharedData>>>,
     pub(super) late_enabled: std::sync::atomic::AtomicBool,
     /// Each lease handed to a new writer: when, how many writers still held one, and how many
     /// piece leases were back by then.
@@ -156,8 +154,6 @@ impl TestIo {
             on_facts: Mutex::default(),
             port_down: Default::default(),
             busy: Default::default(),
-            relaying: Default::default(),
-            relay_shared: Mutex::default(),
             late_enabled: Default::default(),
             leases: Mutex::default(),
             repost_turns: Arc::default(),
@@ -286,19 +282,6 @@ impl HostIo for TestIo {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.calls.lock().unwrap().push(("busy", channel));
         std::future::ready(self.busy.load(Ordering::SeqCst))
-    }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.relaying.load(Ordering::SeqCst)
-            || self
-                .relay_shared
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|shared| {
-                    shared
-                        .relay_emission_in_flight(poise::serenity_prelude::ChannelId::new(channel))
-                })
     }
 
     fn adopted(&self, channel: u64, _: ShadowProvider) {

@@ -6,7 +6,6 @@ use super::*;
 #[test]
 fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
     let root = tempfile::tempdir().unwrap();
     let provider = super::auto_compact_launch_tests::write_provider_setting(root.path(), None);
     let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;

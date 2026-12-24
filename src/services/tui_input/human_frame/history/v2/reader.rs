@@ -1,6 +1,5 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
 use super::*;
-use crate::services::tui_o::shadow::capture::stat;
 
 pub(in super::super) struct NoticeRegistration<'a> {
     pub namespace: &'a str,
@@ -156,56 +155,4 @@ pub(in super::super) fn notice_rows(
     select_notice_rows(path, session, |entry, registration| {
         (entry.is_some(), registration.is_some())
     })
-}
-
-pub(in super::super) fn discord_stop_entries(
-    path: &Path,
-    (session, native_session, transcript): (&str, &str, &Path),
-    provider: &str,
-) -> Result<Vec<Entry>, String> {
-    std::fs::metadata(path).map_err(|error| error.to_string())?;
-    view(path, |state| {
-        let Some(state) = state else {
-            return Ok(Vec::new());
-        };
-        let file = file_id(&stat::path(transcript).map_err(|error| error.to_string())?);
-        let live = state.live.iter().map(|b| (&b.entry, &b.registration));
-        let passive = (state.passive.iter())
-            .filter(|p| p.state != collision::ABANDONED)
-            .filter_map(|p| Some((p.entry.as_ref()?, p.registration.as_ref()?)));
-        let discord_key =
-            |id: Option<u64>| id.is_some_and(crate::services::tui_input::input_key::is_discord_key);
-        let mut accepted = Vec::new();
-        for (entry, registration) in live.chain(passive) {
-            let key = &registration.key;
-            if entry.provider != provider
-                || entry.session != session
-                || entry.path != transcript
-                || !native::same_file_at_path(entry.file, file)
-                || entry.append.is_some()
-                || key.nonce() != Some(entry.id.as_str())
-                || registration.frame.class_hash != entry.class_hash
-                || !discord_key(key.primary())
-                || key.messages().is_empty()
-                || !key.messages().into_iter().all(discord_key)
-            {
-                continue;
-            }
-            let source = registration
-                .source
-                .as_ref()
-                .ok_or("registration source missing")?;
-            source.validate(key)?;
-            if source.provider == provider
-                && source.target["owner"] == session
-                && source.session_id == native_session
-                && source.transcript == transcript
-                && source.file == entry.file
-                && source.offset == entry.offset
-            {
-                accepted.push(entry.clone());
-            }
-        }
-        Ok(accepted)
-    })?
 }

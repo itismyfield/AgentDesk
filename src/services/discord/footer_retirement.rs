@@ -1,19 +1,9 @@
-//! Footer and panel writes are retired; legacy readers remain available for recovery.
-
-// The rich block remains a budget input; new placeholder writes use only this anchor.
-pub(in crate::services::discord) fn visible_anchor(_legacy_status_block: &str) -> &'static str {
-    super::status_panel_orphan_store::INTAKE_ANCHOR
-}
-
 pub fn enqueue_completed_singletons(
     provider: &crate::services::provider::ProviderKind,
     token_hash: &str,
 ) -> usize {
-    use super::{inflight, runtime_store, status_panel_orphan_store, status_panel_singleton_store};
-    let (Some(singletons), Some(inflight_root)) = (
-        runtime_store::discord_status_panel_singletons_root(),
-        runtime_store::discord_inflight_root(),
-    ) else {
+    use super::{runtime_store, status_panel_orphan_store, status_panel_singleton_store};
+    let Some(singletons) = runtime_store::discord_status_panel_singletons_root() else {
         return 0;
     };
     let directory = singletons.join(provider.as_str()).join(token_hash);
@@ -42,15 +32,6 @@ pub fn enqueue_completed_singletons(
         else {
             continue;
         };
-        let state_path = inflight::inflight_state_path(&inflight_root, provider, channel);
-        let Ok(_guard) = inflight::try_lock_inflight_state_path(&state_path) else {
-            continue;
-        };
-        // Only a definitively absent row proves this boot is not touching an open turn.
-        if !matches!(std::fs::symlink_metadata(&state_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        {
-            continue;
-        }
         let Some(binding) = status_panel_singleton_store::load(provider, token_hash, channel)
         else {
             continue;

@@ -56,7 +56,24 @@ impl TurnViewReconciler {
                     .is_none_or(|hash| hash == shared.token_hash)
             })
         };
-        let wants = |emoji| {
+        let wants = async |emoji| {
+            #[cfg(unix)]
+            if emoji == '⏳' {
+                use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+                let location = match shared.mailbox_peek(target.channel_id) {
+                    Some(mailbox) => mailbox.v2_input_location(target.message_id.get()).await,
+                    None => Ok(InputLocation::Unobserved),
+                };
+                match location {
+                    Ok(InputLocation::Held) | Err(_) => return true,
+                    Ok(InputLocation::Unobserved)
+                        if current().is_some_and(|view| view.early_accept) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(v) = current().filter(|v| v.owner.generation >= generation) {
                 return v.legacy_queue_reactions.contains(&emoji)
                     || reaction_set::for_state(v.applied).contains(&emoji);
@@ -67,7 +84,7 @@ impl TurnViewReconciler {
         let mut cleared = Vec::new();
         for &emoji in observed {
             let guard = self.target_lock(target).lock_owned().await;
-            if wants(emoji) {
+            if wants(emoji).await {
                 continue;
             }
             drop(guard);
@@ -78,7 +95,7 @@ impl TurnViewReconciler {
             cleared.push(emoji);
             let lock = self.target_lock(target);
             let _guard = lock.lock().await;
-            if wants(emoji) {
+            if wants(emoji).await {
                 self.compensate_reaction_ops(shared, target, &identity, SOURCE, &[(emoji, false)])
                     .await;
             } else if let Some(v) = current()

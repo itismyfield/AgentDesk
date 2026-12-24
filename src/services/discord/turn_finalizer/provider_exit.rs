@@ -1,4 +1,4 @@
-use super::super::{SharedData, native_control::cancel_ended};
+use super::super::{SharedData, native_control::cancel_attempt};
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedObservation};
 use crate::domain::human_input::native_source::Ticket;
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
@@ -74,7 +74,7 @@ pub(super) async fn end_exited(
     retire_confirmed(pool, row, record)
         .await
         .map_err(|error| format!("{error:?}"))?;
-    cancel_ended(&mut state, &shared.provider, channel.get(), &id).await?;
+    cancel_attempt(&mut state, &id).await?;
     let process = record
         .expected
         .as_ref()

@@ -625,12 +625,7 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     mailbox_idle
         && crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
         && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
-        && !matches!(
-            shared.delivery_lease(channel).read(),
-            super::delivery_lease_cell::LeaseSnapshot::Leased { deadline_ms, .. }
-                if deadline_ms > super::delivery_lease_cell::lease_now_ms()
-        )
-        && !shared.relay_emission_in_flight(channel)
+        && !shared.delivery_lease(channel).is_held()
         && shared
             .core
             .lock()
@@ -646,11 +641,6 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         )
         && load_channel_pending_queue_checked(&Antigravity, &shared.token_hash, channel)
             .is_ok_and(|(items, _)| items.is_empty())
-        && matches!(
-            super::inflight::load_inflight_state_read_only_result(&Antigravity, channel.get()),
-            Ok(None)
-        )
-        && super::terminal_delivery_custody::retains_channel(channel.get()) == Ok(false)
 }
 
 #[cfg(all(test, unix))]

@@ -95,7 +95,6 @@ enum ExecutionPurpose {
     VersionProbe,
     Simple,
     Agents,
-    Legacy,
     #[cfg(any(test, feature = "test-support"))]
     Future,
 }
@@ -136,15 +135,6 @@ impl ClaudeCommandBuilder {
 
     pub fn for_agents(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
         Self::build(binary.program(), resolution, ExecutionPurpose::Agents)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_legacy_for_test(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::for_legacy(binary, resolution)
-    }
-
-    pub(crate) fn for_legacy(binary: &ClaudeBinary, resolution: &BinaryResolution) -> Self {
-        Self::build(binary.program(), resolution, ExecutionPurpose::Legacy)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -198,7 +188,6 @@ mod tests {
         for purpose in [
             ExecutionPurpose::Simple,
             ExecutionPurpose::Agents,
-            ExecutionPurpose::Legacy,
             ExecutionPurpose::Future,
         ] {
             assert!(!purpose.allowed_in_opt_in(), "{purpose:?}");

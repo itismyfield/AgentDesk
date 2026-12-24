@@ -1,6 +1,3 @@
-//! O's side of the stall verdicts. When O posts a channel's TUI body, the Legacy inflight row,
-//! capture offsets and watcher frontier say nothing about delivery; O's own position does.
-
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 

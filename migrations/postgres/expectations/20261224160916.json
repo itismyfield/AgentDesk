@@ -1,0 +1,10 @@
+[
+  "column:remote_agent_requests.caller_agent_id",
+  "!not_null_column:remote_agent_requests.discord_message_id",
+  "!not_null_column:remote_agent_requests.origin_guild_id",
+  "!not_null_column:remote_agent_requests.origin_channel_id",
+  "!not_null_column:remote_agent_requests.reply_bot_identity",
+  "validated_constraint:remote_agent_requests:remote_agent_origin_check",
+  "validated_constraint:remote_agent_requests:remote_agent_outbox_check",
+  "index:remote_agent_open_call"
+]

@@ -615,6 +615,24 @@ pub(crate) fn launched(
     }
 }
 
+fn check_session_start_wait(
+    cancel: Option<&CancelToken>,
+    left: Duration,
+    timed_out: impl FnOnce() -> String,
+) -> Result<(), String> {
+    if let Some(token) = cancel.filter(|token| cancel_requested(Some(token))) {
+        let reason = token.cancel_source().unwrap_or_else(|| "unknown".into());
+        return Err(format!(
+            "herdr turn: cancelled while waiting for Claude SessionStart ({reason})"
+        ));
+    }
+    if left.is_zero() {
+        Err(timed_out())
+    } else {
+        Ok(())
+    }
+}
+
 /// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
 /// that ran out, not one cancelled, is refused as this launch's own timeout.
 fn session_started(
@@ -634,18 +652,12 @@ fn session_started(
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let missing = || {
-            format!(
+        check_session_start_wait(turn.cancel.as_deref(), left, || {
+            timed_out(&format!(
                 "herdr turn: Claude sent no SessionStart in {}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry.",
                 turn.working_dir
-            )
-        };
-        if cancel_requested(turn.cancel.as_deref()) {
-            return Err(missing());
-        }
-        if left.is_zero() {
-            return Err(timed_out(&missing()));
-        }
+            ))
+        })?;
         let poll = left.min(Duration::from_millis(200));
         match runtime.block_on(tokio::time::timeout(poll, hooks.recv())) {
             Ok(Ok(event))
@@ -928,21 +940,6 @@ impl HerdrTurnLines {
         let result = self.stream.final_result.clone().unwrap_or_default();
         (result, self.stream.last_session_id.clone())
     }
-}
-
-/// The typed frame the Herdr reader would send for `transcript` read from `start`, for admission tests.
-#[cfg(any(test, feature = "test-support"))]
-pub fn herdr_terminal_frame(
-    transcript: &str,
-    start: u64,
-    logical: &str,
-    token: &Arc<CancelToken>,
-) -> Option<StreamMessage> {
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    let alive = move |_| (std::time::Instant::now() >= deadline).then(String::new);
-    let read = read_to_provider_terminal(transcript, start, &tx, token, alive).ok()??;
-    Some(read.frame(transcript, logical, token))
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this

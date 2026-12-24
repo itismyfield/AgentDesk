@@ -63,7 +63,7 @@ jobs:
       landing_platform_deferred: ${{ steps.landing_platform.outputs.deferred }}
       # True when a Rust-compile change touches a source surface that needs
       # native Windows verification. Most relay-only PRs leave this false, but
-      # the cross-platform inflight lock primitive is an explicit exception.
+      # the cross-platform record lock primitive is an explicit exception.
       # The judge permits unrelated-path skips and rejects unexpected skips.
       cross_os_rust: ${{ (steps.landing_platform.outputs.deferred == 'true' || (steps.comment_only.outcome == 'success' && steps.comment_only.outputs.comment_only == 'true')) && 'false' || steps.filter.outputs.cross_os_rust }}
       win32_build_token: ${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}
@@ -227,12 +227,12 @@ jobs:
               - 'docs/relay-state-contract.md'
               - 'scripts/check_contract_symbol_refs.py'
               - 'tests/test_contract_symbol_refs.py'
-              - 'src/services/discord/inflight/store.rs'
-              - 'src/services/discord/turn_bridge/terminal_delivery.rs'
+              - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/mailbox_finish.rs'
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/formatting.rs'
-              - 'src/services/discord/outbound/delivery_record/frontier.rs'
+              - 'src/services/discord/recovery_known_ids.rs'
+              - 'src/services/discord/receipt_settle.rs'
+              - 'src/services/discord/health/relay_state/lease.rs'
+              - 'src/services/discord/outbound/o_writer_io.rs'
             # rust_compile is a narrower subset of rust_or_policy: only paths
             # whose change can plausibly alter Rust binary output (and therefore
             # require cross-OS verification on macOS/Windows). Pure JS policy,
@@ -341,7 +341,7 @@ jobs:
               # stops matching. Unix-only trees (tmux.rs and its tmux_watcher/
               # watchers subtrees) are deliberately absent -- Windows never
               # compiles them, so they cannot break the lane. This block also
-              # covers the inflight std::fs::File advisory-lock owners and the
+              # covers the runtime_store advisory-lock owners and the
               # restart-v2 per-platform fs backend, listed by hand until now.
               - 'src/services/discord/admin_host_guard.rs'
               - 'src/services/discord/agent_handoff/**'
@@ -353,7 +353,6 @@ jobs:
               - 'src/services/discord/commands/**'
               - 'src/services/discord/decisions/**'
               - 'src/services/discord/delegation_card.rs'
-              - 'src/services/discord/delivery_lease_cell.rs'
               - 'src/services/discord/dl_herdr_terminate_test_host.rs'
               - 'src/services/discord/dl_misc_test_host.rs'
               - 'src/services/discord/dl_recovery_engine_test_host.rs'
@@ -365,39 +364,27 @@ jobs:
               - 'src/services/discord/host_liveness.rs'
               - 'src/services/discord/host_teardown_fixture_test_host.rs'
               - 'src/services/discord/host_teardown_gate/**'
-              - 'src/services/discord/inflight.rs'
-              - 'src/services/discord/inflight/**'
               - 'src/services/discord/inject_disposition_test_support.rs'
               - 'src/services/discord/inject_disposition_tests.rs'
               - 'src/services/discord/krx_claude_tests.rs'
               - 'src/services/discord/krx_config_tests.rs'
-              - 'src/services/discord/krx_config_tests/**'
               - 'src/services/discord/krx_session_host_test_host.rs'
               - 'src/services/discord/krx_tui_o_test_host.rs'
-              - 'src/services/discord/live_bridge.rs'
               - 'src/services/discord/mailbox_probe.rs'
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
               - 'src/services/discord/model_picker_interaction.rs'
               - 'src/services/discord/monitoring_status_inline_tests.rs'
-              - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
               - 'src/services/discord/pg_wakeup.rs'
-              - 'src/services/discord/placeholder_live_events/**'
               - 'src/services/discord/previous_provider_session.rs'
               - 'src/services/discord/queue_dispatch.rs'
               - 'src/services/discord/queue_dispatch/**'
               - 'src/services/discord/queue_io.rs'
               - 'src/services/discord/queue_io/**'
               - 'src/services/discord/receipt_settle.rs'
-              - 'src/services/discord/receipt_settle_tests.rs'
               - 'src/services/discord/recovery_engine.rs'
               - 'src/services/discord/recovery_engine/o_cut_recorder.rs'
-              - 'src/services/discord/relay_coord.rs'
-              - 'src/services/discord/relay_health/**'
-              - 'src/services/discord/replace_outcome_policy.rs'
-              - 'src/services/discord/replay_policy.rs'
-              - 'src/services/discord/replay_policy/**'
               - 'src/services/discord/router/**'
               - 'src/services/discord/router_ports.rs'
               - 'src/services/discord/runtime_bootstrap.rs'
@@ -414,24 +401,22 @@ jobs:
               - 'src/services/discord/shared_state/**'
               - 'src/services/discord/sidecar_interaction.rs'
               - 'src/services/discord/skills_scan.rs'
-              - 'src/services/discord/status_panel_orphan_store.rs'
-              - 'src/services/discord/status_panel_orphan_store_tests.rs'
               - 'src/services/discord/task_notification_delivery/**'
-              - 'src/services/discord/terminal_delivery_custody/**'
               - 'src/services/discord/test_fixtures.rs'
               - 'src/services/discord/thread_api.rs'
-              - 'src/services/discord/tui_direct_abort_marker/**'
               - 'src/services/discord/tui_direct_pending_start.rs'
               - 'src/services/discord/tui_direct_pending_start/**'
               - 'src/services/discord/tui_prompt_relay.rs'
-              - 'src/services/discord/tui_prompt_relay/relay_ownership.rs'
               - 'src/services/discord/tui_prompt_relay/session_rotation_settle.rs'
-              - 'src/services/discord/tui_prompt_relay/synthetic_start/**'
               - 'src/services/discord/tui_prompt_relay/tests.rs'
-              - 'src/services/discord/turn_bridge/**'
-              - 'src/services/discord/turn_end_summary_tests.rs'
               - 'src/services/discord/turn_finalizer.rs'
-              - 'src/services/discord/turn_finalizer/**'
+              - 'src/services/discord/turn_finalizer/channel_lanes.rs'
+              - 'src/services/discord/turn_finalizer/episode.rs'
+              - 'src/services/discord/turn_finalizer/execution_context.rs'
+              - 'src/services/discord/turn_finalizer/finalize.rs'
+              - 'src/services/discord/turn_finalizer/terminal_handler.rs'
+              - 'src/services/discord/turn_finalizer/test_support.rs'
+              - 'src/services/discord/turn_finalizer/transcript_lines/**'
               - 'src/services/discord/turn_presence/activity.rs'
               - 'src/services/discord/turn_presence/activity/claude_activity.rs'
               - 'src/services/discord/turn_presence/activity/effort_restart.rs'
@@ -481,10 +466,12 @@ jobs:
               - 'routines/**'
             win32_build_token: ['scripts/build_token.py', 'scripts/build_token_win32.py', 'tests/test_build_token_win32_5663.py', '.github/workflows/ci-pr.yml']
             relay_authority_mutation_sources:
-              - 'src/services/discord/session_relay_sink.rs'
-              - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
-              - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
-              - 'src/services/discord/session_relay_sink/tests.rs'
+              - 'src/services/discord/health/relay_state/lease.rs'
+              - 'src/services/tui_o/writer/deliver/prepared.rs'
+              - 'src/services/tui_o/writer/actor_tests.rs'
+              - 'src/services/tui_o/writer/mod.rs'
+              - 'src/services/discord/turn_finalizer.rs'
+              - 'src/services/discord/turn_finalizer/episode.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'
       - name: Fetch comparison history
@@ -1330,7 +1317,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 6f19af356216bdfd7bbbf82b2480fa698fad0102c405f7988daa421a144eac4b
+          pin scripts/check-ci-runner-hardening.sh b4fde5ad7417f0def73004f558d7b6cb0476ca7f0adf24d00cbc7f5246282db9
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

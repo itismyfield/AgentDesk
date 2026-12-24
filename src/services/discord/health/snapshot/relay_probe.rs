@@ -82,8 +82,7 @@ impl ChannelRelayVerdict {
             finalizer_clear,
             deadline,
         } = input;
-        let locally_idle = !session.bridge_active
-            && mailbox_idle(mailbox)
+        let locally_idle = mailbox_idle(mailbox)
             && finalizer_clear
             && relay_health.pending_discord_callback_msg_id.is_none()
             && provider_kind.is_some_and(|provider| {

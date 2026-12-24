@@ -1,9 +1,9 @@
 use crate::db::dispatched_session_canonical_identity::upsert_legacy_hook_session_pg;
 use crate::db::dispatched_sessions::HookSessionUpsert;
+use crate::services::discord::adk_session;
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
-use crate::services::discord::{adk_session, inflight};
 use crate::services::provider::ProviderKind;
 
 pub(super) struct LegacyFixture {
@@ -23,8 +23,14 @@ impl LegacyFixture {
         };
         let (exact_key, canonical_key) = (key(&exact_name), key(&canonical_name));
         let pool = rig.shared.pg_pool.as_ref().unwrap();
-        inflight::seed_session_row_hashed(pool, &canonical_key, id, &rig.shared.token_hash, None)
-            .await;
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
+            pool,
+            &canonical_key,
+            id,
+            &rig.shared.token_hash,
+            None,
+        )
+        .await;
         let channel = id.to_string();
         let shell = HookSessionUpsert {
             session_key: &exact_key,

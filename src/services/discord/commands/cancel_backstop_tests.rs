@@ -331,7 +331,6 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let _bridge = token.native_stop.register_bridge();
         let queued =
             crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
                 crate::services::discord::mailbox_enqueue_intervention(

@@ -121,17 +121,6 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
 }
 
 impl TaskNotification {
-    /// #3393: classify a parsed notification into the `task_notification_kind`
-    /// vocabulary the live-panel status bridge consumes
-    /// (`status_events_from_task_notification_with_tool_use_id`). Live payloads
-    /// carry NO `kind=` attribute, so the kind is read from the `<summary>`
-    /// prefix Claude Code emits:
-    ///   - `Background command "…"`  → `background` (a background Bash → its
-    ///     terminal status flips a `BackgroundTaskEnd` slot, keyed by tool-use-id).
-    ///   - `Dynamic workflow "…"`    → `workflow`.
-    ///   - `Agent "…"` / `Background agent "…"` / anything else → `subagent`
-    ///     (a `SubagentEnd`; the default is the safe one — it only finalizes a
-    ///     slot whose tool-use-id matches, so an unknown prefix never mis-fires).
     pub fn kind(&self) -> &'static str {
         let summary = self.summary.as_deref().unwrap_or("").trim_start();
         if summary.starts_with("Background command") {
@@ -141,6 +130,14 @@ impl TaskNotification {
         } else {
             "subagent"
         }
+    }
+
+    pub fn is_background_status(&self) -> bool {
+        self.kind() == "background"
+            && self
+                .status
+                .as_deref()
+                .is_some_and(|status| !status.trim().is_empty())
     }
 }
 
@@ -762,6 +759,39 @@ mod tests {
         let parsed = parse_task_notification(&bg_agent);
         assert_eq!(parsed.tool_use_id, None);
         assert_eq!(parsed.kind(), "subagent");
+    }
+
+    #[test]
+    fn only_a_background_command_with_a_status_is_a_background_status() {
+        for (fields, expected) in [
+            (
+                &[
+                    ("status", "completed"),
+                    (
+                        "summary",
+                        "Background command \"wait\" completed (exit code 0)",
+                    ),
+                ][..],
+                true,
+            ),
+            (
+                &[("summary", "Background command \"wait\" is running")],
+                false,
+            ),
+            (
+                &[
+                    ("status", "completed"),
+                    ("summary", "Agent \"Scout\" completed"),
+                ],
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse_task_notification(&payload(fields)).is_background_status(),
+                expected,
+                "{fields:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,7 +9,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from check_tui_o_admission import (
     ADOPTION,
     CLAIMS,
-    IDLE_INPUTS,
     IDLE_RELAY_SOURCES,
     source_problems,
 )
@@ -43,26 +42,23 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("claims in <module>", errors[0])
 
-    def test_idle_relays_read_fresh_inputs_without_restarting_output_recovery(self):
+    def test_idle_relays_do_not_restore_retired_producers(self):
         self.assertFalse((ROOT / "src/services/discord/tui_prompt_relay/claude_idle_bridge.rs").exists())
         for path in IDLE_RELAY_SOURCES:
             with self.subTest(path=path):
                 source = (ROOT / path).read_text(encoding="utf-8")
                 self.assertEqual(self.errors(path, source), [])
                 for producer in ("run_codex_idle_response_tail", "spawn_claude_idle_response_tail_once",
-                                 "recover_idle_partial_response"):
+                                 "recover_idle_partial_response", "relay_claude_inputs", "replay_codex_inputs"):
                     restored = source + f"\nfn retired() {{ {producer}(); }}\n"
                     self.assertIn("retired idle producer", "\n".join(self.errors(path, restored)))
-                if path in IDLE_INPUTS:
-                    _, reader = IDLE_INPUTS[path]
-                    missing = source.replace(reader, "missing_input_reader")
-                    self.assertIn(f"expected one {reader}", "\n".join(self.errors(path, missing)))
 
-    def test_the_live_transport_stays_inside_its_claim(self):
+    def test_claim_reasons_follow_the_decision_under_the_adoption_lock(self):
         source = (ROOT / CLAIMS).read_text(encoding="utf-8")
         self.assertEqual(self.errors(CLAIMS, source), [])
-        without_claim = source.replace("_send: claimed.send,", "_send: None,", 1)
-        self.assertIn("full inline transport", "\n".join(self.errors(CLAIMS, without_claim)))
+        changed = source.replace("ClaimReason::EmptySelection", "ClaimReason::NonMember", 1)
+        self.assertNotEqual(changed, source)
+        self.assertIn("claim gate reasons", "\n".join(self.errors(CLAIMS, changed)))
         adoption = (ROOT / ADOPTION).read_text(encoding="utf-8")
         self.assertEqual(self.errors(ADOPTION, adoption), [])
         unlocked = adoption.replace("let reason = state.claim_reason();", "let reason = ClaimReason::NoClaim;", 1)

@@ -1,51 +1,41 @@
 use super::{
-    ApiFrictionExtraction, ChannelId, InflightTurnState, MessageId, ProviderKind,
-    SessionTranscriptEvent, SharedData, TurnTokenUsage,
+    ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
+    SharedData, TurnTokenUsage,
 };
-use crate::db::session_status::IDLE;
-use crate::services::discord::turn_bridge::{
-    context_window::persisted_context_tokens,
-    memory_lifecycle::{
-        self, BackgroundMemoryTask, BackgroundMemoryTaskKind, observe_background_memory_tasks,
-        optional_metric_token_fields, plan_turn_end_memory, spawn_memory_capture_task,
-    },
-    recall_feedback::{
-        analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
-    },
-    recovery_text, retry_prompt_store,
-    turn_analytics::{
-        emit_turn_quality_event, persist_turn_analytics_row_with_handles, turn_duration_ms,
-    },
+use crate::db::{session_status::IDLE, turns::PersistTurnOwned};
+use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::services::discord::turn_finalizer::recall_feedback::{
+    analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 use crate::services::discord::{
     adk_session, metrics,
     settings::{self, RoleBinding},
     turn_end_wip_warning,
 };
-use crate::services::memory::{CaptureRequest, TokenUsage, resolve_memory_role_id};
+use crate::services::memory::{
+    CaptureRequest, TokenUsage, build_resolved_memory_backend, resolve_memory_role_id,
+};
+use crate::services::observability::AgentQualityEvent;
+
+const MEMORY_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn context_tokens(usage: TurnTokenUsage) -> Option<u64> {
-    persisted_context_tokens(
-        usage.input_tokens,
-        usage.cache_create_tokens,
-        usage.cache_read_tokens,
-        usage.output_tokens,
-    )
+    Some(usage.context_occupancy_input_tokens()).filter(|total| *total > 0)
 }
 
 pub async fn post_terminal_idle(
     shared: &SharedData,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     usage: TurnTokenUsage,
 ) {
-    let Some(nonce) = row.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty()) else {
+    let Some(nonce) = turn.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty()) else {
         return;
     };
-    let channel = ChannelId::new(row.channel_id);
-    let name = row.channel_name.as_deref();
+    let channel = ChannelId::new(turn.channel_id);
+    let name = turn.channel_name.as_deref();
     let binding = settings::resolve_role_binding(channel, name);
     adk_session::post_adk_turn_terminal_status(adk_session::TurnTerminalStatus {
-        session_key: row.session_key.as_deref(),
+        session_key: turn.session_key.as_deref(),
         name,
         model: None,
         status: IDLE,
@@ -53,8 +43,8 @@ pub async fn post_terminal_idle(
         session_info: None,
         tokens: context_tokens(usage),
         cwd: None,
-        dispatch_id: row.dispatch_id.as_deref(),
-        thread_channel_id: row
+        dispatch_id: None,
+        thread_channel_id: turn
             .thread_id
             .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name)),
         channel_id: Some(channel),
@@ -66,35 +56,34 @@ pub async fn post_terminal_idle(
 
 pub(super) async fn record_metadata(
     shared: &SharedData,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     session: Option<&str>,
     usage: TurnTokenUsage,
     friction: ApiFrictionExtraction,
     events: &[SessionTranscriptEvent],
     live: bool,
 ) {
-    if !live || row.turn_nonce.as_deref().is_none_or(str::is_empty) {
+    if !live || turn.turn_nonce.as_deref().is_none_or(str::is_empty) {
         return;
     }
-    let channel = ChannelId::new(row.channel_id);
+    let channel = ChannelId::new(turn.channel_id);
     let provider = &shared.provider;
-    let key = row.session_key.as_deref();
-    let name = row.channel_name.as_deref();
-    let dispatch = row.dispatch_id.as_deref();
+    let key = turn.session_key.as_deref();
+    let name = turn.channel_name.as_deref();
     let binding = settings::resolve_role_binding(channel, name);
     let Some((_, start)) = shared.turn_start_times.remove(&channel) else {
         return;
     };
-    let duration = turn_duration_ms(start);
-    let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+    let duration = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let pool = shared.pg_pool.as_ref();
     if let Ok(mut last) = shared.last_turn_at.lock() {
         *last = Some(chrono::Local::now().to_rfc3339());
     }
     crate::services::observability::emit_turn_finished_with_dispatch_kind(
         provider.as_str(),
-        row.channel_id,
-        dispatch,
+        turn.channel_id,
+        None,
         key,
         Some(&turn_id),
         "completed",
@@ -102,34 +91,55 @@ pub(super) async fn record_metadata(
         false,
         None,
     );
-    emit_turn_quality_event(
-        provider,
-        channel,
-        dispatch,
-        key,
-        &turn_id,
-        binding.as_ref(),
-        "turn_complete",
-        serde_json::json!({"outcome":"completed","duration_ms":duration}),
-    );
-    if row.user_msg_id != 0 {
-        persist_turn_analytics_row_with_handles(
-            pool,
-            provider,
-            channel,
-            MessageId::new(row.user_msg_id),
-            binding.as_ref(),
-            dispatch,
-            key,
-            session,
-            row,
-            usage,
-            duration,
-        );
+    let agent_id = binding.as_ref().map(|role| role.role_id.clone());
+    crate::services::observability::emit_agent_quality_event(AgentQualityEvent {
+        source_event_id: Some(turn_id.clone()),
+        correlation_id: Some(turn_id.clone()),
+        agent_id: agent_id.clone(),
+        provider: Some(provider.as_str().to_owned()),
+        channel_id: Some(turn.channel_id.to_string()),
+        card_id: None,
+        dispatch_id: None,
+        event_type: "turn_complete".to_owned(),
+        payload: serde_json::json!({
+            "turn_id": turn_id,
+            "session_key": key,
+            "details": {"outcome": "completed", "duration_ms": duration},
+        }),
+    });
+    if let Some(pool) = pool.filter(|_| turn.user_msg_id != 0).cloned() {
+        let thread = turn
+            .thread_id
+            .or_else(|| name.and_then(adk_session::parse_thread_channel_id_from_name));
+        let entry = PersistTurnOwned {
+            turn_id: turn_id.clone(),
+            session_key: turn.session_key.clone(),
+            thread_id: thread.map(|id| id.to_string()),
+            thread_title: turn.thread_title.clone(),
+            channel_id: turn
+                .logical_channel_id
+                .unwrap_or(turn.channel_id)
+                .to_string(),
+            agent_id,
+            provider: Some(provider.as_str().to_owned()),
+            session_id: session
+                .map(str::to_owned)
+                .or_else(|| turn.session_id.clone()),
+            dispatch_id: None,
+            started_at: Some(turn.started_at.clone()),
+            finished_at: Some(chrono::Utc::now().to_rfc3339()),
+            duration_ms: Some(duration),
+            token_usage: usage,
+        };
+        tokio::spawn(async move {
+            if let Err(error) = crate::db::turns::upsert_turn_owned_db(Some(&pool), &entry).await {
+                tracing::warn!(%error, "turn analytics row not stored");
+            }
+        });
     }
     let memory = writer_memory(
         shared,
-        row,
+        turn,
         session,
         binding.as_ref(),
         &turn_id,
@@ -137,24 +147,23 @@ pub(super) async fn record_metadata(
         events,
     )
     .await;
-    let (memory_input_tokens, memory_output_tokens) = optional_metric_token_fields(memory);
     metrics::record_turn(&metrics::TurnMetric {
-        channel_id: row.channel_id,
+        channel_id: turn.channel_id,
         provider: provider.as_str().to_owned(),
         timestamp: chrono::Local::now().to_rfc3339(),
         duration_secs: duration as f64 / 1000.0,
         model: None,
         input_tokens: context_tokens(usage),
         output_tokens: (usage.output_tokens > 0).then_some(usage.output_tokens),
-        memory_input_tokens,
-        memory_output_tokens,
+        memory_input_tokens: (memory.input_tokens > 0).then_some(memory.input_tokens),
+        memory_output_tokens: (memory.output_tokens > 0).then_some(memory.output_tokens),
     });
-    store_writer_reminders(pool, provider, row, &turn_id).await;
+    store_writer_reminders(pool, provider, turn).await;
 }
 
 async fn writer_memory(
     shared: &SharedData,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     session: Option<&str>,
     binding: Option<&RoleBinding>,
     turn_id: &str,
@@ -164,7 +173,7 @@ async fn writer_memory(
     let settings = settings::memory_settings_for_binding(binding);
     let pool = shared.pg_pool.as_ref();
     let provider = &shared.provider;
-    let channel = ChannelId::new(row.channel_id);
+    let channel = ChannelId::new(turn.channel_id);
     for error in friction.parse_errors {
         tracing::warn!(%error, "invalid API friction marker");
     }
@@ -174,9 +183,9 @@ async fn writer_memory(
             ApiFrictionRecordContext, record_api_friction_reports,
         };
         let context = ApiFrictionRecordContext {
-            channel_id: row.channel_id,
-            session_key: row.session_key.as_deref(),
-            dispatch_id: row.dispatch_id.as_deref(),
+            channel_id: turn.channel_id,
+            session_key: turn.session_key.as_deref(),
+            dispatch_id: None,
             provider: provider.as_str(),
         };
         match record_api_friction_reports(pool, &settings, context, &friction.reports).await {
@@ -198,52 +207,71 @@ async fn writer_memory(
         if let Some(current) = core
             .sessions
             .get_mut(&channel)
-            .filter(|current| current.session_id.as_deref() == Some(session))
-            && let Some(plan) =
-                plan_turn_end_memory(current, settings.backend, false, false, false, true)
+            .filter(|current| !current.cleared && current.session_id.as_deref() == Some(session))
         {
             use crate::ui::ai_screen::{HistoryItem, HistoryType};
             current.history.extend([
                 HistoryItem {
                     item_type: HistoryType::User,
-                    content: row.user_text.clone(),
+                    content: turn.user_text.clone(),
                 },
                 HistoryItem {
                     item_type: HistoryType::Assistant,
                     content: friction.cleaned_response.clone(),
                 },
             ]);
-            memory_lifecycle::note_memento_context_from_turn(
-                current,
-                false,
-                transcript_contains_explicit_memento_tool_call(events),
-            );
+            if transcript_contains_explicit_memento_tool_call(events) {
+                current.note_memento_context_loaded();
+            }
             drop(core);
-            if plan.spawn_capture {
+            if settings.backend != MemoryBackendKind::Memento {
                 let request = CaptureRequest {
                     provider: provider.clone(),
                     role_id,
-                    channel_id: row.channel_id,
+                    channel_id: turn.channel_id,
                     session_id: session.to_owned(),
-                    dispatch_id: row.dispatch_id.clone(),
-                    user_text: row.user_text.clone(),
+                    dispatch_id: None,
+                    user_text: turn.user_text.clone(),
                     assistant_text: friction.cleaned_response,
                 };
-                let task = BackgroundMemoryTask {
-                    kind: BackgroundMemoryTaskKind::Capture,
-                    handle: spawn_memory_capture_task(channel, settings, request),
-                };
-                observe_background_memory_tasks(
-                    channel,
-                    vec![task],
-                    &mut memory.input_tokens,
-                    &mut memory.output_tokens,
-                )
-                .await;
+                let captured = capture_memory(channel, settings, request).await;
+                memory.input_tokens = memory.input_tokens.saturating_add(captured.input_tokens);
+                memory.output_tokens = memory.output_tokens.saturating_add(captured.output_tokens);
             }
         }
     }
     memory
+}
+
+async fn capture_memory(
+    channel: ChannelId,
+    settings: ResolvedMemorySettings,
+    request: CaptureRequest,
+) -> TokenUsage {
+    let mut capture = tokio::spawn(async move {
+        build_resolved_memory_backend(&settings)
+            .capture(request)
+            .await
+    });
+    match tokio::time::timeout(MEMORY_CAPTURE_TIMEOUT, &mut capture).await {
+        Ok(Ok(result)) => {
+            for warning in &result.warnings {
+                tracing::warn!(channel_id = channel.get(), %warning, "writer memory capture");
+            }
+            return result.token_usage;
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(channel_id = channel.get(), %error, "writer memory capture failed");
+        }
+        Err(_) => {
+            capture.abort();
+            tracing::warn!(
+                channel_id = channel.get(),
+                "writer memory capture timed out"
+            );
+        }
+    }
+    TokenUsage::default()
 }
 
 async fn record_writer_feedback(
@@ -280,22 +308,22 @@ async fn record_writer_feedback(
 async fn store_writer_reminders(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
-    row: &InflightTurnState,
-    turn_id: &str,
+    turn: &ExecutionContext,
 ) {
     use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
-    if let Some(context) = RetryPromptContext::decode(row.followup_reply_context.as_deref())
-        && let Err(error) =
-            retry_prompt_store::consume_confirmed(pool, provider, row.channel_id, turn_id, &context)
-                .await
+    let channel = turn.channel_id;
+    if let Some(warning) = RetryPromptContext::decode(turn.followup_reply_context.as_deref())
+        .and_then(|context| context.selected.wip)
+        && let Err(error) = turn_end_wip_warning::consume(pool, provider, channel, &warning).await
     {
         tracing::warn!(%error, "writer prompt prelude remains stashed");
         return;
     }
-    if let Some(warning) = turn_end_wip_warning::turn_end_wip_warning_text(Some(row))
-        && let Err(error) =
-            recovery_text::store_turn_end_wip_warning(pool, provider, row.channel_id, &warning)
-                .await
+    if let Some(warning) = turn
+        .worktree_path
+        .as_deref()
+        .and_then(turn_end_wip_warning::turn_end_wip_warning_text)
+        && let Err(error) = turn_end_wip_warning::store(pool, provider, channel, &warning).await
     {
         tracing::warn!(%error, "writer WIP warning not stored");
     }

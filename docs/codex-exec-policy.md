@@ -3,107 +3,57 @@
 Issue: #2175
 
 This policy classifies every AgentDesk Codex runtime path after direct TUI
-hosting. The decision point is whether the path may continue to invoke
+hosting. The decision point is whether the path may invoke
 `codex exec --json`, which is the legacy JSONL/headless contract.
+
+The streaming entrypoint `execute_command_streaming`, its direct headless path
+(fresh runs and `codex exec resume`) and the `CodexRuntimeKind` label were
+removed with the old Discord relay (#7651). A Codex turn runs in its TUI host or
+is refused. Only the bounded one-shot call still uses `codex exec --json`.
 
 ## Runtime Kinds
 
 | Runtime kind | Code path | `codex exec --json` policy | Reason |
 | --- | --- | --- | --- |
-| Direct TUI | `execute_streaming_local_tui_tmux` or `codex::herdr_turn::execute` | Disallowed | Hosted panes launch Codex as a TUI and read the rollout, not process stdout. |
-| Remote direct | none (dispatcher refuses remote profiles) | Not allowed now | AgentDesk has no remote SSH runtime and must not grow a silent `codex exec --json` implementation without a new policy decision. |
-| Remote tmux | refusal in `execute_command_streaming` | Not allowed now | Remote tmux execution is currently disabled. If it is implemented later, it should choose explicitly between direct TUI hosting and a documented fallback. |
-| Direct headless | `execute_streaming_direct` | Allowed | Non-tmux structured execution that streams `StreamMessage` events from the JSONL contract. Covers both fresh one-shot runs and JSONL session resume (`codex exec resume <session> --json`) — see "Headless resume" below. |
-| Simple headless | `execute_command_simple*` | Allowed (bounded) | Short-lived maintenance, probe, and batch callers parse the final assistant message from `codex exec --json`. Callers MUST use a timeout/cancellation entrypoint — see "Long-running and CI" below. |
+| Direct TUI | `codex::herdr_turn::execute_planned` | Disallowed | Hosted panes launch Codex as a TUI and read the rollout, not process stdout. |
+| Remote direct | none (no code path takes a remote profile) | Not allowed now | AgentDesk has no remote SSH runtime and must not grow a silent `codex exec --json` implementation without a new policy decision. |
+| Remote tmux | none | Not allowed now | If it is implemented later, it should choose explicitly between direct TUI hosting and a documented fallback. |
+| Simple headless | `codex::execute_command_simple_cancellable` | Allowed (bounded) | Short-lived maintenance, probe, and batch callers parse the final assistant message from `codex exec --json`. See "Bounded calls and CI" below. |
 
 ## Decision
 
 Direct TUI hosting must not use `codex exec --json`. A managed Codex turn
 uses its selected TUI host or is refused; it does not silently fall back to the
-wrapper. Both wrapper commands and FIFO transport are retired (#8705).
-Explicit headless turns may still use the JSONL contract.
-
-This issue does not migrate launch-option parity (#2173) or typed handoff
-(#2174). Those changes should keep the runtime-kind split intact: TUI hosting
-uses Codex as a TUI, while explicitly non-interactive paths use JSONL.
+wrapper or to a headless run. Both wrapper commands and FIFO transport are
+retired (#8705).
 
 ## Caller-facing interface
 
-The `CodexRuntimeKind` enum is a *derived* observability label, not a
-caller-facing API. Callers select Codex behavior by choosing one of two
-discoverable entrypoints in `src/services/codex.rs`:
+- Turns reach `codex::herdr_turn::execute_planned` through the provider dispatch
+  in `src/services/discord/router/message_handler/provider_dispatch.rs`.
+- Bounded, non-streaming calls go through
+  `provider_exec::execute_simple_with_timeout` or
+  `provider_exec::execute_simple_with_timeout_and_context`. New code MUST NOT
+  call `codex::execute_command_simple_cancellable` directly.
 
-- `execute_command_streaming(...)` — the single entrypoint for streaming
-  (interactive TUI or explicit direct headless). The
-  runtime kind is derived from the session/transport shape
-  (`tmux_session_name`, `session_id`, remote/local) and logged.
-- `execute_command_simple_with_timeout(...)` — the single entrypoint for
-  bounded, non-streaming, short-lived calls. The no-timeout variants exist
-  only as internal helpers and MUST NOT be called from new code.
+Adding another top-level Codex entrypoint requires a follow-up ADR.
 
-New Codex callers MUST pick one of these two entrypoints. Adding a third
-top-level Codex entrypoint requires a follow-up ADR.
+## Bounded calls and CI
 
-## Headless resume
+- Every bounded call carries a timeout. When it expires, `provider_exec` cancels
+  the `CancelToken`, and the Codex process group is terminated.
+- CI is a *caller*, not a runtime. CI-specific behavior (no TTY, fixed budgets,
+  no resume) comes from this entrypoint and the timeout the caller supplies.
 
-`execute_streaming_direct` is permitted to issue `codex exec resume
-<session> --json` when a `session_id` is supplied. Resume is an explicit
-extension of the direct-headless contract, not a violation of it:
-
-- Resume reuses the same JSONL stream contract as a fresh one-shot.
-- Resume is still non-interactive and has no hosted TUI; that is what makes
-  JSONL the right transport.
-- Resume is logged with `runtime_kind=direct-headless` plus the existing
-  `session_id` field on the streaming span so operators can distinguish
-  fresh vs. resumed turns without a new runtime kind.
-
-The previous "one-shot, non-session" wording was too narrow; the rule is
-that direct headless is the non-TUI streaming JSONL path, whether the turn
-is fresh or resumed.
-
-## Long-running and CI
-
-Headless callers (CI agents, batch probes) can produce long-running Codex
-turns. The policy for these:
-
-- Streaming callers (`execute_command_streaming` -> direct headless) already propagate the dispatch `CancelToken`
-  to the child Codex process and tear it down on cancel.
-- Non-streaming callers MUST use the timeout/cancel-aware
-  `execute_command_simple_cancellable_with_options` entrypoint (the only
-  helper that currently threads a `CancelToken` and kills the child PID on
-  cancel). Calling `execute_command_simple` or
-  `execute_command_simple_with_model` without a `CancelToken` from a
-  long-running surface is a policy violation and a follow-up bug, not an
-  allowed exception.
-
-  Known follow-ups (tracked as part of this ADR rollout, not blockers for
-  merging the ADR itself):
-
-  - `execute_command_simple_with_timeout` currently spawns a worker thread
-    and returns on `recv_timeout` without cancelling the worker's
-    `execute_command_simple` call. Per this policy it must be reimplemented
-    to thread a `CancelToken` and kill the child on timeout (mirror
-    `provider_exec::execute_simple_with_timeout`).
-- Headless CI / non-interactive batch use cases route through one of the
-  two entrypoints above. There is no separate "headless CI" runtime kind:
-  CI is a *caller*, not a runtime. CI-specific behavior (no TTY, fixed
-  budgets, no resume) is enforced by the caller's choice of entrypoint and
-  the timeout it supplies.
-
-If a future scenario requires a runtime that is neither bounded simple nor
-streaming (for example, a true long-running background JSON exec without a
-session id), it requires its own runtime kind and ADR amendment before it
-ships.
+If a future scenario requires streaming, a resumed session or a long-running
+background JSON exec, it requires its own runtime kind and ADR amendment before
+it ships.
 
 ## Observability
 
-Codex execution now emits an info log when a runtime path is selected:
+The one-shot call emits the info log `codex runtime kind selected` with:
 
 - `provider`
-- `runtime_kind`
+- `runtime_kind` (`simple-headless`)
 - `uses_codex_exec_json`
 - `entrypoint`
-
-These fields are intentionally low-cardinality so operators can distinguish
-direct TUI and headless execution
-without changing session behavior.

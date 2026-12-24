@@ -250,7 +250,7 @@ pub async fn teardown_exit_body(
                 "queue_exit: edit and delete failed; parking for retry");
         }
     };
-    let outcome = match edit_channel_message(http, channel, message, body, false).await {
+    let outcome = match edit_channel_message(http, channel, message, body).await {
         Ok(_) => QueueExitTeardownOutcome::Edited,
         Err(edit_error) => {
             let edit_error = format!("{edit_error:?}");

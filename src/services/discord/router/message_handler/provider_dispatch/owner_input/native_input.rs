@@ -199,8 +199,99 @@ pub(super) fn submit(
 #[cfg(test)]
 pub(super) mod tests;
 
+async fn owes_restart_notice(mailbox: &ChannelMailboxHandle) -> Result<bool, String> {
+    mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .is_some_and(|owner| owner.owes_restart_notice()))
+        })
+        .await
+}
+
+async fn settle_restart_notices(
+    shared: &Shared,
+    channel: ChannelId,
+    owner: &adk_discord::services::discord::native_owners::ChannelOwner,
+    mailbox: &ChannelMailboxHandle,
+) -> Result<bool, String> {
+    use crate::services::discord::turn_finalizer::active_supply::recover_ended;
+    if let Err(detail) = Box::pin(recover_ended(shared, channel, owner, None)).await {
+        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+    }
+    owner
+        .lock()
+        .await
+        .refresh_restart_notices(mailbox)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    owes_restart_notice(mailbox).await
+}
+
+fn retry_restart_notice(
+    shared: &Shared,
+    channel: ChannelId,
+    mailbox: ChannelMailboxHandle,
+    owner: &Arc<adk_discord::services::discord::native_owners::ChannelOwner>,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    let Some(lease) = owner.claim_restart_notice_retry() else {
+        return;
+    };
+    let (owner, runtime) = (Arc::downgrade(owner), Arc::downgrade(shared));
+    let mut changes = shared.restart.grant_fence().changes();
+    tokio::spawn(async move {
+        let _lease = lease;
+        let mut delay = Duration::from_secs(5);
+        loop {
+            let Some(shared) = runtime.upgrade() else {
+                return;
+            };
+            let active = !shared.restart.shutting_down.load(Ordering::SeqCst);
+            drop(shared);
+            tokio::select! {
+                _ = mailbox.recovery_done().wait_for_retirement() => return,
+                changed = changes.changed() => { if changed.is_err() { return }; continue },
+                _ = tokio::time::sleep(delay), if active => {}
+            }
+            let (Some(shared), Some(owner)) = (runtime.upgrade(), owner.upgrade()) else {
+                return;
+            };
+            if shared.restart.shutting_down.load(Ordering::SeqCst) {
+                continue;
+            }
+            let Some(pool) = &shared.pg_pool else { return };
+            let result = async {
+                if !settle_restart_notices(&shared, channel, &owner, &mailbox).await? {
+                    return Ok(false);
+                }
+                let http = shared.serenity_http_or_token_fallback();
+                crate::services::discord::queue_io::input_owner::notice::retry_keyed(
+                    pool,
+                    &mailbox,
+                    shared.provider.as_str(),
+                    channel.get(),
+                    http.as_deref(),
+                )
+                .await?;
+                owes_restart_notice(&mailbox).await
+            }
+            .await;
+            match result {
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(channel_id = channel.get(), %error, "restart notice remains owed")
+                }
+                Ok(true) => {}
+            }
+            delay = (delay * 2).min(Duration::from_secs(60));
+        }
+    });
+}
+
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
-    use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
+    use crate::services::discord::queue_io::input_owner::{notice, recovery};
     let persistence = crate::services::discord::queue_dispatch::persistence_context;
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
@@ -215,20 +306,29 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
             .then(|| owners.ok_or("native channel owner not active"))
             .transpose()?;
         let mailbox = shared.mailbox(channel);
-        let at = (shared.provider.as_str(), channel.get(), now);
-        let http = || shared.serenity_http_or_token_fallback();
-        let notices = shared.pg_pool.as_ref();
-        let notices = notices.map(|pool| (pool, Some(&http as HttpSource<'_>)));
-        recovery::recover_owner(&mailbox, queue, notices, at).await?;
+        let pool = shared.pg_pool.as_ref();
+        recovery::prepare_owner(&mailbox, queue, pool, channel.get(), now).await?;
+        let mut recovered_owner = None;
         if let Some(owners) = owners {
             let owner = owners.channel(channel.get()).await?;
             owners.recover_source_grants(channel.get(), &owner).await?;
-            owner
-                .lock()
-                .await
-                .recover_no_first_keys(&mailbox)
-                .await
-                .map_err(|error| format!("{error:?}"))?;
+            owner.lock().await.recover_no_first_keys(&mailbox).await.map_err(|error| format!("{error:?}"))?;
+            recovered_owner = Some(owner);
+        }
+        if let Some(pool) = pool {
+            if let Some(owner) = &recovered_owner {
+                settle_restart_notices(shared, channel, owner, &mailbox).await?;
+            }
+            let http = || shared.serenity_http_or_token_fallback();
+            let result = notice::drain(pool, &mailbox, shared.provider.as_str(), channel.get(), Some(&http)).await;
+            if let Some(owner) = recovered_owner && owes_restart_notice(&mailbox).await? {
+                if let Err(error) = result {
+                    tracing::warn!(channel_id = channel.get(), %error, "restart notice retained for retry");
+                }
+                retry_restart_notice(shared, channel, mailbox, &owner);
+            } else {
+                result?;
+            }
         }
         Ok::<(), String>(())
     }

@@ -544,7 +544,6 @@ mod host_guard_tests {
             let mock = discord_mock::DiscordMockState::new();
             mock.add_thread(thread.get(), parent.get());
             mock.name_channel(parent.get(), "compact-parent");
-            mock.park_first_placeholder.store(false, std::sync::atomic::Ordering::SeqCst);
             let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
             let ctx = discord_mock::serenity_context(proxy, gateway).await;
             let observed_parent = crate::services::discord::resolve_thread_parent(&ctx.http, thread).await;
@@ -615,7 +614,7 @@ mod host_guard_tests {
         logical: &str,
         mock: &crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
     ) {
-        use crate::services::discord::{inflight, tui_prompt_relay::relay_observed_prompt};
+        use crate::services::discord::tui_prompt_relay::relay_observed_prompt;
         use crate::services::tui_prompt_dedupe as dedupe;
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -624,13 +623,15 @@ mod host_guard_tests {
 
         let row = serde_json::json!({"type":"user", "uuid":uuid::Uuid::new_v4().to_string(),
             "message":{"role":"user", "content":"<local-command-stdout>Compacted (12.3k tokens)</local-command-stdout>"}});
-        let (prompt, entry_id) =
+        let (prompt, _) =
             dedupe::extract_claude_transcript_user_prompt_with_entry_id(&row).unwrap();
-        dedupe::hosted_source::observe_claude_record_at(
+        dedupe::hosted_source::observe_hook_at(
+            "claude",
             logical,
             &prompt,
-            (entry_id.as_deref(), None),
+            (None, None),
             chrono::Utc::now(),
+            &serde_json::json!({}),
             None,
         );
         let observation = await_within(observed.recv(), WAIT_CAP).await.unwrap();
@@ -644,10 +645,6 @@ mod host_guard_tests {
         assert!(!dedupe::external_input_relay_lease_present(
             "claude",
             logical,
-            channel.get()
-        ));
-        assert!(!inflight::inflight_state_file_exists(
-            &ProviderKind::Claude,
             channel.get()
         ));
     }

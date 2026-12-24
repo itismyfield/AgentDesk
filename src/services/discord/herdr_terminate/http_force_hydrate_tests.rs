@@ -53,8 +53,7 @@ async fn filed_elsewhere(token: &str, id: u64) {
 /// file holds what `row` needs; returns the node and the token whose file holds it.
 async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
     let idle = row.ends_with("-idle");
-    let dispatch = (!idle).then_some(DISPATCH);
-    let mut node = Node::bind(rig, herdr::HostedState::Bound, dispatch).await;
+    let mut node = Node::bind(rig, herdr::HostedState::Bound, None).await;
     let own = node.shared.token_hash.clone();
     let context = queue_persistence_context(&node.shared, &ProviderKind::Claude, channel());
     let mailbox = node.shared.mailbox(channel());
@@ -110,7 +109,7 @@ async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
         }
     };
     if !idle {
-        node.start(51, "turn-a", Some(DISPATCH)).await;
+        node.start(51, "turn-a").await;
     }
     let held = actor(&mailbox).await;
     match row {

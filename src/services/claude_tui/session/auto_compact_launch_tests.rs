@@ -87,7 +87,6 @@ pub(super) fn assert_no_window(script: &str) {
 #[test]
 fn unset_setting_scrubs_without_exporting_a_window() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
     let root = tempfile::tempdir().unwrap();
     let path = write_provider_setting(root.path(), None);
     let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -102,7 +101,6 @@ fn unset_setting_scrubs_without_exporting_a_window() {
 #[test]
 fn explicit_absolute_window_override_and_inclusive_bounds_reach_the_script() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _context = crate::services::claude_compact_context::state_test_guard();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("agentdesk.yaml");
     let _config_path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

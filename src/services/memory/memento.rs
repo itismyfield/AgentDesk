@@ -536,18 +536,16 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
 #[cfg(test)]
 mod backend_tests {
     use super::*;
-    use crate::services::memory::{CaptureRequest, ReflectRequest};
+    use crate::services::memory::CaptureRequest;
     use crate::services::provider::ProviderKind;
 
     #[tokio::test]
-    async fn automatic_turn_capture_and_transcript_reflect_never_reach_memento_writers() {
+    async fn automatic_turn_capture_never_reaches_memento_writers() {
         let backend = MementoBackend::new(ResolvedMemorySettings {
             backend: crate::domain::memory::MemoryBackendKind::Memento,
             ..ResolvedMemorySettings::default()
         });
 
-        // These payloads cross both truncation boundaries that previously
-        // yielded 1,003-character episodes and 303-character reflect rows.
         let capture = backend
             .capture(CaptureRequest {
                 provider: ProviderKind::Codex,
@@ -559,29 +557,15 @@ mod backend_tests {
                 assistant_text: "a".repeat(2_500),
             })
             .await;
-        let reflect = backend
-            .reflect(ReflectRequest {
-                provider: ProviderKind::Codex,
-                role_id: "project-agentdesk".to_string(),
-                channel_id: 42,
-                channel_name: Some("agentdesk".to_string()),
-                session_id: "provider-session".to_string(),
-                reason: crate::services::memory::SessionEndReason::IdleExpiry,
-                transcript: "[Assistant]: progress update\n".repeat(40),
-            })
-            .await;
-
-        for result in [capture, reflect] {
-            assert!(result.skipped, "automatic persistence must stay disabled");
-            assert!(
-                result.warnings.is_empty(),
-                "policy skip is not a transport/runtime failure"
-            );
-            assert!(
-                result.token_usage.is_zero(),
-                "a skipped writer must not report an MCP call"
-            );
-        }
+        assert!(capture.skipped, "automatic persistence must stay disabled");
+        assert!(
+            capture.warnings.is_empty(),
+            "policy skip is not a transport/runtime failure"
+        );
+        assert!(
+            capture.token_usage.is_zero(),
+            "a skipped writer must not report an MCP call"
+        );
     }
 }
 

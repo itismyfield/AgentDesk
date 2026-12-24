@@ -17,14 +17,9 @@ class MessageOutboxInsertAuditTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def test_replay_hold_notice_exact_helper_is_allowed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.write_insert(root, "src/db/replay_disposition/hold_notice/outbox.rs")
-            self.assertEqual(audit(root), [])
-
     def test_replay_hold_notice_adjacent_producers_are_rejected(self):
         relatives = {
+            "src/db/replay_disposition/hold_notice/outbox.rs",
             "src/db/replay_disposition/hold_notice/outbox_retry.rs",
             "src/db/replay_disposition/hold_notice/outboxes.rs",
             "src/db/replay_disposition/hold_notice/outbox/producer.rs",

@@ -21,14 +21,13 @@ pub mod system_prompt_audit;
 
 pub use channel_recent_context::{ChannelRecentContextManifestInput, load_channel_recent_context};
 pub use channel_vm::ChannelContext;
-pub use manifest::RecoveryContextManifestInput;
 
 use layer_rendering::{
     api_friction_guidance, context_compression_guidance, shared_agent_rules_lookup,
 };
 use manifest::{
     build_prompt_manifest, channel_recent_context_manifest_layer, prompt_manifest_layer,
-    recovery_context_manifest_layer, role_prompt_manifest_layer,
+    role_prompt_manifest_layer,
 };
 use memory_guidance::proactive_memory_guidance;
 
@@ -227,7 +226,6 @@ pub fn build_system_prompt(
         is_claude_harness,
         None,
         None,
-        None,
     )
     .system_prompt
 }
@@ -247,7 +245,6 @@ pub fn build_system_prompt_with_manifest(
     memory_settings: Option<&ResolvedMemorySettings>,
     memento_mcp_available: bool,
     is_claude_harness: bool,
-    recovery_context: Option<&RecoveryContextManifestInput<'_>>,
     channel_recent_context: Option<&ChannelRecentContextManifestInput>,
     turn_id: Option<&str>,
 ) -> BuiltSystemPrompt {
@@ -585,17 +582,6 @@ pub fn build_system_prompt_with_manifest(
             None,
         );
     }
-    match recovery_context_manifest_layer(recovery_context) {
-        Ok(layer) => prompt_manifest_layers.push(layer),
-        Err(error) => {
-            tracing::warn!(
-                target: "agentdesk.prompt_manifest",
-                "failed to record recovery_context prompt manifest layer: {error}"
-            );
-            prompt_manifest_layers
-                .push(recovery_context_manifest_layer(None).expect("disabled recovery layer"));
-        }
-    }
     prompt_manifest_layers.push(channel_recent_context_manifest_layer(
         channel_recent_context,
     ));
@@ -627,12 +613,7 @@ pub fn build_system_prompt_with_manifest(
             .layers
             .iter()
             .filter(|layer| {
-                layer.enabled
-                    && matches!(
-                        layer.layer_name.as_str(),
-                        manifest::RECOVERY_CONTEXT_LAYER_NAME
-                            | manifest::CHANNEL_RECENT_CONTEXT_LAYER_NAME
-                    )
+                layer.enabled && layer.layer_name == manifest::CHANNEL_RECENT_CONTEXT_LAYER_NAME
             })
             .fold(0_i64, |sum, layer| {
                 sum.saturating_add(layer.original_bytes.max(0))

@@ -23,25 +23,6 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn spawn_if_enabled<P, L, A, B>(
-    config: &WriterConfig,
-    writer: ChannelWriter<P, L, A>,
-    provider: ShadowProvider,
-    bindings: Arc<B>,
-    stop: watch::Receiver<bool>,
-    resumed: watch::Sender<bool>,
-) -> Option<JoinHandle<Option<StopCause>>>
-where
-    P: DiscordPort,
-    L: DeliveryLease + 'static,
-    A: AlarmSink + 'static,
-    B: BindingEvents,
-{
-    let watches = (stop, resumed, watch::channel(None).0, Owing::default());
-    native_input::spawn_native(config, None, writer, provider, bindings, watches, None)
-}
-
-#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_projecting<P, L, A, B>(
     config: &WriterConfig,
     readers: Option<ReaderConfig>,

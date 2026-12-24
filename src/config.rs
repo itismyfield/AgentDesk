@@ -9,8 +9,7 @@ pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
 pub use runtime_settings::{
-    ProviderConfig, PublicationPermitMode, RelayVerdictSource, RuntimeSettingsConfig,
-    default_provider_tui_hosting,
+    ProviderConfig, RelayVerdictSource, RuntimeSettingsConfig, default_provider_tui_hosting,
 };
 /// Runtime-validation fixtures for the tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -53,7 +52,6 @@ pub mod remote_agents;
 pub mod retired_providers;
 mod routines_config;
 mod server_surface;
-mod tool_activity_display;
 pub mod transcript_homes;
 pub use config_path::resolved_config_path;
 pub use database_values::DatabaseConfig;
@@ -69,7 +67,6 @@ pub use peer_filter::PeerFilterMode;
 pub use prompt_manifest_retention::{PromptManifestRetentionConfig, PromptManifestVisibilityKind};
 pub use routines_config::RoutinesConfig;
 pub use server_surface::{BrowserGuardMode, ServerConfig};
-pub use tool_activity_display::{PlaceholderConfig, ToolActivityDisplay};
 pub mod workspaces;
 pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
@@ -136,8 +133,6 @@ pub struct Config {
     pub cluster: ClusterConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub kanban: KanbanConfig,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub placeholder: PlaceholderConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub runtime: RuntimeSettingsConfig,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -367,19 +362,6 @@ mod runtime_hook_registry_config_tests {
         let empty: RuntimeSettingsConfig = serde_yaml::from_str("{}").unwrap();
         assert_eq!(empty.tui_hook_buffer_ttl_secs, None);
         assert_eq!(empty.tui_unclaimed_stop_delay_ms, None);
-    }
-
-    #[test]
-    #[rustfmt::skip]
-    fn publication_permit_modes_are_additive_and_default_legacy() {
-        let default = RuntimeSettingsConfig::default();
-        assert_eq!(default.publication_permit_mode, PublicationPermitMode::Legacy);
-        assert!(!serde_yaml::to_string(&default).unwrap().contains("publication_permit_mode"));
-        for (name, mode) in [("legacy", PublicationPermitMode::Legacy), ("observe", PublicationPermitMode::Observe), ("enforce", PublicationPermitMode::Observe)] {
-            let parsed: RuntimeSettingsConfig = serde_yaml::from_str(&format!("publication_permit_mode: {name}")).unwrap();
-            assert_eq!(parsed.publication_permit_mode, mode);
-            assert_eq!(mode.records_publication_observations(), mode != PublicationPermitMode::Legacy);
-        }
     }
 
     #[test]
@@ -710,7 +692,6 @@ impl Default for Config {
             database: DatabaseConfig::default(),
             cluster: ClusterConfig::default(),
             kanban: KanbanConfig::default(),
-            placeholder: PlaceholderConfig::default(),
             runtime: RuntimeSettingsConfig::default(),
             routines: RoutinesConfig::default(),
             onboarding: OnboardingConfig::default(),

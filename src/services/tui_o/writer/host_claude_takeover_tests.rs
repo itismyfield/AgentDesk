@@ -401,7 +401,7 @@ async fn exercise_protected_thread_restart(
         root.join("old-B")
     })
     .await;
-    *f.io.custody.lock().unwrap() = Ok(Custody::Active);
+    *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(None));
     let nonce = mark_fixture_launch(&f, SESSION, false);
     let path = f.file("new-C", &closed_reply(SESSION, "new-C", "only C"));
     let source = f.binds.source(f.root(), &nonce, &path);
@@ -564,7 +564,7 @@ async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent
 #[cfg(unix)]
 async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u64, old_body: bool) {
     use crate::services::tui_o::cutover::{
-        BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
+        BodyClaim, IdentityError,
         intake_route::{IntakeRoute, test_probe::route_for_placement},
     };
     use crate::services::tui_o::writer::{
@@ -625,12 +625,7 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
     );
     let tmux = f.binds.tmux.clone();
     let body = BodyClaim::tmux(channel, Some(&tmux));
-    let legacy_posts = std::cell::Cell::new(0);
-    let send = || async { legacy_posts.set(legacy_posts.get() + 1) };
-    assert_eq!(
-        claim_then_send_at(BodySite::WatcherStreaming, Some(body), send).await,
-        Err(IdentityError::ChildDeliveryHeld)
-    );
+    assert_eq!(body.peek(), Err(IdentityError::ChildDeliveryHeld));
     append(&next, &closed_reply(NEXT, "D", "only D"));
     if old_body {
         let log = f.io.bindings(channel, ShadowProvider::Claude);
@@ -657,12 +652,8 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
         posted.expect("the verified next input must outlive the replaced source-less launch");
         assert_eq!(f.init(), [(source, 0)]);
         assert_eq!(f.body_posts(), ["only D"]);
-        assert_eq!(
-            claim_then_send_at(BodySite::WatcherStreaming, Some(body), send).await,
-            Ok(BodySend::OwnedByO)
-        );
+        assert_eq!(body.peek(), Ok(true));
     }
-    assert_eq!(legacy_posts.get(), 0);
     f.stop_host().await;
 }
 
@@ -1055,7 +1046,7 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
             Some(source_id_for(SESSION, &old).unwrap())
         },
         |io, _| {
-            *io.custody.lock().unwrap() = Ok(Custody::Active);
+            *io.custody.lock().unwrap() = Ok(Custody::PendingStart(None));
         },
     )
     .await;

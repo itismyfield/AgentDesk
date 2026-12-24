@@ -4,6 +4,7 @@ mod agent_telemetry;
 pub mod agents;
 mod agents_crud;
 mod agents_input_result;
+mod agents_remote_requests;
 mod agents_setup;
 mod agents_turn_deliver;
 mod agents_turn_target;
