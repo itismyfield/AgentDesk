@@ -236,7 +236,7 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     let Takeover {
         harness,
         io,
-        tasks: _tasks,
+        tasks,
         _reserved,
     } = hosted_over_old(CODEX).await;
     let clear = cutover::pause_codex_first(CODEX).unwrap();
@@ -251,7 +251,8 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     }
     let halted = io.alarms.halted();
     assert_eq!(adoption(CODEX), Adoption::Committed, "{halted:?}");
-    assert_eq!(init_sources(&harness, CODEX), [(source, 0)]);
+    assert_eq!(init_sources(&harness, CODEX), [(source.clone(), 0)]);
+    restart_posts_nothing(&harness, tasks, &source).await;
 }
 
 #[tokio::test]
