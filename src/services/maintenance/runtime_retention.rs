@@ -24,7 +24,6 @@ pub fn regular_file_expired(path: &Path, cutoff: SystemTime) -> bool {
     regular_file_modified(path).is_some_and(|timestamp| expired(timestamp, cutoff))
 }
 
-/// Atomically move a locked record out of its active scan directory.
 pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
     let active = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let scope = active.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -43,7 +42,6 @@ pub fn archive(path: &Path, age: Duration, reason: &str) -> io::Result<()> {
     let slot = scoped.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&slot)?;
     let destination = slot.join(name);
-    // A failed rename leaves only an empty slot under archive/, which no sweep scans.
     fs::rename(path, &destination)?;
     tracing::info!(
         path = %path.display(),

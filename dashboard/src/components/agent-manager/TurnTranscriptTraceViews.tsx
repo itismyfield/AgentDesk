@@ -15,7 +15,7 @@ import {
 import { cn } from "../common/KitPrimitives";
 import { TurnToolCallList, type TurnToolCall, type TurnToolCallStatus } from "./TurnToolCallList";
 import type { TranscriptTranslator } from "./TurnTranscriptModel";
-import { parseTranscriptDate, transcriptSelectionLabel } from "./turn-transcript-utils";
+import { formatTranscriptTimestamp, parseTranscriptDate } from "./turn-transcript-utils";
 
 export const EST_TURN_TOKEN_BUDGET_LIMIT = 32_000;
 export const MAX_TOKEN_BUDGET_TURNS = 16;
@@ -193,7 +193,7 @@ export function buildTurnTokenBudget(
       id: transcript.turn_id,
       tokens: estimateTranscriptTokens(transcript),
       model: providerMeta?.id,
-      label: transcriptSelectionLabel(transcript, isKo),
+      label: formatTranscriptTimestamp(transcript.created_at, isKo),
     };
   });
 

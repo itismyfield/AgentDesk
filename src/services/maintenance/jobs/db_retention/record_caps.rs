@@ -1,9 +1,5 @@
-//! Caps the postmortem record tables (archives, audit and termination logs, trend and
-//! event rows) so they keep a bounded window instead of growing forever.
-
 use super::*;
 
-// `stat_date` is a zero-padded `YYYY-MM-DD` string, so text order is date order.
 const STAT_DATE: &str = "stat_date < to_char(CURRENT_DATE - $1::INT, 'YYYY-MM-DD')";
 
 const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
@@ -11,14 +7,11 @@ const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
              ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY seq DESC) AS newest \
          FROM agent_recovery_checkpoint_events) ranked WHERE newest <= 8)";
 
-// An issue row is the GitHub-issue dedupe record and is not touched after the issue exists, so
-// it goes only once no event of its fingerprint is left and its last record is past $1 days.
 const API_FRICTION_ISSUE: &str = "COALESCE(last_event_at, updated_at, created_at) \
          < NOW() - ($1::INT || ' days')::INTERVAL \
      AND NOT EXISTS (SELECT 1 FROM api_friction_events e \
          WHERE e.fingerprint = api_friction_issues.fingerprint)";
 
-// Runs after the archive copies, so a row archived this pass gets its archive window.
 const CAPS: [(&str, &str, i32); 10] = [
     (
         "session_transcripts_archive",
@@ -86,8 +79,6 @@ mod tests {
             .unwrap_or_else(|err| panic!("read survivors `{sql}`: {err}"))
     }
 
-    // `(table, key column, insert binding key as $1 and age in days as $2, window days)`.
-    // The windows are the agreed policy, written out rather than read from the constants.
     const AGE: &str = "NOW() - ($2::INT || ' days')::INTERVAL";
     fn capped_tables() -> Vec<(&'static str, &'static str, String, i32)> {
         vec![
@@ -160,8 +151,6 @@ mod tests {
         ]
     }
 
-    /// Each capped table keeps the row a day inside its window and loses the row a day
-    /// past it; a transcript archived in the same pass stays in the archive.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_caps_record_tables_to_their_windows() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -182,8 +171,6 @@ mod tests {
                     .unwrap_or_else(|err| panic!("seed {table} {key}: {err}"));
             }
         }
-        // 179 days is past the hot window but inside the archive window. The ids stay
-        // clear of the `session_transcripts` sequence the hot row draws from.
         for (id, key, age) in [(1_000_001_i64, "old", 181), (1_000_002, "new", 179)] {
             sqlx::query(
                 "INSERT INTO session_transcripts_archive (id, turn_id, created_at) \

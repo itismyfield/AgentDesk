@@ -19,8 +19,7 @@ vi.mock("@tanstack/react-virtual", () => ({
 
 const tr = (_: string, en: string) => en;
 const transcript = (turn: string, createdAt: string, durationMs: number, patch: Partial<SessionTranscript> = {}): SessionTranscript => ({
-  id: 1, turn_id: turn, session_key: null, channel_id: null, agent_id: null, provider: "codex", dispatch_id: null, kanban_card_id: "card-1",
-  dispatch_title: `[impl] ${turn}`, card_title: null, github_issue_number: null, user_message: "Fix the relay", assistant_message: "", duration_ms: durationMs,
+  id: 1, turn_id: turn, session_key: null, channel_id: null, agent_id: null, provider: "codex", dispatch_id: null, user_message: "Fix the relay", assistant_message: "", duration_ms: durationMs,
   created_at: createdAt, events: [], ...patch,
 });
 const TRANSCRIPTS = [
