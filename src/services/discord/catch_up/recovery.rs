@@ -244,7 +244,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             prior
         }
     };
-    let capacity = catch_up_remaining_queue_capacity(mailbox.intervention_queue.len());
     let current_bot = context.current_bot_user_id;
     let noticed = classification::noticed_messages(history.scanned, current_bot);
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
@@ -464,17 +463,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             }
             continue;
         }
-        let count = match &mut phase {
-            Phase::Checkpoint(p) => p.stats.recovered,
-            Phase::Unanswered(p) => {
-                p.stats.eligible += 1;
-                debug_assert!(should_phase2_recover_message(mid, p.checkpoint, &known));
-                p.stats.enqueued
-            }
-        };
-        if count >= capacity {
-            phase.defer(context, channel_id, mid, &history, Block::Capacity);
-            break;
+        if let Phase::Unanswered(p) = &mut phase {
+            p.stats.eligible += 1;
+            debug_assert!(should_phase2_recover_message(mid, p.checkpoint, &known));
         }
         let enqueue = o_threads::enqueue_recovered_message(
             context,
@@ -487,6 +478,10 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         .await;
         let commit = classify_phase2_enqueue_commit(&enqueue);
         let safe_commit = match commit {
+            Phase2EnqueueCommit::Capacity => {
+                phase.defer(context, channel_id, mid, &history, Block::Capacity);
+                break;
+            }
             Phase2EnqueueCommit::Deferred => false,
             Phase2EnqueueCommit::LastItemDedup => catch_up_last_item_dedup_is_checkpoint_safe(
                 mailbox_snapshot(shared, channel_id)

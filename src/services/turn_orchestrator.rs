@@ -431,6 +431,7 @@ enum_labels!(
         /// closed or oneshot dropped). Surfaced only at the handle layer.
         ActorUnreachable => "actor_unreachable",
         MailboxClosed => "mailbox_closed",
+        RecoveryQueueFull => "recovery_queue_full",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -1714,6 +1715,12 @@ fn input_mailbox_step(
             }
             if queued_head::all_sources_submitted(&state, &intervention) {
                 let reason = EnqueueRefusalReason::AlreadyActiveTurn;
+                let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
+                return state;
+            }
+            if observed.is_some() && state.intervention_queue.len() >= MAX_INTERVENTIONS_PER_CHANNEL
+            {
+                let reason = EnqueueRefusalReason::RecoveryQueueFull;
                 let _ = reply.send(EnqueueInterventionResult::refused(reason, Vec::new()));
                 return state;
             }

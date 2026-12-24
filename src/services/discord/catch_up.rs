@@ -69,8 +69,8 @@ use phase2::catch_up_enqueue_accepted;
 use phase2::{
     Phase2EnqueueCommit, Phase2Frontier, Phase2PreGate, Phase2RecoveryStats,
     advance_phase2_checkpoint, catch_up_last_item_dedup_is_checkpoint_safe,
-    catch_up_remaining_queue_capacity, classify_phase2_enqueue_commit,
-    log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
+    classify_phase2_enqueue_commit, log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out,
+    phase2_pre_gate,
 };
 #[cfg(test)]
 use restart_notice::is_restart_gap_notice;
