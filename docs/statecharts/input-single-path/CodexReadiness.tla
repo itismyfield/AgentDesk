@@ -253,17 +253,20 @@ CodexPendingEventuallyDelivered == \A i \in Ids : <>(r.effects[i] = 1)
 
 StopPolicyInit ==
     \E route \in {"live", "recovered"}, screen \in {"working", "narrow", "unread", "modal"},
+       signal \in {"clear", "asks", "unread"},
        source \in {"owned", "foreign", "unread", "old"},
        record \in {"open", "ended", "unnamed"},
        hook \in {"none", "same", "same_then_activity", "foreign"}:
-       r = [route |-> route, screen |-> screen, source |-> source, record |-> record,
+       r = [route |-> route, screen |-> screen, signal |-> signal, source |-> source, record |-> record,
             stopHook |-> hook, phase |-> "requested", keys |-> 0, retryUsed |-> FALSE]
 
 StopOwnedOpen == r.source = "owned" /\ r.record = "open"
 StopHookAllows == r.stopHook # "same"
-StopModalAllows == r.screen # "modal"
+StopModalAllows == r.signal = "clear"
+StopGateReadsModal == IF Mode \in {"stop-policy-before", "stop-policy-screen"}
+                      THEN r.screen # "modal" ELSE StopModalAllows
 StopPermission == StopOwnedOpen /\ StopHookAllows /\ StopModalAllows
-StopPolicyGate == StopOwnedOpen /\ StopModalAllows /\
+StopPolicyGate == StopOwnedOpen /\ StopGateReadsModal /\
     (Mode = "stop-policy-before" \/ StopHookAllows) /\
     (Mode # "stop-policy-before" \/ r.screen = "working")
 StopPolicyPin == /\ r.phase = "requested"
@@ -274,8 +277,8 @@ StopPolicyEnd == /\ r.phase = "pinned" /\ r.record = "open"
                  /\ r' = [r EXCEPT !.record = "ended"]
 StopPolicyReplace == /\ r.phase = "pinned" /\ r.source = "owned"
                      /\ r' = [r EXCEPT !.source = "foreign"]
-StopPolicyModal == /\ r.phase = "pinned" /\ r.screen # "modal"
-                   /\ r' = [r EXCEPT !.screen = "modal"]
+StopPolicyModal == /\ r.phase = "pinned" /\ r.signal = "clear"
+                   /\ \E signal \in {"asks", "unread"} : r' = [r EXCEPT !.signal = signal]
 StopPolicyWrite == /\ r.phase = "pinned"
                    /\ LET permit == Mode = "stop-policy-no-recheck" \/ StopPolicyGate
                        IN r' = [r EXCEPT !.phase = IF permit THEN "sent" ELSE "held",
