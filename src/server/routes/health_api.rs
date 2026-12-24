@@ -232,27 +232,18 @@ fn ensure_startup_doctor_state_reason(
     }
 }
 
-fn skipped_mailbox_repair_response(
-    status: StatusCode,
-    safety_gate: &'static str,
-    skipped_reason: &'static str,
-    provider: Option<&str>,
-    post_repair_mailbox: Option<&health::ProviderMailboxState>,
-) -> Response {
-    let mut body = serde_json::json!({
-        "ok": false,
-        "applied": false,
-        "skipped": true,
-        "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-        "safety_gate": safety_gate,
-        "skipped_reason": skipped_reason,
-        "post_repair_mailbox": post_repair_mailbox,
-        "post_repair_watcher_inflight": null
-    });
+fn missing_mailbox(reason: &'static str, provider: Option<&str>) -> Response {
+    let mut body = session_repair::skipped(
+        crate::domain::fix_safety::FixSafety::SafeLocalRepair,
+        "mailbox_not_found",
+        reason,
+        &serde_json::Value::Null,
+        &serde_json::Value::Null,
+    );
     if let Some(provider) = provider {
         body["provider"] = serde_json::Value::String(provider.to_owned());
     }
-    (status, Json(body)).into_response()
+    (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
 fn discord_control_registry<'a>(
@@ -361,24 +352,18 @@ pub async fn stale_mailbox_repair_handler(
         }
     };
 
-    let provider_filter = match request
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|provider| !provider.is_empty())
-    {
-        Some(provider) => match ProviderKind::from_str(provider) {
-            Some(provider) => Some(provider),
-            None => {
+    let provider_filter =
+        if let Some(raw) = super::respond::trimmed_nonempty(request.provider.as_deref()) {
+            let Some(provider) = ProviderKind::from_str(raw) else {
                 return legacy_health_error(
-                    AppError::bad_request("invalid provider").with_context("provider", provider),
+                    AppError::bad_request("invalid provider").with_context("provider", raw),
                 )
                 .into_response();
-            }
-        },
-        None => None,
-    };
-
+            };
+            Some(provider)
+        } else {
+            None
+        };
     let channel_id = ChannelId::new(request.channel_id);
     let global_handle = if provider_filter.is_none() {
         crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel_id)
@@ -387,58 +372,46 @@ pub async fn stale_mailbox_repair_handler(
     };
     let before = if let Some(provider) = provider_filter.as_ref() {
         let Some(registry) = state.health_registry.as_ref() else {
-            return skipped_mailbox_repair_response(
-                StatusCode::NOT_FOUND,
-                "mailbox_not_found",
-                "provider-scoped mailbox registry unavailable",
-                None,
-                None,
-            );
+            return missing_mailbox("provider-scoped mailbox registry unavailable", None);
         };
         let Some(state) =
             health::provider_channel_mailbox_state(registry, provider.as_str(), request.channel_id)
                 .await
         else {
-            return skipped_mailbox_repair_response(
-                StatusCode::NOT_FOUND,
-                "mailbox_not_found",
+            return missing_mailbox(
                 "no provider-scoped mailbox exists for channel",
                 Some(provider.as_str()),
-                None,
             );
         };
         state
     } else {
         let Some(handle) = global_handle.as_ref() else {
-            return skipped_mailbox_repair_response(
-                StatusCode::NOT_FOUND,
-                "mailbox_not_found",
-                "no mailbox handle exists for channel",
-                None,
-                None,
-            );
+            return missing_mailbox("no mailbox handle exists for channel", None);
         };
         health::ProviderMailboxState::from_snapshot(request.channel_id, &handle.snapshot().await)
     };
-    if request.expected_has_cancel_token.is_some()
-        && request.expected_has_cancel_token != Some(before.has_cancel_token)
+    let conflict = if request
+        .expected_has_cancel_token
+        .is_some_and(|expected| expected != before.has_cancel_token)
     {
-        return skipped_mailbox_repair_response(
-            StatusCode::CONFLICT,
+        Some((
             "expected_evidence_mismatch",
             "mailbox evidence changed before repair",
-            None,
-            Some(&before),
+        ))
+    } else if before.holds_input {
+        Some(("queue_not_empty", "live queue evidence exists"))
+    } else {
+        None
+    };
+    if let Some((gate, reason)) = conflict {
+        let body = session_repair::skipped(
+            crate::domain::fix_safety::FixSafety::SafeLocalRepair,
+            gate,
+            reason,
+            &before,
+            &serde_json::Value::Null,
         );
-    }
-    if before.holds_input {
-        return skipped_mailbox_repair_response(
-            StatusCode::CONFLICT,
-            "queue_not_empty",
-            "live queue evidence exists",
-            None,
-            Some(&before),
-        );
+        return (StatusCode::CONFLICT, Json(body)).into_response();
     }
 
     let registry = state.health_registry.as_deref();
@@ -683,7 +656,7 @@ fn card_response(
                 StatusCode::BAD_REQUEST => "invalid_card",
                 _ => "card_post_failed",
             };
-            (status, Json(serde_json::json!({"ok":false,"error":error}))).into_response()
+            super::respond::fail(status, error).into_response()
         }
     }
 }

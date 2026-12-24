@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::{
     Asked as Queried, Author, Body, Patch, Reason, Scope, cursor_position, database_unavailable,
-    default_limit, error, explained, next_cursor, page_limit, revalidated, strict_body,
-    strict_query,
+    default_limit, error, explained, json_result, next_cursor, page_limit, revalidated,
+    strict_body, strict_query,
 };
 use crate::db::projects::board::{self, ItemFilter, ProjectItemCard, Sources};
 use crate::db::projects::control::{self, Action};
@@ -194,9 +194,7 @@ pub async fn transfer(
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
     let moved = moving::transfer(&scope.pool, workspaces, (&id, &item), &body, &actor).await;
-    Ok(Json(ProjectItemMoveResponse {
-        moved: moved.map_err(error)?,
-    }))
+    json_result(moved.map(|moved| ProjectItemMoveResponse { moved }))
 }
 
 pub async fn repin(
@@ -249,9 +247,7 @@ pub async fn start(
     let uid = uid(&scope, &id, &item).await?;
     let (workspaces, at) = (&scope.config.workspaces, (&*at.stage, &*at.key));
     let run = runs::claim(&scope.pool, workspaces, uid, at, &actor).await;
-    Ok(Json(ProjectRunResponse {
-        run: run.map_err(error)?,
-    }))
+    json_result(run.map(|run| ProjectRunResponse { run }))
 }
 
 pub async fn ask(
@@ -263,7 +259,5 @@ pub async fn ask(
     let asked = strict_body(body)?;
     let uid = uid(&scope, &id, &item).await?;
     let run = runs::ask(&scope.pool, &scope.config.workspaces, uid, asked, &actor).await;
-    Ok(Json(ProjectRunResponse {
-        run: run.map_err(error)?,
-    }))
+    json_result(run.map(|run| ProjectRunResponse { run }))
 }
