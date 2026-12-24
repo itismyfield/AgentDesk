@@ -1,6 +1,7 @@
 //! Complete root records only; the screen and file age never establish activity.
 use super::source::{Source, Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, LocalCommand};
+use crate::services::tui_o::shadow::capture::{read_at, update_guard};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -36,6 +37,7 @@ pub(super) struct Frame {
     pub continued: u64,
     pub progress: Option<(u64, DateTime<Utc>)>,
     pub through: u64,
+    pub guard: Vec<u8>,
     pub partial: Vec<u8>,
     pub children: super::background::Children,
 }
@@ -74,11 +76,14 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
         continued: 0,
         progress: None,
         through: 0,
+        guard: Vec::new(),
         partial: Vec::new(),
         children: Default::default(),
     });
+    let guard_len = frame.guard.len() as u64;
     if stamp.len < frame.stamp.len
-        || (stamp.len == frame.stamp.len && stamp.modified != frame.stamp.modified)
+        || (guard_len > 0
+            && read_at(&file, frame.through - guard_len, guard_len).ok()? != frame.guard)
     {
         return None;
     }
@@ -89,6 +94,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
     loop {
         let floor = frame.through - line.len() as u64;
         let read = reader.read_until(b'\n', &mut line).ok()?;
+        update_guard(&mut frame.guard, &line[line.len() - read..]);
         frame.through += read as u64;
         if line.len() > crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES {
             return None;

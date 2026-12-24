@@ -34,7 +34,7 @@
 - [code, "", {release_after: none}, release_after, unknown_name]
 - [code, "", {colour: 1}, "", malformed]
 - [code, "", {roles: {verifier: [{provider: claude}]}}, "roles.verifier[0]", malformed]
-- [code, "", {roles: {verifier: [{agent: ch-ad, provider: codex}]}}, "roles.verifier[0]", unknown_name]
+- [code, "", {roles: {verifier: [{agent: ch-ad, provider: antigravity}]}}, "roles.verifier[0]", unknown_name]
 - [code, "", {roles: {verifier: [{lane: lane_dots, provider: claude}]}}, "roles.verifier[0]", unknown_name]
 - [code, "", {roles: {verifier: [{agent: project-agentdesk, provider: codex, effort: max}]}}, "roles.verifier[0]", model_needs_lane]
 - [code, "", {roles: {reviewer: [{lane: lane_mac, provider: codex}]}}, stages.design_review.run.agent, judge_without_other_subject]
