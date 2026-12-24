@@ -42,12 +42,14 @@ pub(crate) struct RunAnchor {
     /// Each joined anchor with the start of the record that placed it, in record order.
     pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
+    pub(crate) pieces: Vec<(u64, bool)>,
 }
 
 impl RunAnchor {
     pub(crate) fn opened(start: u64) -> Self {
         Self {
             start,
+            pieces: vec![(start, false)],
             ..Self::default()
         }
     }
@@ -145,6 +147,19 @@ impl Anchors {
         };
         self.state().views.insert(source.clone(), view);
         true
+    }
+
+    pub(crate) fn ticketless(&self, source: &SourceId) -> Vec<(u64, u64)> {
+        let state = self.state();
+        let runs = state.views.get(source).into_iter().flat_map(|v| &v.runs);
+        runs.filter_map(|run| Some((&run.pieces, run.end?)))
+            .flat_map(|(pieces, end)| {
+                let ends = pieces.iter().skip(1).map(|next| next.0).chain([end]);
+                pieces.iter().zip(ends)
+            })
+            .filter(|((at, ticketed), end)| !ticketed && at < end)
+            .map(|((at, _), end)| (*at, end))
+            .collect()
     }
 
     /// Durable bindings, read back at start; a later line for the same run wins.
