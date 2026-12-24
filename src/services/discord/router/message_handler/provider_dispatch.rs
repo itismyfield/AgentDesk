@@ -634,6 +634,10 @@ mod herdr {
             self.confirmed(owner, record, target)
         }
 
+        fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
+            Some(self.input_hold_notice("codex"))
+        }
+
         fn save_settings_resume(
             &self,
             record: &HostedExecution,
@@ -740,15 +744,19 @@ mod herdr {
         }
 
         fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
-            let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
-            let post = crate::services::discord::queue_io::retained_notice::input_hold;
-            Some(Arc::new(move |nonce: &str, hold: &str| {
-                runtime.block_on(post(&pool, "claude", channel, (nonce, hold)))
-            }))
+            Some(self.input_hold_notice("claude"))
         }
     }
 
     impl BootPorts<'_> {
+        fn input_hold_notice(&self, provider: &'static str) -> Arc<herdr_turn::HoldNotice> {
+            let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
+            let post = crate::services::discord::queue_io::retained_notice::input_hold;
+            Arc::new(move |nonce: &str, hold: &str| {
+                runtime.block_on(post(&pool, provider, channel, (nonce, hold)))
+            })
+        }
+
         /// Waits on the channel's transition lease as any transition claim does.
         fn lease(&self) -> Result<UnplacedLease, String> {
             let shared = self.shared.ok_or("no channel lease")?;
