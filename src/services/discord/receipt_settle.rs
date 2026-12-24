@@ -518,9 +518,7 @@ impl FinalizerClear {
                 FinalizerOutcome::Fixed(TerminalOutcome::Failed)
             }
             TerminalEvent::Cancel => FinalizerOutcome::Fixed(TerminalOutcome::Cancelled),
-            TerminalEvent::GateTimeout { .. } | TerminalEvent::OperatorRelease(_) => {
-                FinalizerOutcome::Fixed(TerminalOutcome::Failed)
-            }
+            TerminalEvent::GateTimeout { .. } => FinalizerOutcome::Fixed(TerminalOutcome::Failed),
             // The terminated host, which the Herdr census keeps unnamed here, ends as a stop.
             #[cfg(unix)]
             other if other.is_mute_settlement() => {
