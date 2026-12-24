@@ -25,6 +25,13 @@ fn failed(step: &str) -> impl FnOnce(Error) -> StoreError + '_ {
     move |error| StoreError::Rejected(format!("agy {step}: {error:?}"))
 }
 
+fn try_custody<T>(result: Result<T, Error>, step: &str) -> Result<Option<T>, StoreError> {
+    match result {
+        Err(Error::Store(error)) if error.would_block() => Ok(None),
+        other => other.map(Some).map_err(failed(step)),
+    }
+}
+
 pub fn record_custody_scan(root: &Path, channels: impl IntoIterator<Item = u64>) {
     if channels
         .into_iter()
@@ -103,25 +110,23 @@ pub async fn recover_custody(
         return Ok(false);
     }
     let execution = header.execution_nonce;
-    let states = survey(root, channel)?;
     let mut settled = true;
-    for state in states.into_iter().filter(|state| !state.autonomous()) {
-        let Some(live) = state
-            .live
-            .as_ref()
-            .filter(|live| live.execution_nonce == execution)
-        else {
-            settled &= state.is_terminal();
-            continue;
-        };
-        if state.is_terminal() {
+    for state in survey(root, channel)? {
+        if state.autonomous() || state.is_terminal() {
             continue;
         }
+        let owner = state.live.as_ref();
+        let Some(live) = owner.filter(|live| live.execution_nonce == execution) else {
+            settled = false;
+            continue;
+        };
         let mut plan = state.sealed().then(|| state.restore_plan()).transpose()?;
         let origin = live.origin.as_ref();
-        let mut activity =
-            LiveReplay::open_recorded(root, gate, epoch, state.lease(), execution, origin)
-                .map_err(failed("activity custody held"))?;
+        let open = LiveReplay::open_recorded(root, gate, epoch, state.lease(), execution, origin);
+        let Some(mut activity) = try_custody(open, "activity custody held")? else {
+            settled = false;
+            continue;
+        };
         if plan.is_none() {
             let key = state.lease().key;
             let (mut prompt, unsent) =
@@ -238,20 +243,17 @@ pub async fn recover_custody(
                 drop(Translations::take((key, execution)));
             }
         }
-        match activity.drain_all(port, delivery).await {
-            Ok(Progress::Complete) => {}
-            progress => {
-                tracing::warn!(channel, ?progress, "agy activity remains in custody");
-                settled = false;
-                continue;
+        settled &= match (activity.drain_all(port, delivery).await, plan) {
+            (Ok(Progress::Complete), Some(plan)) => {
+                drop(activity);
+                finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?
             }
-        }
-        drop(activity);
-        let Some(plan) = plan else {
-            settled = false;
-            continue;
+            (Ok(Progress::Complete), None) => false,
+            (progress, _) => {
+                tracing::warn!(channel, ?progress, "agy activity remains in custody");
+                false
+            }
         };
-        settled &= finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?;
     }
     Ok(settled)
 }
@@ -551,8 +553,10 @@ pub async fn finish_recorded(
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    let replay =
-        Replay::recover_recorded(root, gate, epoch, plan).map_err(failed("replay custody held"))?;
+    let open = Replay::recover_recorded(root, gate, epoch, plan);
+    let Some(replay) = try_custody(open, "replay custody held")? else {
+        return Ok(false);
+    };
     projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
@@ -560,28 +564,24 @@ pub async fn finish_recorded(
     if progress != Progress::Complete {
         return Ok(false);
     }
+    let channel = plan.key.destination.get();
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
-            Ok(Progress::More) => {}
+            Ok(Progress::More) => continue,
             Ok(Progress::Complete) => {
                 finish_translations(&replay, port);
                 super::clear_post_alarm(port, plan.key, None);
                 return Ok(true);
             }
             Ok(Progress::UnconfirmedPost(incident)) => {
-                tracing::warn!(
-                    channel = plan.key.destination.get(),
-                    ?incident,
-                    "agy terminal POST held"
-                );
-                return Ok(false);
+                tracing::warn!(channel, ?incident, "agy terminal POST held");
             }
             Ok(Progress::Held(reason)) => {
-                tracing::warn!(channel=plan.key.destination.get(), %reason, "agy terminal delivery held");
-                return Ok(false);
+                tracing::warn!(channel, %reason, "agy terminal delivery held");
             }
             Err(error) => return Err(failed("replay failed")(error)),
         }
+        return Ok(false);
     }
     Ok(false)
 }

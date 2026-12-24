@@ -2045,6 +2045,74 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
 }
 
 #[tokio::test]
+async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
+    use crate::services::agy_acp::relay::Header;
+
+    let (temp, lease, _, plan) = recorded_twenty_chunk_turn();
+    let root = temp.path();
+    let execution = unfinished(root, 7).unwrap()[0].execution;
+    let header = Header::new(7, execution, "fixture".into());
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let port = Wire::default();
+    let effects = Effects::default();
+    effects.active.set(Some(lease));
+    let sibling = TurnLease {
+        key: TurnKey {
+            id: id(101),
+            nonce: Uuid::new_v4(),
+            ..lease.key
+        },
+        ..lease
+    };
+    let mut active =
+        LiveReplay::reserve_recorded(root, &gate, epoch, sibling, (execution, &[], None), None)
+            .unwrap();
+    let replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
+    record_custody_scan(root, [7]);
+    let relay = (root, &header, None, None);
+    let recover = || recover_custody(root, 7, relay, &gate, &port, &Delivery, &effects);
+    let finish = || finish_recorded(root, &gate, epoch, &plan, &port, &Delivery, &effects);
+    let counts = || (port.posts(), effects.releases.get());
+    assert!(!recover().await.unwrap());
+    assert!(!finish().await.unwrap());
+    assert_eq!(counts(), (0, 0));
+    assert!(effects.calls.borrow().is_empty());
+    assert!(
+        unfinished(root, 7)
+            .unwrap()
+            .iter()
+            .any(|t| t.lease == sibling && !t.sealed)
+    );
+    active.seal_unsent().unwrap();
+    drop(active);
+    assert!(!recover().await.unwrap());
+    assert_eq!(counts(), (1, 0));
+    let pending = unfinished(root, 7).unwrap();
+    assert!(matches!(pending.as_slice(), [turn] if turn.lease == lease && turn.sealed));
+    drop(replay);
+    let lock = root.join("o_store/7/agy-delivery/100.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    for (result, step) in [
+        (recover().await, "agy activity custody held:"),
+        (finish().await, "agy replay custody held:"),
+    ] {
+        assert!(matches!(result, Err(StoreError::Rejected(message)) if message.starts_with(step)));
+    }
+    assert_eq!(counts(), (1, 0));
+    std::fs::remove_dir(&lock).unwrap();
+    assert!(recover().await.unwrap());
+    let completed = (plan.body.len() + 2, 1);
+    assert_eq!(counts(), completed);
+    let calls = effects.calls.borrow().len();
+    assert!(recover().await.unwrap());
+    assert_eq!(counts(), completed);
+    assert_eq!(effects.calls.borrow().len(), calls);
+    assert!(unfinished(root, 7).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn recorded_post_alarm_stays_until_exact_evidence_without_any_repost() {
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
     let (root, lease, _, plan) = recorded_twenty_chunk_turn();
