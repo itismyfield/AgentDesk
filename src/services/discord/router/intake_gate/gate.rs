@@ -174,9 +174,10 @@ pub(in crate::services::discord) struct TurnBotIds<'a> {
     pub notify: Option<u64>,
 }
 
+#[derive(Default)]
 pub(super) struct LiveBotRoles {
     command: Option<u64>,
-    pub(super) notify: health::UtilityBotUserIdResolution,
+    notify: Option<u64>,
 }
 
 impl LiveBotRoles {
@@ -184,16 +185,11 @@ impl LiveBotRoles {
         use crate::domain::bot_role::UtilityBotRole;
 
         let Some(registry) = health::registry_for(shared) else {
-            return Self {
-                command: None,
-                notify: health::UtilityBotUserIdResolution::Unavailable,
-            };
+            return Self::default();
         };
         Self {
             command: registry.utility_bot_user_id(UtilityBotRole::Command).await,
-            notify: registry
-                .utility_bot_user_id_resolution(UtilityBotRole::Notify)
-                .await,
+            notify: registry.utility_bot_user_id(UtilityBotRole::Notify).await,
         }
     }
 
@@ -201,7 +197,7 @@ impl LiveBotRoles {
         TurnBotIds {
             allowed,
             command: self.command,
-            notify: self.notify.user_id(),
+            notify: self.notify,
         }
     }
 }

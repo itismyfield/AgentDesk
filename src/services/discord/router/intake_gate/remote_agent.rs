@@ -34,14 +34,12 @@ pub(super) async fn consumes(
     let roles = gate::LiveBotRoles::resolve(&data.shared).await;
     let settings = data.shared.settings.read().await.clone();
     let bot_ids = roles.with_allowed(&settings.allowed_bot_ids);
-    if (!message.author.bot && !settings.allows_human_input(author))
+    let known = bot_ids.is_known_sender(author);
+    if bot_ids.notify == Some(author)
+        || (!known && (message.author.bot || !settings.allows_human_input(author)))
+        || (known && !should_admit_turn_message(bot_ids, message))
         || !settings::bot_settings_allow_channel(&settings, channel)
         || should_skip_for_missing_required_mention(&settings, channel, text, bot)
-        || bot_ids.notify == Some(author)
-        || (message.author.bot
-            && (roles.notify == health::UtilityBotUserIdResolution::Unavailable
-                || !bot_ids.is_known_sender(author)
-                || !should_admit_turn_message(bot_ids, message)))
         || turn_message_rejection(
             message,
             Some(bot.get()),
