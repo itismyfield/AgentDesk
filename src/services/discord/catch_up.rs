@@ -40,6 +40,7 @@ mod o_threads;
 mod phase1_sweep;
 mod phase2;
 mod phase2_sweep;
+mod recovery;
 mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
