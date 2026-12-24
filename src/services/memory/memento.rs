@@ -223,7 +223,7 @@ impl MementoBackend {
                 .remember_guarded(config, arguments, &root.join("state/memento-writer"))
                 .await;
         }
-        self.call_tool_transport(config, tool_name, arguments, true)
+        self.call_tool_transport(config, tool_name, arguments, tool_name == "context")
             .await
             .map_err(|error| error.message)
     }
