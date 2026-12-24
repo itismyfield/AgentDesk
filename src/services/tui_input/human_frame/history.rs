@@ -13,12 +13,7 @@ mod compat_tests;
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
 mod ledger_path;
-#[cfg(unix)]
-pub mod native_row;
 pub mod notice_owner;
-mod screen;
-#[cfg(test)]
-mod screen_tests;
 pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
@@ -59,6 +54,18 @@ struct Store {
 
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn fold(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn screen_prefix(frame: &str) -> String {
+    let folded = fold(frame);
+    let header = folded
+        .find(']')
+        .map_or(0, |end| folded[..=end].chars().count());
+    folded.chars().take(256.max(header + 1)).collect()
 }
 
 pub(super) fn class_inner(text: &str) -> Option<&str> {
@@ -162,7 +169,7 @@ fn register_inner(
                 .map_or(frame, |(head, _)| head)
                 .to_string()
                 + "]",
-            screen_prefix: screen::prefix(frame),
+            screen_prefix: screen_prefix(frame),
             events: Vec::new(),
             append,
         },
@@ -223,10 +230,6 @@ pub(crate) fn known(frame: &str) -> bool {
         .entries
         .iter()
         .any(|entry| hashes.contains(&entry.class_hash))
-}
-
-pub(crate) fn screen_pending(session: &str, text: &str) -> bool {
-    screen::pending(session, text)
 }
 
 /// Claims a complete exact record once; a known record identity cannot move between attempts.
