@@ -570,7 +570,19 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if (dialect.streams() || stripped && !prompt.followup) && body.trim().is_empty() {
+        let cancelled = *stop == StopReason::Cancelled;
+        if body.trim().is_empty()
+            && (dialect.streams()
+                || cancelled
+                || !prompt.followup
+                    && (stripped
+                        || *stop == StopReason::EndTurn
+                            && prompt
+                                .output
+                                .activity
+                                .iter()
+                                .any(|(_, item)| matches!(item, Activity::Tool(_)))))
+        {
             posted = 0;
             body = "NO_REPLY".into();
         }
@@ -609,8 +621,8 @@ impl<'a> LiveReplay<'a> {
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            _ if dialect.streams() => {
-                let footer = if *stop != StopReason::Cancelled {
+            _ if dialect.streams() || cancelled => {
+                let footer = if !cancelled {
                     failed_footer(dialect)
                 } else if self.lease.key.is_autonomous(self.execution) {
                     format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")

@@ -1,4 +1,3 @@
-//! Owned auth values: callers cannot retain a complete org document.
 use super::document::OrgSchema;
 use crate::services::provider_auth_profile::{ProviderAuthProfileDef, fallback::FallbackPolicy};
 use std::collections::HashMap;

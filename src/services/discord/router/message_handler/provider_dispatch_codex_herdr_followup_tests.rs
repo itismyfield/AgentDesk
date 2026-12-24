@@ -359,6 +359,8 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         std::fs::write(&cache, models.to_string()).unwrap();
     };
     cache_window(272000);
+    let installed = json!({"models":[{"slug":"gpt-6-luna"},{"slug":"gpt-6-sol"}]});
+    std::fs::write(fx.home.join("models_cache.json"), installed.to_string()).unwrap();
     let shared = replacement_shared(&fx, "model-change");
     let select = |model: &str| select_model(&fx, &shared, model);
     let launcher = fx.launcher(None);
