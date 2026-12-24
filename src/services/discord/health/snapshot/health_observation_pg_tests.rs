@@ -304,3 +304,44 @@ fn health_timeout_consumers_keep_existing_gates() {
     });
     drop(driver);
 }
+
+#[tokio::test]
+async fn health_reads_every_channels_session_in_one_statement_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        insert_session, owner, record,
+    };
+    use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
+    const NODE: &str = "test-node";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let ids: Vec<u64> = (1..=12).map(|n| 7_651_000_000_000_000 + n).collect();
+    let hosted: Vec<_> = ids.iter().map(|id| (*id, NODE)).collect();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &hosted);
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    for (n, id) in ids.iter().enumerate() {
+        nameless_turn(&shared, poise::serenity_prelude::ChannelId::new(*id)).await;
+        if n % 3 != 0 {
+            let mut owner = owner(&id.to_string());
+            owner.discord_token_hash = shared.token_hash.clone();
+            insert_session(&pool, &record(&owner, "n-health", HostedState::Bound)).await;
+        }
+    }
+    let registry = HealthRegistry::new();
+    registry.register("claude".into(), shared).await;
+    let (body, statements) = count_statements(async {
+        serde_json::to_value(super::super::build_health_snapshot(&registry).await).unwrap()
+    })
+    .await;
+    assert_eq!(
+        body["mailboxes"].as_array().map(Vec::len),
+        Some(ids.len()),
+        "{body}"
+    );
+    assert_eq!(statements, 1);
+    drop(registry);
+    pool.close().await;
+    db.drop().await;
+}

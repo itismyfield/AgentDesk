@@ -3,29 +3,66 @@ use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookupKey, load_channel_hosted_executions_pg, load_hosted_execution_pg,
+};
 use crate::services::discord::SharedData;
 use crate::services::session_host::thread_host::{
     ReattachRoute, reattach_route, reattach_route_is_current,
 };
 use poise::serenity_prelude::ChannelId;
+use std::collections::HashMap;
 
 pub(in crate::services::discord::turn_presence::activity) async fn read_admitted(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<(String, HostedObservation, ReattachRoute)> {
-    let id = channel.get();
-    let route = reattach_route(id)?;
+    let route = reattach_route(channel.get())?;
     let pool = shared.pg_pool.as_ref()?;
     let channel_text = channel.to_string();
     let key = canonical_key(shared, provider, &channel_text);
     let HostedLookup::Found(found) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
-    reattach_route_is_current(id, provider, &route).then_some(())?;
-    let name = admitted_at(shared, provider, channel, &found, &route.endpoint)?;
+    let name = admitted_on(shared, provider, channel, &found, &route)?;
     Some((name, found, route))
+}
+
+pub(in crate::services::discord::turn_presence::activity) async fn read_admitted_names(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channels: &[ChannelId],
+) -> HashMap<ChannelId, String> {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return HashMap::new();
+    };
+    let routes: Vec<_> = channels
+        .iter()
+        .filter_map(|channel| Some((*channel, reattach_route(channel.get())?)))
+        .collect();
+    let ids: Vec<u64> = routes.iter().map(|(channel, _)| channel.get()).collect();
+    let hash = &shared.token_hash;
+    let lookups = load_channel_hosted_executions_pg(pool, provider.as_str(), hash, &ids).await;
+    let admitted = |(channel, route): (ChannelId, ReattachRoute)| {
+        let Some(HostedLookup::Found(found)) = lookups.get(&channel.get()) else {
+            return None;
+        };
+        let name = admitted_on(shared, provider, channel, found, &route)?;
+        Some((channel, name))
+    };
+    routes.into_iter().filter_map(admitted).collect()
+}
+
+fn admitted_on(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    found: &HostedObservation,
+    route: &ReattachRoute,
+) -> Option<String> {
+    reattach_route_is_current(channel.get(), provider, route).then_some(())?;
+    admitted_at(shared, provider, channel, found, &route.endpoint)
 }
 
 pub(super) fn canonical_key<'a>(
