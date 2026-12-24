@@ -94,6 +94,38 @@ fn host_scope_rejects_foreign_receipt_socket_and_node() {
 
 #[cfg(unix)]
 #[test]
+fn standby_requires_the_receipted_acp_profile_and_unchanged_home_resources() {
+    let fixture = super::test_support::agy_fixture();
+    let root = &fixture.1;
+    let id = root.file_name().unwrap().to_str().unwrap();
+    let manifest = root.join("manifest.json");
+    let receipt = root.join("receipt.json");
+    let path = root.join("config/standby.yaml");
+    let home = root.join("config/agentdesk.yaml");
+    let features = json!({"preferred_node":"test-home","capacity_aware":true});
+    let mut original = read_json(&home).unwrap();
+    original["cluster"]["nodes"] = json!({});
+    original["cluster"]["enabled"] = json!(true);
+    write(&home, &original);
+    original["cluster"]["instance_id"] = json!(format!("{id}-standby"));
+    write(&path, &original);
+    assert!(load_instance_declaration(&manifest, root, &path).is_err());
+    let mut m = read_json(&manifest).unwrap();
+    let mut r = read_json(&receipt).unwrap();
+    m["profile"]["name"] = json!("agy-acp");
+    m["profile"]["features"] = features.clone();
+    r["features"] = features;
+    write(&manifest, &m);
+    write(&receipt, &r);
+    let result = load_instance_declaration(&manifest, root, &path).unwrap();
+    assert_eq!(result.node_id, format!("{id}-standby"));
+    assert_eq!(result.instance_id, id);
+    original["database"] = json!({"port":42});
+    write(&path, &original);
+    assert!(load_instance_declaration(&manifest, root, &path).is_err());
+}
+
+#[test]
 fn host_scope_rejects_linked_manifest_and_socket_ancestor() {
     use std::os::unix::fs::symlink;
     let (_temp, root) = fixture();
@@ -122,7 +154,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     };
     let mut config = super::super::Config::default();
     config.cluster.instance_id = Some(id.into());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     let endpoint = super::super::session_hosts::EndpointConfig {
         mode: super::super::session_hosts::EndpointMode::UserDefault,
         execution_node: id.into(),
@@ -140,11 +172,11 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .channels
         .insert("41".into(), host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     config.session_hosts.herdr.default_endpoint = Some("release".into());
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
     config.session_hosts.herdr.default_endpoint = Some(host.endpoint_key.clone());
-    assert!(validate_hosts(&config, id, &host).is_ok());
+    assert!(validate_hosts(&config, id, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
             execution_node: "release".into(),
@@ -172,7 +204,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
             .herdr
             .endpoints
             .insert(host.endpoint_key.clone(), variant);
-        assert!(validate_hosts(&config, id, &host).is_err());
+        assert!(validate_hosts(&config, id, id, &host).is_err());
     }
     config.session_hosts.herdr.endpoints.clear();
     config
@@ -180,12 +212,12 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
         .herdr
         .endpoints
         .insert("release".into(), endpoint);
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
     config.session_hosts.herdr.endpoints.clear();
     config.session_hosts.herdr.channels.clear();
     config.session_hosts.herdr.default_endpoint = None;
     config.cluster.instance_id = Some(format!("test-{id}"));
-    assert!(validate_hosts(&config, id, &host).is_err());
+    assert!(validate_hosts(&config, id, id, &host).is_err());
 }
 
 #[test]
