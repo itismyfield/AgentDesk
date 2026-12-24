@@ -73,6 +73,10 @@ impl Cards {
         }
     }
 
+    pub(super) fn awaits_card(&self, key: &UnitKey) -> bool {
+        self.members.contains(key)
+    }
+
     pub(super) fn settle_membership(&mut self, key: &UnitKey) {
         let Some(last) = key.card_last_member() else {
             return;
