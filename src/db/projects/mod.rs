@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod board;
 pub mod control;
 mod error;
 pub mod evals;
@@ -9,6 +10,7 @@ pub mod pipelines;
 pub mod runs;
 #[cfg(test)]
 mod tests;
+pub mod waiting;
 
 use std::collections::BTreeMap;
 
@@ -35,6 +37,16 @@ pub enum ProjectStatus {
     Planned,
     Active,
     Archived,
+}
+
+impl ProjectStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Active => "active",
+            Self::Archived => "archived",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -74,6 +86,9 @@ pub struct Project {
     pub paid_cap_usd: Option<f64>,
     pub pipeline_revision: i64,
     pub revision: i64,
+    pub description: String,
+    pub private: bool,
+    pub owner_user_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -87,6 +102,9 @@ pub struct ProjectInput {
     pub status: ProjectStatus,
     pub max_active_items: i32,
     pub decision_agent: Option<String>,
+    pub description: String,
+    pub private: bool,
+    pub owner_user_id: String,
 }
 
 impl Default for ProjectInput {
@@ -100,6 +118,9 @@ impl Default for ProjectInput {
             status: ProjectStatus::Planned,
             max_active_items: 2,
             decision_agent: None,
+            description: String::new(),
+            private: false,
+            owner_user_id: "u_owner".to_owned(),
         }
     }
 }
@@ -112,14 +133,12 @@ fn named(id: &str) -> Result<()> {
     Err(invalid("id_invalid", "ID는 영문 소문자, 숫자, -, _ 1~64자입니다.").with_context("id", id))
 }
 
-fn fresh(expected: i64, stored: i64) -> Result<()> {
+fn fresh(what: &str, expected: i64, stored: i64) -> Result<()> {
     if expected == stored {
         return Ok(());
     }
-    let changed = conflict(
-        "revision_conflict",
-        "그사이 바뀌었습니다. 다시 읽고 고치세요.",
-    );
+    let reason = format!("{what}_revision_conflict");
+    let changed = conflict(&reason, "그사이 바뀌었습니다. 다시 읽고 고치세요.");
     Err(changed.with_context("revision", stored))
 }
 
@@ -202,22 +221,28 @@ pub(super) async fn share(conn: &mut PgConnection, id: &str) -> Result<Project> 
     found.ok_or_else(|| missing("project", id))
 }
 
-pub(super) async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
+pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
     let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR UPDATE";
     let found = one(conn, sql, id).await?;
     found.ok_or_else(|| missing("project", id))
 }
 
+macro_rules! columns {
+    () => {
+        "id, workspace_id, name, repo, umbrella_issue, status, control, stop_mode, control_epoch,
+         stage_owners, max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision,
+         description, private, owner_user_id"
+    };
+}
+
 async fn write(conn: &mut PgConnection, project: &Project) -> Result<()> {
-    sqlx::query(
-        "UPDATE projects p
-         SET (name, repo, umbrella_issue, status, control, stop_mode, control_epoch, stage_owners,
-              max_active_items, decision_agent, paid_cap_usd, pipeline_revision, revision) =
-             (n.name, n.repo, n.umbrella_issue, n.status, n.control, n.stop_mode, n.control_epoch,
-              n.stage_owners, n.max_active_items, n.decision_agent, n.paid_cap_usd,
-              n.pipeline_revision, n.revision)
-         FROM jsonb_populate_record(NULL::projects, $1) n WHERE p.id = n.id",
-    )
+    sqlx::query(concat!(
+        "UPDATE projects SET (",
+        columns!(),
+        ", updated_at) = (SELECT ",
+        columns!(),
+        ", NOW() FROM jsonb_populate_record(NULL::projects, $1)) WHERE id = $1->>'id'"
+    ))
     .bind(Json(project))
     .execute(conn)
     .await?;
@@ -246,6 +271,68 @@ async fn revise(
     Ok(())
 }
 
+pub(super) async fn claim_issue(
+    conn: &mut PgConnection,
+    (repo, number): (&str, i64),
+    project: Option<&str>,
+    item: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('project_issue'))")
+        .execute(&mut *conn)
+        .await?;
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT project_id FROM project_items
+         WHERE closes_issue AND repo = $1 AND issue_number = $2 AND uid IS DISTINCT FROM $4
+         UNION ALL
+         SELECT id FROM projects
+         WHERE repo = $1 AND umbrella_issue = $2 AND id IS DISTINCT FROM $3
+         LIMIT 1",
+    )
+    .bind(repo)
+    .bind(number)
+    .bind(project)
+    .bind(item)
+    .fetch_optional(conn)
+    .await?;
+    match owner {
+        Some(owner) => Err(error::taken().with_context("project_id", owner)),
+        None => Ok(()),
+    }
+}
+
+async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>) -> Result<()> {
+    let place = |by: &Project| (by.repo.clone(), by.umbrella_issue);
+    if before.map(place) == Some(place(next)) {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE projects SET umbrella_title = NULL, umbrella_state = NULL,
+             github_synced_at = NULL, github_error = NULL WHERE id = $1",
+    )
+    .bind(&next.id)
+    .execute(&mut *conn)
+    .await?;
+    let Some(repo) = &next.repo else {
+        return match next.umbrella_issue {
+            Some(_) => Err(invalid(
+                "project_invalid",
+                "엄브렐라 이슈에는 저장소가 있어야 합니다.",
+            )),
+            None => Ok(()),
+        };
+    };
+    let known =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM github_repos WHERE LOWER(id) = $1)");
+    if !known.bind(repo).fetch_one(&mut *conn).await? {
+        let refused = invalid("repo_not_registered", "등록한 저장소가 아닙니다.");
+        return Err(refused.with_context("repo", repo));
+    }
+    match next.umbrella_issue {
+        Some(number) => claim_issue(conn, (repo, number), Some(&next.id), None).await,
+        None => Ok(()),
+    }
+}
+
 fn valid(input: &ProjectInput) -> Result<()> {
     named(&input.id)?;
     if input.name.trim().is_empty() || !(1..=100).contains(&input.max_active_items) {
@@ -266,7 +353,7 @@ pub async fn create(
         id: input.id.clone(),
         workspace_id: input.workspace_id.clone(),
         name: input.name.clone(),
-        repo: input.repo.clone(),
+        repo: input.repo.as_ref().map(|repo| repo.to_lowercase()),
         umbrella_issue: input.umbrella_issue,
         status: input.status,
         control: Control::Running,
@@ -278,12 +365,22 @@ pub async fn create(
         paid_cap_usd: None,
         pipeline_revision: 1,
         revision: 1,
+        description: input.description.clone(),
+        private: input.private,
+        owner_user_id: input.owner_user_id.clone(),
     };
     let mut tx = pool.begin().await?;
-    sqlx::query("INSERT INTO projects SELECT * FROM jsonb_populate_record(NULL::projects, $1)")
-        .bind(Json(&project))
-        .execute(&mut *tx)
-        .await?;
+    admit(&mut tx, &project, None).await?;
+    sqlx::query(concat!(
+        "INSERT INTO projects (",
+        columns!(),
+        ") SELECT ",
+        columns!(),
+        " FROM jsonb_populate_record(NULL::projects, $1)"
+    ))
+    .bind(Json(&project))
+    .execute(&mut *tx)
+    .await?;
     revise(&mut tx, &project, definition, actor, "create").await?;
     record(
         &mut tx,
@@ -307,7 +404,7 @@ pub async fn patch(
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
     project.editable()?;
-    fresh(expected, project.revision)?;
+    fresh("project", expected, project.revision)?;
     let changes = json!(patch);
     let (input, mut next): (ProjectInput, Project) = overlaid(&project, patch)?;
     valid(&input)?;
@@ -315,6 +412,8 @@ pub async fn patch(
         let rule = "ID와 워크스페이스는 만든 뒤에 바꾸지 않습니다.";
         return Err(invalid("project_invalid", rule));
     }
+    next.repo = next.repo.map(|repo| repo.to_lowercase());
+    admit(&mut tx, &next, Some(&project)).await?;
     next.revision += 1;
     write(&mut tx, &next).await?;
     record(&mut tx, next.at(), "project_changed", actor, changes).await?;

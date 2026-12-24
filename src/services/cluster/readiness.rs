@@ -28,7 +28,7 @@ pub fn boot_id() -> String {
 mod execution_probe {
     use super::*;
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     pub struct ProviderEvidence {
         #[serde(default)]
         pub cli_installed: bool,
@@ -71,6 +71,15 @@ pub use execution_probe::{ExecutionProbe, ProviderEvidence};
 pub(crate) struct ReadinessReport {
     pub eligible: bool,
     pub reasons: Vec<String>,
+}
+
+impl From<Vec<String>> for ReadinessReport {
+    fn from(reasons: Vec<String>) -> Self {
+        Self {
+            eligible: reasons.is_empty(),
+            reasons,
+        }
+    }
 }
 
 pub(crate) fn evidence(node: &Value, now: i64) -> Result<ExecutionProbe, &'static str> {
@@ -188,39 +197,25 @@ pub fn gateway_capable_peer<'a>(
         if id == self_instance_id || node["status"].as_str() != Some("online") {
             return None;
         }
-        let capabilities = &node["capabilities"];
-        let candidates = &capabilities["discord_gateway_candidates"][provider.as_str()];
-        let capable = match (candidates.as_array(), published_probe(capabilities, now)) {
-            (Some(tokens), _)
-                if !tokens
-                    .iter()
-                    .any(|token| token.as_str() == Some(token_hash)) =>
-            {
-                false
-            }
-            (Some(_), Ok(probe)) => {
-                gateway_provider_reasons(probe.providers.get(provider.as_str()), provider, &profile)
-                    .is_empty()
-            }
-            _ => {
-                let previous = &capabilities["discord_gateway_restart"];
-                previous["discord_gateway_candidates"][provider.as_str()]
-                    .as_array()
-                    .is_some_and(|tokens| {
-                        tokens
-                            .iter()
-                            .any(|token| token.as_str() == Some(token_hash))
-                    })
-                    && published_probe(previous, now).is_ok_and(|probe| {
-                        gateway_provider_reasons(
-                            probe.providers.get(provider.as_str()),
-                            provider,
-                            &profile,
-                        )
-                        .is_empty()
-                    })
-            }
+        let holds_token = |capabilities: &Value| {
+            capabilities["discord_gateway_candidates"][provider.as_str()]
+                .as_array()
+                .map(|tokens| tokens.iter().any(|token| token == token_hash))
         };
+        let ready = |capabilities: &Value| {
+            let probe = published_probe(capabilities, now).ok()?;
+            let evidence = probe.providers.get(provider.as_str());
+            Some(gateway_provider_reasons(evidence, provider, &profile).is_empty())
+        };
+        let capabilities = &node["capabilities"];
+        let current = holds_token(capabilities);
+        let capable = current != Some(false)
+            && current
+                .and_then(|_| ready(capabilities))
+                .unwrap_or_else(|| {
+                    let previous = &capabilities["discord_gateway_restart"];
+                    holds_token(previous) == Some(true) && ready(previous) == Some(true)
+                });
         capable.then_some(id)
     })
 }
@@ -238,7 +233,7 @@ pub(crate) fn evaluate(
     auth_profile: &str,
     now: i64,
 ) -> ReadinessReport {
-    let mut reasons = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
     if node.get("status").and_then(Value::as_str) != Some("online") {
         reasons.push("node_offline".into());
     }
@@ -261,10 +256,7 @@ pub(crate) fn evaluate(
     if !poll.is_some_and(|at| at <= now.saturating_add(5_000) && now.saturating_sub(at) <= ttl) {
         reasons.push("intake_poller_stale".into());
     }
-    ReadinessReport {
-        eligible: reasons.is_empty(),
-        reasons,
-    }
+    reasons.into()
 }
 
 pub(crate) fn awaiting_first_evidence(node: &Value, provider: &str, reasons: &[String]) -> bool {
@@ -310,67 +302,41 @@ pub(crate) fn placement_readiness(
     profile: &str,
     required: bool,
 ) -> ReadinessReport {
-    if node
+    let legacy = node
         .pointer("/capabilities/execution_readiness_version")
-        .is_none()
-    {
-        if required {
-            return evaluate(
-                node,
-                provider,
-                profile,
-                chrono::Utc::now().timestamp_millis(),
-            );
-        }
-        return ReadinessReport {
-            eligible: true,
-            reasons: Vec::new(),
-        };
+        .is_none();
+    if legacy && !required {
+        return Vec::<String>::new().into();
     }
-    with_forwarding(
-        evaluate(
-            node,
-            provider,
-            profile,
-            chrono::Utc::now().timestamp_millis(),
-        ),
-        node,
-    )
+    let now = chrono::Utc::now().timestamp_millis();
+    let report = evaluate(node, provider, profile, now);
+    if legacy {
+        report
+    } else {
+        with_forwarding(report, node)
+    }
 }
 
 fn with_forwarding(mut report: ReadinessReport, node: &Value) -> ReadinessReport {
-    if let Some(reason) = crate::services::session_forwarding::probe::readiness_reason(node) {
-        report.reasons.push(reason);
-        report.eligible = false;
-    }
-    report
+    let forwarding = crate::services::session_forwarding::probe::readiness_reason(node);
+    report.reasons.extend(forwarding);
+    report.reasons.into()
 }
 
 pub fn attach_diagnostics(node: &mut Value) {
-    let providers = node
+    let now = chrono::Utc::now().timestamp_millis();
+    let reports: BTreeMap<_, _> = node
         .pointer("/capabilities/intake_worker/providers")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let reports: BTreeMap<_, _> = providers
-        .iter()
+        .into_iter()
+        .flatten()
         .filter_map(Value::as_str)
         .map(|p| {
-            (
-                p.to_owned(),
-                with_forwarding(
-                    evaluate(
-                        node,
-                        p,
-                        &expected_auth_profile(p, "", ""),
-                        chrono::Utc::now().timestamp_millis(),
-                    ),
-                    node,
-                ),
-            )
+            let report = evaluate(node, p, &expected_auth_profile(p, "", ""), now);
+            (p.to_owned(), with_forwarding(report, node))
         })
         .collect();
-    if let Ok(probe) = evidence(node, chrono::Utc::now().timestamp_millis()) {
+    if let Ok(probe) = evidence(node, now) {
         node["provider_readiness"] = json!(ProviderObservation::from_probe(&probe));
     }
     node["execution_readiness"] =
@@ -385,25 +351,20 @@ pub(crate) fn record_poller_progress(provider: &str) -> bool {
     })
 }
 
+fn shared_json<T: Serialize>(shared: &RwLock<T>) -> Value {
+    let value = shared.read().ok();
+    value
+        .and_then(|value| serde_json::to_value(&*value).ok())
+        .unwrap_or_default()
+}
+
 pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
-    capabilities.insert("execution_readiness_version".into(), json!(1));
-    capabilities.insert(NOTIFIED_POLLER.into(), json!(true));
-    capabilities.insert(
-        "execution_readiness".into(),
-        SNAPSHOT
-            .read()
-            .ok()
-            .and_then(|s| s.as_ref().and_then(|s| serde_json::to_value(s).ok()))
-            .unwrap_or(Value::Null),
-    );
-    capabilities.insert(
-        "intake_poller".into(),
-        POLLERS
-            .read()
-            .ok()
-            .and_then(|p| serde_json::to_value(&*p).ok())
-            .unwrap_or(Value::Null),
-    );
+    capabilities.extend([
+        ("execution_readiness_version".into(), json!(1)),
+        (NOTIFIED_POLLER.into(), json!(true)),
+        ("execution_readiness".into(), shared_json(&SNAPSHOT)),
+        ("intake_poller".into(), shared_json(&POLLERS)),
+    ]);
 }
 
 const KEYCHAIN_CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -469,18 +430,12 @@ fn has_credential_detector(spec: &provider_auth::ProviderAuthSpec) -> bool {
 
 impl ProviderCheck {
     fn reason(&self, timeout: bool) -> Option<ProviderFailure> {
-        if !self.cli_installed {
-            Some(ProviderFailure::CliMissing)
-        } else if !self.cli_usable {
-            Some(if timeout {
-                ProviderFailure::CliTimeout
-            } else {
-                ProviderFailure::CliUnavailable
-            })
-        } else if self.credential_present == Some(false) {
-            Some(ProviderFailure::CredentialsMissing)
-        } else {
-            None
+        match (self.cli_installed, self.cli_usable) {
+            (false, _) => Some(ProviderFailure::CliMissing),
+            (_, false) if timeout => Some(ProviderFailure::CliTimeout),
+            (_, false) => Some(ProviderFailure::CliUnavailable),
+            _ => (self.credential_present == Some(false))
+                .then_some(ProviderFailure::CredentialsMissing),
         }
     }
 }
@@ -667,13 +622,8 @@ fn collect_with(
         providers.insert(
             entry.id.to_owned(),
             ProviderEvidence {
-                cli_installed: false,
-                cli_usable: false,
-                version: None,
                 failure: Some("provider_probe_timeout".into()),
-                credential_profiles: BTreeMap::new(),
-                authentication_verified: false,
-                quota_verified: false,
+                ..Default::default()
             },
         );
         let tx = tx.clone();

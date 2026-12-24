@@ -111,6 +111,18 @@ pub(crate) fn forwarded_by(headers: &HeaderMap) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
 }
 
+pub async fn forwarder_is_at(
+    state: &ForwardCallerContext,
+    headers: &HeaderMap,
+    peer: std::net::IpAddr,
+    pool: &PgPool,
+) -> bool {
+    match resolve_forward_target(state, forwarded_by(headers), pool).await {
+        ForwardResolution::Forward(node) => node.is_pinned_to(peer),
+        ForwardResolution::Local | ForwardResolution::Unavailable { .. } => false,
+    }
+}
+
 pub fn enforce_receiver_fence(
     headers: &HeaderMap,
     expected_db_owner: Option<&str>,

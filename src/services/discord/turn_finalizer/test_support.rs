@@ -15,19 +15,6 @@ where
 }
 
 #[cfg(unix)]
-pub fn manual_inbox() -> (
-    super::TurnFinalizer,
-    tokio::sync::mpsc::UnboundedReceiver<super::actor_state::FinalizeMsg>,
-) {
-    let (tx, inbox) = tokio::sync::mpsc::unbounded_channel();
-    let finalizer = super::TurnFinalizer {
-        tx,
-        guarded_finish_residues: Default::default(),
-    };
-    (finalizer, inbox)
-}
-
-#[cfg(unix)]
 pub fn register_ended_process(token: &crate::services::provider::CancelToken) {
     use crate::services::process::reaping::CommandReapExt;
     let mut child = std::process::Command::new("/bin/cat")

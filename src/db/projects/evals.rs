@@ -18,6 +18,7 @@ const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;
 const BAD_SAMPLES: i32 = 5;
 const SETTLED_DAYS: i64 = 7;
+const MODEL_MINUTES: i64 = 10;
 const GOOD: [&str; 3] = ["pass", "retry_stage", "wait"];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,7 +107,7 @@ pub async fn create(
             level: input.candidate.level.clone(),
             ..sample.item
         };
-        let item = items::add(&mut tx, &project, item, actor)
+        let item = items::add(&mut tx, &project, item, actor, false)
             .await
             .map_err(at)?;
         let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
@@ -155,6 +156,13 @@ pub fn unasked(open: &Open) -> Option<(&str, &str)> {
     place.filter(|_| !busy && answer(open).is_none())
 }
 
+fn unnamed(open: &Open) -> bool {
+    let since = open.case.now - Duration::minutes(MODEL_MINUTES);
+    let spoken = |run: &&Run| run.evidence["turn_id"].is_string();
+    let mut spoken = open.case.runs.iter().filter(spoken);
+    spoken.any(|run| run.evidence["model"].is_null() && run.settled_at > Some(since))
+}
+
 pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
     let mut batches: BTreeMap<&str, Vec<(&Value, &Open)>> = BTreeMap::new();
     for open in opened {
@@ -170,9 +178,15 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
             .map(|(eval, open)| Some((eval["expected"].as_str()?, answer(open)?)));
         let answers: Option<Vec<_>> = answers.collect();
         let whole = eval["of"].as_u64() == Some(samples.len() as u64);
-        let Some(answers) = answers.filter(|_| whole) else {
+        let named = !samples.iter().any(|(_, open)| unnamed(open));
+        let Some(answers) = answers.filter(|_| whole && named) else {
             continue;
         };
+        let runs = samples.iter().flat_map(|(_, open)| &open.case.runs);
+        let models: BTreeSet<_> = runs
+            .filter_map(|run| run.evidence["model"].as_str())
+            .collect();
+        let model = models.first().filter(|_| models.len() == 1);
         let good = |by: &str| GOOD.contains(&by);
         let count = |rule: &dyn Fn(bool, Option<bool>) -> bool| {
             let counted = answers.iter();
@@ -182,7 +196,8 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
         let agreed = answers.iter().filter(|(told, said)| *said == Some(told));
         let result = json!({
             "judge": eval["judge"], "stage": eval["stage"], "candidate": eval["candidate"],
-            "samples": answers.len(), "agreement": agreed.count() as f64 / answers.len() as f64,
+            "model": model, "samples": answers.len(),
+            "agreement": agreed.count() as f64 / answers.len() as f64,
             "bad": count(&|told, _| !told),
             "false_pass": count(&|told, said| !told && said == Some(true)),
             "false_fail": count(&|told, said| told && said == Some(false)),
@@ -209,7 +224,13 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> Result<BTreeSet<String>
              ORDER BY payload->>'judge', seq DESC) latest
          WHERE (p->>'samples')::INT >= $1 AND (p->>'agreement')::FLOAT8 >= $2
            AND (p->>'bad')::INT >= $3
-           AND (p->>'false_pass')::FLOAT8 <= $4 * (p->>'bad')::FLOAT8",
+           AND (p->>'false_pass')::FLOAT8 <= $4 * (p->>'bad')::FLOAT8
+           AND (p->'candidate'->>'agent' IS NULL OR p->>'model' IS NOT DISTINCT FROM (
+               SELECT r.evidence->>'model' FROM stage_runs r
+               WHERE r.executor->>'agent' = p->'candidate'->>'agent'
+                 AND r.executor->>'provider' = p->'candidate'->>'provider'
+                 AND r.evidence ? 'model'
+               ORDER BY r.started_at DESC NULLS LAST LIMIT 1))",
     )
     .bind(rule.min_samples as i32)
     .bind(rule.min_agreement)

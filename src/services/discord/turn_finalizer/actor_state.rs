@@ -26,13 +26,16 @@ impl TurnFinalizer {
         completion_admission_plan: CompletionAdmissionPlan,
         shared: &Arc<SharedData>,
     ) {
-        let _ = self.tx.send(FinalizeMsg::Start {
-            key,
-            provider,
-            relay_owner,
-            completion_admission_plan,
-            shared: Arc::downgrade(shared),
-        });
+        self.lanes.send(
+            key.channel_id,
+            FinalizeMsg::Start {
+                key,
+                provider,
+                relay_owner,
+                completion_admission_plan,
+                shared: Arc::downgrade(shared),
+            },
+        );
     }
 }
 
@@ -122,12 +125,28 @@ pub enum FinalizeMsg {
         ack: oneshot::Sender<PolicyCloseOutcome>,
     },
     #[cfg(unix)]
-    QueryHealthPending(oneshot::Sender<std::collections::HashSet<ChannelId>>),
+    QueryHealthPending(oneshot::Sender<bool>),
     QueryWatcherPending {
         channel_id: ChannelId,
         generation: u64,
         ack: oneshot::Sender<bool>,
     },
+}
+
+impl FinalizeMsg {
+    pub(super) fn shared(&self) -> Option<std::sync::Weak<SharedData>> {
+        match self {
+            Self::Start { shared, .. } => Some(shared.clone()),
+            Self::MailboxReleased { shared, .. }
+            | Self::TerminalProjectionSettled { shared, .. }
+            | Self::TerminalDispositionSettled { shared, .. }
+            | Self::Terminal { shared, .. }
+            | Self::PolicyClose { shared, .. } => Some(Arc::downgrade(shared)),
+            #[cfg(unix)]
+            Self::QueryHealthPending(_) => None,
+            Self::QueryWatcherPending { .. } => None,
+        }
+    }
 }
 
 /// Registers the exact start and applies only its pending admission edges.
