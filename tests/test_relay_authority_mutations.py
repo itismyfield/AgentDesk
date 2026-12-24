@@ -969,7 +969,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertEqual(stats.get("if"), "always()")
 
     def test_the_wiring_digest_runs_unconditionally_before_any_gated_step(self) -> None:
-        """The digest runs unconditionally in changes over a full-history checkout."""
+        """The digest runs unconditionally in changes over a checkout that holds HEAD^1."""
         job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
         steps = job["steps"]
         digests = [index for index, step in enumerate(steps) if step.get("id") == WIRING_ID]
@@ -979,7 +979,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertNotIn("if", digest)
         self.assertNotIn("continue-on-error", digest)
         checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
-        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        self.assertGreaterEqual(checkout["with"]["fetch-depth"], 2)
 
     def test_the_condition_runs_the_gate_unless_the_filter_said_unrelated(self) -> None:
         """Only verified rust_tests_skip or explicit false from both filter and digest may skip."""
