@@ -118,7 +118,7 @@ fn replay(
     let mut reader = BufReader::new(file.take(want));
     let (tx, rx) = std::sync::mpsc::channel();
     let sender = super::super::RelaySuppressionSender::new(&tx, None);
-    let accept = RecordAcceptance::new(Some(actor));
+    let accept = RecordAcceptance::new(actor);
     let mut state = RolloutParseState::default();
     let (mut line, mut through) = (Vec::new(), 0);
     while accept.accept_next_record(&state) != NextRecord::StopBefore {

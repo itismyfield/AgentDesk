@@ -51,13 +51,11 @@ impl RecordEvidence {
 
 /// How an observation saw its input.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Evidence<'a> {
+pub(super) enum Evidence {
     /// Non-Codex and legacy callers: never binds a handoff.
     Unattributed,
     /// A live Codex hook, naming its turn as it fired.
     Live,
-    /// A rollout user record read in file order.
-    Record(&'a RecordEvidence),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +172,7 @@ pub(super) fn bind_matching_origin(
     tmux: &str,
     prompts: &[String],
     native_turn: Option<&str>,
-    evidence: Evidence<'_>,
+    evidence: Evidence,
     observed_at: DateTime<Utc>,
 ) -> Option<BindOutcome> {
     let proof = match evidence {
@@ -183,7 +181,6 @@ pub(super) fn bind_matching_origin(
             turn: native_turn,
             at: observed_at,
         },
-        Evidence::Record(record) => Proof::Record(record),
     };
     bind_origin(provider, tmux, prompts, proof)
         .filter(|outcome| !matches!(outcome, BindOutcome::NotOrigin))
@@ -312,30 +309,6 @@ impl TuiPromptDedupeState {
             }),
         }
         true
-    }
-
-    /// A record read in file order decides its own held copy, and a fresh record ahead of the
-    /// origin ends the reservation: its turn cannot be the origin's. Returns what to relay.
-    pub(super) fn settle_handoff_for_record(
-        &mut self,
-        key: &PromptKey,
-        prompt: &str,
-        record: &RecordEvidence,
-    ) -> Vec<ParkedObservation> {
-        let Some(entry) = self.handoff_by_tmux.get_mut(key) else {
-            return Vec::new();
-        };
-        entry
-            .value
-            .parked
-            .retain(|held| !prompts_match(&held.prompt, prompt));
-        if entry.value.bound.is_some() || !record.created_since(entry.value.reserved_wall) {
-            return Vec::new();
-        }
-        self.handoff_by_tmux
-            .remove(key)
-            .map(|entry| entry.value.parked)
-            .unwrap_or_default()
     }
 
     fn bind_handoff(
