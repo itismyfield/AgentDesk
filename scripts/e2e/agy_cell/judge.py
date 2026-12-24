@@ -106,7 +106,7 @@ class StopTurn(Turn):
     rejected: bool = False
 
     def confirmed(self):
-        return (not self.rejected and self.consumed and self.phase == "cancelled" and self.acp == "Failed"
+        return (not self.rejected and self.consumed and self.phase == "cancelled" and self.acp in ("Stopped", "Failed")
                 and self.settled and self.idle_at is not None and self.failed_footer is not None
                 and self.done_at is None)
 
@@ -120,7 +120,7 @@ class StopTurn(Turn):
             ("stop_send_unconfirmed", self.attempted and self.command_id is None),
             ("stop_command_not_consumed", not self.consumed),
             ("stop_command_rejected", self.rejected),
-            ("stop_not_cancelled", self.phase != "cancelled" or self.acp != "Failed"),
+            ("stop_not_cancelled", self.phase != "cancelled" or self.acp not in ("Stopped", "Failed")),
             ("mailbox_not_idle", self.idle_at is None),
             ("stop_not_settled", not self.settled),
             ("failed_footer_unobserved", self.failed_footer is None),

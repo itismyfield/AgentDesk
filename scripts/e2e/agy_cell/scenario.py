@@ -19,6 +19,7 @@ from . import judge
 SPEC = Path(__file__).with_name("E-65.yaml")
 AGY_PROFILES = ("agy-acp", "agy-headless")
 STOPPING_RESPONSE = "중지하고 있어요..."
+STOP_FOOTERS = {"Stopped": "-# 중단했습니다", "Failed": "-# Antigravity 실행 실패"}
 STARTUP_CONFLICT = "unique provider runtime unavailable"
 
 
@@ -266,12 +267,14 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
             except FileNotFoundError:
                 turn.phase = "pending"
             turn.acp = agy_acp_evidence.delivery_terminal(state)
+            if isinstance(turn.acp, dict) and state["recorded"]["footer"].splitlines()[:1] == [STOP_FOOTERS["Stopped"]]:
+                turn.acp = "Stopped"
             turn.settled = state["ended"] == "Complete"
             receipt = state.get("footer") or {}
             if str(receipt.get("bot")) == bot:
                 for row in authored:
                     if (row["id"] == str(receipt.get("message"))
-                            and (row.get("content") or "").splitlines()[:1] == ["-# Antigravity 실행 실패"]):
+                            and (row.get("content") or "").splitlines()[:1] == [STOP_FOOTERS.get(turn.acp)]):
                         turn.failed_footer = row["id"]
         if current is not None:
             turn.identity = {"user_message_id": turn.input_id, "turn_nonce": turn.proof["nonce"]}
@@ -575,7 +578,7 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
             result["transmissions"] += int(turn.attempted)
             result["stop_command"] = {"observed": turn.terminal(), "message_id": turn.command_id, "consumed": turn.consumed,
                                       "turn": turn.proof, "relay_id": turn.log_id,
-                                      "cancel_phase": turn.phase, "terminal": "Failed" if turn.acp == "Failed" else None,
+                                      "cancel_phase": turn.phase, "terminal": turn.acp if isinstance(turn.acp, str) else None,
                                       "mailbox_idle": turn.idle_at is not None, "failed_footer": turn.failed_footer,
                                       "rejected": turn.rejected}
         if turn is not None:
