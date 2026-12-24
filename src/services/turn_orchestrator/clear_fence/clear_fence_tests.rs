@@ -3,6 +3,7 @@ use crate::services::turn_orchestrator::pending_queue_persistence::{
 };
 use crate::services::turn_orchestrator::*;
 use poise::serenity_prelude::{ChannelId, UserId};
+use std::sync::atomic::Ordering;
 
 fn run(future: impl std::future::Future<Output = ()>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
