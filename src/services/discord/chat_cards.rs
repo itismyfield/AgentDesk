@@ -456,17 +456,13 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     Ok(form(&card, t.id)?.map(|(data, _)| json!({"type":9,"data":data})))
 }
 
-async fn submit(
-    pool: &PgPool,
-    http: &Http,
-    m: &ModalInteraction,
-    provider: &str,
-    settings: &super::DiscordBotSettings,
-    enabled: impl FnOnce(u64, &str) -> bool,
-) -> Result<bool, Error> {
-    if m.user.bot || !settings.allows_human_input(m.user.id.get()) {
+async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
+    let user = m.user.id.get();
+    if m.user.bot || !data.shared.settings.read().await.allows_human_input(user) {
         return Ok(false);
     }
+    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
+    let provider = data.provider.as_str();
     let Some(message) = &m.message else {
         return Ok(false);
     };
@@ -476,7 +472,7 @@ async fn submit(
         message: message.id,
         user: &m.user,
     };
-    let Some(card) = load(pool, &t, "a2m", provider, enabled).await? else {
+    let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {
         return Ok(false);
     };
     let Some((schema, close)) = form(&card, t.id)? else {
@@ -534,21 +530,13 @@ pub(super) async fn modal_submit(
         return Ok(());
     }
     m.defer_ephemeral(ctx).await?;
-    let settings = data.shared.settings.read().await.clone();
-    let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let result = submit(
-        pool,
-        &ctx.http,
-        m,
-        data.provider.as_str(),
-        &settings,
-        |id, a| bound(data, id, a),
-    )
-    .await;
-    let answer = match result {
+    let answer = match submit(&ctx.http, m, data).await {
         Ok(true) => "입력을 기록했습니다.",
         Ok(false) => "현재 이 입력을 받을 수 없습니다.",
-        Err(_) => "전달 여부를 확인할 수 없습니다.",
+        Err(error) => {
+            tracing::warn!(%error,"card form unconfirmed");
+            "전달 여부를 확인할 수 없습니다."
+        }
     };
     m.edit_response(ctx, text_reply::edit().content(answer))
         .await?;

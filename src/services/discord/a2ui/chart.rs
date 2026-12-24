@@ -177,10 +177,11 @@ impl Chart {
                 );
             }
         } else {
-            for i in 0..=3 {
-                let v = xmin + (xmax - xmin) * (i as f64 / 3.);
+            let marks: &[i32] = if xmin == xmax { &[3] } else { &[0, 2, 4, 6] };
+            for &i in marks {
+                let v = xmin + (xmax - xmin) * (f64::from(i) / 6.);
                 let label = number(v);
-                let pos = left + (right - left) * i / 3;
+                let pos = left + (right - left) * i / 6;
                 c.text(
                     pos - label.len() as i32 * 6,
                     bottom + 10,
