@@ -1,7 +1,5 @@
 use super::*;
 
-/// A query error fails every channel; a row that cannot decode fails only its own channel, and
-/// an unreadable channel column fails every channel with no decoded row.
 #[test]
 fn bulk_session_rows_isolate_decode_failures() {
     let rows = vec![("201", false), ("202", true)];

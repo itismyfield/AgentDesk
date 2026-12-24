@@ -477,6 +477,23 @@ impl World {
         self.trace(project, id, "done").await
     }
 
+    pub async fn told(&self, notices: &[(&str, &str)]) {
+        let read = async || {
+            let rows = "SELECT target, content FROM message_outbox
+                        WHERE reason_code = 'project_done' ORDER BY id";
+            let rows = sqlx::query_as::<_, (String, String)>(rows).fetch_all(&self.site.pool);
+            let rows = rows.await.unwrap();
+            let ours = |((target, content), (channel, id)): (&(String, String), &(&str, &str))| {
+                *target == format!("channel:{channel}") && content.contains(id)
+            };
+            let all = rows.len() == notices.len() && rows.iter().zip(notices).all(ours);
+            all.then_some(()).ok_or_else(|| format!("{rows:?}"))
+        };
+        poll_within(read, WAIT_CAP, "one notice for each project")
+            .await
+            .unwrap();
+    }
+
     pub async fn question(&self, project: &str, id: &str) -> Value {
         let item = self.status(project, id, "needs_decision").await;
         let asks = |run: &Value| run["outcome"].is_null() && run["executor"]["type"] == "decision";
