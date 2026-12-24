@@ -321,7 +321,13 @@ pub(super) async fn bound_herdr_session(
     }
 }
 
-async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig, channel: u64) {
+async fn ended_fixture(
+    pool: &sqlx::PgPool,
+    shared: &SharedData,
+    rig: &HerdrRig,
+    channel: u64,
+    nonce: &str,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
@@ -334,7 +340,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
     owner.discord_token_hash.clone_from(&shared.token_hash);
     owner.logical_key = "fixture-pane".into();
     owner.owner_node = NODE.into();
-    let mut hosted = test_support::record(&owner, NONCE, HostedState::Bound);
+    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
     hosted.location = Some(HostedLocation {
         host: "herdr".into(),
         execution_node: NODE.into(),
@@ -343,7 +349,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
         named_session: SESSION.into(),
         pane_id: PANE.into(),
     });
-    hosted.expected = Some(rig.expected(NONCE));
+    hosted.expected = Some(rig.expected(nonce));
     test_support::insert_session(pool, &hosted).await;
     rig.show_panes(&[]);
     rig.exists(PROVIDER, false);
@@ -622,7 +628,7 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
         let target = effect_target(rig.socket());
         let path = root.join("runtime").join(format!("{case}-history.json"));
         let (f, id, owner) = effect_fixture(&shared, &path, channel, true, target).await;
-        ended_fixture(&pool, &shared, &rig, channel).await;
+        ended_fixture(&pool, &shared, &rig, channel, NONCE).await;
         check_file_change(case, &rig, &f, &id, &owner, &shared, &root).await;
     }
     pool.close().await;
@@ -647,7 +653,8 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     let channel = 94830001;
-    ended_fixture(&pool, &shared, &rig, channel).await;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    ended_fixture(&pool, &shared, &rig, channel, &nonce).await;
     rig.exists(
         crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
         true,
@@ -660,7 +667,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target: effect_target(rig.socket()),
+        target: json!({"host":"herdr","owner":"fixture-pane","root":rig.socket(),"execution_nonce":nonce}),
         provider: "claude".into(),
         session_id: "native".into(),
         file: [meta.dev(), meta.ino()],
@@ -756,6 +763,22 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
     write!(file, "{answer}\n{{\"type\":\"").unwrap();
     file.write_all(&"한".as_bytes()[..2]).unwrap();
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::context_path("claude", &nonce)
+            .unwrap();
+    fs::create_dir_all(context.parent().unwrap()).unwrap();
+    let launch = crate::services::herdr_launch::HerdrLaunchCommand {
+        cwd: dir.clone(),
+        command: "bash -c 'exit 37'".into(),
+    }
+    .with_exit_status(&context);
+    let status = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(launch.command)
+        .current_dir(launch.cwd)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(37));
     rig.exists(
         crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
         false,
@@ -782,6 +805,7 @@ async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
         "herdr_event=\"pane_missing\"",
         "provider_pid=",
         "provider_start=",
+        "exit_code=37",
     ] {
         assert!(exits[0].contains(field), "{field}: {}", exits[0]);
     }
@@ -947,7 +971,7 @@ async fn check_writer_rejection(fault: PollFault) {
     .await;
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     fs::write(path, format!("{OWN_ROW}\n{RAW_TAIL}")).unwrap();
-    ended_fixture(&pool, &shared, &rig, channel).await;
+    ended_fixture(&pool, &shared, &rig, channel, NONCE).await;
     b2b_active(&f, &shared).await;
     b2b_row(&f);
     let through = (OWN_ROW.len() + 1) as u64;

@@ -614,6 +614,9 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
                 SpawnNonceMarker::Absent | SpawnNonceMarker::Unreadable => false,
             };
             if retired {
+                if !context_temp(path) {
+                    let _ = fs::remove_file(path.with_extension("status"));
+                }
                 let _ = fs::remove_file(path);
             }
         });

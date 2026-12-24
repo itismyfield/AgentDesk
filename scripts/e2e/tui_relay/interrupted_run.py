@@ -123,7 +123,8 @@ class Run:
 
     def identity(self):
         return {"channel_id": self.ctx.channel_id, "execution_nonce": self.proof["execution_nonce"],
-                "provider_pid": self.proof["pid"], "provider_start": self.proof["started"]}
+                "provider_pid": self.proof["pid"], "provider_start": self.proof["started"],
+                "requested_signal": self.proof.get("requested_signal"), "signaled_at": self.proof.get("signaled_at")}
 
     def observe_exit(self, timeout):
         if self.proof is None:

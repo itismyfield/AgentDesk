@@ -255,6 +255,18 @@ pub struct HerdrLaunchCommand {
     pub command: String,
 }
 
+impl HerdrLaunchCommand {
+    pub fn with_exit_status(mut self, context: &Path) -> Self {
+        let path = crate::services::process::shell_escape(
+            &context.with_extension("status").to_string_lossy(),
+        );
+        self.command.push_str(&format!(
+            r#"; (adk_rc=$?; set -C; printf '%s' "$adk_rc" > {path}; exit "$adk_rc")"#
+        ));
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrLaunchOutcome {
     /// The pane location is stored; `evidence` tells whether its process stamps are too.
@@ -660,6 +672,10 @@ async fn launch_as(
     )
     .map_err(HerdrLaunchError::Prepare)?;
     let command = prepare(&incarnation, &observed.record).map_err(HerdrLaunchError::Prepare)?;
+    let command = match owner.provider.as_str() {
+        "claude" | "codex" => command.with_exit_status(&incarnation.path),
+        _ => command,
+    };
     launch_command_eligible(&command.cwd, &command.command)
         .map_err(HerdrLaunchError::Ineligible)?;
     if let Some(operator) = preparation

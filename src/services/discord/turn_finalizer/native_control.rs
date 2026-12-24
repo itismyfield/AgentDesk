@@ -31,7 +31,7 @@ pub async fn cancel_owned<'a>(
     settle_owned(&mut *store.lock().await, id, row.into(), Settle::Cancelled).await
 }
 
-enum Settle {
+pub(super) enum Settle {
     Cancelled,
     Closed([u64; 2]),
 }
@@ -63,7 +63,7 @@ pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Resu
     serde_json::to_value(row)
 }
 
-async fn settle_owned(
+pub(super) async fn settle_owned(
     state: &mut ChannelStore,
     id: &AttemptId,
     row: Option<&InflightTurnState>,

@@ -136,20 +136,22 @@ pub async fn no_debt(
         .await
         .ok_or("no fresh read of what the child writer owes")?;
     let incomplete = owed
-        .torn_tail
-        .as_ref()
-        .zip(exited)
-        .is_some_and(|(tail, source)| {
-            tail.path == source.transcript
-                && [tail.dev, tail.ino] == source.file
-                && tail.session_id == source.session_id
-        });
+        .torn_tails
+        .iter()
+        .filter(|tail| {
+            exited.is_some_and(|source| {
+                tail.path == source.transcript
+                    && [tail.dev, tail.ino] == source.file
+                    && tail.session_id == source.session_id
+            })
+        })
+        .count();
     let debt = [
         owed.owed,
         owed.notice_owed,
         owed.prepared,
         owed.unsealed,
-        owed.uncaptured - usize::from(incomplete),
+        owed.uncaptured - incomplete,
         owed.binding_pending,
         owed.verified_work,
         owed.posting,

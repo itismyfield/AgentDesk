@@ -209,16 +209,12 @@ impl ChannelSettlement {
     pub fn held_recovery_candidates(
         &self,
         provider: &str,
-        observe_exit: bool,
     ) -> Vec<(AttemptId, OriginalGroup, bool)> {
         self.attempts()
             .filter_map(|(id, input)| {
                 let attr = input.attribution.as_ref()?;
                 let target = &attr.key.attempt.target;
-                let keyed = matches!(input.phase, AttemptPhase::Keyed { .. })
-                    || (observe_exit
-                        && target.host == "herdr"
-                        && matches!(input.phase, AttemptPhase::Receipted { .. }));
+                let keyed = matches!(input.phase, AttemptPhase::Keyed { .. });
                 ((keyed || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
                     && target.execution().is_some()
                     && attr.key.attempt.provider == provider)

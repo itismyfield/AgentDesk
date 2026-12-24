@@ -168,9 +168,27 @@ async fn recover_channel(
     {
         return Ok(None);
     }
-    let mut candidates =
-        settlement.held_recovery_candidates(shared.provider.as_str(), observe_exit);
-    if candidates.is_empty() {
+    let provider = shared.provider.as_str();
+    let mut candidates = settlement.held_recovery_candidates(provider);
+    let active = settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            if !observe_exit
+                || !matches!(
+                    input.phase,
+                    AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+                )
+            {
+                return None;
+            }
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
+                .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
     let _driver = match clear {
@@ -180,14 +198,6 @@ async fn recover_channel(
             Err(_) => return Ok(None),
         },
     };
-    let active = candidates
-        .iter()
-        .filter(|(_, group, keyed)| {
-            observe_exit && *keyed && group.0.attempt.target.host == "herdr"
-        })
-        .filter_map(|(id, _, _)| Some((id.clone(), state.native_ticket(id)?)))
-        .filter(|(_, ticket)| ticket.owning_episode.is_some())
-        .collect::<Vec<_>>();
     drop(state);
     let pool = shared
         .pg_pool
@@ -214,15 +224,17 @@ async fn recover_channel(
     };
     match record {
         Some((row, host)) if host.state != HostedState::Retired => {
-            let exited = host.state == HostedState::Bound
+            candidates.retain(|(_, group, _)| {
+                group.0.attempt.target.execution_nonce != host.execution_nonce
+            });
+            if host.state == HostedState::Bound
                 && host.external().is_none()
                 && !active.is_empty()
-                && provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
-                    .await?;
-            if !exited {
-                candidates.retain(|(_, group, _)| {
-                    group.0.attempt.target.execution_nonce != host.execution_nonce
-                });
+                && let Some((id, group)) =
+                    provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
+                        .await?
+            {
+                candidates.push((id, group, false));
             }
         }
         _ if clear.is_none() => {
@@ -337,9 +349,17 @@ pub async fn cancel_captured(
     id: &AttemptId,
     ended: bool,
 ) -> Result<(), String> {
+    cancel_locked(&mut *store.lock().await, provider, channel, id, ended).await
+}
+
+async fn cancel_locked(
+    store: &mut ChannelStore,
+    provider: &ProviderKind,
+    channel: u64,
+    id: &AttemptId,
+    ended: bool,
+) -> Result<(), String> {
     let ticket = store
-        .lock()
-        .await
         .native_ticket(id)
         .ok_or("native control ticket missing")?;
     let row = if ended
@@ -379,7 +399,8 @@ pub async fn cancel_captured(
     } else {
         capture_row(provider, channel, &ticket)?
     };
-    super::native_control::cancel_owned(store, id, row.as_ref()).await
+    use super::native_control::{Settle, settle_owned};
+    settle_owned(store, id, row.as_ref(), Settle::Cancelled).await
 }
 
 pub(super) fn capture_row(

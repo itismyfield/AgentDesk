@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
-import signal as signals
 import stat as statmod
 
 from . import assertions, interrupted_tool_result
@@ -14,8 +13,7 @@ ALIASES = ("channel", "channel_id")
 MAX_LOG_WINDOW = 8 * 1024 * 1024
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 FIELD = re.compile(r'\b([a-z_]+)=(?:"([^"\r\n]*)"|([^\s",}]+))')
-KNOWN_SIGNALS = {s.name for s in signals.Signals} | {str(s.value) for s in signals.Signals}
-HERDR_END_EVENTS = {"execution_retired", "pane_missing", "root_replaced", "provider_exited"}
+HERDR_END_EVENTS = {"pane_missing", "root_replaced", "provider_exited"}
 
 
 def _open_log(path):
@@ -118,10 +116,10 @@ def _log_evidence(log_text, identity):
     cause = None
     if len(exits) == 1:
         line_no, values = exits[0]
-        exit_code, signal, event = (values.get(key) or "" for key in ("exit_code", "signal", "herdr_event"))
-        observed = (re.fullmatch(r"[0-9]{1,3}", exit_code) and int(exit_code) <= 255) or signal in KNOWN_SIGNALS
-        if observed and event in HERDR_END_EVENTS:
-            cause = {"window_line": line_no, "event": event, "exit_code": exit_code or None, "signal": signal or None}
+        if (identity.get("requested_signal") == "SIGKILL" and identity.get("signaled_at")
+                and values.get("exit_code") == "137"):
+            cause = {"window_line": line_no, "event": values["herdr_event"], "exit_code": "137",
+                     "requested_signal": identity["requested_signal"], "signaled_at": identity["signaled_at"]}
     return {"alarms": alarms, "unattributed_alarms": unscoped, "exit_events": len(exits), "cause": cause}
 
 
