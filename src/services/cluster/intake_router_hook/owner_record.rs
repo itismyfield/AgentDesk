@@ -1,8 +1,3 @@
-//! Durable channel identity, owner generations, and transfer serialization.
-//! Acquire/adopt and stamped admission remain dormant; identity, retirement, and owner reads are live.
-
-// reason: acquire/adopt and stamped admission await production activation; tests exercise them.
-
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
@@ -22,7 +17,6 @@ pub mod snapshot;
 
 pub use crate::domain::intake_identity::OwnerIdentity;
 
-/// Snapshot of the latest (highest-generation) owner row for an identity.
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct OwnerRecordSnapshot {
     pub owner_instance_id: String,
@@ -30,51 +24,36 @@ pub struct OwnerRecordSnapshot {
     pub status: String,
 }
 
-/// Result of `acquire_owner_in_tx` (§3.3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcquireOutcome {
     Blocked { reason: String },
     AcquiredLocal { generation: i64 },
 }
 
-/// Result of `transfer_owner_in_tx` (§3.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferOutcome {
-    /// CAS succeeded: `expected_owner@expected_generation` was superseded and a
-    /// new `active` row was inserted for `target_owner`. Caller COMMITs.
     Transferred { new_generation: i64 },
-    /// The observed owner/generation/status did not match the CAS expectation,
-    /// or an atomicity guard tripped. Caller MUST ROLL BACK the whole tx
-    /// (a partial supersede may be pending and must be undone — §3.4 Fix1).
     CasConflict,
-    /// No owner row exists, or the latest is `released`: there is nothing to
-    /// transfer. Caller ROLLs BACK.
     ChannelClosed,
 }
 
-/// Result of `insert_admission_savepoint` (§3.3.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdmissionOutcome {
-    /// A fresh outbox row was inserted.
-    Inserted { outbox_id: i64 },
-    /// The idempotency key already existed (ambiguous-commit retry): the prior
-    /// row is returned unchanged.
-    IdempotentHit { outbox_id: i64 },
-    /// An open route for the same channel + user message already exists.
-    SkippedDuplicate { existing_outbox_id: i64 },
-    /// A DIFFERENT open route already owns the channel; admission is deferred.
+    Inserted {
+        outbox_id: i64,
+    },
+    IdempotentHit {
+        outbox_id: i64,
+    },
+    SkippedDuplicate {
+        existing_outbox_id: i64,
+    },
     DeferredOpenRoute {
         existing_outbox_id: i64,
         existing_target_instance_id: String,
     },
 }
 
-// ---------------------------------------------------------------------------
-// Read
-// ---------------------------------------------------------------------------
-
-/// Latest (highest-generation, status-agnostic) owner row for an identity, or
-/// `None` when the channel has never been owned.
 pub async fn read_latest_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -92,10 +71,6 @@ pub async fn read_latest_owner_in_tx(
     .await
 }
 
-// ---------------------------------------------------------------------------
-// Acquire (§3.3.1)
-// ---------------------------------------------------------------------------
-
 #[derive(sqlx::FromRow)]
 struct LatestOwnerAndCount {
     generation: i64,
@@ -103,8 +78,6 @@ struct LatestOwnerAndCount {
     active_count: i64,
 }
 
-/// (§3.3.1). The caller MUST already hold `pg_advisory_xact_lock(id.advisory_key())`
-/// on `tx` so this runs serially against transfer/reclaim for the same channel.
 pub async fn acquire_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -132,14 +105,10 @@ pub async fn acquire_owner_in_tx(
     .await?;
 
     let Some(latest) = latest else {
-        // No history: this instance takes generation 0.
         insert_owner_row(tx, id, self_instance_id, 0, false).await?;
         return Ok(AcquireOutcome::AcquiredLocal { generation: 0 });
     };
 
-    // Index-guarded impossibility: `iso_unique_active` forbids >1 active row
-    // per identity. If it is ever violated (external corruption), fail closed
-    // rather than pick an arbitrary owner.
     if latest.active_count > 1 {
         return Ok(AcquireOutcome::Blocked {
             reason: format!(
@@ -152,8 +121,6 @@ pub async fn acquire_owner_in_tx(
 
     match latest.status.as_str() {
         "superseded" | "released" => {
-            // Channel is unowned but has history: advance without resetting the
-            // generation counter.
             let new_generation = latest.generation + 1;
             insert_owner_row(tx, id, self_instance_id, new_generation, false).await?;
             Ok(AcquireOutcome::AcquiredLocal {
@@ -166,8 +133,6 @@ pub async fn acquire_owner_in_tx(
     }
 }
 
-/// Insert a fresh `active` owner row. Relies on `iso_unique_active` +
-/// `iso_unique_generation` as the schema backstop.
 async fn insert_owner_row(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -190,8 +155,6 @@ async fn insert_owner_row(
     Ok(())
 }
 
-/// Supersede the current `active` row for `(id, owner, generation)`. Returns
-/// `rows_affected` so callers can enforce the `== 1` CAS guard.
 async fn supersede_active_owner(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -213,20 +176,6 @@ async fn supersede_active_owner(
     Ok(result.rows_affected())
 }
 
-// ---------------------------------------------------------------------------
-// Transfer CAS (§3.4)
-// ---------------------------------------------------------------------------
-
-/// Three-way live→live ownership transfer CAS (§3.4). The caller MUST hold
-/// `pg_advisory_xact_lock(id.advisory_key())` on `tx`, and MUST COMMIT only on
-/// `Transferred`; on `CasConflict`/`ChannelClosed` it MUST ROLL BACK the whole
-/// transaction (a supersede may already be pending and has to be undone — Fix1).
-///
-/// Atomicity guards (Fix1): both the supersede AND the new-generation INSERT
-/// require `rows_affected == 1`. An `ON CONFLICT DO NOTHING` that inserts 0 rows
-/// (the target generation already exists — concurrent contention) returns
-/// `CasConflict` so the caller's rollback restores the prior `active` owner,
-/// rather than committing a channel with a superseded-but-not-replaced owner.
 pub async fn transfer_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -280,23 +229,12 @@ where
         return Ok(TransferOutcome::CasConflict);
     }
 
-    // Supersede the current active owner. rows_affected must be exactly 1.
     let superseded = supersede_active_owner(tx, id, expected_owner, expected_generation).await?;
     if superseded != 1 {
         return Ok(TransferOutcome::CasConflict);
     }
     before_successor_insert().await;
 
-    // Insert the successor generation. ON CONFLICT DO NOTHING guards against a
-    // racing insert of the same generation; a 0-row insert is a conflict, so
-    // the caller's rollback undoes the supersede above (Fix1 atomic restore).
-    //
-    // Reachability: with the advisory-lock contract held, this insert targets
-    // `latest.generation + 1` (the max generation was just read), which is
-    // always free, so `rows_affected` is 1 here — the != 1 branch is
-    // defense-in-depth for a contract violation / out-of-band writer and is
-    // unreachable in-helper (its SQL semantics are pinned by
-    // `transfer_insert_guard_sql_maps_conflict_to_cas_conflict`).
     let inserted = sqlx::query(
         "INSERT INTO intake_session_owners
              (provider, raw_channel_id, owner_instance_id, generation, status)
@@ -317,10 +255,6 @@ where
         new_generation: expected_generation + 1,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Admission INSERT under SAVEPOINT (§3.3.2, Fix4)
-// ---------------------------------------------------------------------------
 
 const ADMISSION_INSERT_SQL: &str = r#"
 INSERT INTO intake_outbox (
@@ -351,13 +285,6 @@ struct OpenRouteRow {
     user_msg_id: String,
 }
 
-/// The open-route unique index is channel-only while the advisory key is
-/// `(provider, raw_channel_id)`, so same-channel multi-provider writers are not
-/// serialized and one INSERT can hit a 23505. PostgreSQL aborts the whole
-/// transaction on a constraint violation (25P02), so a naive "INSERT then
-/// re-evaluate in the same tx" fails. Wrapping the INSERT in `SAVEPOINT
-/// admission` lets a 23505 roll back only the savepoint, keeping `tx` alive for
-/// the constraint-specific re-evaluation.
 pub async fn insert_admission_savepoint(
     tx: &mut Transaction<'_, Postgres>,
     payload: &InsertPendingPayload,
@@ -412,13 +339,10 @@ pub async fn insert_admission_savepoint(
         Err(error) => error,
     };
 
-    // Only 23505 (unique violation) is recoverable in-tx; anything else is a
-    // genuine failure the caller must see.
     let Some(constraint) = unique_violation_constraint(&insert_error) else {
         return Err(insert_error);
     };
 
-    // Undo just the failed INSERT; `tx` stays alive (Fix4 — no 25P02).
     sqlx::query("ROLLBACK TO SAVEPOINT admission")
         .execute(&mut **tx)
         .await?;
@@ -435,8 +359,6 @@ pub async fn insert_admission_savepoint(
                     existing_outbox_id: route.id,
                     existing_target_instance_id: route.target_instance_id,
                 }),
-                // The open route vanished between INSERT and re-check (rare
-                // concurrent terminalize); surface the original error.
                 None => Err(insert_error),
             }
         }
@@ -467,9 +389,6 @@ pub async fn insert_admission_savepoint(
     }
 }
 
-/// The single open-route row for a channel, if any. The status set is defined
-/// by [`INTAKE_OUTBOX_OPEN_STATUSES_SQL`], and the channel-only open-route
-/// unique index guarantees at most one.
 async fn existing_open_route_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     channel_id: &str,
@@ -524,11 +443,6 @@ fn unique_violation_constraint(error: &sqlx::Error) -> Option<String> {
     db_error.constraint().map(str::to_string)
 }
 
-/// Atomically retire a stale pending forwarded route before local recovery.
-/// The UPDATE's `status = 'pending'` predicate and PostgreSQL row lock
-/// serialize this transition with concurrent claims; the advisory lock is not
-/// relied on for legacy admission inserts or worker claims. A zero-row result
-/// means another actor won the race.
 pub async fn retire_stale_pending_route_for_local(
     pool: &PgPool,
     provider: &str,
@@ -572,8 +486,6 @@ mod tests {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
-
-    // -- fixtures -----------------------------------------------------------
 
     fn identity(provider: &str, chan: &str) -> OwnerIdentity {
         OwnerIdentity::new(provider, chan)
@@ -667,25 +579,16 @@ mod tests {
         assert_eq!(from_old_path, canonical);
     }
 
-    // -- advisory key + idempotency key (deterministic, no DB) --------------
-
-    /// Pinned FNV-1a advisory key. Stability is load-bearing across a rolling
-    /// deploy: two binaries must derive the SAME lock for a channel or
-    /// acquire/transfer take different locks and lose serialization. Reverting
-    /// the hash (or the normalization/domain-tag byte layout) changes these
-    /// pinned values → this test fails.
     #[test]
     fn advisory_lock_key_is_stable() {
         assert_eq!(
             identity("claude", "123456789").advisory_key(),
             -2_180_495_178_205_472_121
         );
-        // Normalization: raw casing/whitespace must fold to the same key.
         assert_eq!(
             identity("  CLAUDE ", " 123456789 ").advisory_key(),
             identity("claude", "123456789").advisory_key()
         );
-        // Distinct channel and distinct provider must not collide.
         assert_ne!(
             identity("claude", "123456789").advisory_key(),
             identity("claude", "123456780").advisory_key()
@@ -695,8 +598,6 @@ mod tests {
             identity("codex", "123456789").advisory_key()
         );
     }
-
-    // -- acquire ------------------------------------------------------------
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_acquire_yields_single_owner() {
@@ -739,12 +640,6 @@ mod tests {
         pg.drop().await;
     }
 
-    /// The `iso_unique_active` partial unique index is the durable backstop the
-    /// concurrent-acquire path relies on: it forbids two `active` rows for one
-    /// identity even at DIFFERENT generations, with NO advisory lock involved.
-    /// Direct INSERTs prove it independently of the app-side serialization
-    /// (removing the index from migration 0094 makes the second INSERT succeed,
-    /// so `expect_err` panics and this test fails).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn iso_unique_active_forbids_two_active_owners() {
         let pg = TestPostgresDb::create().await;
@@ -769,11 +664,6 @@ mod tests {
         pg.drop().await;
     }
 
-    // -- transfer 3-way -----------------------------------------------------
-
-    /// Exercise the production successor-INSERT guard against an occupied next
-    /// generation. The transfer retains A@5, an out-of-band writer adds history
-    /// generation 6, and the exact helper INSERT therefore affects 0 rows.
     async fn assert_transfer_insert_guard(pool: &PgPool, channel: &str) {
         insert_owner(pool, "claude", channel, "node-A", 5, "active").await;
         let (read_tx, read_rx) = tokio::sync::oneshot::channel();
@@ -835,20 +725,6 @@ mod tests {
         assert_eq!(count_active(pool, "claude", channel).await, 1);
     }
 
-    /// Real-helper atomicity: two transfer calls race for the same channel
-    /// WITHOUT the advisory lock (deliberately exercising guards the lock normally
-    /// makes redundant). Both calls are stopped after reading the same `A@0`
-    /// snapshot. Writer B then supersedes A@0 but pauses before INSERT; writer C
-    /// starts its supersede and is proven blocked on B's uncommitted row update.
-    /// B commits B@1, after which C's supersede affects 0 rows and returns
-    /// `CasConflict`. This fixes the exact interleaving rather than trusting the
-    /// Tokio scheduler.
-    ///
-    /// Mutation proof: removing only the supersede rows-affected guard lets C
-    /// reach a test seam that removes committed B@1, after which C writes the now
-    /// free generation 1 and reports a second `Transferred`. The focused helper
-    /// check below exercises the INSERT guard independently on a second channel;
-    /// removing either guard alone fails this test.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn transfer_concurrent_race_preserves_single_active() {
         let pg = TestPostgresDb::create().await;
@@ -939,17 +815,12 @@ mod tests {
                     );
                     async move {
                         loser_read.wait().await;
-                        // B is deterministically first to the UPDATE: C cannot
-                        // issue its supersede until B reports that it completed.
                         winner_superseded_rx
                             .await
                             .expect("winner must supersede before loser writes");
                     }
                 },
                 || async move {
-                    // Normally unreachable: C's supersede affected 0 rows. If the
-                    // guard is removed, free B@1 out-of-band so C's INSERT succeeds
-                    // and the final outcome asserts observe two transfers.
                     sqlx::query(
                         "DELETE FROM intake_session_owners
                           WHERE provider = 'claude' AND raw_channel_id = 'rc'
@@ -969,9 +840,6 @@ mod tests {
             out
         });
 
-        // C has passed the common-read barrier and was released to supersede, but
-        // B still owns the row lock. Prove C is waiting specifically on B's
-        // transaction ID before allowing B to insert and commit.
         let winner_pid = winner_pid_rx.await.expect("winner backend PID");
         let loser_pid = loser_pid_rx.await.expect("loser backend PID");
         let wait_for_loser_row_lock = async {
@@ -1024,28 +892,17 @@ mod tests {
         );
         assert_eq!(count_active(&pool, "claude", "rc").await, 1);
 
-        // Removing only the INSERT guard does not bypass C's earlier supersede
-        // guard, so exercise the production INSERT branch independently inside
-        // this same mutation test. Either guard mutation now fails this test.
         assert_transfer_insert_guard(&pool, "rc-insert-guard").await;
 
         pool.close().await;
         pg.drop().await;
     }
 
-    // -- admission SAVEPOINT (§3.3.2) ---------------------------------------
-
-    /// Fix4 — an idempotency-key 23505 (ambiguous-commit retry) rolls back the
-    /// SAVEPOINT and resolves to the prior row's id. Reverting the SAVEPOINT
-    /// wrap aborts the tx and the lookup panics; reverting the IdempotentHit
-    /// branch surfaces the raw 23505.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn admission_idempotency_conflict_returns_prior_row() {
         let pg = TestPostgresDb::create().await;
         let pool = pg.connect_and_migrate().await;
         let idem = "routing:1".to_string();
-        // Prior row with the same key on a DIFFERENT, terminal (non-open)
-        // channel so only the idempotency index collides.
         let prior: i64 = sqlx::query_scalar(
             "INSERT INTO intake_outbox (
                  target_instance_id, forwarded_by_instance_id, required_labels,
@@ -1065,13 +922,11 @@ mod tests {
         .unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        // Reuse the same key on a fresh channel → idempotency collision only.
         let payload = admission_payload("chanK2", "msg-2", "claude");
         let out = insert_admission_savepoint(&mut tx, &payload, "node-A", &idem, 1)
             .await
             .unwrap();
         assert_eq!(out, AdmissionOutcome::IdempotentHit { outbox_id: prior });
-        // tx still alive.
         let alive: i64 = sqlx::query_scalar("SELECT 1::BIGINT")
             .fetch_one(&mut *tx)
             .await

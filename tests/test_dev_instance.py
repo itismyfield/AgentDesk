@@ -106,6 +106,33 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
+    def test_only_recorded_acp_declares_an_isolated_standby(self):
+        selected = agy_profile()
+        selected["name"] = "agy-acp"
+        selected["features"]["preferred_node"] = "test-home"
+        declaration = self.prepare(selected, agy_login=agy_login(self.home))
+        root = Path(declaration["root"])
+        home = read_json(Path(declaration["config_path"]))
+        standby = read_json(root / "config/standby.yaml")
+        self.assertEqual(standby["cluster"]["instance_id"], self.instance_id + "-standby")
+        self.assertEqual(standby["cluster"]["gateway_preferred_instance_id"], self.instance_id)
+        self.assertEqual(standby["agents"][0]["o_home"], self.instance_id)
+        self.assertEqual(standby["database"], home["database"])
+        self.assertEqual(standby["session_hosts"], home["session_hosts"])
+        self.assertEqual(standby["cluster"]["nodes"], {})
+        self.assertEqual(validate(self.base, self.instance_id, {}), declaration)
+        standby["cluster"]["instance_id"] = "foreign"
+        (root / "config/standby.yaml").write_text(json.dumps(standby))
+        with self.assertRaises(InstanceError):
+            validate(self.base, self.instance_id, {})
+        for name, capacity, preferred in (("tui-live", True, "test-home"), ("agy-headless", True, "test-home"),
+                                          ("agy-acp", False, "test-home"), ("agy-acp", True, "arbitrary")):
+            value = profile() if name == "tui-live" else agy_profile()
+            value["name"] = name
+            value["features"].update(capacity_aware=capacity, preferred_node=preferred)
+            with self.subTest(name=name, capacity=capacity, preferred=preferred), self.assertRaises(InstanceError):
+                validate_profile(value)
+
     def test_routines_are_optional_and_confined_to_the_instance(self):
         from scripts.dev_instance.config import build_config
 

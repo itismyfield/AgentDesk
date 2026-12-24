@@ -1,15 +1,12 @@
-//! Private per-invocation directories, with OS locks for safe orphan cleanup.
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-// Active invocations hold locks regardless of age; only day-old orphans qualify.
 const ORPHAN_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug)]
 pub(super) struct Directory {
-    // Drop the open lock file before TempDir removes it (required on Windows).
     _lease: File,
     directory: tempfile::TempDir,
 }
@@ -90,8 +87,6 @@ fn cleanup_in(root: &Path, max_age: Duration) -> std::io::Result<usize> {
         if !old || lease.try_lock().is_err() {
             continue;
         }
-        // The resolved directory is a direct child of the dedicated runtime root;
-        // active invocations hold the lock regardless of their age.
         drop(lease);
         match fs::remove_dir_all(&path) {
             Ok(()) => deleted += 1,

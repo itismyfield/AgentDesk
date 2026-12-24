@@ -1,6 +1,3 @@
-//! One budget for admitted intake and actual provider execution. Outbox rows
-//! reserve capacity; fenced renewable leases cover execution after delivery.
-
 use crate::services::provider::CancelToken;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -14,10 +11,8 @@ mod tests;
 
 static LOCAL: OnceLock<(u32, Arc<Semaphore>)> = OnceLock::new();
 const LEASE_SECONDS: i64 = 30;
-// Renew three times per lease period; each DB operation must finish sooner.
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(LEASE_SECONDS as u64 / 3);
 const LEASE_IO_TIMEOUT: Duration = Duration::from_secs(5);
-// Match the execution_slots admission bound when comparing advertised occupancy.
 const MAX_RANKED_SLOTS: u64 = 1024;
 pub(crate) const EXHAUSTED: &str = "node_execution_capacity_exhausted";
 pub(crate) fn is_exhausted(error: &sqlx::Error) -> bool {
@@ -35,8 +30,6 @@ pub(crate) fn publish(caps: &mut serde_json::Map<String, Value>) {
         .map(|v| v.0)
         .or(cluster.execution_slots.filter(|_| cluster.enabled))
     {
-        // Capacity changes require restart, so advertisement and local guard
-        // can never disagree after a config hot reload.
         let (slots, _) = LOCAL.get_or_init(|| (slots, Arc::new(Semaphore::new(slots as usize))));
         caps.insert(
             "execution_capacity".into(),
@@ -51,9 +44,6 @@ pub fn automatic_enabled() -> bool {
         .unwrap_or_default()
 }
 
-/// Order available bounded candidates by occupancy ratio, oldest assignment,
-/// then identity. Legacy/unbounded nodes never absorb automatic overflow; only
-/// the agent's own primary stays when it advertises no slots, as that is not overflow.
 pub(crate) fn rank(nodes: &mut Vec<Value>, primary: Option<&str>) {
     nodes.retain(|node| {
         if node
@@ -109,8 +99,6 @@ impl Drop for ExecutionGuard {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        // execute() owns this guard on a blocking thread. Complete release before
-        // the next queued turn can acquire the same provider/channel identity.
         if let Some(released) = self.released.take() {
             self.runtime.block_on(async {
                 let _ = tokio::time::timeout(LEASE_IO_TIMEOUT, released).await;
@@ -119,7 +107,6 @@ impl Drop for ExecutionGuard {
     }
 }
 
-/// Called inside the provider's blocking task, before it starts any process.
 pub fn acquire(
     pool: Option<&PgPool>,
     provider: &str,
@@ -182,7 +169,6 @@ fn acquire_guard(
                     if !matches!(renewed,Ok(Ok(true))) {
                         tracing::error!(%instance,%provider,%channel,"execution lease lost; cancelling provider");
                         let _ = tokio::task::spawn_blocking(move || cancel.cancel_with_tmux_cleanup()).await;
-                        // Keep the local permit until actual execute() returns.
                         break;
                     }
                 }

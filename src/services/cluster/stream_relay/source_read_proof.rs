@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-// Revision ownership survives the weak source lock and is never evicted.
 static REVISIONS: LazyLock<Mutex<HashMap<String, Option<u64>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    // REVISIONS critical sections open on this thread; other test threads may hold it meanwhile.
     static REVISIONS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -37,7 +35,6 @@ pub(crate) fn invalidate_source(key: &str) {
     *revision = revision.and_then(|value| value.checked_add(1));
 }
 
-/// The revision [`invalidate_source`] last left for `key`; `None` once it overflowed.
 pub(crate) fn revision(key: &str) -> Option<u64> {
     #[cfg(any(test, feature = "test-support"))]
     let _held = RevisionsHeld::enter();

@@ -1,4 +1,3 @@
-//! Immutable admission provenance and an owner lock held by the actual output request.
 use super::OwnerIdentity;
 use crate::db::channel_custody_lock;
 use serde::{Deserialize, Serialize};
@@ -32,7 +31,6 @@ pub(crate) fn hash(payload: &str) -> String {
 }
 
 impl Origin {
-    /// Called when the output artifact is created, never by a recovery sender.
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),
@@ -130,7 +128,6 @@ impl Scope {
 }
 
 impl Artifact {
-    /// Fresh footer projection can remove its quota line before preparation.
     pub(crate) fn retain_payload_prefix(&mut self, original: &str, prefix: &str) {
         if original.starts_with(prefix) && self.payload_hash == hash(original) {
             self.payload_hash = hash(prefix);
@@ -157,7 +154,6 @@ pub async fn enqueue_on_tx(
 }
 
 impl EffectGuard {
-    /// Move this future, including its guard, into any task that owns the raw request.
     pub async fn run<T>(mut self, request: impl Future<Output = T>) -> Result<T, String> {
         if self.0.is_none() {
             return Ok(request.await);
@@ -213,7 +209,6 @@ pub async fn source_origin(
 pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGuard, AcquireError> {
     use crate::services::provider::ProviderKind;
     let mut tx = begin(pool).await?;
-    // Old rows cannot name a provider; serialize with every supported owner namespace.
     let mut identities = [
         ProviderKind::Claude,
         ProviderKind::Codex,

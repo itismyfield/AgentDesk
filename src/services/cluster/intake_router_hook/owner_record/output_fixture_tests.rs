@@ -1,4 +1,3 @@
-//! Output-origin fixtures other custody tests share: a staged delivery whose origin is sealed.
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
 use crate::services::cluster::intake_router_hook::owner_record::{custody, transfer_owner_in_tx};

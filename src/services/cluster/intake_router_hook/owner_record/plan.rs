@@ -1,4 +1,3 @@
-//! A staged plan preserves its observed home and owner; promotion must recheck both.
 use super::{OwnerIdentity, custody, fallback::Target, snapshot};
 use crate::db::channel_custody_lock;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -61,7 +60,6 @@ fn owner(snapshot: &snapshot::Shared) -> Option<(String, i64, String)> {
         .map(|o| (o.owner_instance_id.clone(), o.generation, o.status.clone()))
 }
 
-/// The plan an observation implies; `None` when it selects no target.
 pub(crate) fn build(observation: &snapshot::Shared) -> Result<Option<Plan>, sqlx::Error> {
     let Target::Selected(target) = observation.target() else {
         return Ok(None);
@@ -78,7 +76,6 @@ pub(crate) fn build(observation: &snapshot::Shared) -> Result<Option<Plan>, sqlx
     }))
 }
 
-/// Planning is per held row; only promotion keeps the oldest-first order.
 pub async fn save_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -131,11 +128,9 @@ pub(crate) async fn read_on_tx(
         .transpose()
 }
 
-/// Lets a test change shared state from another connection right after a stale refresh.
 #[cfg(any(test, feature = "test-support"))]
 pub static AFTER_REFRESH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// The home proof a fallback channel last planned with; `None` marks custody fallback never planned.
 pub(crate) async fn channel_proof(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,
@@ -144,8 +139,6 @@ pub(crate) async fn channel_proof(
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
 }
 
-/// Re-plans every held row from one fresh observation, refreshing rows a /node change or owner
-/// switch left on an old revision; returns the head and its plan when a target is selected.
 pub(crate) async fn replan_held(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,
@@ -185,7 +178,6 @@ pub(crate) async fn replan_held(
                 sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
             }
         }
-        // A changed observation rolls back every refresh, so the next tick still sees stale rows.
         let Some(saved) = save_on_tx(&mut tx, id, delivery, &fresh).await? else {
             return Ok(None);
         };
@@ -199,8 +191,6 @@ pub(crate) async fn replan_held(
 
 const RELEASED: &str = "보류 중이던 입력을 home 설정이 바뀐 뒤 다시 배정하지 못해 처리하지 않았습니다. 필요하면 다시 보내 주세요.";
 
-/// Held custody left on an old revision is re-planned from its stored evidence; when fallback no
-/// longer places this channel, the unstarted inputs are released with one notice each.
 pub(crate) async fn replan_stale(
     pool: &sqlx::PgPool,
     id: &OwnerIdentity,

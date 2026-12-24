@@ -46,8 +46,6 @@ pub struct ClusterRuntime {
 
 impl ClusterRuntime {
     pub(crate) fn single_node() -> Self {
-        // Cache the synthetic id so the intake-routing leader hook
-        // sees a stable answer in single-node mode too.
         let _ = SELF_INSTANCE_ID.set("single-node".to_string());
         Self {
             enabled: false,
@@ -66,7 +64,6 @@ impl ClusterRuntime {
         }
     }
 
-    /// Builds an enabled runtime whose leadership is controlled by the caller's flag.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test_with_leader(leader_active: Arc<AtomicBool>) -> Self {
         Self {
@@ -143,7 +140,6 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         return ClusterRuntime::single_node();
     };
 
-    // Share the registered instance ID with the intake-routing leader hook.
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
     let configured_role = config.cluster.role;
     let leader_eligible = match configured_role {
@@ -317,7 +313,6 @@ fn spawn_heartbeat_loop(
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
-        // #3651: throttle for the leader-only stale-GC backpressure yield log.
         let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
         loop {
             interval.tick().await;
@@ -349,7 +344,6 @@ fn spawn_heartbeat_loop(
             {
                 tracing::debug!("[cluster] machine sample dropped while recorder is busy");
             }
-            // Defer stale-node cleanup under pool pressure while keeping the heartbeat live.
             if leadership.epoch().is_some() {
                 let throttle = crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
                 if crate::db::postgres::background_should_yield(&pool) {
@@ -417,7 +411,6 @@ async fn mark_stale_worker_nodes_offline(
 
 pub use crate::services::platform::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 
-/// Waits up to `max_wait` for the registered instance ID before using the hostname/PID fallback.
 pub async fn wait_for_self_instance_id(max_wait: std::time::Duration) -> String {
     let start = std::time::Instant::now();
     while SELF_INSTANCE_ID.get().is_none() {
@@ -592,14 +585,13 @@ mod tests {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let boot = crate::services::process_boot::initialize();
-        let old_ms = 1_777_593_600_000; // 2026-05-01T00:00:00Z
+        let old_ms = 1_777_593_600_000;
         sqlx::query("INSERT INTO worker_nodes (instance_id, process_id, status, capabilities, last_heartbeat_at, started_at) VALUES ('boot-row', 1, 'online', $1, NOW(), to_timestamp($2::BIGINT / 1000.0))")
             .bind(json!({"running_build": {"boot_id": "old"}}))
             .bind(old_ms)
             .execute(&pool)
             .await
             .unwrap();
-        // A capability refresh before this boot's first upsert keeps the old boot's values together.
         super::refresh_worker_node_runtime_capabilities(&pool, "boot-row")
             .await
             .unwrap();
@@ -711,7 +703,6 @@ mod tests {
         })
         .await
         .expect("losing the leader session is recorded");
-        // Two more heartbeats: the re-acquired lease survives its next keepalive without a second record.
         let beat = || async {
             sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
                 "SELECT last_heartbeat_at FROM worker_nodes WHERE instance_id=$1",
