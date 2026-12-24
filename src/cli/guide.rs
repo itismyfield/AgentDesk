@@ -87,7 +87,11 @@ fn operation(topic: &str, provider_bot: &str) -> Option<String> {
         "cards" => {
             r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an enabled channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
 {"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Continue?"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
-Card accepts accent_color and children. Header accepts text and separator. Context takes text. Fields takes fields with label and value. Table takes headers and rows. List takes items with text and an optional action pointing to a Button ID.
+Card accepts children and an integer accentColor (u32 RGB, 0–16777215). Use "accentColor":5793266 for 0x5865F2. Quoted colors are invalid. Header accepts text and separator. Context takes text. Fields takes fields with label and value. Table takes headers and rows. List takes items with text and an optional action pointing to a Button ID.
+For multiple choices set variant to multipleSelection on ChoicePicker or Select. Example with dataModel {"selected":[]} and a root child named choices
+{"component":"ChoicePicker","id":"choices","variant":"multipleSelection","options":[{"label":"A","value":"a"},{"label":"B","value":"b"}],"value":{"@path":"/selected"}}
+Modal example {"component":"Modal","id":"feedback","label":"Reply","title":"Feedback","fields":[{"id":"comment","label":"Comment","multiline":true}]}. Use 1–5 fields with unique IDs. Fields are required by default.
+Chart example {"component":"Chart","id":"latency","kind":"line","title":"Latency","unit":"ms","labels":["MON","TUE","WED"],"series":[{"name":"Mean","values":[12,null,18]}]}. Use bar, stackedBar, line or scatter, optional numeric x for scatter, and null for gaps. Supply 1–6 series with equal point counts. Default size is 640x360, maximum 1200x800.
 For Select, supply options with label and value and bind value to {"@path":"/selected"} with dataModel {"selected":[]}. Set submitOnSelect to false to update only the selection. Controls last 24 hours. Set oneShot to true on createSurface or a control to close after confirmed delivery. Oversized cards become plain text without controls."#
         }
         "files" => {
@@ -289,4 +293,12 @@ pub(super) fn run(topic: Option<&str>, json: bool) -> Result<(), String> {
     };
     println!("{}", render(topic, json, provider_bot)?);
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn cards_guide_explains_multiple_selection_and_numeric_color() {
+    let guide = operation("cards", "bot").unwrap();
+    assert!(guide.contains(r#""variant":"multipleSelection""#));
+    assert!(guide.contains(r#""accentColor":5793266"#));
 }

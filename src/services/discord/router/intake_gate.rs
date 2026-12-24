@@ -125,6 +125,9 @@ pub(in crate::services::discord) async fn handle_event(
     }
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
+            if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
+                return super::super::chat_cards::modal_submit(ctx,modal,data).await;
+            }
             if let Some(component) = interaction.as_message_component()
                 && super::super::user_pairing::component(ctx, component, data).await?
             {
