@@ -260,3 +260,60 @@ async fn http_turn_first_body_posts_without_a_discord_reply() {
         assert_eq!(*harness.port.reply_to.lock().unwrap(), [expected], "{id}");
     }
 }
+
+const NOTICE: &str =
+    "<task-notification>\n<task-id>bg</task-id>\n<status>completed</status>\n</task-notification>";
+
+fn notice() -> Value {
+    json!({"type":"user", "uuid":"opener", "sessionId":"parent", "turnOrigin":"task_notification",
+        "promptSource":"system", "origin":{"kind":"task-notification"}, "message":{"content":NOTICE}})
+}
+
+#[test]
+fn direct_human_join_splits_ticketless_run() {
+    let line = "typed while it ran";
+    let mut pasted = user("line", &format!("{NOTICE}\n이 알림의 원인을 분석해 줘"));
+    pasted["turnOrigin"] = json!("human");
+    pasted["promptSource"] = json!("typed");
+    for (case, registered, join, [front, back]) in [
+        ("notice, queued", false, command("line", line), [true, true]),
+        ("notice, prompt", false, user("line", line), [true, true]),
+        ("notice, pasted", false, pasted, [true, true]),
+        ("ours, queued", true, command("line", line), [false, false]),
+        ("ours, prompt", true, user("line", line), [false, true]),
+    ] {
+        let f = Fixture::new();
+        let (opener, ours) = if registered {
+            f.register("b", "ours");
+            (user("opener", "ours"), registrations(&f, &[("b", B)]))
+        } else {
+            (notice(), Vec::new())
+        };
+        let cut = append(&f, &[opener, answer("front"), join]).start;
+        let end = append(&f, &[answer("back"), close()]).end;
+        let anchors = Anchors::default();
+        settle(&f, &anchors, &ours);
+        let expected: Vec<_> = [(front, (0, cut)), (back, (cut, end))]
+            .into_iter()
+            .filter_map(|(stored, range)| stored.then_some(range))
+            .collect();
+        assert_eq!(anchors.ticketless(&f.binding.source), expected, "{case}");
+    }
+}
+
+#[test]
+fn copied_join_receipt_cuts_ticketless_prefix() {
+    let f = Fixture::new();
+    f.register("b", "ours");
+    f.append(&[notice(), answer("front")]);
+    f.append(&[queue("enqueue", "ours"), absorbed("ours")]);
+    let cut = append(&f, &[command("command", "ours")]).start;
+    f.append(&[answer("back"), close()]);
+    let mut copied = registrations(&f, &[("b", B)]);
+    let registration = std::sync::Arc::make_mut(&mut copied[0]);
+    registration.receipts = vec!["command".into()];
+    registration.ticket.source.as_mut().unwrap().transcript = "/parent.jsonl".into();
+    let anchors = Anchors::default();
+    settle(&f, &anchors, &copied);
+    assert_eq!(anchors.ticketless(&f.binding.source), [(0, cut)]);
+}

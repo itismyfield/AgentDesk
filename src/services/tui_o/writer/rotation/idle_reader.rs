@@ -157,7 +157,7 @@ impl<B: BindingEvents> Sources<B> {
                 .readers
                 .iter()
                 .any(|successor| successor.source == next.source && successor.captured_any)
-            && !self.lineage_needs_file(store, &reader.source)
+            && !self.needs_file(store, &reader.source)
     }
 
     pub(super) fn aged_replacement_due(
