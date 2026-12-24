@@ -93,8 +93,6 @@ if mode == 'quiet':
 if mode in ('normal', 'quiet', 'delayed_normal'): print({terminal:?}, flush=True)
 sys.exit(0 if mode in ('normal', 'quiet', 'delayed_normal') else 7)
 "#)).unwrap();
-        // A fork on another thread holds any writable fd on the script until its exec, failing
-        // our exec with ETXTBSY; `cp` writes it in its own process so no such fd exists here.
         let copied = std::process::Command::new("/bin/cp")
             .arg(&source)
             .arg(&cli)
@@ -106,7 +104,6 @@ sys.exit(0 if mode in ('normal', 'quiet', 'delayed_normal') else 7)
         let (tx, cleanup) = mpsc::channel();
         let (stop_owner_probe, stop) = mpsc::channel();
         std::thread::spawn(move || {
-            // Launch can include shell discovery before the provider publishes its identity.
             if let Some([_, _, pid, _]) = wait_for_fixture(&stop, || read_identity(&path))
                 && tx.send((pid, ProcessIdentity::capture(pid))).is_ok()
             {
