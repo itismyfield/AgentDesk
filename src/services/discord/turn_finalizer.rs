@@ -19,6 +19,7 @@ use super::SharedData;
 
 #[cfg(unix)]
 pub mod active_supply;
+mod channel_lanes;
 pub mod cleanup;
 mod episode;
 pub mod execution_context;
@@ -85,10 +86,6 @@ pub enum FinalizeOutcome {
 }
 
 pub enum FinalizeMsg {
-    MailboxReleased {
-        key: TurnKey,
-        shared: Arc<SharedData>,
-    },
     HostTerminated {
         key: TurnKey,
         provider: ProviderKind,
@@ -97,38 +94,18 @@ pub enum FinalizeMsg {
         ack: oneshot::Sender<FinalizeOutcome>,
     },
     #[cfg(unix)]
-    QueryHealthPending(oneshot::Sender<std::collections::HashSet<ChannelId>>),
+    QueryHealthPending(oneshot::Sender<bool>),
 }
 
-/// A per-runtime actor, held as `Arc<TurnFinalizer>` on `SharedData`. One
-/// owning task drains the `mpsc`; all public methods are cheap
-/// submit-or-await wrappers.
 pub struct TurnFinalizer {
-    pub tx: mpsc::UnboundedSender<FinalizeMsg>,
+    lanes: channel_lanes::ChannelLanes,
 }
 
 impl TurnFinalizer {
-    /// Spawn the owning actor task and return the handle. Cheap and idle until
-    /// the first submission, so it is safe to construct unconditionally at
-    /// every `SharedData` construction site (incl. tests). The actor task is
-    /// only spawned when a Tokio runtime handle is available: synchronous unit
-    /// tests build `SharedData` outside any runtime (`tokio::spawn` would
-    /// panic), so without a reactor the unbounded sender just buffers and the
-    /// dormant finalizer stays inert.
     pub fn spawn() -> Arc<Self> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(actor_loop(rx));
-        }
-        Arc::new(Self { tx })
-    }
-
-    pub(in crate::services::discord) fn note_mailbox_released(
-        &self,
-        key: TurnKey,
-        shared: Arc<SharedData>,
-    ) {
-        let _ = self.tx.send(FinalizeMsg::MailboxReleased { key, shared });
+        Arc::new(Self {
+            lanes: channel_lanes::ChannelLanes::on_current_runtime(),
+        })
     }
 
     pub async fn submit_host_terminated(
@@ -139,13 +116,16 @@ impl TurnFinalizer {
         shared: Arc<SharedData>,
     ) -> FinalizeOutcome {
         let (ack, settled) = oneshot::channel();
-        let _ = self.tx.send(FinalizeMsg::HostTerminated {
-            key,
-            provider,
-            actor,
-            shared,
-            ack,
-        });
+        self.lanes.send(
+            key.channel_id,
+            FinalizeMsg::HostTerminated {
+                key,
+                provider,
+                actor,
+                shared,
+                ack,
+            },
+        );
         settled.await.unwrap_or(FinalizeOutcome::AlreadyFinalized)
     }
 
@@ -153,48 +133,25 @@ impl TurnFinalizer {
     pub async fn pending_channels_for_health(
         &self,
     ) -> Option<std::collections::HashSet<ChannelId>> {
-        let (ack, rx) = oneshot::channel();
-        self.tx.send(FinalizeMsg::QueryHealthPending(ack)).ok()?;
-        rx.await.ok()
+        self.lanes.pending_channels().await
     }
 }
 
-struct SettledTurn {
-    queue_eligible_published: bool,
-    at: Instant,
-}
-
-impl SettledTurn {
-    fn publish_queue_eligible(&mut self, shared: &SharedData, key: TurnKey) {
-        if !std::mem::replace(&mut self.queue_eligible_published, true) {
-            episode::publish_queue_eligible(shared, key);
-        }
-    }
-}
-
-async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
-    let mut settled: HashMap<TurnKey, SettledTurn> = HashMap::new();
-    let mut released: HashMap<TurnKey, Instant> = HashMap::new();
-    while let Some(msg) = rx.recv().await {
+async fn actor_loop(mut inbox: channel_lanes::LaneInbox) {
+    let mut settled: HashMap<TurnKey, Instant> = HashMap::new();
+    loop {
+        let msg = tokio::time::timeout(COMPLETION_ADMISSION_TTL, inbox.rx.recv()).await;
         let now = Instant::now();
-        settled.retain(|_, turn| now.duration_since(turn.at) < COMPLETION_ADMISSION_TTL);
-        released.retain(|_, at| now.duration_since(*at) < COMPLETION_ADMISSION_TTL);
+        settled.retain(|_, at| now.duration_since(*at) < COMPLETION_ADMISSION_TTL);
         match msg {
-            FinalizeMsg::MailboxReleased { key, shared } => match settled.get_mut(&key) {
-                Some(turn) => turn.publish_queue_eligible(&shared, key),
-                None => {
-                    released.insert(key, now);
-                }
-            },
-            FinalizeMsg::HostTerminated {
+            Ok(Some(FinalizeMsg::HostTerminated {
                 key,
                 provider,
                 actor,
                 shared,
                 ack,
-            } => {
-                let work =
-                    finalize::settle(&mut settled, &mut released, key, &provider, actor, &shared);
+            })) => {
+                let work = finalize::settle(&mut settled, key, &provider, actor, &shared);
                 let outcome =
                     AssertUnwindSafe(work)
                         .catch_unwind()
@@ -211,9 +168,14 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                 let _ = ack.send(outcome);
             }
             #[cfg(unix)]
-            FinalizeMsg::QueryHealthPending(ack) => {
-                let _ = ack.send(released.keys().map(|key| key.channel_id).collect());
+            Ok(Some(FinalizeMsg::QueryHealthPending(ack))) => {
+                let _ = ack.send(false);
             }
+            Ok(None) => break,
+            Err(_) => {}
+        }
+        if settled.is_empty() && inbox.retire_if_empty() {
+            break;
         }
     }
 }
@@ -358,47 +320,86 @@ mod tests {
             }
             assert!(holder(&shared, channel).await.is_none());
             assert!(!third.cancelled.load(Ordering::Relaxed));
-
-            shared
-                .turn_finalizer
-                .note_mailbox_released(key, shared.clone());
-            #[cfg(unix)]
-            assert!(
-                shared
-                    .turn_finalizer
-                    .pending_channels_for_health()
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-            assert_eq!(eligible(), Vec::<bool>::new());
         })
         .await;
     }
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_released_note_stays_pending_until_its_lifetime_ends() {
-        with_isolated_runtime_root(|| async move {
+    mod channel_isolation {
+        use super::*;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within, recv_within};
+
+        fn released(outcome: &FinalizeOutcome, token: &Arc<CancelToken>) -> bool {
+            matches!(
+                outcome,
+                FinalizeOutcome::Finalized { removed_token } if Arc::ptr_eq(removed_token, token)
+            )
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn bridge_settlement_waiting_on_one_channel_holds_no_other_channel() {
+            let _runtime = crate::config::TestRuntimeRootGuard::new();
             let shared = make_shared_data_for_tests_with_storage(None);
-            let channel = ChannelId::new(3_866_004);
-            let key = TurnKey::new(channel, 41, 0).with_episode_nonce(Some("released"));
-            shared
-                .turn_finalizer
-                .note_mailbox_released(key, shared.clone());
-            let pending = || async {
-                shared
-                    .turn_finalizer
-                    .pending_channels_for_health()
+            let (a, a_key) = active_turn(&shared, ChannelId::new(9_054_100), "a").await;
+            let (b, b_key) = active_turn(&shared, ChannelId::new(9_054_200), "b").await;
+
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let (entered, holding) = oneshot::channel();
+            let mailbox = shared.mailbox(a_key.channel_id);
+            let held = tokio::spawn(async move {
+                mailbox
+                    .v2_request(move |_| {
+                        let _ = entered.send(());
+                        recv_within(&gate, WAIT_CAP);
+                        Ok(())
+                    })
                     .await
-                    .unwrap()
-                    .contains(&channel)
+            });
+            await_within(holding, WAIT_CAP).await.unwrap();
+
+            let mut first = Box::pin(submit(&shared, a_key, &a));
+            assert!(futures::poll!(first.as_mut()).is_pending());
+            let second =
+                tokio::time::timeout(Duration::from_secs(10), submit(&shared, b_key, &b)).await;
+            let waiting = futures::poll!(first.as_mut()).is_pending();
+            release.send(()).unwrap();
+            held.await.unwrap().unwrap();
+            let first = if waiting {
+                await_within(first, WAIT_CAP).await
+            } else {
+                panic!("A settled while its mailbox was held");
             };
-            assert!(pending().await);
-            tokio::time::advance(COMPLETION_ADMISSION_TTL).await;
-            assert!(!pending().await);
-        })
-        .await;
+
+            assert!(
+                second.is_ok_and(|outcome| released(&outcome, &b)),
+                "B's settlement waited for A's mailbox"
+            );
+            assert!(released(&first, &a));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            for (key, token) in [(a_key, &a), (b_key, &b)] {
+                assert!(matches!(
+                    submit(&shared, key, token).await,
+                    FinalizeOutcome::AlreadyFinalized
+                ));
+            }
+        }
+
+        #[tokio::test(flavor = "current_thread", start_paused = true)]
+        async fn a_channel_settles_again_after_its_idle_actor_retired() {
+            with_isolated_runtime_root(|| async {
+                let shared = make_shared_data_for_tests_with_storage(None);
+                let channel = ChannelId::new(9_054_300);
+                let open = || shared.turn_finalizer.lanes.lanes.contains_key(&channel);
+                for nonce in ["first", "second"] {
+                    let (token, key) = active_turn(&shared, channel, nonce).await;
+                    assert!(released(&submit(&shared, key, &token).await, &token));
+                    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+                    assert!(open());
+                    tokio::time::sleep(COMPLETION_ADMISSION_TTL * 2).await;
+                    assert!(!open());
+                }
+            })
+            .await;
+        }
     }
 }
 
@@ -407,7 +408,6 @@ mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
         let _ = super::TurnFinalizer::submit_host_terminated;
-        let _ = super::TurnFinalizer::note_mailbox_released;
         let _ = super::finalize::settle;
         let _ = super::episode::claim;
         let _ = super::episode::publish_released;

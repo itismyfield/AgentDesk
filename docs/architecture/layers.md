@@ -397,7 +397,7 @@ services namespace 1개와 위 보류 23개를 합친 24개다. 새 병합 뒤�
 ### 보류된 history·owner/V2 queue 편입
 
 C8은 C7에서 보류한 23개와 같은 history 가족에 새로 생긴 3개를 함께 검토한다.
-history의 native_row·notice_owner·v2::carried는 파일·metadata·registry 실행을
+history의 native_row·notice_owner는 파일·metadata·registry 실행을
 소유하므로 adapter다. history 저장 본체와 실행 자식도 adapter이며, 주어진 snapshot을
 비교하는 collision과 raw 문자열을 decode·변환하는 migration은 foundation으로 둔다.
 이 두 leaf의 파일·lock 실행은 부모 registry가 소유한다.

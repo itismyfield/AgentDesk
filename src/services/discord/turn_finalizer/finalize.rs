@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) async fn settle(
-    settled: &mut HashMap<TurnKey, SettledTurn>,
-    released: &mut HashMap<TurnKey, Instant>,
+    settled: &mut HashMap<TurnKey, Instant>,
     key: TurnKey,
     provider: &ProviderKind,
     actor: Weak<CancelToken>,
@@ -12,14 +11,10 @@ pub(super) async fn settle(
     if shared.holds_native_finalizer(provider, key) {
         return FinalizeOutcome::Deferred;
     }
-    released.remove(&key);
     if settled.contains_key(&key) {
         return FinalizeOutcome::AlreadyFinalized;
     }
-    let turn = settled.entry(key).or_insert(SettledTurn {
-        queue_eligible_published: false,
-        at: Instant::now(),
-    });
+    settled.insert(key, Instant::now());
     #[cfg(any(test, feature = "test-support"))]
     test_panic_hook::maybe_panic_in_finalize();
     let Some(actor) = actor.upgrade() else {
@@ -43,6 +38,6 @@ pub(super) async fn settle(
         decremented,
         "global_active decrement"
     );
-    turn.publish_queue_eligible(shared, key);
+    episode::publish_queue_eligible(shared, key);
     FinalizeOutcome::Finalized { removed_token }
 }

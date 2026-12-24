@@ -41,7 +41,6 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("long_turn_watchdog", LOOPBACK),
     policy!("relay_signal_rollup", LOOPBACK),
     policy!("dispatch_watchdog", LOOPBACK),
-    policy!("stall_watchdog", LOOPBACK),
     policy!("tui_o_alarm", LOOPBACK),
     policy!("adopt_fence_forward_notice", LOOPBACK),
     policy!("decision_followup", LOOPBACK),

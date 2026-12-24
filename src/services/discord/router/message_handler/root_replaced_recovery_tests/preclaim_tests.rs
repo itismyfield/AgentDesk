@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
-use crate::services::discord::queue_io::input_owner::admission::{TurnBind, exact_turn};
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
@@ -401,11 +400,13 @@ fn owner_input<T: 'static>(
             .unwrap();
         assert_eq!(state["items"], json!([]));
         assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-        assert!(matches!(
-            exact_turn(&mailbox, &ticket, &expected).await,
-            Ok(TurnBind::Settled(_))
-        ));
+        let held = state["retained_inputs"].as_array().unwrap();
+        assert_eq!(held.len(), 1, "{state}");
+        assert_eq!(held[0]["disposition"], "native_held", "{state}");
+        assert_eq!(
+            held[0]["input"]["identity"]["primary"], expected.message_id,
+            "the channel owner alone keeps the submitted input"
+        );
     }));
     drop(_launch);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().unwrap()

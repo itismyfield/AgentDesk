@@ -316,12 +316,12 @@ state.
 ## I22. A turn is settled once, and settling admits the queue once
 
 - Definition: `sym:turn_finalizer::TurnFinalizer::submit_host_terminated` hands
-  the end of a turn to one actor per runtime, which runs
+  the end of a turn to one actor per channel, which runs
   `sym:turn_finalizer::finalize::settle`. The key is
-  `(channel, message, generation, nonce digest)`.
+  `(channel, message, generation, nonce digest)`. A channel whose settlement
+  waits holds no other channel.
 - Producers: retiring a Herdr session submits the turn it captured. agy's
-  recorded relay releases its own slot and reports it through
-  `sym:turn_finalizer::TurnFinalizer::note_mailbox_released`.
+  recorded relay releases its own slot and does not report to this actor.
 - Invariant:
   - a turn that a native input owner holds is answered `Deferred` and left to the
     native settlement (I26);

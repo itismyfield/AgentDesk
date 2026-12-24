@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -38,8 +38,8 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
     }
     crate::domain::message_split::split_with_source_ranges(text)
         .into_iter()
+        .filter(|(payload, _)| !payload.trim().is_empty())
         .enumerate()
-        .filter(|(_, (payload, _))| !payload.trim().is_empty())
         .map(|(index, (payload, _))| RenderedActivity {
             ordinal,
             piece: SPEECH_PIECE + index,
@@ -325,7 +325,8 @@ impl<'a> LiveReplay<'a> {
         terminal: Option<&(u64, RecordedTerminal)>,
     ) -> Result<Vec<ThoughtPiece>, Error> {
         let channel = self.lease.key.destination.get();
-        self.record(visible_cards(root, channel, output, terminal))
+        let posted = self.posted_speech();
+        self.record(visible_cards(root, channel, output, terminal, &posted))
     }
 
     pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
@@ -352,6 +353,7 @@ impl<'a> LiveReplay<'a> {
             .expect("open live journal");
         CardChanges {
             hidden_through: live.hidden_through,
+            posted: self.posted_speech(),
             seen: live
                 .cards
                 .iter()
@@ -363,6 +365,14 @@ impl<'a> LiveReplay<'a> {
                 })
                 .collect(),
         }
+    }
+
+    fn posted_speech(&self) -> BTreeSet<usize> {
+        let speech = self
+            .cards()
+            .iter()
+            .filter(|card| card.piece >= SPEECH_PIECE);
+        speech.map(|card| card.body_offset).collect()
     }
 
     fn cards(&self) -> &[Card] {
@@ -526,21 +536,16 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let split = self
-            .cards()
-            .iter()
-            .rev()
-            .find(|card| card.piece >= SPEECH_PIECE)
-            .map(|card| card.body_offset)
-            .filter(|offset| full.is_char_boundary(*offset))
-            .unwrap_or(0);
+        let mut boundaries = self.posted_speech();
+        boundaries.retain(|offset| full.is_char_boundary(*offset));
+        let split = boundaries.last().copied().unwrap_or(0);
         let mut body = String::new();
         let (mut start, mut posted, mut stripped) = (0, 0, false);
-        let boundaries = prompt.output.activity.iter().map(|(offset, _)| *offset);
-        for end in boundaries
-            .filter(|end| !dialect.streams() || *end == split)
-            .chain([full.len()])
-        {
+        boundaries.insert(full.len());
+        if !dialect.streams() {
+            boundaries.extend(prompt.output.activity.iter().map(|(offset, _)| *offset));
+        }
+        for end in boundaries {
             if end > start {
                 let (part, removed) =
                     render_speech(&prompt.output, &prompt.output.reply_text(start, end));
@@ -1050,10 +1055,15 @@ fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool
 
 pub(super) struct CardChanges {
     hidden_through: Option<usize>,
+    posted: BTreeSet<usize>,
     seen: HashMap<(usize, usize), Option<String>>,
 }
 
 impl CardChanges {
+    pub(super) fn posted(&self) -> &BTreeSet<usize> {
+        &self.posted
+    }
+
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
@@ -1077,6 +1087,9 @@ impl CardChanges {
                     return false;
                 }
                 previous.clone_from(&activity.payload);
+                if activity.piece >= SPEECH_PIECE {
+                    self.posted.insert(activity.body_offset);
+                }
                 card.show = true;
                 true
             }
@@ -1095,6 +1108,7 @@ pub(super) fn visible_cards(
     channel: u64,
     output: &TurnOutput,
     terminal: Option<&(u64, RecordedTerminal)>,
+    posted: &BTreeSet<usize>,
 ) -> Vec<VisibleCard> {
     let finished = matches!(
         terminal,
@@ -1105,7 +1119,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, |ordinal, end, text| {
+    let cards = output.render_with_speech(finished, posted, |ordinal, end, text| {
         speech_cards(ordinal, end, &render_speech(output, text).0)
     });
     if cards.is_empty() {

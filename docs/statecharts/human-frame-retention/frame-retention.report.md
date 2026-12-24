@@ -51,8 +51,8 @@ rules. The age-only configuration broke `NoMisjudge`, and the original configura
 
 | Model | Code |
 |---|---|
-| `Inject` | `Registry::prepare` / `bind` (`history/v2.rs`) |
-| `Settle` | `Registry::project` moving live/planned to passive (`history/v2.rs`) |
+| `Inject` | Keyed owner attempts no longer write here (#9054): each channel's settlement store holds them. The remaining writer is the unkeyed `history/v2/keyless.rs` `register`; `Registry::prepare` / `bind` are test fixtures (`history/v2/writer_test_support.rs`). |
+| `Settle` | An unkeyed entry's first native event (`history/v2/keyless.rs`). Live and planned rows of an older release stay protected and readable; `Registry::project` is a test fixture. |
 | `Restart` | Replay in-flight turns and the passive rows on protected transcripts with a fresh ledger reader. A recorded reader's replay demand includes rows even if a policy deleted their evidence. |
 | `PruneEntry` (`survival`) | `Snapshot::prune_retired` in `history/v2/retention.rs`. Blocking writes and the worker-local `storage.frame_evidence_prune` job share the hourly prune gate. |
 | `Protected` | Live, planned, or still-owned ledger references plus runtime bindings, pending durable bindings, and Claude thread resume reservations. |

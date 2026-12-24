@@ -22,6 +22,22 @@ fn activate(shared: &Shared, root: &std::path::Path) {
     );
 }
 
+pub(in crate::services::discord) fn owned_for_test(
+    shared: &Shared,
+    claim: &FrontClaim,
+) -> Producer {
+    if shared.restart.native_channel_owners.get().is_none() {
+        activate(shared, &crate::config::runtime_root().unwrap());
+    }
+    let original = &claim.front().1;
+    let key = TurnKey::new(
+        ChannelId::new(original.channel_id.unwrap()),
+        original.message_id,
+        shared.restart.current_generation,
+    );
+    Producer::at(shared.clone(), key, None)
+}
+
 async fn native_owner(
     shared: &Shared,
     channel: ChannelId,
@@ -37,7 +53,7 @@ async fn native_owner(
 }
 
 #[cfg(unix)]
-fn cold_attempt(
+pub(in crate::services::discord) fn cold_attempt(
     root: &std::path::Path,
     channel: u64,
 ) -> (serde_json::Value, std::path::PathBuf, String) {
@@ -97,6 +113,85 @@ fn cold_attempt(
         path,
         session,
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_9054_without_its_channel_owner_sends_no_key_and_ignores_the_shared_ledger() {
+    use crate::services::discord::queue_io::input_owner::recovery::recover_owner;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    let ledger = root.join("runtime/injected_frames.json");
+    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    let broken = "{\"version\":3,\"live\":[";
+    std::fs::write(&ledger, broken).unwrap();
+    for (provider, channel) in [("claude", 90_540_901_u64), ("codex", 90_540_902)] {
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let mailbox = shared.mailbox(ChannelId::new(channel));
+        let id = 8_000_000_000_000_000_000 + channel;
+        let queue = (
+            root.join(format!("runtime/owner-{channel}.json")),
+            format!("{provider}/{}", shared.token_hash),
+        );
+        mailbox
+            .v2_adopt(queue.0.clone(), queue.1.clone())
+            .await
+            .unwrap();
+        let item =
+            serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,
+            "source_message_ids":[id],"queued_generation":1,"text":"our input"}))
+            .unwrap();
+        let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
+        let transcript = root.join(format!("{channel}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        let file = crate::services::tui_o::shadow::capture::file_identity(
+            &std::fs::metadata(&transcript).unwrap(),
+        );
+        let prepared = PreparedPayload {
+            frame: "our input".into(),
+            sources: vec![id.to_string()],
+            attempt: json!({"nonce":format!("unowned-{channel}"),"provider":provider,
+                "target":{"host":"herdr","owner":"unowned","root":"/fixture","execution_nonce":"unowned"},
+                "source":{"kind":"existing","session_id":"native","transcript":transcript,
+                    "file":[file.0,file.1],"offset":0}}),
+        };
+        let reached = Arc::new(AtomicBool::new(false));
+        let seen = reached.clone();
+        let leaf: effect::Leaf = Box::new(move |_| {
+            seen.store(true, Ordering::SeqCst);
+            Ok(Completion::Submitted)
+        });
+        let sender = mailbox.clone();
+        let refused = tokio::task::spawn_blocking(move || {
+            submit((&sender, Arc::new(|| 10_000)), None, prepared, leaf, None)
+        })
+        .await
+        .unwrap()
+        .err()
+        .expect("an input without its channel owner is refused");
+        assert!(refused.proof().no_key(), "{provider}: {refused:?}");
+        assert!(
+            !reached.load(Ordering::SeqCst),
+            "{provider}: a key was sent"
+        );
+        let recovered = recover_owner(&mailbox, queue, None, (provider, channel, 20_000)).await;
+        assert_eq!(
+            recovered,
+            Ok(0),
+            "{provider}: recovery read the shared ledger"
+        );
+        let kept = mailbox
+            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
+            .await
+            .unwrap();
+        assert!(kept["head_injection"].is_null(), "{provider}: {kept}");
+        assert_eq!(kept["items"][0]["message_id"], id, "{provider}: {kept}");
+        assert_eq!(
+            std::fs::read_to_string(&ledger).unwrap(),
+            broken,
+            "{provider}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
