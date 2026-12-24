@@ -58,6 +58,7 @@ async fn intake_at_provider(user_text: &str) -> String {
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     };
     let wait = Duration::from_secs(20);

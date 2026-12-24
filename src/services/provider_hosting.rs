@@ -824,6 +824,7 @@ mod tests {
     fn test_agent_with_claude_channel_runtime(channel_id: &str, runtime: Option<&str>) -> AgentDef {
         AgentDef {
             id: "adk-dashboard-e2e".to_string(),
+            kind: None,
             name: "ADK Dashboard E2E".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
@@ -849,6 +850,7 @@ mod tests {
     fn test_agent_with_claude_channel(channel_id: &str, tui_hosting: Option<bool>) -> AgentDef {
         AgentDef {
             id: "adk-dashboard-e2e".to_string(),
+            kind: None,
             name: "ADK Dashboard E2E".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
