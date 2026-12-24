@@ -325,11 +325,18 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
-    use super::{StoredExpiry, recorded_idle};
+#[test]
+fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
+    use super::StoredExpiry;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedState,
+        test_support::{location, owner, record},
+    };
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
     use crate::services::provider::ProviderKind;
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+    };
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_prompt_dedupe::{
         binding_context::{BindingContext, PreparedIncarnation},
@@ -342,6 +349,18 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     let homes = crate::config::pin_runtime_host_for_test();
     let runtime = crate::config::runtime_root().unwrap();
     let _bindings = BindingRoot::enter(&runtime);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let worker_root = runtime.clone();
+    let install = rig.thread_installer(NODE, KEY, SESSION);
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            p5::set_test_root(Some(&worker_root));
+        })
+        .build()
+        .unwrap();
     let cwd = homes.root.path().canonicalize().unwrap();
     let directory = runtime.join(p5::BINDING_EVENTS_DIR);
     fs::create_dir_all(&directory).unwrap();
@@ -397,7 +416,7 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             .set_modified(now - Duration::from_secs(8 * 86_400))
             .unwrap();
         let source = source_id_for(&native, &path).unwrap();
-        PreparedIncarnation::create(BindingContext {
+        let prepared = PreparedIncarnation::create(BindingContext {
             schema: 1,
             provider: provider.as_str().into(),
             created_at: at,
@@ -447,34 +466,54 @@ async fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
                 logical.clone(),
             )
         };
-        let pane = (logical.as_str(), channel, nonce.as_str());
-        let check_foreground = |evidence: &StoredExpiry| {
-            let idle = |foreground: &dyn Fn() -> Option<bool>| {
-                recorded_idle(&provider, evidence, pane, foreground)
-            };
-            assert!(idle(&|| Some(true)));
-            assert!(!idle(&|| Some(false)));
-            assert!(!idle(&|| None));
+        let bound = |nonce: &str| {
+            let mut owner = owner(&channel.to_string());
+            owner.provider = provider.as_str().into();
+            owner.logical_key = logical.clone();
+            owner.owner_node = NODE.into();
+            owner.runtime_root = runtime.display().to_string();
+            let mut row = record(&owner, nonce, HostedState::Bound);
+            let mut place = location(PANE);
+            place.execution_node = NODE.into();
+            place.endpoint_config_key = KEY.into();
+            place.socket_addr = rig.socket().display().to_string();
+            place.named_session = SESSION.into();
+            row.location = Some(place);
+            let mut expected = rig.expected(nonce);
+            expected.binding_provider = owner.provider;
+            row.expected = Some(expected);
+            row
+        };
+        rig.show_panes(&[PANE]);
+        rig.provider_seen(&prepared.path, true);
+        rig.foreground(&[PROVIDER, 30]);
+        let idle = |evidence: &StoredExpiry, nonce: &str| {
+            let evidence = evidence.clone();
+            let (row, provider) = (bound(nonce), provider.clone());
+            async move {
+                evidence
+                    .bound_idle(
+                        &row,
+                        provider,
+                        poise::serenity_prelude::ChannelId::new(channel),
+                    )
+                    .await
+            }
         };
         if provider == ProviderKind::Claude {
             assert!(rows.len() > 4 * 1024 * 1024);
         }
-        let old = capture().await.unwrap();
+        let old = executor.block_on(capture()).unwrap();
         assert_eq!(old.0[0].1.as_ref().unwrap().path(), path.as_path());
-        check_foreground(&old);
-        assert!(!recorded_idle(
-            &provider,
-            &old,
-            (&logical, channel, "different-execution"),
-            &|| Some(true),
-        ));
-        let refresh = || {
-            fs::write(&path, &rows).unwrap();
-            Some(true)
-        };
-        assert!(!recorded_idle(&provider, &old, pane, &refresh));
+        assert!(!executor.block_on(idle(&old, "different-execution")));
+        assert!(
+            executor.block_on(idle(&old, &nonce)),
+            "expired idle {provider:?}"
+        );
+        fs::write(&path, &rows).unwrap();
+        assert!(!executor.block_on(idle(&old, &nonce)));
         fs::remove_file(&path).unwrap();
-        assert!(capture().await.is_none());
+        assert!(executor.block_on(capture()).is_none());
         assert!(!old.still_expired());
     }
 }

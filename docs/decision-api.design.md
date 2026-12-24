@@ -212,7 +212,7 @@ G의 미사용 transport/key lookup subtree는 I가 붙기 전 `#[cfg(test)]`에
 | RED 계약 | fixture/검사 | mutant와 기대 RED |
 |---|---|---|
 | 키 조회 1회·키 없음→Off·기동 1줄 | 가짜 agent-op 성공/없음/비정상 종료/timeout → On 또는 Off(MissingKey), no_key/lookup_timeout/auth_failed 한 줄, 후보/HTTP 0. G 단독 조회 0, I부터 활성화 | Off→NoAnswer, 요청별 재조회·경고, 사유를 전부 no_key로 뭉침 → 결과/횟수/로그 RED |
-| 기동 argv/롤백 호환 | 기존 `src/cli/init.rs:1294`·`:1319` plist 시험에 ProgramArguments == `[bin, dcserver]` 단언. 모르는 subcommand 운영 실측은 추가하지 않음 | 내부 기동 모드를 끼우는 mutant → RED |
+| 기동 argv/롤백 호환 | 기존 `src/cli/init.rs`의 `generate_launchd_plist_release_sets_clamped_soft_number_of_files_limit`·`generate_launchd_plist_uses_requested_fresh_home_and_root_only` 시험에 ProgramArguments == `[bin, dcserver]` 단언. 모르는 subcommand 운영 실측은 추가하지 않음 | 내부 기동 모드를 끼우는 mutant → RED |
 | 자식 키 상속 0·기동 취소 | 격리 binary 초기 capture/remove 후 대표 runtime helper(`src/services/platform/binary_resolver/runtime_path.rs:27`)와 직접 builder(`src/services/claude_command.rs:112`)로 env 출력 stub 실행. lookup 중 취소/SIGTERM에서 소유 child 종료·회수 | 키를 env에 set하거나 제거를 늦춤 → env의 sentinel 탐지 RED. 취소 시 회수 누락 → 소유 child 생존 RED |
 | 설정 off→Off | 전체/API 스위치, source None, 미설치, 설정 생략 시 기본값, live off 중 답 폐기 | 꺼진 상태에서 HTTP 호출 또는 답 채택 → RED |
 | API timeout→NoAnswer | 5초 기한 안의 응답과 기한에 도달한 응답의 결과 | 기한에 도달한 답 채택 → RED |

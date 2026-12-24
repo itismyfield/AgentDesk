@@ -45,7 +45,6 @@ grandfathered_baseline_paths = [
   "src/cli/dcserver.rs",
   "src/cli/direct.rs",
   "src/cli/doctor/orchestrator.rs",
-  "src/cli/init.rs",
   "src/cli/migrate/apply.rs",
   "src/cli/migrate/plan.rs",
   "src/cli/migrate/source.rs",
@@ -132,13 +131,6 @@ grandfathered = []
 
 [[entry]]
 file = "src/cli/client.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/cli/init.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"

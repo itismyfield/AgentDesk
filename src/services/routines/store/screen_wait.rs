@@ -30,10 +30,7 @@ impl ScreenSchedule {
             return Ok(self.next_due_at);
         }
         self.schedule
-            .map(|schedule| match self.next_due_at {
-                Some(due) => next_due_after_anchor(&schedule, timezone, due, self.observed),
-                None => next_due_after(&schedule, timezone, self.observed),
-            })
+            .map(|schedule| next_due(&schedule, timezone, self.next_due_at, self.observed))
             .transpose()
     }
 }

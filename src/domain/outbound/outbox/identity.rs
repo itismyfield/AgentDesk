@@ -2,7 +2,6 @@ use std::borrow::Cow;
 
 use crate::domain::bot_role::UtilityBotRole;
 
-/// Delivery stamps non-turn provenance; the worker falls back to notify.
 pub const ACTIONABLE_OPS_ALERT_BOT: &str = UtilityBotRole::Command.alias();
 
 pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool {
@@ -27,10 +26,6 @@ pub fn is_actionable_ops_alert(source: &str, reason_code: Option<&str>) -> bool 
     )
 }
 
-/// Operational outbox alerts are human-visible notifications, not turn input.
-/// Keep this classification separate from `is_actionable_ops_alert`: some
-/// notify-only alerts still need the same intake provenance if their bot is
-/// later configured as an allowed sender.
 pub fn is_non_turn_operational_alert(source: &str, reason_code: Option<&str>) -> bool {
     is_actionable_ops_alert(source, reason_code)
         || (source == "routine-runtime" && reason_code == Some("routine_run_attention"))

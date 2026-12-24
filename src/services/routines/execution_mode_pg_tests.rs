@@ -18,7 +18,8 @@ use crate::services::routines::discord_port::{
     RoutineTurnStartRequest, RoutineTurnStartStatus,
 };
 use crate::services::routines::execution_mode::{
-    ExecutionDefinition, RoutineExecutionMode, RunnerSpec, is_definition_constraint_violation,
+    ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
+    is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
 use crate::services::routines::{RoutineScriptLoader, run_due_tick};
@@ -113,7 +114,12 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
     // The run's own thread replacement follows the run; an operator PATCH does not.
     assert!(
         store
-            .update_discord_thread_id(&routine.id, "333")
+            .update_choice_discord_thread_id(
+                &routine.id,
+                "333",
+                "boot-agent",
+                &ProviderChoice::default()
+            )
             .await
             .unwrap()
     );
