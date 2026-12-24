@@ -73,6 +73,13 @@ class Client:
         self.prompt_targets.add(thread)
         return thread
 
+    def archive_thread(self, thread):
+        self.deadline = time.monotonic() + 5
+        result = self._request('notify', 'PATCH', f'/channels/{snowflake(thread)}', {'archived': True})
+        if (type(result) is not dict or result.get('id') != thread
+                or (result.get('thread_metadata') or {}).get('archived') is not True):
+            raise InstanceError('thread archive was not confirmed')
+
     def select_parent(self, provider):
         profile = self.admission.manifest['profile']
         if profile['name'] != 'tui-live' or provider not in ('claude', 'codex'):
