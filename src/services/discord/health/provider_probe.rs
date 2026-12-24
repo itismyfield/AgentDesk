@@ -562,6 +562,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_input_keeps_provider_health_healthy() {
+        if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::queued_input_keeps_provider_health_healthy"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let registry = HealthRegistry::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        shared.bot_connected.store(true, Ordering::Relaxed);
+        shared.restart.reconcile_done.store(true, Ordering::Relaxed);
+        registry.register("codex".to_string(), shared.clone()).await;
+        let channel = ChannelId::new(NEXT_STANDBY_TEST_CHANNEL.fetch_add(1, Ordering::Relaxed));
+        let queued = crate::services::discord::mailbox_enqueue_intervention(
+            &shared,
+            &crate::services::provider::ProviderKind::Codex,
+            channel,
+            crate::services::discord::health::test_support::queued(channel.get() + 1),
+        )
+        .await;
+        assert!(queued.enqueued);
+
+        let json = serde_json::to_value(build_health_snapshot(&registry).await).unwrap();
+
+        assert_eq!(json["providers"][0]["queue_depth"], 1);
+        assert_eq!(json["degraded_reasons"], serde_json::json!([]));
+        assert_eq!(json["status"], "healthy");
+    }
+
+    #[tokio::test]
     async fn standby_live_and_finalizing_evidence_remains_visible_for_fail_closed_restart() {
         let registry = HealthRegistry::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
