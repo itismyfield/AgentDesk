@@ -57,6 +57,7 @@ pub struct AttachRoutineBody {
     pub runner: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     post_prompt: Option<Option<bool>>,
+    pub check_input: Option<Value>,
     pub wake_on_check: Option<bool>,
     pub one_shot: Option<bool>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -150,7 +151,7 @@ mod responses;
 pub use self::handlers::{
     attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
     resume_routine, routine_metrics, routine_run_archive, run_routine_now,
-    search_routine_run_results,
+    search_routine_run_results, watch_receipt,
 };
 
 #[cfg(test)]
