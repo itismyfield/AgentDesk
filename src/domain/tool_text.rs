@@ -12,9 +12,6 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
         Regex::new(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b").expect("valid email regex")
     });
 
-    // Keep the compact renderer's token-aware Bearer behavior (so command
-    // details after the token remain visible), while sharing the common
-    // whole-value Cookie/Set-Cookie contract with logs and recent output.
     let redacted = crate::utils::redact::redact_cookie_headers(input, "***");
     let redacted = OPENAI_KEY_RE.replace_all(&redacted, "${1}***");
     let redacted = BEARER_RE.replace_all(&redacted, "Bearer ***");
@@ -22,7 +19,6 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
     EMAIL_RE.replace_all(&redacted, "***@***").into_owned()
 }
 
-/// All available tools with (name, description, is_destructive)
 pub const ALL_TOOLS: &[(&str, &str, bool)] = &[
     ("Bash", "Execute shell commands", true),
     ("Read", "Read file contents from the filesystem", false),
@@ -74,7 +70,6 @@ pub const ALL_TOOLS: &[(&str, &str, bool)] = &[
     ("ExitPlanMode", "Exit planning mode (interactive)", false),
 ];
 
-/// Map a user-provided tool name onto its canonical Claude Code tool name.
 pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -87,7 +82,6 @@ pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
         .map(|(tool_name, _, _)| *tool_name)
 }
 
-/// Canonicalize, dedupe, and discard unknown tool names while preserving input order.
 pub fn normalize_allowed_tools<I, S>(tools: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,

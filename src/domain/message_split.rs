@@ -5,11 +5,9 @@ pub use literal_code_block::bounded_raw_code_block_notice;
 use std::ops::Range;
 
 pub const DISCORD_MSG_LIMIT: usize = 2000;
-/// Plain-text budget after the shared splitter reserves its repair margin.
 pub const PLAIN_MESSAGE_SPLIT_LIMIT: usize = DISCORD_MSG_LIMIT - 10;
 const FENCE_CLOSER: &str = "\n```";
 
-/// Conservative unit policy for Discord's documented 2000-character limit.
 pub fn discord_message_units(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -26,16 +24,6 @@ pub fn byte_index_at_discord_message_units(s: &str, max_units: usize) -> usize {
     s.len()
 }
 
-/// Split a message into chunks that fit within the shared Discord unit limit.
-/// Handles code block boundaries correctly. Used by stream/slash-command/recovery
-/// paths where overflow is delivered as additional inline messages. The manual
-/// `/api/discord/send` route uses the shared outbound API length policy instead.
-///
-/// Emits structured `tracing::debug!` logs at `target: "discord::chunker"` for
-/// every chunk produced (chunk_index, byte_len, boundary_kind, in_code_block).
-/// This is the tracepoint referenced by issue #1043 to diagnose any case where
-/// the tail of a long agent message fails to reach Discord (e.g. option block
-/// A/B/C sections disappearing near the 2000-char boundary).
 pub fn split_message(text: &str) -> Vec<String> {
     split(text, false, PLAIN_MESSAGE_SPLIT_LIMIT, None)
         .into_iter()
@@ -58,7 +46,6 @@ pub fn split_message_with_limit(text: &str, max_units: usize) -> Vec<String> {
         .collect()
 }
 
-/// Keep every original byte while adding display-only fence repairs.
 pub(crate) fn split_with_source_ranges(text: &str) -> Vec<(String, Range<usize>)> {
     split(text, true, PLAIN_MESSAGE_SPLIT_LIMIT, None)
 }
@@ -99,10 +86,6 @@ fn split(
         };
         let effective_limit = raw_limit.saturating_sub(reopen_units + close_units);
         raw_limit = next_limit;
-        // `code_block_lang` is capped when the opener is observed, so the
-        // synthetic reopen/close tags can never consume the body budget. Every
-        // Unicode scalar needs at most two UTF-16 units, hence a non-empty
-        // `remaining` always has a non-zero hard-split boundary here.
         debug_assert!(hard_limit.is_some() || effective_limit >= 2);
 
         if hard_limit.is_none() && remaining_units <= effective_limit {
@@ -128,20 +111,6 @@ fn split(
             break;
         }
 
-        // Find a safe split point.
-        //
-        // Issue #1043 root cause #1: when the input begins with a leading `\n`
-        // and the next ~2000 chars contain no other newline, `rfind('\n')`
-        // returns `Some(0)`. That made `raw_chunk` empty, the chunker emitted a
-        // zero-byte chunk, and Discord's REST API rejected the send with HTTP
-        // 400 ("Cannot send an empty message"). The error short-circuited
-        // `send_long_message_raw` / `replace_long_message_raw`, so every later
-        // chunk — including the trailing A/B/C option block users were
-        // reporting missing — never reached the channel.
-        //
-        // Fix: if a newline split would yield a zero-byte `raw_chunk`, fall
-        // back to a hard split at `safe_end` (or skip the orphan newline when
-        // `safe_end` is also 0 due to a multi-byte char on the boundary).
         let safe_end = byte_index_at_discord_message_units(remaining, effective_limit);
         assert!(safe_end != 0, "limit cannot hold the next UTF-16 scalar");
         let (mut split_at, mut boundary_kind) = if remaining_units <= effective_limit {
@@ -169,7 +138,6 @@ fn split(
             }
         }
 
-        // The splitter's repair margin has room for the boundary LF.
         if preserve_newline
             && (hard_limit.is_none() || split_at < safe_end)
             && remaining[split_at..].starts_with('\n')
@@ -188,7 +156,6 @@ fn split(
         }
         chunk.push_str(raw_chunk);
 
-        // Track code blocks across chunk boundaries
         for (index, line) in raw_chunk.lines().enumerate() {
             let trimmed = line.trim_start();
             if repair_fences
@@ -201,11 +168,6 @@ fn split(
                 } else {
                     in_code_block = true;
                     let full_lang = trimmed.strip_prefix("```").unwrap_or("");
-                    // Only synthetic continuation fences use this copy. Cap it
-                    // to a fraction of the message budget so continuation body
-                    // text always makes progress. An unusually long info string
-                    // can therefore lose syntax-highlighting fidelity after the
-                    // first chunk, while the original opener and body survive.
                     let lang_end = byte_index_at_discord_message_units(full_lang, lang_limit);
                     code_block_lang = full_lang[..lang_end].to_string();
                 }
@@ -219,16 +181,12 @@ fn split(
             );
         }
 
-        // Close unclosed code block at end of chunk
         if in_code_block {
             chunk.push_str(FENCE_CLOSER);
         }
 
         let byte_len = chunk.len();
         let fence_was_open_at_emit = in_code_block;
-        // Defensive: never emit an empty chunk to the Discord send path.
-        // (split_at == 0 is handled above; this guard catches any future
-        // rewrite that could regress.)
         if chunk.is_empty() {
             tracing::warn!(
                 target: "discord::chunker",
@@ -268,25 +226,14 @@ fn split(
     chunks
 }
 
-/// Whether `text` exceeds what one Discord message can carry.
-///
-/// Discord documents the limit as characters without defining a Unicode
-/// counting model. [`discord_message_units`] records this repository's
-/// conservative UTF-16 policy and its evidentiary limitation.
-///
-/// The predicate uses the hard limit. [`split_message`] retains its smaller
-/// effective limit so code-fence repair has room; callers that invoke the
-/// chunker unconditionally can therefore split a hard-limit-fitting message.
 pub fn needs_multiple_messages(text: &str) -> bool {
     discord_message_units(text) > DISCORD_MSG_LIMIT
 }
 
-/// Legacy split pieces and their UTF-16 unit counts, reused unchanged by the output shadow.
 pub(crate) fn split_for_shadow(text: &str) -> Vec<(String, usize)> {
     split_for_shadow_with_prefix_budget(text, 0)
 }
 
-/// Reserve a display prefix and any fence closer without feeding the prefix to the splitter.
 pub(crate) fn split_for_shadow_with_prefix_budget(
     text: &str,
     prefix_units: usize,

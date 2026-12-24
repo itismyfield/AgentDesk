@@ -205,7 +205,6 @@ pub fn message_split_boundary(
     }
 }
 
-/// #4275: true when `text` currently ends *inside* an open ``` code fence.
 pub fn text_ends_inside_open_code_fence(text: &str) -> bool {
     let mut in_code_block = false;
     for line in text.lines() {

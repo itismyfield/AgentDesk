@@ -1,11 +1,8 @@
-//! Outcome of one outbound delivery and the transport receipt of a created message.
-
 use serde::{Deserialize, Serialize};
 
 use super::ids::{OutboundChannelId, OutboundMessageId};
 use super::key::OutboundDedupKey;
 
-/// Which degraded path a [`DeliveryResult::Fallback`] took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackUsed {
@@ -13,16 +10,13 @@ pub enum FallbackUsed {
     LengthCompacted,
 }
 
-/// One Discord message produced by an outbound delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveredMessage {
     pub(crate) channel_id: OutboundChannelId,
     pub(crate) message_id: OutboundMessageId,
     #[cfg(any(test, feature = "test-support"))]
-    /// Id as returned by the transport; test doubles may return non-numeric ids.
     pub raw_message_id: String,
     #[cfg(not(any(test, feature = "test-support")))]
-    /// Id as returned by the transport; test doubles may return non-numeric ids.
     pub(crate) raw_message_id: String,
 }
 
@@ -60,20 +54,16 @@ pub enum DeliveryResult {
         reason: String,
         fallback_used: FallbackUsed,
     },
-    /// Caller-side precondition skipped the delivery before any send.
     Skip {
         reason: String,
     },
-    /// The dedup key already produced these messages.
     Duplicate {
         dedup_key: OutboundDedupKey,
         existing_messages: Vec<DeliveredMessage>,
     },
-    /// Edit target authoritatively missing (404 + 10008); only this permits a new nonce/revision.
     ConfirmedMissing {
         reason: String,
     },
-    /// No authoritative rejection was seen; durable callers keep retry authority.
     TransientFailure {
         reason: String,
     },
