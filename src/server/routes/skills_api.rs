@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -16,8 +17,7 @@ use super::{
     AppState,
     respond::require_db_pool,
     skill_usage_analytics::{
-        SkillUsageSummary, collect_direct_agent_skill_usage_summary_pg,
-        collect_direct_skill_usage_summary_pg,
+        SkillUsageSummary, UsageAggregate, UsageScope, collect_skill_usage_summary_pg,
     },
 };
 use crate::error::{AppError, AppResult};
@@ -43,11 +43,7 @@ fn codex_skill_file(path: &Path) -> Option<PathBuf> {
         return Some(path.to_path_buf());
     }
     let candidate = path.join("SKILL.md");
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
-    }
+    candidate.is_file().then_some(candidate)
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +58,7 @@ struct DiscoveredSkill {
 struct DiscoveryResult {
     skills: Vec<DiscoveredSkill>,
     any_root_errored: bool,
+    seen_ids: HashSet<String>,
 }
 
 fn discover_skills_from_disk() -> DiscoveryResult {
@@ -69,9 +66,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
     if let Some(root) = runtime_root.as_deref() {
         let _ = crate::runtime_layout::sync_managed_skills(root);
     }
-    let mut discovered = Vec::new();
-    let mut any_root_errored = false;
-    let mut seen_ids = HashSet::new();
+    let mut discovery = DiscoveryResult::default();
     for (root, kind) in skill_roots(runtime_root, dirs::home_dir()) {
         if !root.is_dir() {
             continue;
@@ -84,7 +79,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
                     error = %err,
                     "sync_skills_from_disk: failed to enumerate skill root; skipping prune"
                 );
-                any_root_errored = true;
+                discovery.any_root_errored = true;
                 continue;
             }
         };
@@ -93,11 +88,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
             let path = entry.path();
             let skill_path = match kind {
                 SkillRootKind::MarkdownFile => {
-                    if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
-                        Some(path.clone())
-                    } else {
-                        None
-                    }
+                    (path.extension().and_then(|ext| ext.to_str()) == Some("md")).then_some(path)
                 }
                 SkillRootKind::Directory
                 | SkillRootKind::ManagedDirectory
@@ -107,23 +98,20 @@ fn discover_skills_from_disk() -> DiscoveryResult {
                 continue;
             };
 
-            let id_opt = match kind {
-                SkillRootKind::MarkdownFile => {
-                    skill_path.file_stem().and_then(|stem| stem.to_str())
-                }
+            let Some(id) = (match kind {
+                SkillRootKind::MarkdownFile => skill_path.file_stem(),
                 SkillRootKind::Directory
                 | SkillRootKind::ManagedDirectory
-                | SkillRootKind::CachedDirectory => skill_path
-                    .parent()
-                    .and_then(|parent| parent.file_name())
-                    .and_then(|stem| stem.to_str()),
-            };
-            let Some(id) = id_opt else {
+                | SkillRootKind::CachedDirectory => {
+                    skill_path.parent().and_then(|parent| parent.file_name())
+                }
+            })
+            .and_then(|stem| stem.to_str()) else {
                 continue;
             };
 
             let id = id.to_string();
-            if !seen_ids.insert(id.clone()) {
+            if !discovery.seen_ids.insert(id.clone()) {
                 continue;
             }
 
@@ -137,7 +125,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
                 .and_then(|meta| meta.modified().ok())
                 .map(|modified| DateTime::<Utc>::from(modified).to_rfc3339());
 
-            discovered.push(DiscoveredSkill {
+            discovery.skills.push(DiscoveredSkill {
                 id,
                 description,
                 source_path,
@@ -146,16 +134,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
         }
     }
 
-    DiscoveryResult {
-        skills: discovered,
-        any_root_errored,
-    }
-}
-
-#[derive(Default)]
-struct UsageAggregate {
-    calls: i64,
-    last_used_at: Option<i64>,
+    discovery
 }
 
 fn ranking_days(window: &str) -> Option<i64> {
@@ -177,10 +156,7 @@ pub(super) async fn sync_skills_from_disk_pg(
     pool: &PgPool,
 ) -> Result<HashSet<String>, sqlx::Error> {
     let discovery = discover_skills_from_disk();
-    let mut disk_skill_ids = HashSet::new();
-
     for skill in discovery.skills {
-        disk_skill_ids.insert(skill.id.clone());
         sqlx::query(
             "INSERT INTO skills (id, name, description, source_path, trigger_patterns, updated_at, deleted_at)
              VALUES ($1, $2, $3, $4, NULL, $5::TIMESTAMPTZ, NULL)
@@ -206,10 +182,10 @@ pub(super) async fn sync_skills_from_disk_pg(
              (at least one skill root failed to enumerate)"
         );
     } else {
-        prune_missing_skills_pg(pool, &disk_skill_ids).await?;
+        prune_missing_skills_pg(pool, &discovery.seen_ids).await?;
     }
 
-    Ok(disk_skill_ids)
+    Ok(discovery.seen_ids)
 }
 
 async fn prune_missing_skills_pg(pool: &PgPool, seen: &HashSet<String>) -> Result<(), sqlx::Error> {
@@ -231,9 +207,7 @@ async fn prune_missing_skills_pg(pool: &PgPool, seen: &HashSet<String>) -> Resul
     Ok(())
 }
 
-async fn load_skill_metadata_pg(
-    pool: &PgPool,
-) -> Result<HashMap<String, SkillMetadata>, sqlx::Error> {
+async fn load_skill_metadata_pg(pool: &PgPool) -> AppResult<HashMap<String, SkillMetadata>> {
     let rows = sqlx::query(
         "SELECT id,
                 COALESCE(name, id) AS skill_name,
@@ -242,7 +216,8 @@ async fn load_skill_metadata_pg(
          WHERE deleted_at IS NULL",
     )
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(|error| AppError::database(format!("metadata query failed: {error}")))?;
 
     let mut metadata = HashMap::new();
     for row in rows {
@@ -256,21 +231,6 @@ async fn load_skill_metadata_pg(
         );
     }
     Ok(metadata)
-}
-
-fn aggregate_usage_summaries(records: Vec<SkillUsageSummary>) -> HashMap<String, UsageAggregate> {
-    records
-        .into_iter()
-        .map(|record| {
-            (
-                record.skill_id,
-                UsageAggregate {
-                    calls: record.calls,
-                    last_used_at: record.last_used_at,
-                },
-            )
-        })
-        .collect()
 }
 
 /// GET /api/skills/catalog
@@ -326,6 +286,91 @@ struct SkillRankingByAgentRow {
     skill: SkillRankingOverallRow,
 }
 
+impl SkillRankingOverallRow {
+    fn new(
+        skill_id: &str,
+        metadata: Option<SkillMetadata>,
+        aggregate: UsageAggregate,
+        disk_present: bool,
+    ) -> Self {
+        let metadata = metadata.unwrap_or_else(|| SkillMetadata {
+            name: skill_id.to_owned(),
+            description: skill_id.to_owned(),
+        });
+        Self {
+            skill_name: metadata.name,
+            skill_desc_ko: metadata.description,
+            calls: aggregate.calls,
+            last_used_at: aggregate.last_used_at,
+            disk_present,
+        }
+    }
+
+    fn compare_usage(&self, other: &Self) -> Ordering {
+        other.calls.cmp(&self.calls).then_with(|| {
+            other
+                .last_used_at
+                .unwrap_or_default()
+                .cmp(&self.last_used_at.unwrap_or_default())
+        })
+    }
+
+    fn compare_overall(&self, other: &Self) -> Ordering {
+        self.compare_usage(other)
+            .then_with(|| self.skill_name.cmp(&other.skill_name))
+    }
+}
+
+impl From<SkillRankingOverallRow> for SkillCatalogEntry {
+    fn from(row: SkillRankingOverallRow) -> Self {
+        Self {
+            name: row.skill_name,
+            description: row.skill_desc_ko.clone(),
+            description_ko: row.skill_desc_ko,
+            total_calls: row.calls,
+            last_used_at: row.last_used_at,
+            disk_present: row.disk_present,
+        }
+    }
+}
+
+fn overall_rows(
+    metadata: &mut HashMap<String, SkillMetadata>,
+    usage: Vec<SkillUsageSummary>,
+    disk_skill_ids: &HashSet<String>,
+    include_stale: bool,
+    catalog: bool,
+) -> Vec<SkillRankingOverallRow> {
+    let mut totals: HashMap<_, _> = usage
+        .into_iter()
+        .map(|summary| (summary.skill_id, summary.aggregate))
+        .collect();
+    let mut rows = Vec::new();
+    if catalog {
+        rows.extend(metadata.drain().map(|(skill_id, metadata)| {
+            SkillRankingOverallRow::new(
+                &skill_id,
+                Some(metadata),
+                totals.remove(&skill_id).unwrap_or_default(),
+                disk_skill_ids.contains(&skill_id),
+            )
+        }));
+    }
+    rows.extend(totals.into_iter().map(|(skill_id, aggregate)| {
+        SkillRankingOverallRow::new(
+            &skill_id,
+            metadata.get(&skill_id).cloned(),
+            aggregate,
+            !catalog && disk_skill_ids.contains(&skill_id),
+        )
+    }));
+    if !include_stale {
+        rows.retain(|entry| entry.disk_present);
+    }
+    rows.sort_by(SkillRankingOverallRow::compare_overall);
+    rows
+}
+
 pub async fn catalog(
     State(state): State<AppState>,
     Query(params): Query<SkillCatalogQuery>,
@@ -340,59 +385,18 @@ pub async fn catalog(
     // page load.
     let (metadata_result, usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),
-        collect_direct_skill_usage_summary_pg(pool, None),
+        collect_skill_usage_summary_pg(pool, None, UsageScope::Overall),
     );
-    let metadata = metadata_result
-        .map_err(|error| AppError::database(format!("metadata query failed: {error}")))?;
-    let usage =
-        usage_result.map_err(|error| AppError::database(format!("usage query failed: {error}")))?;
-    let totals = aggregate_usage_summaries(usage);
-    let known_ids: HashSet<String> = metadata.keys().cloned().collect();
-
-    let mut catalog = metadata
-        .into_iter()
-        .map(|(skill_id, metadata)| {
-            let aggregate = totals.get(&skill_id);
-            let disk_present = disk_skill_ids.contains(&skill_id);
-            SkillCatalogEntry {
-                name: metadata.name,
-                description: metadata.description.clone(),
-                description_ko: metadata.description,
-                total_calls: aggregate.map_or(0, |item| item.calls),
-                last_used_at: aggregate.and_then(|item| item.last_used_at),
-                disk_present,
-            }
-        })
-        .collect::<Vec<_>>();
-
-    for (skill_id, aggregate) in totals {
-        if known_ids.contains(&skill_id) {
-            continue;
-        }
-        catalog.push(SkillCatalogEntry {
-            name: skill_id.clone(),
-            description: skill_id.clone(),
-            description_ko: skill_id,
-            total_calls: aggregate.calls,
-            last_used_at: aggregate.last_used_at,
-            disk_present: false,
-        });
-    }
-    if !include_stale {
-        catalog.retain(|entry| entry.disk_present);
-    }
-    catalog.sort_by(|left, right| {
-        right
-            .total_calls
-            .cmp(&left.total_calls)
-            .then_with(|| {
-                right
-                    .last_used_at
-                    .unwrap_or_default()
-                    .cmp(&left.last_used_at.unwrap_or_default())
-            })
-            .then_with(|| left.name.cmp(&right.name))
-    });
+    let catalog = overall_rows(
+        &mut metadata_result?,
+        usage_result?,
+        &disk_skill_ids,
+        include_stale,
+        true,
+    )
+    .into_iter()
+    .map(SkillCatalogEntry::from)
+    .collect();
     Ok((
         StatusCode::OK,
         Json(SkillCatalogResponse {
@@ -428,46 +432,13 @@ pub async fn ranking(
     let days = ranking_days(window);
     let (metadata_result, usage_result, by_agent_usage_result) = tokio::join!(
         load_skill_metadata_pg(pool),
-        collect_direct_skill_usage_summary_pg(pool, days),
-        collect_direct_agent_skill_usage_summary_pg(pool, days),
+        collect_skill_usage_summary_pg(pool, days, UsageScope::Overall),
+        collect_skill_usage_summary_pg(pool, days, UsageScope::Agent),
     );
-    let metadata = metadata_result
-        .map_err(|error| AppError::database(format!("metadata query failed: {error}")))?;
-    let usage =
-        usage_result.map_err(|error| AppError::database(format!("usage query failed: {error}")))?;
-    let by_agent_usage = by_agent_usage_result
-        .map_err(|error| AppError::database(format!("agent usage query failed: {error}")))?;
-
-    let mut overall = aggregate_usage_summaries(usage)
-        .into_iter()
-        .map(|(skill_id, aggregate)| {
-            let metadata = metadata
-                .get(&skill_id)
-                .cloned()
-                .unwrap_or_else(|| SkillMetadata {
-                    name: skill_id.clone(),
-                    description: skill_id.clone(),
-                });
-            SkillRankingOverallRow {
-                skill_name: metadata.name,
-                skill_desc_ko: metadata.description,
-                calls: aggregate.calls,
-                last_used_at: aggregate.last_used_at,
-                disk_present: disk_skill_ids.contains(&skill_id),
-            }
-        })
-        .collect::<Vec<_>>();
-    if !include_stale {
-        overall.retain(|entry| entry.disk_present);
-    }
-    let compare = |a: &SkillRankingOverallRow, b: &SkillRankingOverallRow| {
-        b.calls.cmp(&a.calls).then_with(|| {
-            b.last_used_at
-                .unwrap_or_default()
-                .cmp(&a.last_used_at.unwrap_or_default())
-        })
-    };
-    overall.sort_by(|a, b| compare(a, b).then_with(|| a.skill_name.cmp(&b.skill_name)));
+    let mut metadata = metadata_result?;
+    let usage = usage_result?;
+    let by_agent_usage = by_agent_usage_result?;
+    let mut overall = overall_rows(&mut metadata, usage, &disk_skill_ids, include_stale, false);
     overall.truncate(limit.max(0) as usize);
 
     let mut by_agent = by_agent_usage
@@ -475,24 +446,15 @@ pub async fn ranking(
         .filter_map(|summary| {
             let agent_role_id = summary.agent_id?;
             let agent_name = summary.agent_name.unwrap_or_else(|| agent_role_id.clone());
-            let metadata =
-                metadata
-                    .get(&summary.skill_id)
-                    .cloned()
-                    .unwrap_or_else(|| SkillMetadata {
-                        name: summary.skill_id.clone(),
-                        description: summary.skill_id.clone(),
-                    });
             Some(SkillRankingByAgentRow {
                 agent_role_id,
                 agent_name,
-                skill: SkillRankingOverallRow {
-                    skill_name: metadata.name,
-                    skill_desc_ko: metadata.description,
-                    calls: summary.calls,
-                    last_used_at: summary.last_used_at,
-                    disk_present: disk_skill_ids.contains(&summary.skill_id),
-                },
+                skill: SkillRankingOverallRow::new(
+                    &summary.skill_id,
+                    metadata.get(&summary.skill_id).cloned(),
+                    summary.aggregate,
+                    disk_skill_ids.contains(&summary.skill_id),
+                ),
             })
         })
         .collect::<Vec<_>>();
@@ -500,7 +462,8 @@ pub async fn ranking(
         by_agent.retain(|entry| entry.skill.disk_present);
     }
     by_agent.sort_by(|a, b| {
-        compare(&a.skill, &b.skill)
+        a.skill
+            .compare_usage(&b.skill)
             .then_with(|| a.agent_name.cmp(&b.agent_name))
             .then_with(|| a.skill.skill_name.cmp(&b.skill.skill_name))
     });

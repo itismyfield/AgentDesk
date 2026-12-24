@@ -405,7 +405,7 @@ async fn check_retained_cap(
         local_get(app, uri).await,
         (StatusCode::OK, expected.clone())
     );
-    crate::services::maintenance::jobs::db_retention::db_retention_job(pool, false)
+    crate::services::maintenance::jobs::db_retention::db_retention_job(pool)
         .await
         .unwrap();
     let archived: String =

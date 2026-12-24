@@ -76,26 +76,15 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("close run {run_id}: lock running run: {e}"))?;
 
-        let Some(ClosingRun {
-            routine_id,
-            schedule,
-            next_due_at: current_next_due_at,
-            started_at,
-            checkpoint: previous_checkpoint,
-            from_hook,
-            pause_reason,
-            one_shot,
-            expired,
-        }) = target
-        else {
+        let Some(run) = target else {
             tx.commit().await?;
             return Ok(CloseOutcome::Unchanged);
         };
-        if only_if_expired && !expired {
+        if only_if_expired && !run.expired {
             return Ok(CloseOutcome::Unchanged);
         }
         let accepting_input = expected_claim == Some(true) && run_status == "succeeded";
-        let expired = expired && !accepting_input;
+        let expired = run.expired && !accepting_input;
         let asked = match close.decision {
             Some(new) if !expired && run_status == "paused" => {
                 let asked = requests::create_on_tx(&mut tx, new).await?;
@@ -113,52 +102,40 @@ impl RoutineStore {
                 result_json = Some(json!({"reason": "expired"}));
             }
             Some("expired")
-        } else if one_shot && accepting_input {
+        } else if run.one_shot && accepting_input {
             Some("completed")
         } else {
             None
         };
-        let scheduled_next_due_at = if from_hook || terminal.is_some() {
+        let scheduled_next_due_at = if run.from_hook || terminal.is_some() {
             None
-        } else if close.next_due_at.should_update() {
-            close.next_due_at.value()
-        } else if let Some(schedule) = schedule.as_deref() {
-            match current_next_due_at {
-                Some(anchor) if anchor <= started_at => Some(
-                    Self::next_due_from_schedule_anchor_tx(
-                        &mut tx,
-                        schedule,
-                        &self.default_timezone,
-                        anchor,
-                    )
-                    .await?,
-                ),
-                Some(_) => None,
-                None => Some(
-                    Self::next_due_from_schedule_tx(&mut tx, schedule, &self.default_timezone)
-                        .await?,
-                ),
-            }
+        } else if let Some(next_due_at) = close.next_due_at {
+            next_due_at
+        } else if let Some(schedule) = run.schedule.as_deref()
+            && run.next_due_at.is_none_or(|due| due <= run.started_at)
+        {
+            let due = next_due_on(&mut *tx, schedule, &self.default_timezone, run.next_due_at);
+            Some(due.await?)
         } else {
             None
         };
-        let answered_once = schedule.is_none()
-            && !from_hook
+        let answered_once = run.schedule.is_none()
+            && !run.from_hook
             && run_status != "failed"
             && decision_wait::decision_answer(&mut *tx, run_id)
                 .await?
                 .is_some();
-        let keep_manual = pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
+        let keep_manual = run.pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
             && close.pause_reason == Some(PAUSE_REASON_FAILURE);
         let should_update_next_due_at = terminal.is_some()
             || answered_once
             || (!keep_manual
-                && !from_hook
-                && (close.next_due_at.should_update() || scheduled_next_due_at.is_some()));
+                && !run.from_hook
+                && (close.next_due_at.is_some() || scheduled_next_due_at.is_some()));
         let checkpoint = if expired {
             None
         } else {
-            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint)
+            checkpoint::preserve_quiet_until(checkpoint, quiet_until, run.checkpoint)
         };
 
         let routine_updated = sqlx::query(
@@ -175,7 +152,7 @@ impl RoutineStore {
               AND in_flight_run_id = $6
             "#,
         )
-        .bind(&routine_id)
+        .bind(&run.routine_id)
         .bind(scheduled_next_due_at)
         .bind(&checkpoint)
         .bind(if expired {
@@ -193,7 +170,7 @@ impl RoutineStore {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| anyhow!("close run {run_id}: update routine {routine_id}: {e}"))?;
+        .map_err(|e| anyhow!("close run {run_id}: update routine {}: {e}", run.routine_id))?;
 
         if routine_updated.rows_affected() != 1 {
             tx.rollback().await?;

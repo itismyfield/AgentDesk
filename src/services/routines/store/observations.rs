@@ -1,6 +1,9 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use sqlx::Row;
+use serde_json::{Value, json};
+use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::query::Query;
+use sqlx::{Postgres, Row};
 
 use super::{
     RoutineStore, bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
@@ -14,14 +17,47 @@ pub(super) const API_FRICTION_OBSERVATION_QUERY: &str = r#"
                    endpoint,
                    friction_type,
                    title,
-                   event_count,
+                   event_count::BIGINT AS occurrences,
                    COALESCE(last_event_at, updated_at, created_at) AS last_seen_at
             FROM api_friction_issues
             WHERE COALESCE(last_event_at, updated_at, created_at) > NOW() - INTERVAL '30 days'
               AND event_count >= 2
             ORDER BY COALESCE(last_event_at, updated_at, created_at) DESC
-            LIMIT $1
+            LIMIT 15
             "#;
+
+fn optional_text(row: &PgRow, column: &str) -> Option<String> {
+    row.try_get(column).ok().flatten()
+}
+
+fn text(row: &PgRow, column: &str) -> String {
+    optional_text(row, column).unwrap_or_default()
+}
+
+fn occurrences(row: &PgRow) -> i64 {
+    row.try_get("occurrences").unwrap_or(1)
+}
+
+fn observation(
+    row: &PgRow,
+    (source, category): (&str, &str),
+    signature: String,
+    summary: &str,
+    weight: u8,
+    evidence_ref: String,
+) -> Value {
+    let last_seen_at: DateTime<Utc> = row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
+    json!({
+        "timestamp": last_seen_at.to_rfc3339(),
+        "source": source,
+        "category": category,
+        "signature": signature,
+        "summary": truncate_chars(summary, 240),
+        "weight": weight,
+        "occurrences": occurrences(row).clamp(1, 50),
+        "evidence_ref": evidence_ref,
+    })
+}
 
 impl RoutineStore {
     /// Fetch recent routine and system signals formatted as bounded observation items.
@@ -37,75 +73,60 @@ impl RoutineStore {
         current_script_ref: Option<&str>,
         max_items: usize,
         max_payload_bytes: usize,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<Vec<Value>> {
+        let mut observations = Vec::new();
         if max_items == 0 || max_payload_bytes == 0 {
-            return Ok(Vec::new());
+            return Ok(observations);
         }
-
-        // Per-source hard caps for fair merge so no single source monopolises the
-        // ctx.observations slot budget (total 100 items / 64 KB).
-        const CAP_KV_META: i64 = 20;
-        const CAP_API_FRICTION: i64 = 15;
-        const CAP_OUTBOX: i64 = 10;
-        const CAP_ROUTINE_RUNS: i64 = 25;
-        const CAP_SESSION: i64 = 10;
-        const CAP_AUDIT_LOGS: i64 = 10;
-
-        let now = Utc::now();
-
-        // Each source logs query failures and supplies an empty batch on error.
-        let kv_obs = self.fetch_kv_meta_observations(CAP_KV_META, now).await;
-        let friction_obs = self.fetch_api_friction_observations(CAP_API_FRICTION).await;
-        let outbox_obs = self.fetch_outbox_observations(CAP_OUTBOX).await;
-        let run_obs = self
-            .fetch_routine_run_observations(current_script_ref, CAP_ROUTINE_RUNS)
-            .await;
-        let session_obs = self.fetch_session_pattern_observations(CAP_SESSION).await;
-        let audit_obs = self.fetch_audit_log_observations(CAP_AUDIT_LOGS).await;
-
-        // --- Fair merge: round-robin across all sources so no single source starves others ---
-        use std::collections::VecDeque;
-        let mut sources: Vec<VecDeque<serde_json::Value>> = vec![
-            kv_obs.into(),
-            friction_obs.into(),
-            outbox_obs.into(),
-            run_obs.into(),
-            session_obs.into(),
-            audit_obs.into(),
-        ];
-        let mut observations = Vec::with_capacity(max_items.min(100));
-        let mut total_bytes: usize = 0;
-        'merge: loop {
-            let mut any = false;
-            for src in &mut sources {
-                if let Some(obs) = src.pop_front() {
-                    any = true;
-                    if !bounded_observation_push(
-                        &mut observations,
-                        &mut total_bytes,
-                        max_items,
-                        max_payload_bytes,
-                        obs,
-                    ) {
-                        break 'merge;
-                    }
+        let mut sources = [
+            self.fetch_kv_meta_observations().await,
+            self.fetch_api_friction_observations().await,
+            self.fetch_outbox_observations().await,
+            self.fetch_routine_run_observations(current_script_ref)
+                .await,
+            self.fetch_session_pattern_observations().await,
+            self.fetch_audit_log_observations().await,
+        ]
+        .map(Vec::into_iter);
+        let mut total_bytes = 0;
+        loop {
+            let merged = observations.len();
+            for observation in sources.iter_mut().filter_map(Iterator::next) {
+                if !bounded_observation_push(
+                    &mut observations,
+                    &mut total_bytes,
+                    max_items,
+                    max_payload_bytes,
+                    observation,
+                ) {
+                    return Ok(observations);
                 }
             }
-            if !any {
-                break;
+            if observations.len() == merged {
+                return Ok(observations);
             }
         }
+    }
 
-        Ok(observations)
+    async fn observe(
+        &self,
+        source: &str,
+        query: Query<'_, Postgres, PgArguments>,
+        observation: impl Fn(&PgRow) -> Option<Value>,
+    ) -> Vec<Value> {
+        match query.fetch_all(&*self.pool).await {
+            Ok(rows) => rows.iter().filter_map(observation).collect(),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, source, %error, "skipping routine observation source");
+                Vec::new()
+            }
+        }
     }
 
     /// Source 1: kv_meta precomputed digests.
-    async fn fetch_kv_meta_observations(
-        &self,
-        cap: i64,
-        now: DateTime<Utc>,
-    ) -> Vec<serde_json::Value> {
-        let digest_rows = match sqlx::query(
+    async fn fetch_kv_meta_observations(&self) -> Vec<Value> {
+        let now = Utc::now();
+        let query = sqlx::query(
             r#"
             SELECT key, value
             FROM kv_meta
@@ -119,87 +140,47 @@ impl RoutineStore {
                        ''
                      ) DESC,
                      key ASC
-            LIMIT $1
+            LIMIT 20
             "#,
-        )
-        .bind(cap)
-        .fetch_all(&*self.pool)
+        );
+        self.observe("kv_meta", query, |row| {
+            let value = optional_text(row, "value");
+            precomputed_observation_from_kv(&text(row, "key"), value.as_deref(), now)
+        })
         .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    error = %error,
-                    "skipping precomputed routine observation source"
-                );
-                Vec::new()
-            }
-        };
-
-        let mut kv_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &digest_rows {
-            let key: String = row.try_get("key").unwrap_or_default();
-            let value: Option<String> = row.try_get("value").ok().flatten();
-            if let Some(obs) = precomputed_observation_from_kv(&key, value.as_deref(), now) {
-                kv_obs.push(obs);
-            }
-        }
-        kv_obs
     }
 
     /// Source 2: api_friction_issues.
-    async fn fetch_api_friction_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let api_rows = match sqlx::query(API_FRICTION_OBSERVATION_QUERY)
-            .bind(cap)
-            .fetch_all(&*self.pool)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping api friction observation source");
-                Vec::new()
-            }
-        };
-
-        let mut friction_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &api_rows {
-            let fingerprint: String = row.try_get("fingerprint").unwrap_or_default();
-            let endpoint: String = row.try_get("endpoint").unwrap_or_default();
-            let friction_type: String = row.try_get("friction_type").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let event_count: i32 = row.try_get("event_count").unwrap_or(1);
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let summary = truncate_chars(
+    async fn fetch_api_friction_observations(&self) -> Vec<Value> {
+        let query = sqlx::query(API_FRICTION_OBSERVATION_QUERY);
+        self.observe("api_friction_issues", query, |row| {
+            let fingerprint = text(row, "fingerprint");
+            Some(observation(
+                row,
+                ("api_friction", "api-friction"),
+                format!("api-friction:{fingerprint}"),
                 &format!(
-                    "{endpoint} {friction_type}: {} ({event_count} reports)",
-                    title.trim()
+                    "{} {}: {} ({} reports)",
+                    text(row, "endpoint"),
+                    text(row, "friction_type"),
+                    text(row, "title").trim(),
+                    occurrences(row)
                 ),
-                240,
-            );
-            friction_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "api_friction",
-                "category": "api-friction",
-                "signature": format!("api-friction:{fingerprint}"),
-                "summary": summary,
-                "weight": 2,
-                "occurrences": event_count.max(1).min(50),
-                "evidence_ref": format!("api_friction_issues:{fingerprint}"),
-            }));
-        }
-        friction_obs
+                2,
+                format!("api_friction_issues:{fingerprint}"),
+            ))
+        })
+        .await
     }
 
     /// Source 3: message_outbox grouped failures.
-    async fn fetch_outbox_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let outbox_rows = match sqlx::query(
+    async fn fetch_outbox_observations(&self) -> Vec<Value> {
+        let query = sqlx::query(
             r#"
             SELECT COALESCE(NULLIF(source, ''), 'message_outbox') AS source,
                    COALESCE(NULLIF(reason_code, ''), status) AS reason_code,
                    status,
-                   COUNT(*)::BIGINT AS occurrence_count,
+                   COUNT(*)::BIGINT AS occurrences,
                    MAX(created_at) AS last_seen_at,
                    (ARRAY_AGG(error ORDER BY created_at DESC) FILTER (WHERE error IS NOT NULL))[1] AS last_error
             FROM message_outbox
@@ -207,52 +188,27 @@ impl RoutineStore {
               AND (status IN ('failed', 'error') OR error IS NOT NULL)
             GROUP BY source, reason_code, status
             ORDER BY MAX(created_at) DESC
-            LIMIT $1
+            LIMIT 10
             "#,
-        )
-        .bind(cap)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping outbox delivery observation source");
-                Vec::new()
+        );
+        self.observe("message_outbox", query, |row| {
+            let [source, reason_code, status] =
+                ["source", "reason_code", "status"].map(|column| text(row, column));
+            let mut summary = format!("{source} outbox {status} for {reason_code}");
+            if let Some(error) = optional_text(row, "last_error").filter(|e| !e.is_empty()) {
+                summary = format!("{summary}: {}", truncate_chars(&error, 120));
             }
-        };
-
-        let mut outbox_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &outbox_rows {
-            let source: String = row
-                .try_get("source")
-                .unwrap_or_else(|_| "message_outbox".into());
-            let reason_code: String = row.try_get("reason_code").unwrap_or_default();
-            let status: String = row.try_get("status").unwrap_or_default();
-            let occurrence_count: i64 = row.try_get("occurrence_count").unwrap_or(1);
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let last_error: Option<String> = row.try_get("last_error").ok().flatten();
-            let summary =
-                if let Some(error) = last_error.as_deref().filter(|value| !value.is_empty()) {
-                    format!(
-                        "{source} outbox {status} for {reason_code}: {}",
-                        truncate_chars(error, 120)
-                    )
-                } else {
-                    format!("{source} outbox {status} for {reason_code}")
-                };
-            outbox_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "message_outbox",
-                "category": "outbox-delivery",
-                "signature": format!("outbox-delivery:{source}:{reason_code}:{status}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": 2,
-                "occurrences": occurrence_count.max(1).min(50),
-                "evidence_ref": format!("message_outbox:{source}:{reason_code}:{status}"),
-            }));
-        }
-        outbox_obs
+            let key = format!("{source}:{reason_code}:{status}");
+            Some(observation(
+                row,
+                ("message_outbox", "outbox-delivery"),
+                format!("outbox-delivery:{key}"),
+                &summary,
+                2,
+                format!("message_outbox:{key}"),
+            ))
+        })
+        .await
     }
 
     /// Source 4: routine_runs grouped by (script_ref, action, status).
@@ -260,20 +216,16 @@ impl RoutineStore {
     /// Grouped so that repeated failures from the same routine emit one observation with
     /// a stable evidence_ref instead of one raw row per UUID run.  The raw UUID approach
     /// caused evidence_count to inflate ~N/tick and saturated score=100 after one tick.
-    async fn fetch_routine_run_observations(
-        &self,
-        current_script_ref: Option<&str>,
-        cap: i64,
-    ) -> Vec<serde_json::Value> {
-        let run_rows = match sqlx::query(
+    async fn fetch_routine_run_observations(&self, current_script_ref: Option<&str>) -> Vec<Value> {
+        let query = sqlx::query(
             r#"
             WITH grouped_runs AS (
                 SELECT r.script_ref,
                        (ARRAY_AGG(r.name ORDER BY rr.started_at DESC, rr.id DESC))[1] AS name,
                        COALESCE(rr.action, 'run') AS action,
                        rr.status,
-                       COUNT(*)::BIGINT AS occurrence_count,
-                       MAX(rr.started_at) AS latest_at,
+                       COUNT(*)::BIGINT AS occurrences,
+                       MAX(rr.started_at) AS last_seen_at,
                        (ARRAY_AGG(rr.error ORDER BY rr.started_at DESC, rr.id DESC)
                            FILTER (WHERE rr.error IS NOT NULL))[1] AS last_error
                 FROM routine_runs rr
@@ -283,7 +235,7 @@ impl RoutineStore {
                   AND ($1::text IS NULL OR r.script_ref <> $1)
                 GROUP BY r.script_ref, COALESCE(rr.action, 'run'), rr.status
                 ORDER BY MAX(rr.started_at) DESC
-                LIMIT $2
+                LIMIT 25
             )
             SELECT grouped_runs.*,
                    sample.sample_ids
@@ -302,184 +254,104 @@ impl RoutineStore {
                     LIMIT 3
                 ) AS sample_ids
             ) sample ON TRUE
-            ORDER BY grouped_runs.latest_at DESC
+            ORDER BY grouped_runs.last_seen_at DESC
             "#,
         )
-        .bind(current_script_ref)
-        .bind(cap)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping routine run observation source");
-                Vec::new()
+        .bind(current_script_ref);
+        self.observe("routine_runs", query, |row| {
+            let [script_ref, name, action, status] =
+                ["script_ref", "name", "action", "status"].map(|column| text(row, column));
+            let mut summary = format!("{name} {action} {status}×{}", occurrences(row));
+            if let Some(error) = optional_text(row, "last_error") {
+                summary = format!("{summary}: {}", truncate_chars(&error, 120));
             }
-        };
-
-        let mut run_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &run_rows {
-            let script_ref: String = row.try_get("script_ref").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let action: String = row.try_get("action").unwrap_or_else(|_| "run".into());
-            let status: String = row.try_get("status").unwrap_or_default();
-            let occurrence_count: i64 = row.try_get("occurrence_count").unwrap_or(1);
-            let latest_at: DateTime<Utc> = row.try_get("latest_at").unwrap_or_else(|_| Utc::now());
-            let last_error: Option<String> = row.try_get("last_error").ok().flatten();
-            let sample_ids: Vec<String> = row.try_get("sample_ids").unwrap_or_default();
-
-            let weight: u8 = if status == "failed" || status == "error" {
-                2
-            } else {
-                1
-            };
-            let summary = if let Some(ref err) = last_error {
-                format!(
-                    "{name} {action} {status}×{occurrence_count}: {}",
-                    truncate_chars(err, 120)
-                )
-            } else {
-                format!("{name} {action} {status}×{occurrence_count}")
-            };
-            let sample_refs: Vec<serde_json::Value> = sample_ids
-                .iter()
-                .take(3)
-                .map(|id| serde_json::Value::String(format!("routine_run:{id}")))
-                .collect();
-
-            run_obs.push(serde_json::json!({
-                "timestamp": latest_at.to_rfc3339(),
-                "source": "routine_result",
-                "category": "routine-candidate",
-                "signature": format!("{script_ref}:{action}:{status}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": weight,
-                "occurrences": (occurrence_count as u32).clamp(1, 50),
-                // Stable across ticks: does not contain a per-run UUID.
-                "evidence_ref": format!("routine_runs:{script_ref}:{action}:{status}"),
-                "sample_evidence_refs": sample_refs,
-            }));
-        }
-        run_obs
-    }
-
-    async fn fetch_session_pattern_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let session_rows = match sqlx::query(
-            r#"
-            SELECT agent_id,
-                   COUNT(*) FILTER (
-                       WHERE user_message ILIKE '%error%'
-                          OR user_message ILIKE '%fail%'
-                          OR user_message ILIKE '%오류%'
-                          OR user_message ILIKE '%실패%'
-                          OR user_message ILIKE '%에러%'
-                          OR user_message ILIKE '%안됨%'
-                          OR user_message ILIKE '%안 됨%'
-                   )::BIGINT AS error_mention_count,
-                   COUNT(*)::BIGINT AS total_turns,
-                   MAX(created_at) AS last_seen_at
-            FROM session_transcripts
-            WHERE created_at > NOW() - INTERVAL '24 hours'
-            GROUP BY agent_id
-            HAVING COUNT(*) FILTER (
-                       WHERE user_message ILIKE '%error%'
-                          OR user_message ILIKE '%fail%'
-                          OR user_message ILIKE '%오류%'
-                          OR user_message ILIKE '%실패%'
-                          OR user_message ILIKE '%에러%'
-                          OR user_message ILIKE '%안됨%'
-                          OR user_message ILIKE '%안 됨%'
-                   ) >= 3
-            ORDER BY error_mention_count DESC
-            LIMIT $1
-            "#,
-        )
-        .bind(cap)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping session pattern observation source");
-                Vec::new()
-            }
-        };
-
-        let mut session_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &session_rows {
-            let agent_id: String = row.try_get("agent_id").unwrap_or_default();
-            let error_count: i64 = row.try_get("error_mention_count").unwrap_or(0);
-            let total_turns: i64 = row.try_get("total_turns").unwrap_or(0);
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let summary = format!(
-                "session error pattern: agent={agent_id} error_mentions={error_count}/{total_turns} turns"
+            let key = format!("{script_ref}:{action}:{status}");
+            let failed = matches!(status.as_str(), "failed" | "error");
+            let mut observed = observation(
+                row,
+                ("routine_result", "routine-candidate"),
+                key.clone(),
+                &summary,
+                if failed { 2 } else { 1 },
+                format!("routine_runs:{key}"),
             );
-            session_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "session_pattern",
-                "category": "session-pattern",
-                "signature": format!("session-pattern:{agent_id}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": 2,
-                "occurrences": (error_count as u32).clamp(1, 50),
-                "evidence_ref": format!("session_transcripts:{agent_id}"),
-            }));
-        }
-        session_obs
+            let samples: Vec<String> = row.try_get("sample_ids").unwrap_or_default();
+            observed["sample_evidence_refs"] = samples
+                .iter()
+                .map(|id| format!("routine_run:{id}"))
+                .collect();
+            Some(observed)
+        })
+        .await
     }
 
-    async fn fetch_audit_log_observations(&self, cap: i64) -> Vec<serde_json::Value> {
-        let audit_rows = match sqlx::query(
+    async fn fetch_session_pattern_observations(&self) -> Vec<Value> {
+        let query = sqlx::query(
+            r#"
+            SELECT * FROM (
+                SELECT agent_id,
+                       COUNT(*) FILTER (WHERE user_message ILIKE ANY (ARRAY[
+                           '%error%', '%fail%', '%오류%', '%실패%', '%에러%', '%안됨%', '%안 됨%'
+                       ]))::BIGINT AS occurrences,
+                       COUNT(*)::BIGINT AS total_turns,
+                       MAX(created_at) AS last_seen_at
+                FROM session_transcripts
+                WHERE created_at > NOW() - INTERVAL '24 hours'
+                GROUP BY agent_id
+            ) sessions
+            WHERE occurrences >= 3
+            ORDER BY occurrences DESC
+            LIMIT 10
+            "#,
+        );
+        self.observe("session_transcripts", query, |row| {
+            let agent_id = text(row, "agent_id");
+            let total_turns: i64 = row.try_get("total_turns").unwrap_or(0);
+            Some(observation(
+                row,
+                ("session_pattern", "session-pattern"),
+                format!("session-pattern:{agent_id}"),
+                &format!(
+                    "session error pattern: agent={agent_id} error_mentions={}/{total_turns} turns",
+                    occurrences(row)
+                ),
+                2,
+                format!("session_transcripts:{agent_id}"),
+            ))
+        })
+        .await
+    }
+
+    async fn fetch_audit_log_observations(&self) -> Vec<Value> {
+        let query = sqlx::query(
             r#"
             SELECT COALESCE(NULLIF(entity_type, ''), 'unknown') AS entity_type,
                    COALESCE(NULLIF(action, ''), 'updated') AS action,
                    COALESCE(NULLIF(actor, ''), 'system') AS actor,
-                   COUNT(*)::BIGINT AS occurrence_count,
+                   COUNT(*)::BIGINT AS occurrences,
                    MAX(timestamp) AS last_seen_at
             FROM audit_logs
             WHERE timestamp > NOW() - INTERVAL '24 hours'
-            GROUP BY COALESCE(NULLIF(entity_type, ''), 'unknown'),
-                     COALESCE(NULLIF(action, ''), 'updated'),
-                     COALESCE(NULLIF(actor, ''), 'system')
+            GROUP BY 1, 2, 3
             HAVING COUNT(*) >= 3
-            ORDER BY occurrence_count DESC, last_seen_at DESC
-            LIMIT $1
+            ORDER BY occurrences DESC, last_seen_at DESC
+            LIMIT 10
             "#,
-        )
-        .bind(cap)
-        .fetch_all(&*self.pool)
+        );
+        self.observe("audit_logs", query, |row| {
+            let [entity_type, action, actor] =
+                ["entity_type", "action", "actor"].map(|column| text(row, column));
+            let count = occurrences(row);
+            let key = format!("audit_logs:{entity_type}:{action}:{actor}");
+            Some(observation(
+                row,
+                ("audit_log", "log-signal"),
+                format!("log-signal:{key}"),
+                &format!("audit_logs repeated {entity_type}:{action} by {actor} ×{count}"),
+                if count >= 5 { 2 } else { 1 },
+                format!("audit_logs:{key}"),
+            ))
+        })
         .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping audit/log observation source");
-                Vec::new()
-            }
-        };
-
-        let mut audit_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &audit_rows {
-            let entity_type: String = row.try_get("entity_type").unwrap_or_default();
-            let action: String = row.try_get("action").unwrap_or_default();
-            let actor: String = row.try_get("actor").unwrap_or_default();
-            let occurrence_count: i64 = row.try_get("occurrence_count").unwrap_or(1);
-            let last_seen_at: DateTime<Utc> =
-                row.try_get("last_seen_at").unwrap_or_else(|_| Utc::now());
-            let summary = format!(
-                "audit_logs repeated {entity_type}:{action} by {actor} ×{occurrence_count}"
-            );
-            audit_obs.push(serde_json::json!({
-                "timestamp": last_seen_at.to_rfc3339(),
-                "source": "audit_log",
-                "category": "log-signal",
-                "signature": format!("log-signal:audit_logs:{entity_type}:{action}:{actor}"),
-                "summary": truncate_chars(&summary, 240),
-                "weight": if occurrence_count >= 5 { 2 } else { 1 },
-                "occurrences": (occurrence_count as u32).clamp(1, 50),
-                "evidence_ref": format!("audit_logs:audit_logs:{entity_type}:{action}:{actor}"),
-            }));
-        }
-        audit_obs
     }
 }

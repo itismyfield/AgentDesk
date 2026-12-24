@@ -258,7 +258,7 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
     .await
     .unwrap();
     let before = stored(&pool, "turns", turn).await;
-    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
+    crate::services::maintenance::jobs::db_retention::db_retention_job(&pool)
         .await
         .unwrap();
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turns WHERE turn_id = $1")

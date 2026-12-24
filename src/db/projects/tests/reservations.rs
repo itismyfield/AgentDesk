@@ -66,6 +66,88 @@ async fn two_nodes_never_share_the_last_seat_of_a_resource_pg() {
 }
 
 #[tokio::test]
+async fn a_pinned_lane_cancellation_does_not_wait_for_a_free_resource_pg() {
+    let mut lab = Lab::new().await;
+    lab.workspaces
+        .get_mut("lab")
+        .unwrap()
+        .tools
+        .get_mut("lane")
+        .unwrap()
+        .resource = Some("land".to_owned());
+    lab.project("cancel", "reviewed").await;
+    lab.project("busy", "reviewed").await;
+    let first = lab.add("cancel", "a", &[]).await.unwrap().uid;
+    let second = lab.add("busy", "b", &[]).await.unwrap().uid;
+    lab.finish(first, "make", "", made(json!({"doc": "a"})))
+        .await;
+    let waiting = lab.start(first, "review", "").await;
+    assert!(waiting.resource_held);
+    lab.report(
+        &waiting,
+        json!({"status": "pending", "started": false,
+        "check_after_s": 0, "handle": {"session": "original"}}),
+    )
+    .await;
+    lab.finish(second, "make", "", made(json!({"doc": "b"})))
+        .await;
+    let held = lab.start(second, "review", "").await;
+    assert!(held.resource_held);
+    assert!(lab.take(waiting.id).await.unwrap().is_empty());
+    let unknown = |open: &mut Open| {
+        let run = open
+            .case
+            .runs
+            .iter_mut()
+            .find(|run| run.id == waiting.id)
+            .unwrap();
+        run.state = State::Unknown;
+        run.evidence["cancel"] = json!(true);
+        Ok(())
+    };
+    change(&lab.pool, &lab.workspaces, first, false, ME, unknown)
+        .await
+        .unwrap();
+    let (_, cancel) = stop(
+        &lab.pool,
+        &lab.workspaces,
+        "cancel",
+        StopMode::Immediate,
+        ME,
+        "시험",
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancel, [waiting.id]);
+    assert!(
+        consume(
+            &lab.pool,
+            &lab.workspaces,
+            &lab.seats,
+            waiting.id,
+            "other-node"
+        )
+        .await
+        .is_err()
+    );
+    let polled = lab.take(waiting.id).await.unwrap().remove(0);
+    assert_eq!(polled.id, waiting.id);
+    assert_eq!(polled.node_id, waiting.node_id);
+    assert_eq!(polled.evidence["token"], waiting.evidence["token"]);
+    assert_eq!(polled.state, State::Unknown);
+    assert!(!polled.resource_held && polled.check_after.is_none());
+    assert!(get(&lab.pool, held.id).await.unwrap().resource_held);
+    lab.report(&polled, json!({"status": "pending", "check_after_s": 0}))
+        .await;
+    assert!(get(&lab.pool, waiting.id).await.unwrap().open());
+    let next = lab.take(waiting.id).await.unwrap().remove(0);
+    assert_eq!(next.id, waiting.id);
+    assert!(!next.resource_held);
+    assert!(get(&lab.pool, held.id).await.unwrap().resource_held);
+    lab.close().await;
+}
+
+#[tokio::test]
 async fn a_named_resource_is_taken_only_while_it_has_a_limit_pg() {
     let mut lab = Lab::new().await;
     lab.project("code", "batched").await;

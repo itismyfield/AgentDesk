@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import json
+import datetime
 import os
 import pathlib
 import sys
@@ -10,7 +12,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def answer(job: dict, run: dict) -> dict | None:
     if job.get("mode") == "cancel":
-        return {"status": "failed", "reason": "중단"}
+        return {"status": "cancelled" if job["tool"] == "lane" else "failed", "reason": "중단"}
     try:
         given = HERE / f"{job['tool']}-{run['item']['id']}.answer"
         return json.loads(given.read_text(encoding="utf-8"))
@@ -40,7 +42,225 @@ def answer(job: dict, run: dict) -> dict | None:
     return {"status": "ok", "measures": {"score": 0}, "failures": [failure]}
 
 
+def record(name: str, value: dict) -> None:
+    with (HERE / f"{name}.calls").open("a", encoding="utf-8") as calls:
+        calls.write(json.dumps(value) + "\n")
+
+
+def host() -> None:
+    mode = sys.argv[1]
+    if mode == "snapshot":
+        request = json.load(sys.stdin)
+        record("lane-snapshot", request)
+        if (HERE / "host-unavailable").exists():
+            sys.exit(1)
+        next_week = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)).isoformat()
+        accounts = [dict(id=account, enabled=True, relogin=False, kind="subscription",
+                         work=False, weekly_pct=i, session_pct=0,
+                         weekly_reset_at=next_week, session_reset_at=None)
+                    for i, account in enumerate(("first", "second"))]
+        if (HERE / "host-no-accounts").exists():
+            accounts = []
+        json.dump({"order": [a["id"] for a in accounts], "accounts": accounts}, sys.stdout)
+        return
+    args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+    assert mode in ("start", "resume", "ask"), mode
+    call = {"action": mode, "args": args, "cwd": str(pathlib.Path.cwd()),
+            "pid": os.getpid(), "parent": os.getppid(),
+            "input": json.loads(pathlib.Path("input.json").read_text(encoding="utf-8"))}
+    record("lane-host", call)
+    while (HERE / "host-hold").exists():
+        time.sleep(0.01)
+    plan = json.loads((HERE / "host-plan").read_text(encoding="utf-8"))
+    if plan.get("quota") == args["--account"]:
+        sys.exit(75)
+    if mode != "ask" and plan.get("omit"):
+        return
+    if mode != "ask" and plan.get("nonfinite"):
+        pathlib.Path("result.json").write_text('{"status":"ok","outputs":{"doc":1e400}}', encoding="utf-8")
+        return
+    result = plan.get("report", {"status": "ok", "outputs": {"doc": {"text": "초안"}}})
+    if mode != "ask" and plan.get("invalid"):
+        result = {"status": "ok", "outputs": {"missing": "invalid"}}
+    pathlib.Path("result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+def account_contract() -> None:
+    from lane_accounts import pick
+
+    weekday = "2026-12-24T10:00:00+09:00"
+    next_week = "2026-12-31T10:00:00+09:00"
+    base = dict(kind="subscription", enabled=True, relogin=False, work=False, weekly_pct=5,
+                session_pct=3, weekly_reset_at=next_week, session_reset_at=next_week)
+    first, second = dict(base, id="first"), dict(base, id="second")
+    work = dict(base, id="work", work=True, work_weekly_cap=80, work_session_cap=65)
+    busy = {"first": 3}
+    cases = [
+        ([first, second], weekday, {}, "first"),
+        ([dict(first, weekly_pct=98), second], weekday, {}, "second"),
+        ([dict(first, session_pct=90), second], weekday, {}, "second"),
+        ([dict(first, weekly_pct=97.9, session_pct=89.9)], weekday, {}, "first"),
+        ([work, first], "2026-12-25T17:59:59+09:00", {}, "first"),
+        ([first, work], "2026-12-25T18:00:00+09:00", {}, "work"),
+        ([first, work], "2026-12-28T07:00:00+09:00", {}, "first"),
+        ([dict(work, session_pct=65)], "2026-12-27T12:00:00+09:00", {}, None),
+        ([first, dict(second, kind="api_key")], weekday, {}, "second"),
+        ([first, second], weekday, busy, "second"),
+        ([first], weekday, busy, "first"),
+        ([dict(first, relogin=True), dict(second, enabled=False)], weekday, {}, None),
+    ]
+    for rows, now, counts, expected in cases:
+        result = [pick("claude", {"accounts": rows}, {"running": counts, "blocked": {}}, [], now)
+                  for _ in range(2)]
+        if result != [expected, expected]:
+            raise AssertionError((expected, result))
+    print(len(cases))
+
+
+def quota_contract() -> None:
+    import tempfile
+    import uuid
+    from lane_quota import before, exhausted
+
+    session, user, reply = [str(uuid.uuid4()) for _ in range(3)]
+    start, at = "2026-12-24T00:00:00Z", "2026-12-24T00:00:10Z"
+    common = dict(sessionId=session, isSidechain=False, timestamp=at)
+    asked = dict(common, type="user", uuid=user, message={"role": "user", "content": "one task"})
+    message = {"role": "assistant", "model": "<synthetic>",
+               "content": [{"type": "text", "text": "You've hit your weekly limit"}]}
+    answer = dict(common, type="assistant", uuid=reply, parentUuid=user, message=message,
+                  isApiErrorMessage=True, error="rate_limit", apiErrorStatus=429)
+    cases = [
+        (answer, True), (dict(answer, isSidechain=True), False),
+        (dict(answer, parentUuid=None), False), (dict(answer, error="authentication_error"), False),
+        (dict(answer, isApiErrorMessage=False), False),
+        (dict(answer, message={**message, "content": [{"type": "text", "text": "Too many requests"}]}), False),
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory).resolve() / (session + ".jsonl")
+        for emitted, expected in cases:
+            path.write_text("\n".join(map(json.dumps, (asked, emitted))) + "\n", encoding="utf-8")
+            if exhausted([path], {}, session, start, now=at) != expected:
+                raise AssertionError("incorrect native quota classification")
+        if exhausted([path], before([path]), session, start, now=at):
+            raise AssertionError("an old native record was reused")
+    print(len(cases) + 1)
+
+
+LANE_HELPER = """import subprocess
+from pathlib import Path
+HOME = Path(__file__).parent
+RECORDS = {"claude": ["{}.jsonl"]}
+def records(native, provider):
+    return [path for path in [HOME / f"{native}.jsonl"] if path.exists()]
+def checkout(clone, tree, branch, base):
+    subprocess.run(["git", "-C", clone, "worktree", "add", "--detach", tree, base], check=True)
+"""
+
+
+def engine() -> None:
+    import uuid
+
+    result, args = pathlib.Path(sys.argv[5]), dict(zip(sys.argv[7::2], sys.argv[8::2]))
+    root = result.parents[3]
+    plan = (root / "plan").read_text(encoding="utf-8")
+    with (root / "launches").open("a", encoding="utf-8") as launches:
+        launches.write(json.dumps([args["--acct"], args.get("--resume")]) + "\n")
+    if plan == "silent":
+        sys.exit(1)
+    native = args.get("--resume") or str(uuid.uuid4())
+    pathlib.Path(args["--log"]).write_text(
+        f"# session={native} acct={args['--acct']} model={args['--model']} effort={args['--effort']}\n", encoding="utf-8")
+    asked, answered = str(uuid.uuid4()), str(uuid.uuid4())
+    row = dict(sessionId=native, isSidechain=False, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    limit = [{"type": "text", "text": "You've hit your 5 hour usage limit"}]
+    rows = [dict(row, type="user", uuid=asked, message={"role": "user", "content": "one task"}),
+            dict(row, type="assistant", uuid=answered, parentUuid=asked, isApiErrorMessage=True, error="rate_limit",
+                 message={"role": "assistant", "model": "<synthetic>", "content": limit})]
+    with (root / f"{native}.jsonl").open("a", encoding="utf-8") as transcript:
+        transcript.writelines(json.dumps(each) + "\n" for each in rows)
+    if plan == "unproven":
+        sys.exit(255)
+    if args["--acct"] == "first":
+        sys.exit(1)
+    result.write_text('{"status": "ok"}', encoding="utf-8")
+
+
+def adapter_contract() -> None:
+    import subprocess
+    import tempfile
+    import uuid
+
+    with tempfile.TemporaryDirectory(dir=HERE) as directory:
+        root = pathlib.Path(directory)
+        clone = root / "clones" / "repo"
+        for command in (["init", "-q", clone], ["-C", clone, "remote", "add", "origin", "https://github.com/lab/repo"],
+                        ["-C", clone, "-c", "user.name=lab", "-c", "user.email=lab@example.invalid",
+                         "commit", "-q", "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", *command], check=True)
+        (root / "helper.py").write_text(LANE_HELPER, encoding="utf-8")
+        (root / "engine.sh").write_text(f"exec python3 {HERE / 'worker.py'} engine \"$@\"\n", encoding="utf-8")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        reset = (now + datetime.timedelta(days=3)).isoformat()
+        accounts = [dict(id=name, kind="subscription", enabled=True, relogin=False, work=False, weekly_pct=50,
+                         session_pct=88, weekly_reset_at=reset, session_reset_at=reset) for name in ("first", "second")]
+        (root / "snapshot.json").write_text(json.dumps(
+            {"observed_at": now.isoformat(), "available": True, "accounts": accounts}), encoding="utf-8")
+        lane = [HERE / "lane_run.sh", "mac", HERE / "worker.py", root / "state", "adapter", "--machine", "mac",
+                "--engine", root / "engine.sh", "--host-helper", root / "helper.py", "--clone-root", root / "clones",
+                "--snapshot-file", root / "snapshot.json", "--workspace-root", root / "trees"]
+
+        def call(run: str, mode: str, **previous: object) -> dict:
+            job = {"mode": mode, "accounts": {"running": None, "blocked": None}, "runs": [{"run_id": run}],
+                   "assignment": dict(provider="claude", model="m", effort="max", repo="lab/repo", base="HEAD", **previous)}
+            done = subprocess.run(lane, input=json.dumps(job), capture_output=True, text=True, check=True)
+            return json.loads(done.stdout)["results"].get(run, {"status": "unknown"})
+
+        def follow(run: str, plan: str, **previous: object) -> dict:
+            (root / "plan").write_text(plan, encoding="utf-8")
+            until = time.monotonic() + 20
+            while (reply := call(run, "run", **previous))["status"] == "pending" and time.monotonic() < until:
+                time.sleep(0.02)
+            return reply
+
+        limited, silent, retry, unproven = [str(uuid.uuid4()) for _ in range(4)]
+        reached = follow(limited, "limit")
+        launches = [json.loads(line) for line in (root / "launches").read_text(encoding="utf-8").splitlines()]
+        assert reached["status"] == "ok" and list(reached["handle"]["blocked"]) == ["first"], reached
+        assert [by[0] for by in launches] == ["first", "second"] and launches[1][1], launches
+        failed = follow(silent, "silent")
+        assert failed["status"] == "errored", failed
+        again = follow(retry, "limit", previous_run_id=silent, previous_handle=failed["handle"])
+        assert again["status"] == "ok", again
+        doubted = follow(unproven, "unproven")
+        assert doubted["status"] == "unknown", doubted
+        stopped = call(unproven, "cancel")
+        assert stopped["status"] == "cancelled", stopped
+    print(3)
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["adapter"]:
+        import lane_host_adapter
+
+        lane_host_adapter.physical_host = lambda: "mac"
+        del sys.argv[1]
+        sys.exit(lane_host_adapter.main())
+    if sys.argv[1:2] == ["engine"]:
+        engine()
+        return
+    if sys.argv[1:] == ["adapter-contract"]:
+        adapter_contract()
+        return
+    if sys.argv[1:] == ["quota-contract"]:
+        quota_contract()
+        return
+    if sys.argv[1:] == ["account-contract"]:
+        account_contract()
+        return
+    if len(sys.argv) > 1:
+        host()
+        return
     job = json.load(sys.stdin)
     results = {}
     for run in job["runs"]:
@@ -55,6 +275,8 @@ def main() -> None:
             sys.exit(broken.read_text(encoding="utf-8"))
         result = answer(job, run)
         if result is not None:
+            if job["tool"] == "lane" and job.get("mode") == "ask":
+                result["ask_id"] = job.get("ask_id")
             results[run["run_id"]] = result
     json.dump({"results": results}, sys.stdout)
 

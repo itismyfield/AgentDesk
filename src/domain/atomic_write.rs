@@ -1,5 +1,3 @@
-//! File preparation and atomic publication; observation policy stays with the caller.
-
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -29,23 +27,19 @@ impl Stage {
     }
 }
 
-/// A failed stage never published the prepared bytes; the original I/O error is owned.
 #[derive(Debug)]
 pub struct NotPublished {
     pub stage: Stage,
     pub error: io::Error,
 }
 
-/// Rename succeeded. This says nothing about parent-directory durability.
 #[derive(Debug)]
 pub struct Published;
 
-/// Holds the synced temp file open across the caller's observation and rename.
 #[derive(Debug)]
 pub struct PreparedWrite<'a> {
     target: &'a Path,
     file: fs::File,
-    // Close the file before trying to remove its path on drop.
     temp: UnpublishedTemp,
 }
 
@@ -128,7 +122,6 @@ fn prepare_file<'a>(
 }
 
 impl PreparedWrite<'_> {
-    /// Only rename publishes the whole file; parent sync is deliberately separate.
     pub fn publish(mut self) -> Result<Published, NotPublished> {
         #[cfg(test)]
         tests::inject(self.target, Stage::Rename).map_err(|error| Stage::Rename.failed(error))?;
@@ -149,11 +142,9 @@ pub mod rename_fault {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    /// (path, fault still pending, rename attempts, their OS errors)
     type Entry = (PathBuf, bool, usize, Vec<String>);
     static ARMED: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
-    /// Fails the next rename onto its path; records that path's renames until dropped.
     pub struct Armed(PathBuf);
 
     impl Armed {
@@ -162,7 +153,6 @@ pub mod rename_fault {
             armed.push((path.to_path_buf(), true, 0, Vec::new()));
             Self(path.to_path_buf())
         }
-        /// Renames attempted onto the path since arming and the errors they returned.
         pub fn evidence(&self) -> (usize, Vec<String>) {
             let armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
             armed

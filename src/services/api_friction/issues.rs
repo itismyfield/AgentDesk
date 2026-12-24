@@ -299,10 +299,9 @@ mod retention_pg_tests {
         let before = issue_url_of(&pool, "fp-recurring").await;
         assert_eq!(before.as_deref(), Some("u-recurring"));
 
-        let report =
-            crate::services::maintenance::jobs::db_retention::db_retention_job(&pool, false)
-                .await
-                .expect("retention pass");
+        let report = crate::services::maintenance::jobs::db_retention::db_retention_job(&pool)
+            .await
+            .expect("retention pass");
         assert_eq!(
             issue_url_of(&pool, "fp-recurring").await,
             before,

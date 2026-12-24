@@ -1,4 +1,3 @@
-//! Normalized overrides retain an explicit `default` and keep each source separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileOverrides<'a> {
     pub channel: Option<&'a str>,

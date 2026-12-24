@@ -10,7 +10,10 @@ use crate::services::cswap::{
     ClaudeAccountsStatus, CswapError, CswapService, CswapSwitchResult,
 };
 
-use super::AppState;
+use super::{
+    AppState,
+    respond::{Reply, ok},
+};
 
 #[derive(Debug, Deserialize)]
 pub struct SwitchClaudeAccountRequest {
@@ -33,47 +36,44 @@ pub(super) fn list_response(
     result: Result<ClaudeAccountsResponse, CswapError>,
     hostname: String,
     instance_id: Option<String>,
-) -> (StatusCode, Json<ClaudeAccountsGetResponse>) {
+) -> Reply<ClaudeAccountsGetResponse> {
     match result {
-        Ok(response) => (
-            StatusCode::OK,
-            Json(ClaudeAccountsGetResponse::List(AccountList {
-                schema_version: response.schema_version,
-                status: response.status,
-                hostname: response.hostname,
-                instance_id: response.instance_id,
-                fetched_at: response.fetched_at,
-                served_at: response.served_at,
-                cache_ttl_seconds: response.cache_ttl_seconds,
-                usage_data_stale: response.usage_data_stale,
-                stale_code: response.usage_data_stale.then_some("refresh_failed"),
-                stale_reason: response
-                    .usage_data_stale
-                    .then_some("Claude usage refresh failed"),
-                active_account_number: response.active_account_number,
-                accounts: response.accounts.iter().map(AccountView::from).collect(),
-            })),
-        ),
-        Err(error) => (
-            status_for_error(&error),
-            Json(ClaudeAccountsGetResponse::Failure(AccountListFailure {
-                schema_version: 1,
-                status: error_status(&error),
-                code: error.code(),
-                hostname,
-                instance_id,
-                fetched_at: Utc::now(),
-                error: match error {
-                    CswapError::NotInstalled => "cswap is not installed or is not executable",
-                    CswapError::Timeout { .. } => "Claude account lookup timed out",
-                    _ => "Claude account lookup failed",
-                },
-                install: InstallHint {
-                    command: "uv tool install claude-swap",
-                    binary_hint: "~/.local/bin/cswap",
-                },
-            })),
-        ),
+        Ok(response) => ok(ClaudeAccountsGetResponse::List(AccountList {
+            schema_version: response.schema_version,
+            status: response.status,
+            hostname: response.hostname,
+            instance_id: response.instance_id,
+            fetched_at: response.fetched_at,
+            served_at: response.served_at,
+            cache_ttl_seconds: response.cache_ttl_seconds,
+            usage_data_stale: response.usage_data_stale,
+            stale_code: response.usage_data_stale.then_some("refresh_failed"),
+            stale_reason: response
+                .usage_data_stale
+                .then_some("Claude usage refresh failed"),
+            active_account_number: response.active_account_number,
+            accounts: response.accounts.iter().map(AccountView::from).collect(),
+        })),
+        Err(error) => {
+            let (status_code, status, _) = classify_error(&error);
+            (
+                status_code,
+                Json(ClaudeAccountsGetResponse::Failure(AccountListFailure {
+                    schema_version: 1,
+                    status,
+                    code: error.code(),
+                    hostname,
+                    instance_id,
+                    fetched_at: Utc::now(),
+                    error: match error {
+                        CswapError::NotInstalled => "cswap is not installed or is not executable",
+                        CswapError::Timeout { .. } => "Claude account lookup timed out",
+                        _ => "Claude account lookup failed",
+                    },
+                    install: INSTALL_HINT,
+                })),
+            )
+        }
     }
 }
 
@@ -116,6 +116,11 @@ pub(super) struct AccountListFailure {
     error: &'static str,
     install: InstallHint,
 }
+
+const INSTALL_HINT: InstallHint = InstallHint {
+    command: "uv tool install claude-swap",
+    binary_hint: "~/.local/bin/cswap",
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,7 +239,7 @@ fn valid_timestamp(raw: &str) -> Option<DateTime<chrono::FixedOffset>> {
 pub async fn switch_claude_account(
     State(state): State<AppState>,
     Json(body): Json<SwitchClaudeAccountRequest>,
-) -> (StatusCode, Json<Value>) {
+) -> Reply {
     let hostname = crate::services::platform::hostname_short();
     let instance_id = state.cluster_instance_id.clone();
     let service = CswapService::global();
@@ -289,38 +294,26 @@ pub(super) fn switch_response(
     instance_id: Option<String>,
     switched_at: DateTime<Utc>,
     rate_limit_refresh: Option<ClaudeRateLimitRefreshOutcome>,
-) -> (StatusCode, Json<Value>) {
-    let (triggered, dispatch_gate_refreshed, refreshed_at, reason) = rate_limit_refresh.map_or(
-        (false, false, None, Some("postgres_pool_unavailable")),
-        |refresh| {
-            (
-                refresh.triggered,
-                refresh.dispatch_gate_refreshed,
-                refresh.refreshed_at,
-                refresh.reason,
-            )
+) -> Reply {
+    let refresh = rate_limit_refresh
+        .unwrap_or_else(|| ClaudeRateLimitRefreshOutcome::skipped("postgres_pool_unavailable"));
+    ok(json!({
+        "schemaVersion": 1,
+        "status": "ok",
+        "hostname": hostname,
+        "instanceId": instance_id,
+        "switchedAt": switched_at,
+        "switched": result.switched,
+        "from": switch_slot(result.from.as_ref()),
+        "to": switch_slot(result.to.as_ref()),
+        "rateLimitRefresh": {
+            "triggered": refresh.triggered,
+            "dispatchGateRefreshed": refresh.dispatch_gate_refreshed,
+            "refreshedAt": refresh.refreshed_at,
+            "reason": refresh.reason,
+            "error": null,
         },
-    );
-    (
-        StatusCode::OK,
-        Json(json!({
-            "schemaVersion": 1,
-            "status": "ok",
-            "hostname": hostname,
-            "instanceId": instance_id,
-            "switchedAt": switched_at,
-            "switched": result.switched,
-            "from": switch_slot(result.from.as_ref()),
-            "to": switch_slot(result.to.as_ref()),
-            "rateLimitRefresh": {
-                "triggered": triggered,
-                "dispatchGateRefreshed": dispatch_gate_refreshed,
-                "refreshedAt": refreshed_at,
-                "reason": reason,
-                "error": null,
-            },
-        })),
-    )
+    }))
 }
 
 fn switch_slot(value: Option<&Value>) -> Option<u64> {
@@ -328,12 +321,25 @@ fn switch_slot(value: Option<&Value>) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn error_response(
-    error: &CswapError,
-    hostname: String,
-    instance_id: Option<String>,
-) -> (StatusCode, Json<Value>) {
-    let (http_status, status, message) = match error {
+fn error_response(error: &CswapError, hostname: String, instance_id: Option<String>) -> Reply {
+    let (http_status, status, message) = classify_error(error);
+    (
+        http_status,
+        Json(json!({
+            "schemaVersion": 1,
+            "status": status,
+            "code": error.code(),
+            "hostname": hostname,
+            "instanceId": instance_id,
+            "fetchedAt": Utc::now(),
+            "error": message,
+            "install": INSTALL_HINT
+        })),
+    )
+}
+
+fn classify_error(error: &CswapError) -> (StatusCode, &'static str, &'static str) {
+    match error {
         CswapError::NotInstalled => (
             StatusCode::SERVICE_UNAVAILABLE,
             "not_installed",
@@ -362,47 +368,5 @@ fn error_response(
             "execution_failure",
             "cswap could not complete the request",
         ),
-    };
-    (
-        http_status,
-        Json(json!({
-            "schemaVersion": 1,
-            "status": status,
-            "code": error.code(),
-            "hostname": hostname,
-            "instanceId": instance_id,
-            "fetchedAt": Utc::now(),
-            "error": message,
-            "install": {
-                "command": "uv tool install claude-swap",
-                "binaryHint": "~/.local/bin/cswap"
-            }
-        })),
-    )
-}
-
-fn status_for_error(error: &CswapError) -> StatusCode {
-    match error {
-        CswapError::NotInstalled => StatusCode::SERVICE_UNAVAILABLE,
-        CswapError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
-        CswapError::AccountRequired => StatusCode::BAD_REQUEST,
-        CswapError::SwitchInProgress => StatusCode::CONFLICT,
-        CswapError::CommandFailed { .. }
-        | CswapError::Exec(_)
-        | CswapError::InvalidUtf8(_)
-        | CswapError::Json(_) => StatusCode::BAD_GATEWAY,
-    }
-}
-
-fn error_status(error: &CswapError) -> &'static str {
-    match error {
-        CswapError::NotInstalled => "not_installed",
-        CswapError::SwitchInProgress => "switch_in_progress",
-        CswapError::Timeout { .. }
-        | CswapError::CommandFailed { .. }
-        | CswapError::Exec(_)
-        | CswapError::InvalidUtf8(_)
-        | CswapError::Json(_) => "execution_failure",
-        CswapError::AccountRequired => "bad_request",
     }
 }

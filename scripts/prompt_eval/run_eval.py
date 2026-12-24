@@ -7,9 +7,11 @@ import sys
 from typing import Sequence
 
 if __package__:
+    from .assembler import attach_skill
     from .comparison import Comparison, Generator, Judge, compare, run_case
     from .dataset import Case, EvalError, external_file_path, load_dataset
 else:
+    from assembler import attach_skill
     from comparison import Comparison, Generator, Judge, compare, run_case
     from dataset import Case, EvalError, external_file_path, load_dataset
 
@@ -55,7 +57,8 @@ def prompts(location: str, cases: Sequence[Case], side: str, reserved: Path | No
         if root == reserved:
             raise EvalError("baseline cache must be separate from prompt files")
         if not root.is_dir():
-            return [read_prompt(root, f"{side} prompt")] * len(cases)
+            text = read_prompt(root, f"{side} prompt")
+            return [attach_skill(text, case.skill) if case.skill else text for case in cases]
     except (OSError, RuntimeError, ValueError):
         raise EvalError(f"cannot resolve {side} prompt location") from None
 
@@ -73,7 +76,8 @@ def prompts(location: str, cases: Sequence[Case], side: str, reserved: Path | No
             raise EvalError("baseline cache must be separate from prompt files")
         if source not in cache:
             cache[source] = read_prompt(source, where)
-        result.append(cache[source])
+        text = cache[source]
+        result.append(attach_skill(text, case.skill) if case.skill else text)
     return result
 
 
@@ -115,7 +119,7 @@ def builtin_adapters(unit_cost_usd: float | None) -> tuple[Generator, Judge]:
         from .adapters import ClaudeCliGenerator, DecisionApiJudge, LoopbackApi
     else:
         from adapters import ClaudeCliGenerator, DecisionApiJudge, LoopbackApi
-    return ClaudeCliGenerator(model="haiku"), DecisionApiJudge(
+    return ClaudeCliGenerator(), DecisionApiJudge(
         LoopbackApi.from_env(), unit_cost_usd=unit_cost_usd,
     )
 

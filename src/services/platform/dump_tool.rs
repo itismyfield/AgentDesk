@@ -5,6 +5,19 @@
 
 use std::process::Command;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_dump_tool(tool: &str, args: &[&str]) -> Result<(), String> {
+    let status = Command::new(tool)
+        .args(args)
+        .status()
+        .map_err(|e| format!("Failed to run {tool}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{tool} exited with code {:?}", status.code()))
+    }
+}
+
 /// Capture a diagnostic dump of the given process for post-mortem analysis.
 ///
 /// - **macOS**: Uses `sample <pid> <duration> -f <output_path>`
@@ -16,15 +29,7 @@ use std::process::Command;
 pub fn capture_process_dump(pid: u32, output_path: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let status = Command::new("sample")
-            .args([&pid.to_string(), "1", "-f", output_path])
-            .status()
-            .map_err(|e| format!("Failed to run sample: {}", e))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("sample exited with code {:?}", status.code()))
-        }
+        run_dump_tool("sample", &[&pid.to_string(), "1", "-f", output_path])
     }
 
     #[cfg(target_os = "linux")]
@@ -41,27 +46,17 @@ pub fn capture_process_dump(pid: u32, output_path: &str) -> Result<(), String> {
                     pid, stack, pid, status_info
                 );
                 std::fs::write(output_path, combined)
-                    .map_err(|e| format!("Failed to write dump: {}", e))?;
-                Ok(())
+                    .map_err(|e| format!("Failed to write dump: {}", e))
             }
             Err(_) => {
                 // Fallback: try gcore if available.
                 // Note: gcore writes to `<prefix>.<pid>`, so we strip the extension
                 // from output_path and let gcore append the PID suffix, then rename
                 // to the caller's expected path.
-                let gcore_prefix = output_path.trim_end_matches(".txt");
-                let status = Command::new("gcore")
-                    .args(["-o", gcore_prefix, &pid.to_string()])
-                    .status()
-                    .map_err(|e| format!("Neither /proc stack nor gcore available: {}", e))?;
-                if status.success() {
-                    // gcore writes to <prefix>.<pid> — rename to expected path
-                    let actual = format!("{}.{}", gcore_prefix, pid);
-                    let _ = std::fs::rename(&actual, output_path);
-                    Ok(())
-                } else {
-                    Err("gcore failed".to_string())
-                }
+                let prefix = output_path.trim_end_matches(".txt");
+                run_dump_tool("gcore", &["-o", prefix, &pid.to_string()])?;
+                let _ = std::fs::rename(format!("{prefix}.{pid}"), output_path);
+                Ok(())
             }
         }
     }
@@ -83,8 +78,7 @@ pub fn capture_process_dump(pid: u32, output_path: &str) -> Result<(), String> {
                     pid
                 );
                 std::fs::write(output_path, info)
-                    .map_err(|e| format!("Failed to write stub dump: {}", e))?;
-                Ok(())
+                    .map_err(|e| format!("Failed to write stub dump: {}", e))
             }
         }
     }

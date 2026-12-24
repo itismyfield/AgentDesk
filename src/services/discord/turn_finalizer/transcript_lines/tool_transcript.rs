@@ -14,6 +14,7 @@ use std::{
 };
 
 const MAX_AGENTS: usize = 64;
+const MAX_ORIGIN_ID_BYTES: usize = 128;
 const CHILD_READ_BYTES: u64 = 256 * 1024;
 const TURN_CHILD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHILD_TOOLS: usize = 512;
@@ -43,8 +44,9 @@ fn offset_ms(start: Option<DateTime<Utc>>, record: &Value) -> Option<i64> {
     (called_at >= start).then_some((called_at - start).num_milliseconds())
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct AgentCall {
+    projected: bool,
     uuid: Option<String>,
     at: Option<DateTime<Utc>>,
     child: Option<String>,
@@ -54,6 +56,10 @@ struct AgentCall {
 }
 
 impl AgentCall {
+    fn can_project(&self) -> bool {
+        self.projected && !self.ambiguous
+    }
+
     fn associate(&mut self, child: String) {
         if self.child.as_ref().is_some_and(|old| old != &child) {
             self.ambiguous = true;
@@ -69,6 +75,7 @@ struct ClaudeTools {
     started_at: Option<DateTime<Utc>>,
     through: Option<DateTime<Utc>>,
     calls: BTreeMap<String, AgentCall>,
+    other_origins: BTreeMap<String, Option<String>>,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
@@ -97,6 +104,13 @@ fn blocks(record: &Value) -> impl Iterator<Item = &Value> {
         .flatten()
 }
 
+fn tool_results(record: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    blocks(record).filter_map(|block| {
+        (block["type"] == "tool_result").then_some(())?;
+        Some((tool_id(&block["tool_use_id"])?, block))
+    })
+}
+
 fn child_parent(record: &Value) -> Result<Option<&str>, ()> {
     let mut parents = ["parent_tool_use_id", "parentToolUseId", "parentToolUseID"]
         .into_iter()
@@ -111,22 +125,61 @@ fn child_parent(record: &Value) -> Result<Option<&str>, ()> {
 }
 
 impl ClaudeTools {
-    fn observe_call(&mut self, span: &str, record: &Value) {
+    fn observe_call(&mut self, span: &str, record: &Value, agent: bool) {
         if let Some(existing) = self.calls.get_mut(span) {
             existing.ambiguous = true;
-        } else if self.calls.len() < MAX_AGENTS {
+        } else if agent {
+            let duplicate = self.other_origins.remove(span).is_some();
             self.calls.insert(
                 span.into(),
                 AgentCall {
+                    projected: self.calls.len() < MAX_AGENTS,
                     uuid: tool_id(&record["uuid"]).map(str::to_owned),
                     at: claude_transcript_line_timestamp(record),
-                    child: None,
-                    ambiguous: false,
-                    usage: None,
-                    conflicting_usage: false,
+                    ambiguous: duplicate,
+                    ..AgentCall::default()
                 },
             );
+        } else if let Some(origin) = self.other_origins.get_mut(span) {
+            *origin = None;
+        } else if span.len() <= MAX_ORIGIN_ID_BYTES {
+            let origin = tool_id(&record["uuid"]).filter(|id| id.len() <= MAX_ORIGIN_ID_BYTES);
+            self.other_origins
+                .insert(span.to_owned(), origin.map(str::to_owned));
         }
+    }
+
+    fn record_result_span<'a>(&self, record: &'a Value) -> Option<&'a str> {
+        if !record["toolUseResult"].is_object() {
+            return None;
+        }
+        let source = &record["sourceToolAssistantUUID"];
+        let origin = if source.is_null() {
+            None
+        } else {
+            Some(tool_id(source)?)
+        };
+        let mut owner = None;
+        for (span, block) in tool_results(record) {
+            if let Some(uuid) = origin {
+                let block_uuid = tool_id(&block["sourceToolAssistantUUID"]);
+                let call_uuid = match self.calls.get(span) {
+                    Some(call) if !call.ambiguous => call.uuid.as_deref(),
+                    None => self.other_origins.get(span).and_then(Option::as_deref),
+                    _ => None,
+                };
+                match call_uuid {
+                    Some(known) if known == uuid => {}
+                    Some(_) if block_uuid != Some(uuid) => continue,
+                    None if block_uuid.is_some_and(|other| other != uuid) => continue,
+                    _ => return None,
+                }
+            }
+            if owner.replace(span).is_some() {
+                return None;
+            }
+        }
+        owner
     }
 
     fn observe_results(&mut self, record: &Value) {
@@ -134,28 +187,27 @@ impl ClaudeTools {
             agent_id_from_tool_use_result, tool_use_result_is_async_launch,
         };
 
-        let results = blocks(record).filter_map(|block| {
-            (block["type"] == "tool_result").then_some(())?;
-            Some((tool_id(&block["tool_use_id"])?, block))
-        });
-        for (index, (span, block)) in results.enumerate() {
+        let shared = self.record_result_span(record);
+        for (span, block) in tool_results(record) {
             let Some(call) = self.calls.get_mut(span) else {
                 continue;
             };
-            let origin = block["sourceToolAssistantUUID"].as_str().or_else(|| {
-                (index == 0)
-                    .then(|| record["sourceToolAssistantUUID"].as_str())
-                    .flatten()
-            });
+            let origin = &block["sourceToolAssistantUUID"];
             if block["is_error"] == true
-                || origin.is_some_and(|uuid| call.uuid.as_deref() != Some(uuid))
+                || (!origin.is_null()
+                    && call
+                        .uuid
+                        .as_deref()
+                        .is_none_or(|uuid| origin.as_str() != Some(uuid)))
             {
                 continue;
             }
-            let aggregate = if block["toolUseResult"].is_object() || index != 0 {
+            let aggregate = if block["toolUseResult"].is_object() {
                 block
-            } else {
+            } else if !call.ambiguous && shared == Some(span) {
                 record
+            } else {
+                continue;
             };
             if let Some(child) = agent_id_from_tool_use_result(aggregate) {
                 call.associate(child);
@@ -222,7 +274,7 @@ impl ClaudeTools {
             || child_id(record).is_some()
         {
             if let Some(parent) = parent
-                && self.calls.get(parent).is_some_and(|call| !call.ambiguous)
+                && self.calls.get(parent).is_some_and(AgentCall::can_project)
             {
                 let row = if progress {
                     &record["data"]["message"]
@@ -338,7 +390,7 @@ impl ClaudeTools {
         let matches = |parent: &str, child: Option<&str>| {
             self.calls.get(parent).is_some_and(|call| {
                 let known = call.child.as_deref();
-                !call.ambiguous
+                call.can_project()
                     && known.zip(child).is_none_or(|(a, b)| a == b)
                     && known
                         .or(child)
@@ -458,6 +510,7 @@ impl WatcherToolState {
             started_at,
             through: None,
             calls: BTreeMap::new(),
+            other_origins: BTreeMap::new(),
             inline: Vec::new(),
         };
         Self {
@@ -568,11 +621,10 @@ impl WatcherToolState {
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned);
             event.offset_ms = run.offset_ms(record);
-            if matches!(name, "Agent" | "Task")
-                && let Some(tools) = run.claude.as_mut()
+            if let Some(tools) = run.claude.as_mut()
                 && let Some(span) = tool_id(&block["id"])
             {
-                tools.observe_call(span, record);
+                tools.observe_call(span, record, matches!(name, "Agent" | "Task"));
             }
         }
         SessionTranscriptEvent::append(&mut self.transcript_events, event);
