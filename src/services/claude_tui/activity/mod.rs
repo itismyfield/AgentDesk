@@ -130,14 +130,45 @@ fn fold(
     }
     entry.frame = Some(frame);
 }
-fn read_source(source: &Source) -> Option<Frame> {
-    let previous = ledger()
+fn previous_frame(source: &Source) -> Option<Frame> {
+    ledger()
         .entries
         .get(source)
-        .and_then(|entry| entry.frame.clone());
-    let mut frame = transcript::read(source, previous)?;
+        .and_then(|entry| entry.frame.clone())
+}
+
+fn read_source(source: &Source) -> Option<Frame> {
+    let mut frame = transcript::read(source, previous_frame(source))?;
     frame.children.refresh(source);
     Some(frame)
+}
+
+#[cfg(unix)]
+const MAX_CATCH_UP_CHUNKS: u64 = 64;
+
+#[cfg(unix)]
+fn read_caught_up(source: &Source, max_len: u64) -> Option<Frame> {
+    let stamp = source.stamp()?;
+    if stamp.len > max_len {
+        return None;
+    }
+    let mut previous = previous_frame(source);
+    for _ in 0..MAX_CATCH_UP_CHUNKS {
+        let through = previous.as_ref().map_or(0, |frame| frame.through);
+        let mut frame = transcript::read(source, previous)?;
+        if frame.stamp != stamp {
+            return None;
+        }
+        if frame.caught_up() {
+            frame.children.refresh(source);
+            return Some(frame);
+        }
+        if frame.through <= through {
+            return None;
+        }
+        previous = Some(frame);
+    }
+    None
 }
 fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
     source.stamp().as_ref() == Some(&frame.stamp)
@@ -420,29 +451,7 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
 #[cfg(unix)]
 fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     let source = Source::recorded(binding)?;
-    let stamp = source.stamp()?;
-    let mut previous = ledger()
-        .entries
-        .get(&source)
-        .and_then(|entry| entry.frame.clone());
-    let mut caught_up = None;
-    for _ in 0..64 {
-        let through = previous.as_ref().map_or(0, |frame| frame.through);
-        let frame = transcript::read(&source, previous)?;
-        if frame.stamp != stamp {
-            return None;
-        }
-        if frame.caught_up() {
-            caught_up = Some(frame);
-            break;
-        }
-        if frame.through <= through {
-            return None;
-        }
-        previous = Some(frame);
-    }
-    let mut frame = caught_up?;
-    frame.children.refresh(&source);
+    let frame = read_caught_up(&source, u64::MAX)?;
     let (mut entry, mut pending) = {
         let state = ledger();
         (
@@ -463,6 +472,15 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     (Source::recorded(binding).as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp))
     .then_some(snapshot)
+}
+
+#[cfg(unix)]
+pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
+    poll::start();
+    observe_with(session, clock(session), false, |source| {
+        read_caught_up(source, MAX_CATCH_UP_CHUNKS * transcript::READ_LIMIT)
+    })
+    .background
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
@@ -496,10 +514,19 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
+    observe_with(session, now, explicit_stop, read_source)
+}
+
+fn observe_with(
+    session: &str,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+    read: impl FnOnce(&Source) -> Option<Frame>,
+) -> Snapshot {
     let Some(source) = Source::current(session) else {
         return Snapshot::unknown();
     };
-    let Some(frame) = read_source(&source) else {
+    let Some(frame) = read(&source) else {
         return Snapshot::unknown();
     };
     let mut state = ledger();

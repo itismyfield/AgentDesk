@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
 };
 
-const READ_LIMIT: u64 = 4 * 1024 * 1024;
+pub(super) const READ_LIMIT: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Turn {
     pub floor: u64,
