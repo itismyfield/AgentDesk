@@ -263,7 +263,9 @@ impl ChannelStop {
             return None;
         }
         let stop = super::codex_stop_delivery::herdr_command_stop_on_row;
-        Some(stop(shared, provider, channel, &token, "/stop", Some(expected)).await)
+        Some(herdr_answer(
+            stop(shared, provider, channel, &token, "/stop", Some(expected)).await,
+        ))
     }
 
     pub async fn herdr_user_stop(
@@ -277,7 +279,9 @@ impl ChannelStop {
             #[cfg(any(test, feature = "test-support"))]
             super::judged_stop_test_support::after_herdr_judge().await;
             let stop = super::codex_stop_delivery::herdr_command_stop;
-            return Some(stop(shared, provider, channel, token, "/stop").await);
+            return Some(herdr_answer(
+                stop(shared, provider, channel, token, "/stop").await,
+            ));
         }
         let _ = judgement;
         None
@@ -299,7 +303,7 @@ async fn begin_judged_stop(
         && let Some(token) = herdr_turn(&judgement)
     {
         let stop = super::codex_stop_delivery::herdr_command_stop;
-        return stop(shared, provider, channel, token, reason).await;
+        return herdr_answer(stop(shared, provider, channel, token, reason).await);
     }
     #[cfg(unix)]
     if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
@@ -372,10 +376,15 @@ async fn deferred_stop(
     #[cfg(unix)]
     if let Some(reason) = reason {
         let stop = super::codex_stop_delivery::herdr_command_stop;
-        return stop(shared, provider, channel, token, reason).await;
+        return herdr_answer(stop(shared, provider, channel, token, reason).await);
     }
     let _ = (shared, provider, channel, token, reason);
     CommandStop::HostRefused
+}
+
+#[cfg(unix)]
+fn herdr_answer(stop: Option<super::codex_stop_delivery::HerdrStop>) -> CommandStop {
+    stop.map_or(CommandStop::NoActiveTurn, CommandStop::Herdr)
 }
 
 #[cfg(unix)]
