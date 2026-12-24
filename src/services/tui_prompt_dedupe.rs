@@ -253,6 +253,7 @@ pub(crate) use state::assert_marker_publication_unlocked_for_tests;
 pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_tests};
 
 #[cfg(all(test, unix))]
+#[path = "tui_prompt_dedupe/pending_tests.rs"]
 mod adoption_tests;
 #[cfg(test)]
 mod injected_steer_tests;
