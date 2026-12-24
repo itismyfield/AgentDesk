@@ -1,6 +1,3 @@
-//! Transport port over the Discord HTTP API with plain string ids, its failure classes, and
-//! the caller-facing delivery port for Serenity-free intents.
-
 use std::future::Future;
 
 use super::intent::OutboundIntent;
@@ -60,8 +57,6 @@ impl DispatchMessagePostError {
         self.kind == DispatchMessagePostErrorKind::MessageTooLong
     }
 
-    /// 5xx/429/408 and failures without an HTTP response keep retry authority; other 4xx
-    /// responses and payload/policy failures are terminal.
     pub fn is_transient(&self) -> bool {
         if self.is_length_error() {
             return false;
@@ -82,8 +77,6 @@ impl std::fmt::Display for DispatchMessagePostError {
 
 impl std::error::Error for DispatchMessagePostError {}
 
-/// Production wraps `reqwest`; tests inject a deterministic client. Each call returns the
-/// created or edited message id.
 #[allow(async_fn_in_trait)]
 pub trait DiscordOutboundClient: Send + Sync {
     async fn post_message(
@@ -92,7 +85,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         content: &str,
     ) -> Result<String, DispatchMessagePostError>;
 
-    /// Clients that cannot express references fall back to a plain post.
     async fn post_message_with_reference(
         &self,
         target_channel: &str,
@@ -103,7 +95,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         self.post_message(target_channel, content).await
     }
 
-    /// Clients without nonce support keep the plain post; Serenity clients override this.
     async fn post_message_with_nonce(
         &self,
         target_channel: &str,
@@ -113,7 +104,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         self.post_message(target_channel, content).await
     }
 
-    /// Keeps the reference even when the client cannot express a nonce.
     async fn post_message_with_reference_and_nonce(
         &self,
         target_channel: &str,
@@ -146,7 +136,6 @@ pub trait DiscordOutboundClient: Send + Sync {
     }
 }
 
-/// Delivers one intent; the implementation owns the dedup reservation and nonce use.
 pub trait OutboundDelivery: Send + Sync {
     fn deliver(&self, intent: OutboundIntent) -> impl Future<Output = DeliveryResult> + Send;
 }

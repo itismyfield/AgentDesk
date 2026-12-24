@@ -49,18 +49,13 @@ External transport, subscriptions and service authorization belong to the separa
 
 ## Verification level by service
 
-The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally). Configure each additional service as a complete group. Omitting a group leaves that service off. Partial groups prevent startup.
+The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally).
 
-- For `grokbot`, set `ADK_MAILBOX_GROK_URL`, `ADK_MAILBOX_GROK_KEY`, `ADK_MAILBOX_GROK_OWNER` and `ADK_MAILBOX_GROK_CLIENT_ID`. Require `client_id` in introspection for both MCP clients. Only Dot can subscribe to events.
-- For `pickle`, set `ADK_MAILBOX_PICKLE_BIN` and `ADK_MAILBOX_PICKLE_HOME` to absolute paths. Use a pinned binary and a private directory. OhEasy keeps a plaintext `ledger.jsonl` there. Stop the sidecar before deleting the ledger.
-
-Only Dot has completed a live exchange. Local protocol tests use fake receivers and do not certify the other services.
+Only Dot has completed a live exchange. Local protocol tests use fake receivers and do not certify other services.
 
 | Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
 | --- | --- | --- | --- | --- | --- |
 | `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
-| `grokbot` | [Routine webhook](https://docs.grok.com/grok-bot/routine-triggers), one attempt | Same MCP tools through [GrokBot MCP](https://docs.grok.com/grok-bot/mcp) | Present, off by default | Documentation only. Whether a routine can call MCP tools without approval is not documented | Not verified |
-| `pickle` | OhEasy `send`, one attempt | OhEasy `wait`, marked replies only | Present, off by default | Unofficial [OhEasy 0.7.1](https://github.com/fivetaku/oheasy/releases/tag/v0.7.1). Offline Linux `status` and `config` confirmed `OHEASY_HOME`. A fake CLI exercised `send` and `wait` | Not verified |
 | `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.

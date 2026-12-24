@@ -1,4 +1,3 @@
-//! A recovery root retains the real singleton lock, never a PID-file assertion.
 use std::{
     fs::File,
     path::{Path, PathBuf},

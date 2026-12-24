@@ -1,5 +1,3 @@
-//! One outbound delivery request in Serenity-free values; the adapter converts it to its envelope.
-
 use super::key::{OutboundDeliveryId, OutboundOperationKey, OutboundTargetKey};
 use super::policy::DiscordOutboundPolicy;
 

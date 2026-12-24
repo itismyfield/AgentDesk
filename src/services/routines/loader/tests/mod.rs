@@ -6,6 +6,19 @@ use std::sync::Barrier;
 use std::thread;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
+impl RoutineScriptLoader {
+    fn execute_tick(
+        &self,
+        script_ref: &str,
+        tick_context: RoutineTickContext,
+    ) -> Result<crate::services::routines::RoutineAction> {
+        let script = self
+            .get_script(script_ref)?
+            .ok_or_else(|| anyhow!("routine script {script_ref} is not loaded"))?;
+        self.execute_loaded_tick(&script, tick_context)
+    }
+}
+
 #[test]
 fn discover_routine_script_refs_walks_roots_and_skips_non_js() {
     let temp = tempfile::tempdir().unwrap();
