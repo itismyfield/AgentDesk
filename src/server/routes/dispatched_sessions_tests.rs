@@ -394,6 +394,116 @@ fn herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg() {
     );
 }
 
+fn idle_bound_execution(
+    rig: &session_host::herdr_socket_rig_tests::HerdrRig,
+    owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    nonce: &str,
+) -> crate::db::dispatched_sessions::hosted_execution::HostedExecution {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    use session_host::herdr_socket_rig_tests::{KEY, NODE, PANE, SESSION};
+
+    let mut execution = test_support::record(owner, nonce, HostedState::Bound);
+    let mut pane = test_support::location(PANE);
+    pane.execution_node = NODE.into();
+    pane.endpoint_config_key = KEY.into();
+    pane.socket_addr = rig.socket().display().to_string();
+    pane.named_session = SESSION.into();
+    execution.location = Some(pane);
+    let mut expected = rig.expected(nonce);
+    expected.binding_provider = owner.provider.clone();
+    execution.expected = Some(expected);
+    execution
+}
+
+#[tokio::test]
+async fn one_hour_idle_candidates_select_only_bound_routine_threads_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, wire};
+    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
+    use serde_json::json;
+    use session_host::herdr_socket_rig_tests::{HerdrRig, NODE};
+
+    if !herdr_termination_rig::in_child(
+        concat!(
+            module_path!(),
+            "::one_hour_idle_candidates_select_only_bound_routine_threads_pg"
+        ),
+        848401,
+    ) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let mut state = pg_route_state(pool.clone(), None);
+    let config = Arc::make_mut(&mut state.config);
+    config.runtime.herdr_terminate_enabled = Some(true);
+    crate::config_live_reload::install(config.clone());
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
+        .execute(&pool).await.unwrap();
+    let mut keys = Vec::new();
+    for (provider, channel, thread) in [
+        ("claude", "848401", false),
+        ("codex", "848402", false),
+        ("claude", "1234567891234567", true),
+        ("codex", "1234567891234568", true),
+    ] {
+        let mut owner = owner(channel);
+        owner.provider = provider.into();
+        owner.owner_node = NODE.into();
+        owner.runtime_root = root.path().display().to_string();
+        owner.logical_key = format!("AgentDesk-{provider}-idle8484");
+        if thread {
+            owner.logical_key.push_str(&format!("-t{channel}"));
+            sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, result_json) VALUES ($1, 'fixture', 'succeeded', 'agent', $2)")
+                .bind(channel)
+                .bind(json!({"reason":"input_enqueued", "provider":provider, "agent_id":"routine-owner", "input_thread_id":channel}))
+                .execute(&pool).await.unwrap();
+        }
+        std::fs::write(
+            session_host::session_temp_path(&owner.logical_key, "host_kind"),
+            "herdr",
+        )
+        .unwrap();
+        let execution = idle_bound_execution(&rig, &owner, &format!("{channel:0>32}"));
+        let key = format!(
+            "{provider}/{}/{NODE}:{}",
+            owner.discord_token_hash, owner.logical_key
+        );
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
+                                   thread_channel_id, agent_id, instance_id, hosted_execution, status, last_heartbeat)
+             VALUES ($1, $2, 'discord_channel', $3, $4, $5, 'routine-owner', $6, $7, 'idle', NOW() - INTERVAL '1 hour')",
+        )
+        .bind(&key).bind(provider).bind(&owner.discord_token_hash).bind(channel)
+        .bind(thread.then_some(channel)).bind(NODE).bind(wire(&execution))
+        .execute(&pool).await.unwrap();
+        keys.push(key);
+    }
+    let page = serde_json::from_value(json!({"keys": keys})).unwrap();
+    let Json(reply) = super::idle_cleanup_candidates(
+        axum::extract::State(state),
+        axum::http::HeaderMap::new(),
+        Json(page),
+    )
+    .await
+    .unwrap();
+    let reply = serde_json::to_value(reply).unwrap();
+    let selected: Vec<_> = keys
+        .iter()
+        .map(|key| reply["decisions"][key]["supported"].as_bool().unwrap())
+        .collect();
+    assert_eq!(selected, [false, false, true, true], "{reply}");
+    pool.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn herdr_idle_scan_retires_only_routine_created_threads_pg() {
     check_herdr_idle_scan(
@@ -426,9 +536,8 @@ enum IdleScanCase {
 }
 
 fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
-    use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
-        externally_owned, location, owner, record, wire,
+        externally_owned, owner, wire,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
@@ -496,14 +605,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             } else {
                 shared.token_hash.clone()
             };
-            let mut execution = record(&owner, NONCE, HostedState::Bound);
-            let mut pane = location(PANE);
-            pane.execution_node = NODE.into();
-            pane.endpoint_config_key = KEY.into();
-            pane.socket_addr = rig.socket().display().to_string();
-            pane.named_session = SESSION.into();
-            execution.location = Some(pane);
-            execution.expected = Some(rig.expected(NONCE));
+            let execution = idle_bound_execution(&rig, &owner, NONCE);
             let key = format!("claude/{}/{NODE}:{logical}", owner.discord_token_hash);
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
@@ -597,10 +699,11 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 sqlx::query("UPDATE sessions SET status='idle' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
             }
             assert!(supported().await);
-            for (status, children, hours) in [("turn_active", 0, 7), ("idle", 1, 7), ("idle", 0, 5), ("idle", 0, 7)] {
-                sqlx::query("UPDATE sessions SET status = $2, active_children = $3, last_heartbeat = NOW() - $4 * INTERVAL '1 hour' WHERE id = $1")
-                    .bind(id).bind(status).bind(children).bind(f64::from(hours)).execute(&pool).await.unwrap();
-                assert_eq!(supported().await, status == "idle" && children == 0 && hours > 6);
+            let idle_minutes = if case == IdleScanCase::RoutineThread { 60 } else { 360 };
+            for (status, children, minutes) in [("turn_active", 0, 420), ("idle", 1, 420), ("idle", 0, idle_minutes - 1), ("idle", 0, idle_minutes)] {
+                sqlx::query("UPDATE sessions SET status = $2, active_children = $3, last_heartbeat = NOW() - $4 * INTERVAL '1 minute' WHERE id = $1")
+                    .bind(id).bind(status).bind(children).bind(f64::from(minutes)).execute(&pool).await.unwrap();
+                assert_eq!(supported().await, status == "idle" && children == 0 && minutes >= idle_minutes);
             }
             sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE id = $1")
                 .bind(id).execute(&pool).await.unwrap();
@@ -624,7 +727,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             crate::services::claude::herdr_turn::hold(NONCE).unwrap();
             let path = projects.join("project").join(format!("{SID}.jsonl"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let at = chrono::Utc::now() - chrono::Duration::hours(7);
+            let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(idle_minutes));
             let user = json!({"type":"user","uuid":"idle-user","sessionId":SID,"timestamp":at,"message":{"role":"user","content":"done"}});
             let end = json!({"type":"system","subtype":"turn_duration","sessionId":SID,"timestamp":at});
             std::fs::write(&path, format!("{user}\n{end}\n")).unwrap();
