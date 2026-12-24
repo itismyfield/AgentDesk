@@ -490,13 +490,13 @@
     },
     "E-17": {
       "path": "tests/e2e/tui_relay/scenarios/E-17-foreign-active-restart-guard.yaml",
-      "sha256": "2f729103fc01cf3745bae9474883e9eae8948219d94d74a0ed6b7e393c39d340",
+      "sha256": "2f0a3040225552db998fa89be61b36c6ce4ff97242e8b8791388f6d5bb99cc1d",
       "coverage_class": "live",
       "cells": []
     },
     "E-18": {
       "path": "tests/e2e/tui_relay/scenarios/E-18-stop-mid-turn-cancel.yaml",
-      "sha256": "f2831da258ed5cbe05428f34de7d4a08f77003f795851db72d3e0eac2aeb69fe",
+      "sha256": "51f64cbd1d1ef07459cc116a06be43fcd2568a9ee0d0f7a23dc75853de56f843",
       "coverage_class": "live",
       "cells": [
         "claude-pipe",
@@ -611,7 +611,7 @@
     },
     "E-37": {
       "path": "tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml",
-      "sha256": "96b1ea9c776f956f8f7289b96a275a8a93639a959b28805f0a13bbde81dcd079",
+      "sha256": "7a67b6ceccf0fcdb939ac71d4b1b59eb77a917aaa22d5aec503a84c093a7b6ce",
       "coverage_class": "live",
       "cells": [
         "codex-pipe"
@@ -619,7 +619,7 @@
     },
     "E-5": {
       "path": "tests/e2e/tui_relay/scenarios/E-5-turn-separation.yaml",
-      "sha256": "6df2378c56ff3edafbc890536d62d63111e4e4b3ce876f4899b43ea923725fd5",
+      "sha256": "bea428f367fbacb72a593e7e9c6b8e4418f75b39c985dbc07c7b889dd2824def",
       "coverage_class": "live",
       "cells": [
         "claude-herdr",

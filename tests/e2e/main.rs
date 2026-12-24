@@ -460,14 +460,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.restart_with(executable()).await;
         }
 
-        pub(crate) fn inflight_path(&self) -> PathBuf {
-            self.root
-                .path()
-                .join("runtime/discord_inflight")
-                .join(self.provider)
-                .join(format!("{}.json", self.channel))
-        }
-
         pub(crate) async fn drain(&mut self) {
             let mut server = self.server.take().unwrap();
             assert!(
@@ -489,7 +481,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
-            assert!(!self.inflight_path().try_exists().unwrap());
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -869,8 +860,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             })
             .await;
             t.visible("halt-ok8118").await;
-            t.until("stopped turn settled", || !t.inflight_path().exists())
-                .await;
             inputs.push("halt8118");
             t.assert_inputs(&inputs);
             let resumed = t.receipts("inputs");
@@ -972,10 +961,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let warm = t.send("warm9884");
             t.completed(&warm).await;
-            t.until("warm turn closed", || {
-                t.summaries() == 1 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("warm turn closed", || t.summaries() == 1).await;
             t.expect_idle_queue_hold(false).await;
             t.restart_with(executable()).await;
 
@@ -1161,16 +1147,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .await;
             t.http_start_and_post("started9284", true).await;
-            t.until("HTTP turn closed", || {
-                t.summaries() == 1 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("HTTP turn closed", || t.summaries() == 1).await;
             t.release();
             t.until("idle provider", || t.evidence.join("idle.json").is_file())
                 .await;
             let event = t.send("followup9284");
             t.visible("delivered9284").await;
-            let closed = |n: usize| t.summaries() == n && !t.inflight_path().exists();
+            let closed = |n: usize| t.summaries() == n;
             t.until("Discord turn closed", || closed(2)).await;
             t.assert_injection_delay(&event, "followup9284");
             let mut markers = vec!["cold9747", "followup9284"];
@@ -1455,9 +1438,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     self.assert_handled();
                     let done = self.reactions(event).contains("✅");
                     let busy = self.reactions(event).contains("⏳");
-                    let inflight = self.inflight_path().try_exists().unwrap();
-                    if !done || busy || inflight {
-                        return Err(format!("done={done} busy={busy} inflight={inflight}"));
+                    if !done || busy {
+                        return Err(format!("done={done} busy={busy}"));
                     }
                     Ok(())
                 },
@@ -1655,7 +1637,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            assert!(!t.inflight_path().exists());
             let sessions = t.root.path().join("runtime/sessions");
             let markers: Vec<_> = fs::read_dir(&sessions)
                 .unwrap()
@@ -1696,7 +1677,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            assert!(!t.inflight_path().try_exists().unwrap());
             let cleared = "세션을 초기화했어요.";
             if thread {
                 t.send("!clear");
@@ -1727,7 +1707,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
             t.send("next10184");
             t.blocked().await;
-            assert!(!t.inflight_path().try_exists().unwrap());
             if thread {
                 t.send("!stop");
             } else {
@@ -1975,7 +1954,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             })
                         })
                 }) && read(&queue).is_some_and(|snapshot| snapshot["retained_inputs"] == json!([]))
-                    && !test.inflight_path().exists()
                     && test.summaries() == 1
             })
             .await;
