@@ -67,7 +67,7 @@ def load_mark(path, args):
     # Older marks without completed_at still load; restart_evidence refuses to confirm with them.
     if "completed_at" in mark and parse_time(mark["completed_at"]) < observed:
         raise ValueError("restart mark time invalid")
-    herdr.clean_turn(herdr.ready({"herdr": before.get("herdr")}, endpoint=args.herdr_endpoint, channel=args.channel_id))
+    herdr.ready({"herdr": before.get("herdr")}, endpoint=args.herdr_endpoint, channel=args.channel_id)
     herdr.current_row({"executions": [before.get("row")], "other_input_holds": []},
                       channel=args.channel_id, provider=args.cell.split("-", 1)[0])
     return mark
