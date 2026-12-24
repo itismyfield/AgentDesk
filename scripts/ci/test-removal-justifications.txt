@@ -1724,6 +1724,7 @@ adk-runtime services::provider::cancel_token_cleanup::executor::tests::suppressi
 adk-runtime services::provider::cancel_token_cleanup::executor::tests::unregistered_binding_dispatches_pid_and_tmux_cleanup | removed | #8705 T3: Removed cancel-token effects that kill a managed session by tmux name. Former case: unregistered binding dispatches pid and tmux cleanup.
 adk-runtime services::provider::native_stop::persistence_tests::* | removed | #7651: 턴 행에 중단 대상을 저장하던 기록을 삭제했다. 중단 확인은 judged_stop 시험이 지킨다.
 adk-runtime services::provider::native_stop::tests::busy_children_end_with_their_token | removed | #7651: 중단 대상 기록과 함께 바쁜 하위 프로세스 목록을 삭제했다.
+adk-runtime services::provider::prompt_reuse_tests::codex_resume_context_preserves_payload_without_reuse_prologue | removed | #10907: 6범주 밖. 삭제한 항등 함수의 반환값만 검증했다.
 adk-runtime services::provider::prompt_reuse_tests::codex_resume_omits_repeated_system_prompt | removed | #7651: system_prompt_for_provider_turn had only the deleted headless launch as caller
 adk-runtime services::provider::provider_conformance_invariant_tests::unsupported_provider_preserves_generic_readiness_fallback | removed | screenlist-0822 ③사: 미사용 화면 판독 코드 삭제
 adk-runtime services::provider::ready_input_prompt_tests::detects_claude_tui_prompt_above_footer | removed | screenlist-0822 ③사: 미사용 화면 판독 코드 삭제
