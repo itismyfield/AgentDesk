@@ -1134,6 +1134,21 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
 async fn late_session_webhook_release_keeps_active_dispatch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(4).await;
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('card', 'Card'), ('other', 'Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
+         ('D1', 'card', '2026-01-01T00:00:00Z'),
+         ('D2', 'card', '2026-01-01T00:00:01Z'),
+         ('tie', 'card', '2026-01-01T00:00:01Z'),
+         ('D3', 'card', '2026-01-01T00:00:02Z'),
+         ('foreign', 'other', '2026-01-01T00:00:03Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let state = pg_route_state(pool.clone(), None);
     let host = crate::services::platform::hostname_short();
     let token = "discord_0123456789abcdef";
@@ -1147,8 +1162,11 @@ async fn late_session_webhook_release_keeps_active_dispatch_pg() {
         let mut previous = serde_json::Value::Null;
         for (status, id, expected_status, expected_id, applied) in [
             ("disconnected", Some("D1"), "disconnected", None, true),
+            ("working", Some("D1"), "turn_active", Some("D1"), true),
             ("working", Some("D2"), "turn_active", Some("D2"), true),
             ("working", Some("D1"), "turn_active", Some("D2"), false),
+            ("working", Some("tie"), "turn_active", Some("D2"), false),
+            ("working", Some("foreign"), "turn_active", Some("D2"), false),
             ("disconnected", None, "turn_active", Some("D2"), false),
             ("aborted", Some("  "), "turn_active", Some("D2"), false),
             ("disconnected", Some("D3"), "turn_active", Some("D2"), false),

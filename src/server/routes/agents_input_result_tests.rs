@@ -1059,9 +1059,11 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
         r#"INSERT INTO agents (id, name) VALUES ('page-agent', 'Page'), (' page-agent ', 'Padded'), ('foreign-agent', 'Foreign');
            INSERT INTO sessions (session_key, agent_id)
            VALUES ('page-session', 'page-agent'), ('foreign-session', 'foreign-agent'),
-                  ('codex/hash123/test:AgentDesk-codex-page-fallback', 'page-agent');
+                  ('codex/hash123/test:AgentDesk-codex-page-fallback', NULL);
+           INSERT INTO task_dispatches (id, to_agent_id)
+           VALUES ('page-dispatch', 'page-agent'), ('foreign-dispatch', 'foreign-agent');
            INSERT INTO session_transcripts
-               (id, turn_id, channel_id, agent_id, session_key,
+               (id, turn_id, channel_id, agent_id, session_key, dispatch_id,
                 provider, user_message, assistant_message, created_at)
            SELECT n, 'turn-' || n,
                   CASE n WHEN 22 THEN '43' WHEN 21 THEN '9991000001016301' WHEN 20 THEN '44' ELSE '42' END,
@@ -1069,13 +1071,14 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
                          ELSE 'page-agent' END,
                   CASE n WHEN 23 THEN 'foreign-session' WHEN 22 THEN 'page-session'
                          WHEN 21 THEN 'codex/hash123/test:AgentDesk-codex-page-fallback' END,
+                  CASE n WHEN 22 THEN 'foreign-dispatch' WHEN 21 THEN 'page-dispatch' END,
                   'claude', 'question', 'answer',
                   date_trunc('second', NOW()) - interval '10 minutes' + (n / 4) * interval '1 microsecond'
              FROM generate_series(1, 23) AS seq(n);
-           INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, session_key)
-           VALUES (24, 'foreign-direct', '42', 'foreign-agent', 'page-session'),
-                  (25, 'foreign-session-turn', '42', ' ', 'foreign-session'),
-                  (26, 'foreign-unowned-turn', '42', NULL, NULL);
+           INSERT INTO session_transcripts (id, turn_id, channel_id, agent_id, session_key, dispatch_id)
+           VALUES (24, 'foreign-direct', '42', 'foreign-agent', 'page-session', 'page-dispatch'),
+                  (25, 'foreign-session-turn', '42', ' ', 'foreign-session', 'page-dispatch'),
+                  (26, 'foreign-dispatch-turn', '42', NULL, NULL, 'foreign-dispatch');
            INSERT INTO turns (turn_id, agent_id, channel_id, thread_id, thread_title,
                               started_at, finished_at, terminal_outcome, terminal_confirmed_at)
            VALUES ('turn-22', 'page-agent', '42', '43', 'A thread', NOW(), NOW(), 'completed', NOW());
@@ -1150,7 +1153,8 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
         json!({
             "id":23, "turn_id":"turn-23", "session_key":"foreign-session", "channel_id":"42",
             "agent_id":" page-agent ", "provider":"claude", "dispatch_id":null,
-            "user_message":"question", "assistant_message":"answer",
+            "kanban_card_id":null, "dispatch_title":null, "card_title":null,
+            "github_issue_number":null, "user_message":"question", "assistant_message":"answer",
             "model":"claude-sonnet", "cost_usd":0.125, "duration_ms":null, "created_at":created_at,
             "events":[
                 {"kind":"assistant"},
@@ -1345,7 +1349,7 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
     for id in [
         "foreign-direct",
         "foreign-session-turn",
-        "foreign-unowned-turn",
+        "foreign-dispatch-turn",
         "missing-turn",
     ] {
         let (status, error) = local_get(&app, &format!("{uri}/{id}")).await;

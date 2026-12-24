@@ -63,6 +63,13 @@ async fn seed_joined_rows(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, to_agent_id, thread_id)
+         VALUES ('listing-dispatch', 'listing-agent', '234567890123456')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn session_rows(pool: &PgPool) -> Vec<Value> {
@@ -152,7 +159,11 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
             assert_eq!(stale["status"], "idle");
             assert_eq!(stale["status_raw"], "turn_active");
         }
-        assert_eq!(recent["resolved_thread_channel_id"], "123456789012345");
+        assert_eq!(recent["resolved_thread_channel_id"], "234567890123456");
+        assert_eq!(
+            recent["recovery_identifiers"]["thread_channel_id"],
+            "234567890123456"
+        );
     }
     assert_eq!(session_rows(&pool).await, before);
     assert!(
