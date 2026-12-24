@@ -268,7 +268,16 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
     let dropped = Arc::clone(&hub.dropped);
     let weak = Arc::downgrade(&hub);
     hubs.push(weak.clone());
-    let task = tokio::spawn(async move {
+    let spawn_listener = tokio::spawn;
+    #[cfg(any(test, feature = "test-support"))]
+    let spawn_listener = |future| {
+        let mut tasks = FIXTURE_LISTENERS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        tasks.retain(|(_, task)| !task.is_finished());
+        tasks.push((Arc::downgrade(&hub.options), spawn_listener(future)));
+    };
+    spawn_listener(async move {
         tokio::select! {
             _ = close => {},
             _ = dropped.notified() => {},
@@ -276,16 +285,6 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         }
         listener_pool.close().await;
     });
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let mut tasks = FIXTURE_LISTENERS
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        tasks.retain(|(_, task)| !task.is_finished());
-        tasks.push((Arc::downgrade(&hub.options), task));
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    drop(task);
     hub
 }
 
