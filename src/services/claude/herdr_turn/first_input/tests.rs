@@ -10,12 +10,6 @@ use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use std::sync::Arc;
 
-fn pane(above: &str, input: &str) -> String {
-    format!(
-        "{above}\n\n────────────────────────────────────────────────────\n❯ {input}\n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-    )
-}
-
 #[test]
 fn cold_herdr_submit_returns_before_source_and_emits_init_before_one_paste_enter() {
     run_case(false, false, false);
@@ -50,8 +44,6 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
     )
     .unwrap();
     let (owner, target) = bound_target(&rig, logical, 1);
-    rig.answer("pane.read", serde_json::json!({"type":"pane_read","read":{"pane_id":PANE,
-        "source":"recent_unwrapped","text":pane("✻ Baked for 2s", ""),"revision":1,"truncated":false}}));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .on_thread_start(rig.thread_installer(NODE, KEY, SESSION))
@@ -432,8 +424,6 @@ fn cold_herdr_thread_first_reservation_pg() {
         if !recovering {
             readiness::test_support::pre_source(&logical, &path);
         }
-        rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,
-            "source":"recent_unwrapped","text":pane("✻ Baked for 2s", ""),"revision":1,"truncated":false}}));
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = captured.clone();
         let log = p5::log_path(channel).unwrap().unwrap();

@@ -148,19 +148,15 @@ pub enum Hold {
     ScreenContention,
     #[cfg(any(unix, test, feature = "test-support"))]
     OwnerChange,
-    /// A dialog, such as a permission prompt, covers the composer until someone answers it.
-    #[cfg(any(unix, test, feature = "test-support"))]
-    Dialog,
 }
 
 pub const TRANSIENT_HELD: &str = "NotSent(\"intake_transient_held\")";
 
 const QUEUE_NOTICE: &str = "큐에 들어갔습니다";
-const DIALOG_NOTICE: &str = "큐에 들어갔습니다 · 승인 창 응답 대기";
 
 impl Hold {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::SessionSwitch,
         Self::RestartRecovery,
         Self::Uploads,
@@ -168,27 +164,22 @@ impl Hold {
         Self::Modal,
         Self::ScreenContention,
         Self::OwnerChange,
-        Self::Dialog,
     ];
 
     pub fn notice(self) -> String {
-        match self {
-            #[cfg(any(unix, test, feature = "test-support"))]
-            Self::Dialog => DIALOG_NOTICE.into(),
-            _ => QUEUE_NOTICE.into(),
-        }
+        QUEUE_NOTICE.into()
     }
 
     pub fn waits_for_person(self) -> bool {
         #[cfg(any(unix, test, feature = "test-support"))]
-        return matches!(self, Self::Dialog | Self::Modal);
+        return matches!(self, Self::Modal);
         #[cfg(not(any(unix, test, feature = "test-support")))]
         false
     }
 
     /// Whether a posted text is a hold notice, whatever hold posted it.
     pub fn is_notice(text: &str) -> bool {
-        [QUEUE_NOTICE, DIALOG_NOTICE].contains(&text.trim())
+        text.trim() == QUEUE_NOTICE
     }
 
     /// Only a refusal proven to precede any content can owe a queue-hold notice.
@@ -202,7 +193,6 @@ impl Hold {
             Cause::SessionSwitch => Some(Self::SessionSwitch),
             Cause::RestartRecovery => Some(Self::RestartRecovery),
             Cause::Uploads => Some(Self::Uploads),
-            Cause::Dialog => Some(Self::Dialog),
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
@@ -216,7 +206,6 @@ impl Hold {
             | Cause::ComposerUnread
             | Cause::NotBusy
             | Cause::NotSteerable
-            | Cause::CopyMode
             | Cause::BufferUnavailable
             | Cause::LedgerUnavailable
             | Cause::PriorPending

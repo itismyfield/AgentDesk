@@ -113,7 +113,7 @@ R=준비 증거, D=draft/사용자 입력 focus veto, W=관측/wake, K=first-key
 | [당시 제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/[제출 검사](https://github.com/itismyfield/AgentDesk/blob/574af580b0c5d6e6ce280994f4ed243463de5d2d/src/services/tui_input/submission.rs)#L59-L80) | capture+submission_admits가 독립 ready 권한 | Idle caller의 proof 없는 PASS만 제거. SubmitContext::Busy/Busy leaf는 R 요구 없이 기존 판정·키열 유지 |
 | input.rs (T3 이전 352행), :372, :382, :410, :452 | busy compact literal/Enter 및 화면 확인 | pending compact를 terminal 이후 Idle에만 한 번. D 유지 |
 | claude_compact_trigger.rs:278, :430, :440, :447 | usage crossing 직후 busy worker | crossing은 pending만, 이후 source/latch/turn 재검증 |
-| tmux_common.rs:323, :434 | marker와 그 함수를 쓰는 actively_streaming; wrapped chrome false busy | 일반 input R 용도 제거. 남는 production caller 때문에 전역 삭제 금지 |
+| 당시 `tmux_common.rs` 323·434행 | marker와 그 함수를 쓰는 actively_streaming; wrapped chrome false busy | 일반 input R 용도 제거. 남는 production caller 때문에 전역 삭제 금지(#8081에서 화면 판독기와 함께 삭제) |
 
 input.rs 및 input/hosting 경로의 생략된 부모는 claude_tui/다.
 ready_for_input, final_prompt_ready, wait_for_prompt_ready, prompt_marker_confirms_prompt_ready, idle_read, /compact를
@@ -283,7 +283,7 @@ Herdr 새 첫 입력의 Person/AgentDesk draft 거절, managed idle의 이미 �
 MCP 배너/스피너/marker는 R의 true/false 근거가 아니며, 안전 focus veto를 지워 dialog에 Enter를 보내지도 않는다.
 
 좁은 footer/줄바꿈을 draft present로 영구 기억하지 않는다. D는 composer box/ANSI만 읽고 준비용 busy/auth 판독과 분리한다.
-busy_inject/screen.rs:100, :134의 10자 이상 같은 box border는 46열 자체를 금지하지 않는다.
+당시 `busy_inject/screen.rs`(삭제됨) 100·134행의 10자 이상 같은 box border는 46열 자체를 금지하지 않는다.
 footer가 잘려도 R이 성립하는 fixture와 actual box가 일시 안 읽히는 fixture를 따로 둔다.
 후자는 키0 typed Held → 같은 원본 자동 watch → 다음 성공 관측의 wake이며 오류 횟수로 permanent reject/수동 재전송을 요구하지 않는다.
 
@@ -437,7 +437,7 @@ busy 동작 변경이나 “정책 변화 없이 영구 blind까지 GREEN”을 
 
 ### 구현 A 재개: Idle focus와 continuation 증거
 
-Idle 일반 입력의 최종 focus/stash 검사는 `readiness/idle.rs`로 분리한다. MCP auth 배너는
+Idle 일반 입력의 최종 focus/stash 검사는 `readiness/idle.rs`(삭제됨)로 분리한다. MCP auth 배너는
 준비 신호가 아니므로 여기서는 modal로 취급하지 않는다. 실제 startup/interactive dialog와
 사람 composer 검사는 남기며, Busy의 `before_paste_by`·`inject_owned`·`screen::modal`은 변경하지 않는다.
 호출자가 없어진 기존 Idle `before_paste` wrapper만 제거한다. `/compact`는 분할 B 전까지 기존 경로다.

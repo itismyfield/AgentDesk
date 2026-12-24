@@ -1,11 +1,11 @@
 mod receipt;
+mod screen;
 
+pub(crate) use receipt::question_answer;
 pub use receipt::{exact as exact_receipt, pasted_inner};
 #[cfg(test)]
 mod receipt_interleave_tests;
-pub(crate) mod screen;
-#[cfg(test)]
-mod screen_tests;
+pub use screen::Screen;
 
 use crate::services::tui_input::human_frame::history;
 use std::io::{BufRead, Seek, SeekFrom};
@@ -20,12 +20,9 @@ pub enum Veto {
     InvalidInput,
     LockContended,
     PaneUnavailable,
-    Modal,
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-    /// The pane is in copy mode, where Enter copies instead of submitting.
-    CopyMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,8 +92,8 @@ pub(super) fn transcript_submission(
             if !has_nontext && receipt::exact(&text, expected) {
                 let kind = match record.get("type").and_then(|v| v.as_str()) {
                     Some("queue-operation") => "enqueue",
-                    Some("attachment") => "command",
-                    _ => "user",
+                    Some("user") if question_answer(&record).is_none() => "user",
+                    _ => "command",
                 };
                 let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
                     record
@@ -159,22 +156,14 @@ fn human_input_text(record: &serde_json::Value) -> Option<(String, bool)> {
             text_of(attachment.get("prompt")?)
         }
         "user" if record.get("isMeta").and_then(|v| v.as_bool()) != Some(true) => {
-            text_of(record.get("message")?.get("content")?)
+            match question_answer(record) {
+                Some(answer) => Some((answer.to_string(), false)),
+                None => text_of(record.get("message")?.get("content")?),
+            }
         }
         _ => None,
     }
 }
-
-pub use screen::modal;
-
-/// The composer's whole text when it reads without loss, for matching a recorded frame.
-pub(crate) fn typed_body(capture: &str) -> Option<String> {
-    screen::typed_body(capture)
-}
-
-pub(crate) use screen::ModalScan;
-
-pub use screen::Screen;
 
 pub(crate) fn confirm_sent(
     request: &Request<'_>,

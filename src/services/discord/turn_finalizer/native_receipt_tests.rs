@@ -930,12 +930,6 @@ async fn receipt_pane(
         .bind(&key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(test_support::wire(&record)).execute(pool).await.unwrap();
     rig.run_provider(&launch.path, false);
     rig.show_panes(&[PANE]);
-    let screen = Path::new(crate::runtime_layout::REPO_ROOT)
-        .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt");
-    rig.answer("pane.read", json!({"type":"pane_read","read":{
-        "pane_id":PANE, "source":"recent_unwrapped","text":std::fs::read_to_string(screen).unwrap(),
-        "revision":1,"truncated":false
-    }}));
     for (ext, value) in [("host_kind", "herdr"), ("spawn_nonce", nonce.as_str())] {
         let marker = crate::services::session_host::session_temp_path(&logical, ext);
         std::fs::write(marker, value).unwrap();

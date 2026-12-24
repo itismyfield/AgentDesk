@@ -290,22 +290,6 @@ impl Fixture {
             (db, pool)
         });
         let rig = HerdrRig::start();
-        rig.answer(
-            "pane.read",
-            json!({
-                "type": "pane_read",
-                "read": {
-                    "pane_id": PANE,
-                    "source": "recent_unwrapped",
-                    "text": std::fs::read_to_string(
-                        std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-                    )
-                    .expect("read claude-2.1.293-idle.txt fixture"),
-                    "revision": 1,
-                    "truncated": false,
-                },
-            }),
-        );
         Self {
             ingress,
             rt,

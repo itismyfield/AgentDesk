@@ -3,8 +3,7 @@ use crate::services::claude_tui::readiness;
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 
-/// After the intake starts: the restarted pane's completed reply, lost proof and its screen.
-fn restored(fx: &Fixture, started: &Started, idle: bool) {
+fn restored(fx: &Fixture, started: &Started) {
     let mut end = crate::services::tui_turn_state::idle_compaction_tests::end_turn();
     end["sessionId"] = json!(started.session);
     end["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
@@ -17,30 +16,12 @@ fn restored(fx: &Fixture, started: &Started, idle: bool) {
         &started.path,
         &std::iter::once(end).chain(records).collect::<Vec<_>>(),
     );
-    forget_readiness(fx, idle);
-}
-
-fn forget_readiness(fx: &Fixture, idle: bool) {
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    let busy = format!("✻ Thinking… (12s · esc to interrupt)\n{screen}");
-    let text = if idle { screen } else { busy };
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-        "pane_id":PANE,"source":"recent_unwrapped","text":text,"revision":2,"truncated":false}}),
-    );
     readiness::test_support::forget_session(fx.logical());
 }
 
-/// With no active turn, a restored current reply and an idle screen at the first read delegate to
-/// the Idle start: the original is pasted and entered once, nothing is requeued or refused.
 #[test]
 fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
-    front_delivers_once(|fx, started| restored(fx, started, true));
+    front_delivers_once(restored);
 }
 
 fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
@@ -95,7 +76,7 @@ fn an_idle_pane_whose_identity_never_resolves_fails_without_sending_pg() {
         CHANNEL,
     );
     let intake = Intake::new(&fx, &started);
-    restored(&fx, &started, true);
+    restored(&fx, &started);
     assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
     let previous = started.path.with_extension("previous.jsonl");
     std::fs::rename(&started.path, &previous).unwrap();

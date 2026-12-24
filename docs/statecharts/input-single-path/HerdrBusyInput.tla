@@ -31,7 +31,6 @@ Init == s = [phase |-> "queued", up |-> TRUE, awake |-> TRUE,
 
 HostReady == Policy = "fixed" /\ Mutant # "ExcludeHerdr"
 Eligible == HostReady /\ OReady
-            /\ Mutant # "WrappedChromeGate"
             /\ ~s.blocked /\ s.target = s.generation
             /\ s.globalPin /\ s.nonceCurrentPin
 

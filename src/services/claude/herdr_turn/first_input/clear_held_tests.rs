@@ -1,5 +1,5 @@
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude::herdr_turn::{Attached, write_for_test};
+use crate::services::claude::herdr_turn::{Attached, composer, write_for_test};
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
@@ -23,6 +23,7 @@ use std::time::Duration;
 struct Source {
     context: binding_context::BindingContext,
     path: PathBuf,
+    payload: Value,
     previous_root: Option<PathBuf>,
     channel: u64,
 }
@@ -88,21 +89,18 @@ impl Source {
         let mut source = Self {
             context,
             path: old,
+            payload: Value::Null,
             previous_root,
             channel,
         };
         source.clear();
-        assert!(
-            readiness::observe(logical, Some(&source.path)).is_some(),
-            "fixture needs an authenticated pending clear"
-        );
         source
     }
     fn clear(&mut self) {
         let native = uuid::Uuid::new_v4().to_string();
         self.path = self.path.with_file_name(format!("{native}.jsonl"));
-        let payload = json!({"source":"clear","session_id":native,"transcript_path":self.path});
-        let hook = events::HookSignal::from_payload_for_test("session_start", &payload);
+        self.payload = json!({"source":"clear","session_id":native,"transcript_path":self.path});
+        let hook = events::HookSignal::from_payload_for_test("session_start", &self.payload);
         events::record_pending(&events::Proposal {
             channel_id: self.channel,
             provider: "claude",
@@ -114,15 +112,19 @@ impl Source {
             hook: Some(&hook),
         })
         .unwrap();
+    }
+    fn start(&self) {
+        let logical = &self.context.tmux_session;
         readiness::note_hook(
             "claude",
             &HookEventKind::SessionStart,
-            &self.context.tmux_session,
-            &payload,
+            logical,
+            &self.payload,
             Some(&self.context),
             Some(chrono::Utc::now()),
             false,
         );
+        assert!(readiness::observe(logical, Some(&self.path)).is_some());
     }
     fn attached(&self, target: HerdrTarget) -> Attached {
         Attached::for_test(
@@ -145,12 +147,8 @@ impl Drop for Source {
 
 #[derive(Clone, Copy)]
 enum Case {
-    Dialog,
+    SamePath,
     ChangedPath = 2,
-}
-fn capture(text: &str) -> Value {
-    json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
-        "text":text,"revision":1,"truncated":false}})
 }
 
 fn run(case: Case) {
@@ -202,23 +200,16 @@ fn run(case: Case) {
             channel,
         ))
         .unwrap();
-    rig.answer(
-        "pane.read",
-        capture("Effort   low ─ [high]\n←/→ to adjust · Enter to confirm"),
-    );
     let writer = format!("{}#{PANE}", rig.socket().display());
-    let watched_path = source.path.clone();
     let leaf = effect::created(
-        true,
         Box::new(move |frame| {
-            guarded_outcome::capture_preparation(|| {
+            composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(Some(Duration::from_millis(50))));
+            let held = guarded_outcome::capture_preparation(|| {
                 let (sender, _receiver) = std::sync::mpsc::channel();
-                assert!(
-                    readiness::observe(logical, Some(&watched_path)).is_some(),
-                    "owned caller must see its authenticated clear proof before the veto"
-                );
                 write_for_test(logical, None, attached, &frame, &sender, None).map(drop)
-            })
+            });
+            composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(None));
+            held
         }),
         Some(writer.clone()),
     );
@@ -236,15 +227,10 @@ fn run(case: Case) {
     assert!(rig.sends().is_empty());
     let message = snapshot["items"][0]["message_id"].as_u64().unwrap();
     let attached = source.attached(target);
-    let border = "─".repeat(52);
-    rig.answer(
-        "pane.read",
-        capture(&format!("✻ Baked for 2s\n\n{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)")),
-    );
     if matches!(case, Case::ChangedPath) {
         source.clear();
-        assert!(readiness::observe(logical, Some(&source.path)).is_some());
     }
+    source.start();
     let (completed, mut completion) = tokio::sync::oneshot::channel();
     let completed = Arc::new(std::sync::Mutex::new(Some(completed)));
     let attached = Arc::new(std::sync::Mutex::new(Some(attached)));
@@ -279,7 +265,6 @@ fn run(case: Case) {
                 })
                 .await?;
                 let leaf = effect::created(
-                    true,
                     Box::new(move |frame| {
                         guarded_outcome::capture_preparation(|| {
                             let (sender, _receiver) = std::sync::mpsc::channel();
@@ -363,8 +348,8 @@ fn run(case: Case) {
 }
 
 #[test]
-fn clear_dialog_held_owner_auto_wakes_and_submits_the_original_once() {
-    run(Case::Dialog)
+fn a_clear_held_before_its_start_signal_wakes_and_submits_the_original_once() {
+    run(Case::SamePath)
 }
 #[test]
 fn clear_held_watch_never_wakes_for_a_different_latest_path() {

@@ -550,22 +550,6 @@ need not match ordinary LoC churn.
   non-bugfix behavior beyond the readiness/cancel contract. #4411 promotes the
   existing action planner to production, consumes composer-ready signals once,
   and requires two live draft snapshots before a warm submit may be replayed.
-- `src/services/tmux_common.rs` (giant review surface) — Claude/Codex TUI pane-capture
-  heuristics: ready-for-input, prompt-draft vs idle-suggestion-ghost, active-work
-  streaming, MCP-auth banner, and `/effort` selector detection, plus session
-  temp-file paths. Treat as giant-file territory; split focused detector helpers
-  before adding non-bugfix behavior. (+ #3924 recognizing a STRANDED Discord
-  follow-up draft — `❯ [User: …] <text>` whose submit Enter was dropped, sitting
-  below a finished-turn block under idle chrome — as a recoverable draft so the
-  recovery net's JSONL transcript cross-check fires instead of a 120s TUI kill,
-  while keeping submitted history and non-injected idle ghosts classified as
-  not-a-draft. The capture-side stranded gate keys ONLY on shape — `[User:]`
-  composer line under idle chrome with NO response glyph (`⏺`/`✻`) below it; it
-  deliberately does NOT use the `Tools: 0 done` footer as a running signal,
-  because a FINISHED 0-tool turn prints it too (#3924 codex re-review). Whether
-  such a shape is genuinely stranded vs a live just-submitted turn is decided by
-  the AUTHORITATIVE transcript turn-state in `claude_tui_followup_stranded_prompt_
-  draft_state`, not by the pane.)
 - `src/services/routines/{store.rs (1377),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
   Discord notification plumbing, and agent

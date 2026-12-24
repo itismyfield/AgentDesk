@@ -57,6 +57,6 @@ config는 socket peer의 실제 HOME/XDG/config 환경과 실행 파일 identity
    - `next_restart_image_layout_unsupported`: 중단한다. 그 밖의 `reason`은 `action`대로 고친 뒤 다시 검사한다.
    - exit가 0이 아니면(HOME 없음, 상대 socket 등) 검사가 돌지 않은 것이므로 준비되지 않은 것으로 본다.
 3. 바이너리를 교체하기 전에 옛 버전에서 미결 동의 카드와 반환 대기 입력을 정산하고, 전용 모드의 live row와 옛 모드를 가리키는 승인 스냅샷이 없는지 확인한다. 남았다면 원 기록을 지우지 말고 배포를 보류한다. 새 버전은 옛 카드의 재시도·복구를 제공하지 않는다. 이동 대상의 live row가 없는지도 확인한다. migration 거부와 restart_required를 구별하고 old applied mapping이 유지되는지 확인한다.
-4. 실행 사용자가 실제 config의 경로·내용을 확인하고 false 전체 config 검증을 마친다. 부팅 직후 doctor는 `not_observed`이므로 첫 관측을 일으킨 뒤 본다. 첫 입력과 다음 FIFO 입력을 확인하고 draft/modal/busy 상태에서 paste/Enter가 없는지 확인한다.
-   실제 Claude cold start 한 번에서 SessionStart hook 수신부터 빈 ready composer marker 관측까지의 지연을 기록한다.
+4. 실행 사용자가 실제 config의 경로·내용을 확인하고 false 전체 config 검증을 마친다. 부팅 직후 doctor는 `not_observed`이므로 첫 관측을 일으킨 뒤 본다. 첫 입력과 다음 FIFO 입력을 확인한다. 작업 중인 턴에 보낸 글이 한 번만 들어가는지 확인한다(#8081부터 권한·질문 창이 떠 있어도 들어간다).
+   실제 Claude cold start 한 번에서 실행부터 `SessionStart` 훅 수신까지의 시간을 기록한다.
 5. 실패 시 원 입력을 지우거나 서버를 재시작하지 않는다. `reason/action` 및 row id를 보존한다. 정리되지 않은 참조는 clear 성공으로 가정하지 않는다.

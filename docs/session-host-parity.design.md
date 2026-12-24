@@ -687,7 +687,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/herdr_launch/runtime_marker.rs:102` | `clear_owned` | 관찰 → `session_presence` | 아니오 · T |
 | `src/services/provider.rs:807` | `tmux_session_fallback_ready_for_input` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 termination audit L183](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/termination_audit.rs#L183) | `record_termination_for_tmux` | 관찰 → `capture_pane` | 아니오 · T |
-| `src/services/tmux_common.rs:347` | `sniff_background_agent_pending` | 관찰 → `capture_pane` | 아니오 · T |
+| [당시 tmux common L347](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/tmux_common.rs#L347) | `sniff_background_agent_pending` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 tmux turn liveness L106](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tmux_turn_liveness.rs#L106) | `provider_session_is_proven_idle_under_authority` | 관찰 → `capture_pane_timeout` | 아니오 · T |
 | [pre-T3 guarded L95](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_input/submission_tmux/guarded.rs#L95) | `pin_guarded` | 관찰 → `display-message` | 아니오 · T |
 | [pre-T3 guarded L140](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_input/submission_tmux/guarded.rs#L140) | `capture_guarded` | 관찰 → `display-message` | 아니오 · T |
@@ -754,7 +754,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 stash L105](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject/stash.rs#L105) | `submit_with_keys` | 입력 → `busy_input` | 예 · create/submit 위임 |
 | [pre-T3 stash L135](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/busy_inject/stash.rs#L135) | `submit_with_keys` | 버퍼 정리 → `discard_busy_buffer` | 아니오 · T |
 | [pre-T3 stash L152](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/busy_inject/stash.rs#L152) | `key` | 입력 → `busy_input` | 예 · create/submit 위임 |
-| `src/services/claude_tui/host_input.rs:656` | `capture_draft_with` | 관찰 → `capture_draft_with` | 아니오 · T |
+| [당시 host input L656](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input.rs#L656) | `capture_draft_with` | 관찰 → `capture_draft_with` | 아니오 · T |
 | [pre-T3 host input L684](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/host_input.rs#L684) | `observe_legacy` | 관찰 → `capture_raw` | 아니오 · T |
 | [pre-T3 host input L701](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/host_input.rs#L701) | `legacy_present` | 관찰 → `legacy_has_session` | 아니오 · T |
 | [pre-T3 host input L719](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude_tui/host_input.rs#L719) | `legacy_retire` | 종료 → `kill` | 아니오 · T |
@@ -862,25 +862,26 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 **소유권 검증과는 별개인 trait 밖 관찰.** 다음은 `capture(_checked/_ansi)`, `present/execution_alive/execution_confirmed`, `read_execution`, `provider_absent` 및 재검증·핀에서 구체 Herdr 실행을 직접 관찰하는 소비자 표다. local PID를 확인할 때도 있고 RPC를 보낼 때도 있다. 실제 읽기 전제는 해당 node/서버·기록된 pane와 기대 실행이다. 아래 H는 필요한 신원 검사를 없애지 않고 이관한다는 뜻이다.
 
 이 구체 판독·인가 집합: **53개 소비자 줄**. 아래 입력/종료/registry 대조군은 이 수에 넣지 않는다.
+2026-12-24 갱신(#8081): Claude 입력의 화면 판독 9줄("당시"로 적은 `capture`, `run_ready`, `held_input_screen`, `prepare` 2줄, `send_herdr`, `screen`, `judge`)은 삭제됐다. 입력은 훅과 대화 기록만으로 판정한다.
 
 | 호출 좌표 | 함수 | 동작 → 대상 | trait / 구분·선행 |
 |---|---|---|---|
 | `src/cli/herdr.rs:192` | `read_pane` | 관찰 → `read_execution` | 아니오 · H |
 | [pre-T3 herdr return L156](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/herdr_return.rs#L156) | `liveness` | 관찰 → `read_execution` | 아니오 · H |
 | [pre-T3 herdr return L158](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/herdr_return.rs#L158) | `liveness` | 관찰 → `provider_absent` | 아니오 · H |
-| `src/services/claude/herdr_stop_restored.rs:76` | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 herdr stop restored L76](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_stop_restored.rs#L76) | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude/herdr_turn.rs:219` | `provider_exited` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
-| `src/services/claude/herdr_turn/composer.rs:179` | `run_ready` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 composer L179](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_turn/composer.rs#L179) | `run_ready` | 관찰 → `capture_ansi` | 아니오 · H |
 | [pre-T3 composer L307](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/herdr_turn/composer.rs#L307) | `run_exit` | 관찰 → `capture_ansi` | 아니오 · H |
-| `src/services/claude/herdr_turn/first_input.rs:679` | `held_input_screen` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 first input L679](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_turn/first_input.rs#L679) | `held_input_screen` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude/herdr_turn/hold_resolve.rs:33` | `confirmed` | 관찰 → `execution_confirmed` | 아니오 · H |
-| `src/services/claude/herdr_turn/hold_resolve.rs:36` | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 hold resolve L36](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_turn/hold_resolve.rs#L36) | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude/herdr_turn/terminal_replay.rs:297` | `ended_tail` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input.rs:153` | `readmit` | 판독 및 쓰기 재인가 → `pin_after_write` | 아니오 · H |
 | `src/services/claude_tui/host_input.rs:171` | `admit_as` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
 | `src/services/claude_tui/host_input/busy/herdr.rs:57` | `prepare` | 관찰 → `present`, `execution_alive` | 아니오 · H |
-| `src/services/claude_tui/host_input/busy/herdr.rs:63` | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
-| `src/services/claude_tui/host_input/busy/herdr.rs:68` | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 busy herdr L63](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L63) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
+| [당시 busy herdr L68](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L68) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr.rs:118` | `send` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
 | `src/services/claude_tui/host_input/busy/herdr.rs:352` | `bound_source` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr.rs:363` | `source_matches_before_key` | 관찰 → `execution_alive` | 아니오 · H |
@@ -888,15 +889,15 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:10` | `read` | 관찰 → `present` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:34` | `read_host` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:83` | `idle_ready` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/claude_tui/input/compact.rs:60` | `send_herdr` | 관찰 → `capture_checked` | 아니오 · H |
+| [당시 compact L60](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input/compact.rs#L60) | `send_herdr` | 관찰 → `capture_checked` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:490` | `composer_ready` | 관찰 → `capture` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:540` | `owned_composer` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:939` | `read_reply` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
 | `src/services/codex/herdr_turn.rs:950` | `read_reply` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/codex/herdr_turn/busy.rs:47` | `composer` | 관찰 → `capture_ansi` | 아니오 · H |
-| `src/services/discord/commands/tui_passthrough/herdr_settings.rs:124` | `screen` | 관찰 → `capture_checked` | 아니오 · H |
+| [당시 herdr settings L124](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/commands/tui_passthrough/herdr_settings.rs#L124) | `screen` | 관찰 → `capture_checked` | 아니오 · H |
 | `src/services/discord/health/thread_turn.rs:190` | `check_live` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/discord/health/turn_deliver/inject/herdr.rs:130` | `judge` | 관찰 → `capture` | 아니오 · H |
+| [당시 inject herdr L130](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/discord/health/turn_deliver/inject/herdr.rs#L130) | `judge` | 관찰 → `capture` | 아니오 · H |
 | `src/services/discord/herdr_terminate.rs:257` | `read_end` | 관찰 → `read_execution` | 아니오 · H |
 | `src/services/discord/herdr_terminate.rs:261` | `read_end` | 관찰 → `provider_absent` | 아니오 · H |
 | `src/services/discord/herdr_terminate.rs:775` | `end_recorded` | 관찰 → `revalidate_termination_reads` | 아니오 · H |

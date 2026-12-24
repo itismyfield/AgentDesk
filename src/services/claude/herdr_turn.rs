@@ -626,7 +626,6 @@ fn session_started(
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
     let mut execution = None;
-    let mut trust = crate::services::claude_tui::host_input::HerdrTrust::default();
     let timed_out = |detail: &str| {
         let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
             nonce: nonce.to_owned(),
@@ -635,7 +634,12 @@ fn session_started(
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let missing = || format!("herdr turn: no SessionStart of {session_id}");
+        let missing = || {
+            format!(
+                "herdr turn: Claude sent no SessionStart in {}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry.",
+                turn.working_dir
+            )
+        };
         if cancel_requested(turn.cancel.as_deref()) {
             return Err(missing());
         }
@@ -659,16 +663,12 @@ fn session_started(
             execution =
                 load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true).ok();
         }
-        let Some(record) = &execution else { continue };
-        if ports.provider_exited(record) {
+        if let Some(record) = &execution
+            && ports.provider_exited(record)
+        {
             return Err(timed_out(&format!(
                 "herdr turn: provider exited before SessionStart of {session_id}"
             )));
-        }
-        if !trust.finished()
-            && let Ok(target) = gate(record)
-        {
-            trust.poll(&target, turn.cancel.as_deref())?;
         }
     }
 }
@@ -928,12 +928,6 @@ impl HerdrTurnLines {
         let result = self.stream.final_result.clone().unwrap_or_default();
         (result, self.stream.last_session_id.clone())
     }
-}
-
-/// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
-/// interrupt marker.
-fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this

@@ -582,6 +582,27 @@ fn codex_consumption_needs_the_matching_named_close_after_restart() {
     assert_eq!(result[1].disposition, Disposition::Cancelled);
 }
 
+#[test]
+fn a_message_taken_as_a_question_answer_settles_with_the_turn_it_joined() {
+    let f = Fixture::new();
+    let text = "[User: ann (ID: 7)] left";
+    let ticket = f.register("answer", text);
+    f.history.note_native_any_key("native-b1", &ticket).unwrap();
+    f.append(&[
+        user("u1", "which way should it go"),
+        json!({"type":"user","uuid":"a1","sessionId":"parent",
+            "message":{"content":[{"type":"tool_result","tool_use_id":"ask","content":"answered"}]},
+            "toolUseResult":{"answers":{"Which way?":text}}}),
+        close(),
+    ]);
+    let settled = f.settle_with_receipt(&ticket, "a1");
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].ticket, ticket);
+    assert_eq!(settled[0].disposition, Disposition::Executed);
+    let run = settled[0].run.as_ref().unwrap();
+    assert_eq!(run.native_id.as_deref(), Some("u1"));
+}
+
 fn keyed_refusal(prompt: &str) -> Value {
     json!({"type":"system","subtype":"model_refusal_no_fallback","uuid":"stop",
         "sessionId":"parent","refusedUserMessageUuid":prompt})

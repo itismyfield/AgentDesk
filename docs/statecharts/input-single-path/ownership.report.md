@@ -25,7 +25,8 @@ What the model covers:
 - One input, from Discord or from `turn/start` (an iMessage reply).
 - One Claude tmux channel, in turn mode or legacy mode.
 - Every combination of mailbox idle/active and transcript idle/busy.
-- A screen that may refuse keys (modal, unread capture, copy mode), or a cause that refuses before any key (a lock, a buffer load, a missing transcript), and later clears with no event of its own.
+- A screen that may refuse keys (modal, unread capture, copy mode; since #8081 only a Codex approval, read from its hook
+  and window title), or a cause that refuses before any key (a lock, a buffer load, a missing transcript), and later clears with no event of its own.
 - A read of that held pane, or of the queue, that fails once.
 - An earlier held front's watch still running when the input is held.
 - A person's draft that C-s cannot be proven to keep.
@@ -82,7 +83,7 @@ Only a step a test drives through its real entry point is in the `c` model; a st
 | No timer wakes an owned queue (no `TimerFires` in `c`) | supervisor `wake` (`due` needs `!owned`), `queue_io/backstop.rs` `owned` | the same supervisor test; `owned_backstop_tests::no_backstop_schedules_or_fires_a_kick_at_an_owned_queue` |
 | A turn-mode turn's owner wake reaches the drive, which grants the front to the idle start | `supervisor.rs` `LiveEffects::wake_owner` → `owner_input::wake` | `supervisor_tests::the_live_owner_wake_hands_the_queued_front_to_the_owner_drive` |
 | An idle pane's front is submitted with the provider's observer attached (`DriveIdle`, `obsOk` in `c`), its transcript found as the live path finds it | `owner_input.rs` `execute_owned` → `observer`, [T3 이전 warm followup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/warm_followup.rs) `owner_observer` → `claude.rs` `resolve_live_claude_tui_session` | `owner_input_tests::idle::an_idle_pane_takes_each_queued_front_once_through_its_own_observer` |
-| A held pane's recovery wakes the drive (`WatchSees`) for Claude and Codex modals | `effect.rs` `arm_screen`, `effect/codex.rs` `composer`, `held_watch.rs` | `owner_input_tests::a_closing_modal_wakes_the_drive_to_deliver_its_held_front_once`, `owner_input_codex_tests::a_codex_modal_that_closes_wakes_the_drive_to_deliver_once` |
+| A held pane's recovery wakes the drive (`WatchSees`) for a Codex approval; Claude's pane no longer holds an input (#8081) | `effect.rs` `arm_screen`, `effect/codex.rs` `composer`, `held_watch.rs` | `owner_input_codex_tests::a_codex_modal_that_closes_wakes_the_drive_to_deliver_once` |
 | A lock, buffer load or missing transcript that clears wakes the drive (`screen = "cause"`, `WatchSees`) | `effect.rs` `arm_cause`, `loads`; `effect/codex.rs` `idle_codex` | `owner_input_tests::a_failed_load_or_a_missing_transcript_holds_the_front_until_it_clears`, `owner_input_codex_tests::an_idle_codex_lock_or_load_refusal_holds_the_front_until_it_clears` |
 | A cause that cleared before the watch's first read still wakes the drive once (`CauseClearsBeforeRead`) | `effect.rs` `arm_cause` (no check at the refusal) | `owner_input_codex_tests::an_idle_codex_load_that_fails_once_is_pasted_once_without_another_wake` |
 | A busy Claude pane's buffer that failed to load is watched, even if it loads again before the first read; a frame ledger refusal leaves no watch and waits for the turn's end (`screen = "ledger"`) | `effect.rs` `BusyClaude::leaf` (`LoadFailed` with `owner_input::buffer_failed`), `claude_tui/owner_input.rs` `buffer_failed` | `owner_input_tests::a_busy_buffer_that_fails_to_load_once_is_pasted_once_without_another_wake`, `owner_input_tests::a_busy_ledger_refusal_holds_the_front_without_a_watch` |

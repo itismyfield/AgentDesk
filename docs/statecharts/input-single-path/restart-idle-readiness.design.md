@@ -5,6 +5,10 @@
 설계 기준: `land/batch-1115c` 9b42e53297(#8184 포함). 코드 좌표는 이 커밋 기준이고, 구현 레그에서 더한 새 함수·init 좌표(`observe_restored`, `idle_reading`, `launched_before_start`, `restored_screen_idle`, `dcserver.rs:969`, `evidence.rs:167-181`)만 구현 커밋 기준이다.
 범위: herdr 경로(`claude/herdr_turn`)만 고친다. tmux·legacy 경로와 공유 `observe()`의 의미는 바꾸지 않는다.
 
+## #8081 적용 기준 (2026-12-24)
+
+§5의 화면 조건 S1(`restored_screen_idle`)과 S2, D3의 행 끝 정산은 더는 쓰지 않는다. 재시작 뒤의 준비는 대화 기록과 원장 조건(T1–T5)과 내구 기록(D1, D2)으로만 본다. 아래 본문은 당시 설계 기록이다.
+
 ## 1. 관측 (맥 release 5726d52ca8, 2026-11-15 KST, 읽기 전용)
 
 | 대상 | 관측 | 시각(KST) |

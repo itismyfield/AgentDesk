@@ -1,11 +1,9 @@
-use crate::services::claude_tui::busy_inject::screen::Screen;
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
-use crate::services::claude_tui::owner_input::screen_refusal;
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
-use sha2::{Digest, Sha256};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,13 +26,8 @@ fn composer_ready_wait() -> Duration {
 }
 
 thread_local! {
-    static MODAL_DETAIL: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     static TOUCHED: std::cell::RefCell<Option<readiness::Reservation>> =
         const { std::cell::RefCell::new(None) };
-}
-
-pub(super) fn take_modal_detail() -> Option<String> {
-    MODAL_DETAIL.take()
 }
 
 /// The reservation this thread's last `when_idle` left with a touched composer, if any.
@@ -48,7 +41,6 @@ pub(crate) enum WaitStop {
     TimedOut,
 }
 
-/// Only the provider classifies a screen; cancellation and the polling budget are shared.
 pub(crate) fn wait_for<T>(
     cancel: Option<&CancelToken>,
     timeout: Duration,
@@ -69,7 +61,7 @@ pub(super) fn wait_for_clear(
     path: &Path,
     cancel: Option<&CancelToken>,
 ) -> Result<(), InputRun> {
-    wait_for(cancel, COMPOSER_READY_WAIT, || {
+    wait_for(cancel, composer_ready_wait(), || {
         readiness::adopt_awaiting_clear(session, nonce, path)
             .then_some(())
             .map_or(ControlFlow::Continue(()), ControlFlow::Break)
@@ -80,40 +72,25 @@ pub(super) fn wait_for_clear(
     })
 }
 
-fn check_ready<Proof, Ready>(
-    person: bool,
-    session: &str,
-    path: &Path,
-    proof: impl FnOnce() -> Option<Proof>,
-    capture: impl FnOnce() -> Option<String>,
-    admit: impl FnOnce(Proof) -> Option<Ready>,
-) -> Option<(Ready, Screen, Option<String>)> {
-    let proof = proof()?;
-    let pane = capture();
-    let ready = admit(proof)?;
-    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
-    Some((ready, screen, pane))
-}
-
 pub(super) fn retry_screen(
-    person: bool,
     session: &str,
     path: &Path,
     awaiting_clear: Option<&str>,
     bound: bool,
-    capture: impl FnOnce() -> Option<String>,
 ) -> Screen {
-    let proof = || match awaiting_clear {
-        Some(nonce) => readiness::clear_wakeable(session, nonce, path).then_some(()),
-        None if bound => readiness::followup_target(session, Some(path)).then_some(()),
-        None => readiness::observe_restored(session, Some(path)).map(drop),
+    let ready = match awaiting_clear {
+        Some(nonce) => readiness::clear_wakeable(session, nonce, path),
+        None if bound => readiness::followup_target(session, Some(path)),
+        None => readiness::observe_restored(session, Some(path)).is_some(),
     };
-    check_ready(person, session, path, proof, capture, Some)
-        .map_or(Screen::Unknown, |((), screen, _)| screen)
+    if ready {
+        Screen::Ready
+    } else {
+        Screen::Unknown
+    }
 }
 
 pub(super) fn run_followup(
-    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
@@ -123,66 +100,36 @@ pub(super) fn run_followup(
     if cancel_requested(cancel) {
         return InputRun::Cancelled { confirmed: 0 };
     }
-    use crate::services::claude::herdr_stop_restored;
-    let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
-    MODAL_DETAIL.set(None);
     let Some(reservation) = readiness::reserve_followup(session, Some(path)) else {
         return InputRun::Refused(InputRefusal::Unknown);
     };
-    let pane = target.capture_ansi(-80);
-    let screen = screen_refusal(person, session, path, pane.as_deref()).unwrap_or(Screen::Ready);
-    submit_reserved(reservation, screen, pane, session, || {
-        run_herdr(target, plan, cancel)
-    })
+    submit_reserved(reservation, || run_herdr(target, plan, cancel))
 }
 
 pub fn run_ready(
-    person: bool,
     session: &str,
     path: &Path,
     target: &HerdrTarget,
     plan: &[TuiInputAction],
     cancel: Option<&CancelToken>,
 ) -> InputRun {
-    use crate::services::claude::herdr_stop_restored;
-    // A cancelled input reads and sends nothing, this cleanup included.
-    if !cancel_requested(cancel) {
-        let _ = herdr_stop_restored::clear_settled(path, &herdr_stop_restored::pane(target));
-    }
-    when_idle(
-        person,
-        session,
-        path,
-        || target.capture_ansi(-80),
-        cancel,
-        || run_herdr(target, plan, cancel),
-    )
+    when_idle(session, path, cancel, || run_herdr(target, plan, cancel))
 }
 
-/// Readiness comes from the current source; the capture only protects a person's composer.
 pub(crate) fn when_idle(
-    person: bool,
     session: &str,
     path: &Path,
-    mut capture: impl FnMut() -> Option<String>,
     cancel: Option<&CancelToken>,
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    MODAL_DETAIL.set(None);
-    let (reservation, screen, pane) = loop {
+    let reservation = loop {
         match wait_for(cancel, budget, || {
-            check_ready(
-                person,
-                session,
-                path,
-                || readiness::observe_restored(session, Some(path)),
-                &mut capture,
-                readiness::reserve,
-            )
-            .map_or(ControlFlow::Continue(()), ControlFlow::Break)
+            readiness::observe_restored(session, Some(path))
+                .and_then(readiness::reserve)
+                .map_or(ControlFlow::Continue(()), ControlFlow::Break)
         }) {
             Ok(held) => break held,
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
@@ -206,33 +153,13 @@ pub(crate) fn when_idle(
         };
         return InputRun::Refused(InputRefusal::Waits(cause));
     };
-    submit_reserved(reservation, screen, pane, session, send)
+    submit_reserved(reservation, send)
 }
 
 fn submit_reserved(
     reservation: readiness::Reservation,
-    screen: Screen,
-    pane: Option<String>,
-    session: &str,
     send: impl FnOnce() -> InputRun,
 ) -> InputRun {
-    if screen != Screen::Ready {
-        reservation.not_sent();
-        if let Screen::Modal {
-            branch,
-            matched_line,
-        } = screen
-        {
-            let capture_hash = format!("{:x}", Sha256::digest(pane.as_deref().unwrap_or_default()));
-            let cause = readiness::WaitCause::Modal;
-            tracing::info!(session, ?cause, branch, matched_line, %capture_hash, "herdr composer held under a dialog");
-            MODAL_DETAIL.set(Some(format!(
-                "branch={branch} matched_line={matched_line} capture_hash={capture_hash}"
-            )));
-            return InputRun::Refused(InputRefusal::Waits(cause));
-        }
-        return InputRun::Refused(InputRefusal::Unknown);
-    }
     if !reservation.current() {
         reservation.not_sent();
         return InputRun::Refused(InputRefusal::Unknown);

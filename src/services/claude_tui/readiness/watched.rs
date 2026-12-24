@@ -22,7 +22,6 @@ pub enum WaitCause {
     Running,
     Fenced,
     Pending,
-    Modal,
     OwnTurn,
 }
 

@@ -18,9 +18,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ActiveTurnKind;
 pub(crate) use test_hook::start_without_gateway;
 
-const BORDER: &str = "────────────────────────────────────────────────────────────";
-const FOOTER: &str = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
-const SPINNER: &str = "✻ Thinking… (12s · esc to interrupt)";
 const BUSY_TURN: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 
@@ -142,14 +139,6 @@ impl HostedPaneRig {
         &self.nonce
     }
 
-    pub(crate) fn screen(&self, text: &str) {
-        use crate::services::session_host::herdr_socket_rig_tests::PANE;
-        self.peer.answer("pane.read", serde_json::json!({"type": "pane_read", "read": {
-            "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "source": "recent_unwrapped",
-            "format": "text", "text": text, "revision": 3, "truncated": false
-        }}));
-    }
-
     pub(crate) fn on_send(&self, f: impl FnMut(&serde_json::Value) + Send + 'static) {
         self.peer.on_send(f);
     }
@@ -164,11 +153,6 @@ impl HostedPaneRig {
 
     pub(crate) fn calls(&self) -> usize {
         self.peer.sends().len()
-    }
-
-    pub(crate) fn reads(&self) -> usize {
-        let requests = self.peer.requests().into_iter();
-        requests.filter(|r| r["method"] == "pane.read").count()
     }
 
     pub(crate) fn configure(
@@ -271,10 +255,6 @@ impl InjectPane {
         };
         pane.set(Self::TRANSCRIPT, BUSY_TURN);
         pane.set("attach", "0");
-        pane.set(
-            "cap.before",
-            &format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}"),
-        );
         let program = pane.path("tmux");
         pane.set(
             "tmux",
@@ -319,7 +299,6 @@ impl InjectPane {
             &self.session(),
         )
         .await;
-        host.screen(&self.read("cap.before").unwrap());
         let dir = self.dir.path().to_path_buf();
         let mut pasted = String::new();
         host.on_send(move |params| {
@@ -401,10 +380,6 @@ impl InjectPane {
         self.hosted.as_ref().map_or(0, HostedPaneRig::calls)
     }
 
-    pub(crate) fn host_reads(&self) -> usize {
-        self.hosted.as_ref().map_or(0, HostedPaneRig::reads)
-    }
-
     pub(crate) fn configure_host(&self) -> crate::config::session_hosts::ForcedSessionHosts {
         let host = self.hosted.as_ref().expect("hosted pane");
         host.configure(self.channel)
@@ -441,12 +416,10 @@ impl InjectPane {
 
     pub(crate) fn set(&self, name: &str, value: &str) {
         fs::write(self.path(name), value).unwrap();
-        if let Some(host) = &self.hosted {
-            match name {
-                "cap.before" => host.screen(value),
-                "fail_paste" => host.unanswered(true),
-                _ => {}
-            }
+        if let Some(host) = &self.hosted
+            && name == "fail_paste"
+        {
+            host.unanswered(true);
         }
     }
 
@@ -649,18 +622,21 @@ async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane_p
 }
 
 impl InjectPane {
-    /// A menu above the composer, so the paste is vetoed as `modal` before any key. It replaces
-    /// any screen an earlier paste drew.
-    pub(crate) fn menu(&self) {
-        let menu = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel";
-        let pane = format!("{menu}\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}");
-        self.set("cap.before", &pane);
-        let _ = fs::remove_file(self.path("pasted"));
-    }
-
-    /// A pane whose turn has ended; with an ended transcript the paste is vetoed as `not_busy`.
-    pub(crate) fn idle(&self) {
-        let pane = format!("⏺ Done.\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}");
-        self.set("cap.before", &pane);
+    pub(crate) fn hold_composer(&self) -> std::sync::mpsc::Sender<()> {
+        use crate::test_support::wait::{WAIT_CAP, recv_within};
+        let session = self.session();
+        let (held, ready) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
+                &session,
+                || {
+                    held.send(()).unwrap();
+                    let _ = released.recv_timeout(WAIT_CAP * 2);
+                },
+            );
+        });
+        recv_within(&ready, WAIT_CAP);
+        release
     }
 }

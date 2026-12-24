@@ -31,19 +31,14 @@ InputPreSource == ClearPreSource \/ CertificateScenario
 \* The terminal-only mutant trusts the transcript's last terminal alone.
 \* A resume start is restored at observation. The late placement restores it only past the shared
 \* observer's early return, which an old cut or permission-marked history never passes.
-\* #8081 Herdr first input: the same execution's turn ended and a narrow pane still wraps its old
-\* busy footer (staleFooter, never cleared). Hooks, transcript and the reservation decide the first
-\* key; "before" let that footer hold the front (WaitCause::Screen, own_turn's screen read). The
-\* mutants key on an older execution generation's reservation, or under a dialog.
-HerdrFooterBefore == Mode = "ready-herdr-footer-before"
-HerdrStaleReservation == Mode = "ready-herdr-footer-stale-reservation"
-HerdrModalBypass == Mode = "ready-herdr-footer-modal-bypass"
-HerdrFooter == HerdrFooterBefore \/ HerdrStaleReservation \/ HerdrModalBypass \/
-               Mode = "ready-herdr-footer-after"
-SharedExpiryBefore == Mode = "ready-shared-expiry-before"
-SharedExpiry == SharedExpiryBefore \/ Mode = "ready-shared-expiry-after"
+\* #8081 Herdr first input: the hooks, the transcript and the reservation decide the first key; no
+\* screen is read. The pane is relaunched between the wait and the key. The mutant keys on the older
+\* execution generation's reservation.
+HerdrStaleReservation == Mode = "ready-herdr-relaunch-stale-reservation"
+HerdrRelaunched == HerdrStaleReservation \/ Mode = "ready-herdr-relaunch"
+SharedExpiry == Mode = "ready-shared-expiry-after"
 \* Herdr runs over the same restart floor: an ended turn with nothing in flight proves nothing.
-IdleRestartFloor == Mode = "ready-idle-restart-before" \/ HerdrFooter
+IdleRestartFloor == Mode = "ready-idle-restart-before" \/ HerdrRelaunched
 IdleRestartRestored == Mode \in {"ready-idle-restart-after", "ready-idle-restart-continuing",
                                  "ready-idle-restart-terminal-only"}
 IdleRestart == IdleRestartFloor \/ IdleRestartRestored
@@ -77,18 +72,13 @@ ResumeCut == Mode \in {"ready-resume-cut-before", "ready-resume-cut-after", "rea
 \* #8161 restart idle: the daemon restarts over a live idle pane of an incarnation launched before it.
 \* Inputs arrive only after the restart. Before: the floor waits for new pane activity and the budget
 \* retains every input. Fixed: an incarnation older than the restart whose transcript ends in a hard
-\* terminal, with no durable unsettled send and an idle empty screen, is ready without new activity.
+\* terminal, with no durable unsettled send, is ready without new activity.
 RestartIdleBefore == Mode = "ready-restart-idle-before"
-\* Q5 (Claude Code 2.1.325): a prompt whose UserPromptSubmit hook still runs shows the hook spinner;
-\* its rows land only after the hook. "blind" is the counterfactual pane that shows nothing.
-RestartLate == Mode \in {"ready-restart-late-after", "ready-restart-late-blind"}
-LateBlind == Mode = "ready-restart-late-blind"
-RestartRunning == Mode \in {"ready-restart-running-after", "ready-restart-running-ignore-screen"}
+\* A prompt's rows land in the transcript only after its UserPromptSubmit hooks (Claude Code 2.1.325).
+RestartLate == Mode = "ready-restart-late-after"
 RestartHandoff == Mode \in {"ready-restart-handoff-after", "ready-restart-handoff-ignore-incarnation"}
-RestartFixed == RestartLate \/ RestartRunning \/ RestartHandoff \/
-                Mode = "ready-restart-idle-after"
+RestartFixed == RestartLate \/ RestartHandoff \/ Mode = "ready-restart-idle-after"
 RestartIdle == RestartIdleBefore \/ RestartFixed
-IgnoreScreen == Mode = "ready-restart-running-ignore-screen"
 IgnoreIncarnation == Mode = "ready-restart-handoff-ignore-incarnation"
 \* Both restart families retain originals whose source remains unproven.
 Retains == RetainsUnproven \/ RestartIdle
@@ -97,14 +87,10 @@ ResumePerson == Mode \in {"ready-resume-person-after", "ready-resume-no-quiet",
                           "ready-resume-restart-person", "ready-resume-restart-any-timeout",
                           "ready-resume-restart-durable-person", "ready-resume-restart-durable-no-quiet",
                           "ready-resume-restart-durable-turn", "ready-resume-restart-durable-turn-no-quiet"}
-TrustBefore == Mode = "ready-trust-before"
-Trust == TrustBefore \/ Mode = "ready-trust-fixed"
-Dialog == Trust \/ Mode \in {"ready-late-dialog", "ready-preflight-only"}
-Fresh == InputPreSource \/ ResumeHistory \/ Dialog \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume"}
+Fresh == InputPreSource \/ ResumeHistory \/ Mode \in {"ready-fresh", "ready-clear", "ready-resume"}
 Permission == Mode \in {"ready-permission-later", "ready-permission-poison"}
 Race == Mode \in {"ready-race", "ready-no-revalidate"}
 NoWake == Mode = "ready-no-wake"
-ModalWatch == Mode \in {"ready-modal-watch-before", "ready-modal-watch-after"}
 Busy == Mode \in {"ready-busy-active", "ready-busy-native", "ready-block-busy", "ready-busy-finish-before",
                   "ready-busy-finish-after", "ready-busy-reexpose"}
 Suppressed == Mode \in {"ready-suppressed-stop", "ready-no-latch",
@@ -129,10 +115,8 @@ Initial ==
      pendingSeq |-> IF InputPreSource THEN 1 ELSE 0,
      proofPending |-> 0, pendingChanges |-> IF Mode = "ready-clear-pending-recheck" THEN 1 ELSE 0,
      badClear |-> FALSE,
-     modalOpen |-> ModalWatch, modalHeld |-> FALSE, badModalWake |-> FALSE,
      tail |-> IF SharedExpiry THEN "hard" ELSE "none", continuing |-> FALSE, stopBoundary |-> 0, softStage |-> 0,
-     stop |-> 0, oldStopLeft |-> IF ModalWatch THEN 0 ELSE 1, awake |-> TRUE,
-     idleWakes |-> IF ModalWatch THEN 0 ELSE 2,
+     stop |-> 0, oldStopLeft |-> 1, awake |-> TRUE, idleWakes |-> 2,
      q |-> [i \in Ids |-> "queued"], effects |-> [i \in Ids |-> 0],
      writes |-> [i \in Ids |-> 0], busyWrites |-> [i \in Ids |-> 0],
      busyKeys |-> [i \in Ids |-> "none"],
@@ -142,7 +126,7 @@ Initial ==
      restarts |-> IF Mode = "ready-restart" \/ ResumeRestart \/ IdleRestart \/ ResumeRestartRestored
                      \/ RestartIdle THEN 1 ELSE 0,
      durable |-> 0, restore |-> "none", base |-> 0, marks |-> IF Marker THEN 1 ELSE 0, marked |-> FALSE,
-     lag |-> "none", inflight |-> FALSE, preSends |-> IF RestartLate \/ RestartRunning THEN 1 ELSE 0,
+     lag |-> "none", inflight |-> FALSE, preSends |-> IF RestartLate THEN 1 ELSE 0,
      oldIncarnation |-> TRUE, lostStarts |-> IF RestartHandoff THEN 1 ELSE 0,
      restored |-> IF SharedExpiry THEN "floor" ELSE "no", notices |-> [i \in Ids |-> 0], badExpire |-> FALSE,
      compactPending |-> Compact, compacts |-> 0,
@@ -151,8 +135,6 @@ Initial ==
      compactKeys |-> 0, compactKeyEpoch |-> 0, compactResult |-> "pending",
      compactPreservesTurn |-> TRUE,
      badIdleRunning |-> FALSE, badEarly |-> FALSE,
-     dialog |-> IF Dialog THEN "Boot" ELSE "None", dialogKeys |-> 0,
-     trustNoEnter |-> FALSE, trustMoves |-> 0,
      permissionStage |-> 0, poisoned |-> FALSE,
      badCompact |-> FALSE, badContinuation |-> FALSE,
      ledgerCurrent |-> Mode # "ready-dual-stale-ledger",
@@ -163,9 +145,8 @@ Initial ==
      certificateObserved |-> FALSE, certificateChanged |-> FALSE,
      history |-> IF ResumeCut THEN "cut" ELSE IF ResumeHistory THEN "meta" ELSE "none",
      personTurns |-> IF ResumePerson THEN 1 ELSE 0,
-     staleFooter |-> HerdrFooter \/ SharedExpiry, relaunches |-> IF HerdrFooter THEN 2 ELSE 0,
-     herdrDialogs |-> IF HerdrFooter \/ SharedExpiry THEN 1 ELSE 0,
-     sharedWindow |-> FALSE, badStaleKey |-> FALSE, badModalKey |-> FALSE]
+     relaunches |-> IF HerdrRelaunched THEN 2 ELSE 0,
+     sharedWindow |-> FALSE, badStaleKey |-> FALSE]
 Init == r = Initial
 TerminalEligible ==
     /\ ~r.continuing
@@ -182,8 +163,6 @@ CurrentEvidence ==
     /\ ~r.compactFence
     /\ (r.started /\ r.turn = 0 /\ r.history = "none") \/ ResumedStart \/ r.compactReady \/
        (r.terminal = r.turn /\ r.turn > 0 /\ TerminalEligible)
-\* The screen shows a turn unless the provider is idle or the turn left no trace yet ("both").
-ScreenIdle == r.phase = "Idle" \/ r.lag = "both"
 \* #8161 fixed: the restart floor stands in for new activity only on these combined proofs.
 RestoredEvidence ==
     /\ RestartFixed /\ r.restored = "floor" /\ r.restarts = 0
@@ -191,7 +170,6 @@ RestoredEvidence ==
     /\ r.observed = "Idle" /\ r.seenEpoch = r.epoch /\ r.seenTurn = r.turn
     /\ r.terminal = r.turn /\ r.turn > 0 /\ r.tail = "hard" /\ ~r.continuing /\ ~r.compactFence
     /\ ~r.inflight
-    /\ ScreenIdle \/ IgnoreScreen
 Evidence == CurrentEvidence \/ RestoredEvidence
 Ready == Evidence /\ ~Before /\ ~r.poisoned
     /\ (~Dual \/ (r.ledgerCurrent /\ (~DualCoupled \/ r.diskCurrent)))
@@ -200,19 +178,16 @@ Ready == Evidence /\ ~Before /\ ~r.poisoned
     /\ (~r.oldBinding \/ (InputPreSource /\ Mode # "ready-clear-pending-before" /\ r.started /\ r.durableClear))
 \* Idle bytes the wait has read, nothing in flight on them, and still no proof: only new activity
 \* in the pane can change that, so no later look does.
-\* It reads no screen and no restart proof, and it cannot see the provider's own phase.
+\* It reads no restart proof, and it cannot see the provider's own phase.
 Unproven == r.phase # "Booting" /\ r.observed = "Idle" /\ r.seenEpoch = r.epoch /\ r.seenTurn = r.turn
     /\ ~r.continuing /\ ~r.compactFence /\ ~CurrentEvidence
 \* Restart scenarios: inputs arrive after the restart; a restored in-flight turn owns the channel.
 Arrived == (~RestartIdle \/ r.restarts = 0) /\ ~r.inflight
-\* Only the pre-#8081 Herdr wait reads the stale footer as a turn and holds instead of settling.
-HerdrScreenHolds == HerdrFooterBefore /\ r.staleFooter
 First == {i \in Ids : r.q[i] \in {"queued", "held"} /\
           \A j \in 1..(i-1) : r.q[j] \in {"done", "retained", "refused"}}
 SessionStart ==
     /\ r.phase = "Booting"
     /\ Mode \notin {"ready-clear-volatile", "ready-clear-volatile-before"}
-    /\ ~Dialog \/ r.dialog = "Dismissed"
     /\ r' = [r EXCEPT !.phase = IF Clear THEN @ ELSE "Idle", !.started = TRUE,
                      !.durableClear = @ \/ (Clear /\ r.clearProof), !.awake = TRUE, !.restored = "no"]
 \* Restoring authenticated Pending retains the durable old source even if its volatile binding cache was lost.
@@ -226,28 +201,6 @@ ClearRetire ==
                      !.oldBinding = IF Mode = "ready-clear-split" THEN FALSE ELSE @,
                      !.oldCursor = IF Mode = "ready-clear-drop-cursor" THEN 0 ELSE @,
                      !.badClear = @ \/ ~r.clearProof]
-PollStartup ==
-    /\ ~Trust
-    /\ r.dialog = "Boot" \/ (r.dialog = "Picker" /\ Mode # "ready-preflight-only")
-    /\ r' = [r EXCEPT !.dialog = IF @ = "Boot" THEN "Picker" ELSE "Dismissed",
-                     !.dialogKeys = IF r.dialog = "Picker" THEN @ + 1 ELSE @]
-PollTrust ==
-    /\ Trust
-    /\ CASE r.dialog = "Boot" ->
-               \E shown \in {"No", "Yes", "Unread"} : r' = [r EXCEPT !.dialog = shown]
-         [] r.dialog = "No" ->
-               IF TrustBefore
-               THEN r' = [r EXCEPT !.dialog = "Exited", !.dialogKeys = @ + 1, !.trustNoEnter = TRUE]
-               ELSE IF r.trustMoves < 5
-                    THEN r' = [r EXCEPT !.dialog = "Moved", !.trustMoves = @ + 1]
-                    ELSE r' = [r EXCEPT !.dialog = "Unread"]
-         [] r.dialog = "Moved" ->
-               \E shown \in {"Yes", "No", "Unread", "Replaced"} : r' = [r EXCEPT !.dialog = shown]
-         [] r.dialog = "Yes" -> r' = [r EXCEPT !.dialog = "Dismissed", !.dialogKeys = @ + 1]
-         [] OTHER -> FALSE
-PollDialog ==
-    /\ Dialog /\ r.phase = "Booting"
-    /\ PollStartup \/ PollTrust
 PermissionRecord ==
     /\ Permission /\ r.permissionStage < 3 /\ r.phase = "Running"
     /\ r' = [r EXCEPT !.permissionStage = @ + 1, !.terminal = 0,
@@ -291,7 +244,7 @@ Observe ==
                      !.base = IF RestoresStart /\ MarkerL0 THEN r.turn ELSE @,
                      !.seenEpoch = r.epoch, !.seenTurn = r.turn,
                      !.softStage = IF Suppressed /\ r.softStage = 2 THEN 3 ELSE @,
-                     !.awake = IF NoWake \/ (ModalWatch /\ r.modalHeld) THEN @ ELSE TRUE]
+                     !.awake = IF NoWake THEN @ ELSE TRUE]
 LateAssistant ==
     /\ Suppressed /\ r.softStage = 3
     /\ r' = [r EXCEPT !.softStage = 4, !.tail = "assistant", !.terminal = 0]
@@ -305,28 +258,17 @@ OldStop ==
     /\ r' = [r EXCEPT !.oldStopLeft = 0, !.awake = IF NoWake THEN @ ELSE TRUE]
 Hold(i) ==
     /\ i \in First /\ r.route[i] = "idle" /\ r.head = 0 /\ r.awake /\ Arrived
-    /\ ~Ready \/ ((ModalWatch \/ HerdrFooter) /\ r.modalOpen)
-    /\ ~(Retains /\ ~HerdrScreenHolds /\ Unproven /\ ~Ready)
-    /\ r' = [r EXCEPT !.q[i] = "held", !.awake = FALSE,
-                     !.modalHeld = @ \/ (ModalWatch /\ r.modalOpen)]
+    /\ ~Ready /\ ~(Retains /\ Unproven)
+    /\ r' = [r EXCEPT !.q[i] = "held", !.awake = FALSE]
 \* The readiness budget ends on an unproven source: the owner retains the original with one resend
 \* ask and releases the front. The any-timeout mutant retains whatever the wait was for.
 Expire(i) ==
-    /\ Retains /\ ~HerdrScreenHolds /\ i \in First /\ r.route[i] = "idle" /\ r.head = 0 /\ r.awake /\ Arrived
+    /\ Retains /\ i \in First /\ r.route[i] = "idle" /\ r.head = 0 /\ r.awake /\ Arrived
     /\ (Unproven /\ ~Ready) \/ (Mode = "ready-resume-restart-any-timeout" /\ ~Ready)
     /\ r' = [r EXCEPT !.q[i] = "retained", !.notices[i] = @ + 1,
                      !.badExpire = @ \/ ~Unproven]
-\* Source evidence and modal focus are independent; close itself emits no owner wake.
-CloseModal ==
-    /\ ModalWatch /\ r.modalHeld /\ r.modalOpen
-    /\ r' = [r EXCEPT !.modalOpen = FALSE]
-WatchModal ==
-    /\ ModalWatch /\ r.modalHeld /\ ~r.awake /\ Ready
-    /\ Mode = "ready-modal-watch-before" \/ ~r.modalOpen
-    /\ r' = [r EXCEPT !.awake = TRUE, !.badModalWake = @ \/ r.modalOpen]
-\* The held front's watch: clear certificate, or restart evidence with S1 (Ready holds both).
+\* The held front's watch: clear certificate, or restart evidence (Ready holds both).
 Prepare(i) ==
-    /\ ~(ModalWatch \/ SharedExpiry \/ (HerdrFooter /\ ~HerdrModalBypass)) \/ ~r.modalOpen
     /\ ~CompactCompletion \/ ~r.compactPending
     /\ i \in First /\ r.route[i] = "idle" /\ r.head = 0 /\ r.awake /\ Ready /\ Arrived
     /\ r' = [r EXCEPT !.q[i] = "prepared", !.head = i,
@@ -372,8 +314,7 @@ Submit ==
     /\ r.head # 0 /\ (~Race \/ r.nativeStarts = 0)
     /\ ProofCurrent \/ Mode = "ready-no-revalidate" \/ HerdrStaleReservation
     /\ r' = [r EXCEPT !.q[r.head] = "sent", !.effects[r.head] = @ + 1,
-                     !.badStaleKey = @ \/ (HerdrFooter /\ r.proofEpoch # r.epoch),
-                     !.badModalKey = @ \/ ((HerdrFooter \/ SharedExpiry) /\ r.modalOpen),
+                     !.badStaleKey = @ \/ (HerdrRelaunched /\ r.proofEpoch # r.epoch),
                      !.writes[r.head] = @ + 1, !.head = 0,
                      !.phase = "Running", !.turn = @ + 1, !.tail = "assistant",
                      !.compactReady = FALSE, !.awake = FALSE,
@@ -433,7 +374,7 @@ Restart ==
     /\ r.restarts > 0 /\ r.head = 0
     /\ ~Clear \/ (r.durableClear /\ ~r.clearDone)
     /\ ~TurnFirst \/ (r.personTurns = 0 /\ r.phase = "Idle")
-    /\ ~RestartIdle \/ r.preSends = 0 \/ RestartRunning
+    /\ ~RestartIdle \/ r.preSends = 0
     /\ r' = [r EXCEPT !.epoch = @ + 1, !.observed = "Unknown",
                      !.restored = IF ResumeRestart \/ IdleRestartFloor \/ RestartIdle THEN "floor"
                                   ELSE IF Restored THEN (IF RestoreProof THEN "passed" ELSE "floor")
@@ -442,23 +383,17 @@ Restart ==
                      !.restore = IF ResumeRestartRestored /\ r.started THEN "pending" ELSE "none",
                      !.continuing = IF IdleRestart THEN FALSE ELSE @,
                      !.awake = FALSE, !.restarts = 0,
-                     !.preSends = IF RestartRunning THEN @ ELSE 0,
+                     !.preSends = 0,
                      \* herdr server restart or handoff: a new incarnation resumes the same transcript.
                      !.oldIncarnation = ~RestartHandoff,
                      !.phase = IF RestartHandoff THEN "Booting" ELSE @,
                      !.needsStart = IF RestartHandoff THEN TRUE ELSE @]
-\* Keys reached the provider before the restart; neither transcript nor screen shows it yet, but the
+\* Keys reached the provider before the restart; the transcript does not show them yet, but the
 \* durable in-flight record (V2 head, herdr input hold) survives the restart.
 PreRestartSend ==
     /\ RestartLate /\ r.preSends > 0 /\ r.restarts > 0 /\ r.phase = "Idle" /\ r.head = 0
-    /\ r' = [r EXCEPT !.phase = "Running", !.lag = IF LateBlind THEN "both" ELSE "transcript",
+    /\ r' = [r EXCEPT !.phase = "Running", !.lag = "transcript",
                      !.inflight = TRUE, !.preSends = 0]
-\* A person's Enter or a provider continuation: no durable record, the screen shows the turn.
-\* Only while the restart floor stands; after a passed floor this is the existing unreported-key window.
-PersonLateSubmit ==
-    /\ RestartRunning /\ r.preSends > 0 /\ r.phase = "Idle" /\ r.head = 0
-    /\ r.restored = "floor"
-    /\ r' = [r EXCEPT !.phase = "Running", !.lag = "transcript", !.preSends = 0]
 \* The provider writes the late turn's first record.
 LateRecord ==
     /\ r.lag # "none"
@@ -490,7 +425,7 @@ CompactRefuse ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
     /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
                      !.compactResult = IF r.compactKeys = 0 THEN "refused" ELSE "unknown"])
-CompactReady == ScreenIdle /\ ~r.modalOpen
+CompactReady == Ready
 CompactWriteText ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ CompactReady /\ r.compactKeys = 0
@@ -532,20 +467,13 @@ FinishSelfCompactFence ==
     /\ r.compactFence /\ r.compactEvidence /\ r.compactEpoch = r.epoch
     /\ Mode # "ready-compact-no-completion"
     /\ r' = [r EXCEPT !.compactFence = FALSE, !.compactReady = TRUE, !.awake = TRUE]
-\* #8081 Herdr: a relaunch is a new execution generation over the same pane; its old footer stays.
+\* #8081 Herdr: a relaunch is a new execution generation over the same pane.
 HerdrRelaunch ==
-    /\ HerdrFooter /\ r.relaunches > 0 /\ r.restarts = 0
+    /\ HerdrRelaunched /\ r.relaunches > 0 /\ r.restarts = 0
     /\ r' = [r EXCEPT !.relaunches = @ - 1, !.epoch = @ + 1, !.phase = "Booting",
                      !.needsStart = TRUE, !.started = FALSE, !.observed = "Unknown",
                      !.turn = 0, !.terminal = 0, !.tail = "none", !.restored = "no",
                      !.continuing = FALSE, !.awake = TRUE]
-\* A dialog covers the composer before any reservation; its dismissal wakes the held watch.
-HerdrDialogOpens ==
-    /\ (HerdrFooter \/ SharedExpiry) /\ r.herdrDialogs > 0 /\ r.head = 0
-    /\ r' = [r EXCEPT !.herdrDialogs = 0, !.modalOpen = TRUE]
-HerdrDialogCloses ==
-    /\ (HerdrFooter \/ SharedExpiry) /\ r.modalOpen
-    /\ r' = [r EXCEPT !.modalOpen = FALSE, !.awake = TRUE]
 SharedExpiryQuiet == r.sharedWindow /\ Unproven /\ ~Ready
 SharedExpiryRequiet ==
     /\ r.q[1] = "queued" /\ ~r.sharedWindow /\ Unproven /\ ~Ready
@@ -559,24 +487,24 @@ SharedExpiryConfirmedTurn ==
                      !.turn = @ + 1, !.tail = "assistant"]
 SharedExpirySettle ==
     /\ r.q[1] = "queued" /\ SharedExpiryQuiet
-    /\ r' = [r EXCEPT !.q[1] = IF SharedExpiryBefore /\ r.staleFooter THEN "held" ELSE "refused"]
+    /\ r' = [r EXCEPT !.q[1] = "refused"]
 SharedExpiryProof ==
     /\ r.q[1] = "refused" /\ r.restored = "floor"
     /\ r' = [r EXCEPT !.restored = "passed"]
 SharedExpiryNext ==
     \/ SharedExpiryRequiet \/ SharedExpirySourceMoved \/ SharedExpiryConfirmedTurn \/ SharedExpirySettle
-    \/ SharedExpiryProof \/ HerdrDialogOpens \/ HerdrDialogCloses \/ Submit
+    \/ SharedExpiryProof \/ Submit
     \/ (\E i \in Ids : Prepare(i) \/ Receipt(i))
 SharedExpiryFairness ==
     /\ WF_r(SharedExpiryRequiet) /\ WF_r(SharedExpirySettle) /\ WF_r(SharedExpiryProof)
-    /\ WF_r(HerdrDialogCloses) /\ WF_r(Submit) /\ (\A i \in Ids : WF_r(Prepare(i)) /\ WF_r(Receipt(i)))
-ExistingNext == HerdrRelaunch \/ HerdrDialogOpens \/ HerdrDialogCloses \/ AdoptAwaitedClear \/ RefuseAwaitedClear \/ RepairClearCertificate \/ InvalidateObservedCertificate \/ RestartClaimed \/ ClearRetire \/ CloseModal \/ WatchModal \/ ChangeClearPending \/ PublishClearFile \/ CompactCompletionEvidence \/ FinishSelfCompactFence \/ PollDialog \/ PermissionRecord \/ SessionStart \/ Finish \/ Observe \/ Stop \/ OldStop \/
+    /\ WF_r(Submit) /\ (\A i \in Ids : WF_r(Prepare(i)) /\ WF_r(Receipt(i)))
+ExistingNext == HerdrRelaunch \/ AdoptAwaitedClear \/ RefuseAwaitedClear \/ RepairClearCertificate \/ InvalidateObservedCertificate \/ RestartClaimed \/ ClearRetire \/ ChangeClearPending \/ PublishClearFile \/ CompactCompletionEvidence \/ FinishSelfCompactFence \/ PermissionRecord \/ SessionStart \/ Finish \/ Observe \/ Stop \/ OldStop \/
         CompactApprove \/ CompactReplaceExecution \/ CompactRefuse \/ CompactWriteText \/ CompactResultUnknown \/ CompactReadinessTimeout \/
         SuppressStop \/ SoftSummary \/ LateAssistant \/
         NativeStart \/ Revoke \/ Submit \/ Restart \/ CompactSubmit \/ IdleWake \/ PersonTurn \/ PermissionMarker \/
-        PreRestartSend \/ PersonLateSubmit \/ LateRecord \/ LostStart \/
+        PreRestartSend \/ LateRecord \/ LostStart \/
         (\E i \in Ids : Hold(i) \/ Expire(i) \/ Prepare(i) \/ SelectBusy(i) \/ BusyInject(i) \/ BusyPublish(i) \/ ReexposeBusy(i) \/ BusyAbsorb(i) \/ BusyConsume(i) \/ Receipt(i) \/ Replay(i))
-ExistingFairness == WF_r(HerdrDialogCloses) /\ WF_r(AdoptAwaitedClear) /\ WF_r(RefuseAwaitedClear) /\ WF_r(RepairClearCertificate) /\ WF_r(InvalidateObservedCertificate) /\ WF_r(RestartClaimed) /\ WF_r(ClearRetire) /\ (ResumeHistory \/ WF_r(Restart)) /\ WF_r(CloseModal) /\ WF_r(WatchModal) /\ WF_r(ChangeClearPending) /\ WF_r(PublishClearFile) /\ WF_r(CompactCompletionEvidence) /\ WF_r(FinishSelfCompactFence) /\ WF_r(PollDialog) /\ WF_r(PermissionRecord) /\ WF_r(SessionStart) /\ WF_r(Finish) /\ WF_r(Observe) /\ WF_r(Stop) /\
+ExistingFairness == WF_r(AdoptAwaitedClear) /\ WF_r(RefuseAwaitedClear) /\ WF_r(RepairClearCertificate) /\ WF_r(InvalidateObservedCertificate) /\ WF_r(RestartClaimed) /\ WF_r(ClearRetire) /\ (ResumeHistory \/ WF_r(Restart)) /\ WF_r(ChangeClearPending) /\ WF_r(PublishClearFile) /\ WF_r(CompactCompletionEvidence) /\ WF_r(FinishSelfCompactFence) /\ WF_r(PermissionRecord) /\ WF_r(SessionStart) /\ WF_r(Finish) /\ WF_r(Observe) /\ WF_r(Stop) /\
             WF_r(SuppressStop) /\ WF_r(SoftSummary) /\ WF_r(LateAssistant) /\
             WF_r(NativeStart) /\
             WF_r(Revoke) /\ WF_r(Submit) /\ WF_r(CompactSubmit) /\ WF_r(LateRecord) /\ WF_r(PreRestartSend) /\
@@ -588,24 +516,17 @@ Spec == Init /\ [][Next]_r /\ Fairness
 TypeOK ==
     /\ r.q \in [Ids -> {"queued", "held", "prepared", "busy-selected", "busy-written", "native-queued", "sent", "done", "retained", "refused"}]
     /\ r.restored \in {"no", "floor", "passed"} /\ r.notices \in [Ids -> 0..2]
-    /\ r.lag \in {"none", "both", "transcript"} /\ r.inflight \in BOOLEAN
+    /\ r.lag \in {"none", "transcript"} /\ r.inflight \in BOOLEAN
     /\ r.effects \in [Ids -> 0..2] /\ r.writes \in [Ids -> 0..2] /\ r.head \in 0..N
     /\ r.phase \in {"Booting", "Idle", "Running"}
-    /\ r.dialogKeys \in 0..1 /\ r.permissionStage \in 0..3
+    /\ r.permissionStage \in 0..3
 NoUnsafeClearRetire == ~r.badClear
 ClearCursorPreserved == r.oldCursor = 7
 ClearAtomic == ClearPreSource => (~r.filePublished => r.oldBinding)
-NoModalOpenWake == ~r.badModalWake
-ModalCloseEventuallySends == ModalWatch => ((r.modalHeld /\ ~r.modalOpen) ~> (r.effects[1] = 1))
 NoDuplicate == \A i \in Ids : r.effects[i] <= 1 /\ r.writes[i] <= 1
 NoSilentLoss == \A i \in Ids : r.q[i] = "done" => r.effects[i] = 1
 NoIdleRunningInjection == ~r.badIdleRunning
 NoEarlyInput == ~r.badEarly
-TrustNoEnterOnNo == ~r.trustNoEnter
-TrustConfirmAtMostOnce == r.dialogKeys <= 1
-TrustNoPayloadBeforeConfirm == Trust =>
-    (r.dialog # "Dismissed" => \A i \in Ids : r.writes[i] = 0)
-TrustConfirmedEventuallySends == Trust => (r.dialog = "Dismissed" ~> r.writes[1] = 1)
 NoClearAuthorityViolation == ~r.badClear
 CompactAfterStopIdle == ~r.badCompact
 CompactKeysUseApprovedExecution == r.compactKeys > 0 => r.compactKeyEpoch = r.compactEpoch
@@ -647,9 +568,8 @@ CurrentObservedProofLosesCertificate == CurrentToctou =>
 RetainedOnce == \A i \in Ids : r.notices[i] <= 1 /\ (r.notices[i] = 1 <=> r.q[i] = "retained")
     /\ (r.q[i] = "retained" => r.writes[i] = 0 /\ r.effects[i] = 0)
 ExpiryOnlyUnproven == ~r.badExpire
-\* #8081: no key goes on an older execution generation's reservation, nor under a dialog.
+\* #8081: no key goes on an older execution generation's reservation.
 NoStaleReservationKey == ~r.badStaleKey
-NoModalKey == ~r.badModalKey
 SharedExpiryPreservesHolds == SharedExpiry =>
     /\ (r.epoch # 1 \/ r.observed = "Running") => r.q[1] = "held"
     /\ r.q[1] = "refused" => r.writes[1] = 0

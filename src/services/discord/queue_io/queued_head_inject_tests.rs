@@ -1111,14 +1111,13 @@ async fn s2b_a_definite_not_sent_releases_the_head_after_the_effect_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(6_813_426, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    fixture.pane.menu();
+    let _composer = fixture.pane.hold_composer();
     let before = payloads(items(fixture.disk()));
     let before_queue = format!("{:?}", fixture.queue().await);
     let (after_effect, resume) = inject_hook::park_queued(fixture.channel.get(), "after_effect");
     let caller = fixture.spawn_kick();
     reached(&after_effect).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "may_have_sent");
-    assert!(fixture.pane.host_reads() > 0);
     assert!(fixture.pane.keys().is_empty());
     resume.notify_one();
     caller.await.unwrap();
@@ -1239,18 +1238,12 @@ async fn a_parked_head_is_never_typed_and_a_reserved_head_still_holds_the_order_
     assert_eq!(fixture.pane.host_calls(), 0);
 }
 
-/// A menu over a busy pane keeps the queued head and types nothing, however often it is kicked;
-/// the person is told once.
 #[tokio::test(flavor = "current_thread")]
-async fn menu_keeps_the_queued_head_without_any_key_pg() {
+async fn a_composer_in_use_keeps_the_queued_head_without_any_key_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::new(7_314_201, "all").await;
     let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    let original = std::fs::read_to_string(fixture.pane.path("cap.before")).unwrap();
-    fixture.pane.set(
-        "cap.before",
-        &format!("Run this tool? allow / deny\n{original}"),
-    );
+    let _composer = fixture.pane.hold_composer();
     let before = fixture.queue().await;
     let deps = router::IntakeDeps {
         http: &fixture.http,
@@ -1267,7 +1260,7 @@ async fn menu_keeps_the_queued_head_without_any_key_pg() {
                 fixture.channel,
                 None,
                 Some(|_, _| true),
-                "menu-held"
+                "composer-in-use"
             )
             .await
         );
@@ -1276,41 +1269,6 @@ async fn menu_keeps_the_queued_head_without_any_key_pg() {
         assert_eq!(fixture.queue().await.len(), before.len());
     }
     assert_eq!(fixture.preparation_notices().await, 1);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unread_idle_composer_leaves_the_queued_head_unsent_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = Fixture::new(7_314_202, "all").await;
-    let _gate = router::busy_inject_support::open_gate(fixture.channel.get());
-    fixture.pane.set("cap.before", "unrecognized composer");
-    fixture.pane.set(
-        InjectPane::TRANSCRIPT,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-    );
-    let before = fixture.queue().await;
-    let deps = router::IntakeDeps {
-        http: &fixture.http,
-        cache: None,
-        ctx_for_chained_dispatch: None,
-        shared: &fixture.shared,
-        token: "s2b-test-token",
-    };
-    assert!(
-        !crate::services::discord::queue_io::queued_head_inject::try_busy(
-            &deps,
-            &ProviderKind::Claude,
-            fixture.channel,
-            None,
-            Some(|_, _| true),
-            "idle-unread"
-        )
-        .await
-    );
-    assert!(fixture.pane.keys().is_empty());
-    let after = fixture.queue().await;
-    assert_eq!(format!("{after:?}"), format!("{before:?}"));
-    assert_eq!(fixture.preparation_notices().await, 0);
 }
 
 #[cfg(unix)]
@@ -1480,7 +1438,6 @@ async fn queued_busy_injection_marks_committed_source(observed: bool) {
     if let Some(presence) = presence {
         let transcript =
             std::fs::read_to_string(fixture.pane.path(InjectPane::TRANSCRIPT)).unwrap();
-        fixture.pane.idle();
         fixture.pane.set(
             InjectPane::TRANSCRIPT,
             &format!("{transcript}{{\"type\":\"system\",\"subtype\":\"turn_duration\"}}\n"),

@@ -354,7 +354,6 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
     let transcript = std::fs::read_to_string(idle.pane.path(InjectPane::TRANSCRIPT)).unwrap();
     let ended = format!("{transcript}{{\"type\":\"result\"}}\n");
     idle.pane.set(InjectPane::TRANSCRIPT, &ended);
-    idle.pane.idle();
     queue_io::kick_queued_only_channel_if_context_available(
         &idle.shared,
         &CLAUDE,

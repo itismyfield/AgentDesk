@@ -613,11 +613,6 @@ async fn the_route_appends_once_to_an_attached_composer_pg() {
     .await;
     let draft = "  사람 초안 첫 줄\n\n  둘째 줄 — 그대로 보존";
     let mut outside = InjectPane::new(agents[0].1, "external");
-    let screen = outside
-        .read("cap.before")
-        .unwrap()
-        .replace("❯\u{00a0}", &format!("❯\u{00a0}{draft}"));
-    outside.set("cap.before", &screen);
     outside.bind_hosted(&pool, &shared.token_hash).await;
     outside.set("composer", draft);
     let app = router(Some(pool), Some(registry));
@@ -1168,8 +1163,7 @@ mod s1a {
         f.assert_calls(1);
 
         let pane = f.pane().await;
-        // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
-        pane.menu();
+        let _composer = pane.hold_composer();
         inject_hook::fault_handback(f.channel, inject_hook::HandbackFault::AnswerLost);
         let lost = input(
             Some("lost-handback"),

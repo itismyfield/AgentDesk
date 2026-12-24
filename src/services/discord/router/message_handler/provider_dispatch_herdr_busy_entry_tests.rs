@@ -154,13 +154,6 @@ fn assert_idle_source(
         target.execution_alive(),
         "the captured physical execution is still alive"
     );
-    let capture = target
-        .capture_ansi(-80)
-        .expect("the initial physical pane remains readable");
-    assert!(
-        !crate::services::claude_tui::busy_inject::modal(&capture),
-        "the initial pane is not modal"
-    );
     assert_eq!(
         cutover::peek_o_owns_tui_output_for_channel(CHANNEL, Some(RuntimeHandoffKind::ClaudeTui)),
         Ok(true)
@@ -671,18 +664,6 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read", "read": {
-            "pane_id":PANE, "source":"recent_unwrapped", "text":screen.replace("Baked", "Thinking"),
-            "revision":2, "truncated":false
-        }}),
-    );
     let HostedRecord::Known(old_record) = fx.record() else {
         panic!("a known Bound source")
     };
@@ -848,10 +829,6 @@ fn assert_registered_source_unverified(
         .target(record)
         .expect("the Bound target resolves");
     assert!(target.execution_alive());
-    let capture = target
-        .capture_ansi(-80)
-        .expect("the physical source is readable");
-    assert!(!crate::services::claude_tui::busy_inject::modal(&capture));
     assert_eq!(
         cutover::peek_o_owns_tui_output_for_channel(CHANNEL, Some(RuntimeHandoffKind::ClaudeTui)),
         Ok(true)
@@ -1019,17 +996,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     );
     assert!(
         crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path).is_busy()
-    );
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read","read":{
-            "pane_id":PANE,"source":"recent_unwrapped",
-            "text":screen.replace("Baked","Thinking"),"revision":2,"truncated":false}}),
     );
     let heads = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen = heads.clone();
