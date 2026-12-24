@@ -7,6 +7,7 @@
 //! `terminal_usage` child and resolves through the parent glob below.
 
 use super::*;
+use crate::domain::provider_error::{FailureEvidence, claude_failure};
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, OpenPrompts,
 };
@@ -30,7 +31,8 @@ pub struct StreamLineState {
     /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
-    pub stdout_error: Option<(String, String)>,
+    pub stdout_error: Option<(String, Option<bool>)>,
+    claude_failure: Option<FailureEvidence>,
     pub tool_use_names: HashMap<String, String>,
     pub task_starts: HashMap<String, TaskStartInfo>,
     /// #3281 observability-only harvest counters (never gate delivery); see
@@ -237,8 +239,12 @@ fn process_stream_line_with_body_policy(
                 state.last_session_id = session_id.clone();
             }
         }
-        StreamMessage::Error { message, .. } => {
-            state.stdout_error = Some((message.clone(), line.to_string()));
+        StreamMessage::Error {
+            message,
+            recorded_limit,
+            ..
+        } => {
+            state.stdout_error = Some((message.clone(), *recorded_limit));
             return true;
         }
         _ => {}
@@ -432,10 +438,13 @@ pub fn parse_stream_message_with_state(
             None
         }
         "result" => {
-            if let Some(error_message) = crate::domain::provider_error::claude_result_error(json) {
+            if let Some((message, failure)) =
+                crate::domain::provider_error::claude_result_error(json)
+            {
                 return Some(StreamMessage::Error {
-                    message: error_message,
-                    stdout: String::new(),
+                    message,
+                    recorded_limit: FailureEvidence::terminal(state.claude_failure, Some(failure))
+                        .and_then(FailureEvidence::limit),
                     stderr: String::new(),
                     exit_code: None,
                 });
@@ -465,8 +474,16 @@ pub fn observe_stream_context(json: &Value, state: &mut StreamLineState) {
         return;
     };
 
+    if json["isSidechain"] != true
+        && (msg_type == "user" || (msg_type == "system" && json["subtype"] == "init"))
+    {
+        state.claude_failure = None;
+    }
     match msg_type {
         "assistant" => {
+            if json["isSidechain"] != true {
+                state.claude_failure = claude_failure(json);
+            }
             let Some(content) = json
                 .get("message")
                 .and_then(|message| message.get("content"))

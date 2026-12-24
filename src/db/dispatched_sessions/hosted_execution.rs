@@ -46,13 +46,8 @@ pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
     )
 )";
 
-pub fn idle_cleanup_channel_scope() -> String {
-    format!(
-        "(
-        (s.thread_channel_id IS NULL AND BTRIM(s.session_key) !~ '-t[0-9]{{15,}}(-dev)?$')
-        OR (s.hosted_execution->>'state' = 'bound' AND {ROUTINE_THREAD_PROVENANCE})
-    )"
-    )
+pub fn idle_cleanup_minutes_sql() -> String {
+    format!("CASE WHEN {ROUTINE_THREAD_PROVENANCE} THEN 60 ELSE $1::text::numeric END")
 }
 
 /// One row's record as read; the raw value is the CAS expectation for the next write.

@@ -10,6 +10,7 @@ struct ClosingRun {
     started_at: DateTime<Utc>,
     checkpoint: Option<Value>,
     from_hook: bool,
+    pause_reason: Option<String>,
     one_shot: bool,
     expired: bool,
 }
@@ -56,7 +57,7 @@ impl RoutineStore {
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
             WITH locked AS (SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
-                   r.checkpoint, r.one_shot, r.expires_at,
+                   r.checkpoint, r.one_shot, r.expires_at, r.pause_reason,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
@@ -82,6 +83,7 @@ impl RoutineStore {
             started_at,
             checkpoint: previous_checkpoint,
             from_hook,
+            pause_reason,
             one_shot,
             expired,
         }) = target
@@ -146,9 +148,12 @@ impl RoutineStore {
             && decision_wait::decision_answer(&mut *tx, run_id)
                 .await?
                 .is_some();
+        let keep_manual = pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
+            && close.pause_reason == Some(PAUSE_REASON_FAILURE);
         let should_update_next_due_at = terminal.is_some()
             || answered_once
-            || (!from_hook
+            || (!keep_manual
+                && !from_hook
                 && (close.next_due_at.should_update() || scheduled_next_due_at.is_some()));
         let checkpoint = if expired {
             None
@@ -178,7 +183,7 @@ impl RoutineStore {
         } else {
             last_result
         })
-        .bind(terminal.is_some() || close.pause_routine)
+        .bind(terminal.is_some() || (close.pause_routine && !keep_manual))
         .bind(run_id)
         .bind(should_update_next_due_at)
         .bind(
@@ -322,7 +327,13 @@ mod tests {
         assert!(!store.input_admission_live(&claim.run_id).await.unwrap());
         assert!(matches!(
             store
-                .fail_agent_run(&claim.run_id, "expired before admission", None, false, true)
+                .fail_claimed_run(
+                    &claim.run_id,
+                    "expired before admission",
+                    None,
+                    false,
+                    Some(true)
+                )
                 .await
                 .unwrap(),
             CloseOutcome::Expired
