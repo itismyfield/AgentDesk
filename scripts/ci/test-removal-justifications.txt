@@ -1767,6 +1767,7 @@ adk-runtime services::tui_turn_state::tests::codex_turn_completed_is_turn_end | 
 adk-runtime services::tui_turn_state::tests::codex_turn_end_walks_back_across_trailing_session_meta | removed | #7651: 옛 중계의 턴 끝 추정을 삭제했다. 쉬는 표지에서만 비움을 허용하는 규칙은 drain_probe_accepts_at_rest_markers_and_refuses_streaming이 지킨다.
 adk-runtime services::turn_host::tests::an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finishes_pg | removed | #8705 T3: Replaced fallback expectations with explicit execution mode and fail-closed host tests.
 adk-runtime services::turn_host::tests::the_first_judgement_passes_only_a_tmux_policy_unread | removed | #8705 T3: Replaced fallback expectations with explicit execution mode and fail-closed host tests.
+adk-runtime services::turn_summary_line::tests::claude_record_rate_limit_precedence_matches_notice_and_footer | removed | #7651: claude_record_rate_limit_precedence_decides_the_footer(으)로 이름을 바꿔 남은 계약을 확인한다. 알림 문구는 삭제한 중계만 만들었다.
 agentdesk cli::args::tests::provider_cli_status_coexists_with_global_json | removed | i10202-unused-features-delete-mm-2-mm-fx (landing train): test removed by the item, justification row restored at assembly
 agentdesk cli::client::activity_tests::* | removed | #10202: activity CLI와 전용 기간 판독·표 렌더링 삭제
 agentdesk cli::client::connection_hint_tests::monitoring_env_hint_mentions_both_vars_in_priority_order | removed | #10202: monitoring CLI 전용 두 환경변수 연결 안내 삭제

@@ -180,10 +180,9 @@ pub fn read_claude_tui_output_file_until_result_with_harvest(
                 .is_ok()
         },
         move |state| {
-            if let Some((message, stdout_raw)) = &state.stdout_error {
+            if let Some(message) = &state.stdout_error {
                 let _ = error_sender.send(StreamMessage::Error {
                     message: message.clone(),
-                    stdout: stdout_raw.clone(),
                     stderr: String::new(),
                     exit_code: None,
                 });

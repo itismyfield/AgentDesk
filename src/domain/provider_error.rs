@@ -2,25 +2,82 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub(crate) fn claude_result_error(row: &Value) -> Option<String> {
+pub(crate) fn claude_result_error(row: &Value) -> Option<(String, FailureEvidence)> {
     if row["type"] != "result" || row["is_error"] != true {
         return None;
     }
-    Some(
-        row["errors"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|text| !text.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })
-            .filter(|text| !text.is_empty())
-            .or_else(|| row["result"].as_str().map(String::from))
-            .unwrap_or_else(|| "Unknown error".to_owned()),
-    )
+    let message = row["errors"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .filter(|text| !text.is_empty())
+        .or_else(|| row["result"].as_str().map(String::from))
+        .unwrap_or_else(|| "Unknown error".to_owned());
+    let failure = FailureEvidence::from_record(row, || has_account_quota_marker(&message));
+    Some((message, failure))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureEvidence {
+    Recorded(bool),
+    Diagnostic(bool),
+    Excluded,
+}
+
+impl FailureEvidence {
+    fn from_record(row: &Value, diagnostic: impl FnOnce() -> bool) -> Self {
+        if row["isSidechain"] == true || row["message"]["stop_reason"] == "refusal" {
+            Self::Excluded
+        } else if let Some(code) = row.get("error").filter(|code| !code.is_null()) {
+            Self::Recorded(code.as_str() == Some("rate_limit"))
+        } else {
+            Self::Diagnostic(diagnostic())
+        }
+    }
+
+    pub(crate) fn terminal(previous: Option<Self>, closing: Option<Self>) -> Option<Self> {
+        match (previous, closing) {
+            (_, Some(Self::Recorded(_) | Self::Excluded)) => closing,
+            (Some(Self::Recorded(_) | Self::Diagnostic(true)), _) => previous,
+            _ => closing.or(previous),
+        }
+    }
+
+    pub(crate) fn limit(self) -> Option<bool> {
+        match self {
+            Self::Recorded(limited) => Some(limited),
+            Self::Diagnostic(true) => Some(true),
+            Self::Diagnostic(false) => None,
+            Self::Excluded => Some(false),
+        }
+    }
+}
+
+pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
+    match row["type"].as_str()? {
+        "assistant"
+            if row["isApiErrorMessage"] == true
+                || (row["isApiErrorMessage"].is_null()
+                    && row["error"].as_str().is_some_and(|code| !code.is_empty())) =>
+        {
+            Some(FailureEvidence::from_record(row, || {
+                row["message"]["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|block| {
+                        block["type"] == "text"
+                            && block["text"].as_str().is_some_and(has_account_quota_marker)
+                    })
+                })
+            }))
+        }
+        "result" => claude_result_error(row).map(|(_, failure)| failure),
+        _ => None,
+    }
 }
 
 pub(crate) fn is_codex_quota_code(value: &str) -> bool {
@@ -99,6 +156,8 @@ pub(crate) fn has_account_quota_marker(diagnostic: &str) -> bool {
         Regex::new(
             r"(?x)\b(?:
             insufficient\s+quota|resource\s+exhausted
+            | the\s+provider\s+rate\s+limit\s+was\s+reached
+            | you've\s+hit\s+your\s+5\s+hour\s+limit
             | (?:quota|(?:usage|session|weekly|monthly|account|spending)\s+limits?
                 |(?:your|account(?:'s)?|organization(?:'s)?)\s+rate\s+limits?)
               \s+(?:(?:has\s+been|is|was)\s+)?(?:exceeded|exhausted|reached|depleted)

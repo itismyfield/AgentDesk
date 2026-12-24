@@ -239,3 +239,120 @@ fn footer_omits_unknown_or_unsafe_model_fields_and_keeps_independent_metadata() 
         assert_eq!(line, expected);
     }
 }
+
+#[test]
+fn claude_record_rate_limit_precedence_decides_the_footer() {
+    use crate::domain::provider_error::{FailureEvidence, claude_failure};
+    use serde_json::json;
+
+    let provider_limit = "The provider rate limit was reached";
+    let five_hour = "You've hit your 5-hour limit";
+    for (text, code, limited) in [
+        (provider_limit, None, true),
+        (
+            "API Error: Server is temporarily limiting requests (not your usage limit) · The provider rate limit was reached",
+            None,
+            true,
+        ),
+        (five_hour, None, true),
+        (
+            "You've hit your 5-hour limit · resets 7pm (Asia/Seoul)",
+            None,
+            true,
+        ),
+        ("HTTP 429", Some("rate_limit"), true),
+        ("New diagnostic", Some("rate_limit"), true),
+        ("context window", Some("rate_limit"), true),
+        (five_hour, Some("authentication_failed"), false),
+        ("HTTP 429", None, false),
+        (
+            "HTTP 429: Server is temporarily limiting requests (not your usage limit)",
+            None,
+            false,
+        ),
+        ("API connection timed out", None, false),
+    ] {
+        let mut assistant = json!({"type":"assistant", "isApiErrorMessage":true,
+            "message":{"content":[{"type":"text","text":text}]}});
+        let mut result = json!({"type":"result", "is_error":true, "result":text});
+        if let Some(code) = code {
+            assistant["error"] = json!(code);
+            result["error"] = json!(code);
+        }
+        for row in [&assistant, &result] {
+            assert_eq!(
+                render(claude_failure(row).unwrap().into(), None, None)
+                    .contains("계정 사용량 한도"),
+                limited,
+                "{row}"
+            );
+        }
+        assert_eq!(
+            FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
+                .and_then(FailureEvidence::limit),
+            code.map(|value| value == "rate_limit")
+                .or(limited.then_some(true)),
+            "{result}"
+        );
+
+        assistant["isApiErrorMessage"] = json!(false);
+        result["is_error"] = json!(false);
+        assert!(claude_failure(&assistant).is_none() && claude_failure(&result).is_none());
+    }
+
+    let error = json!({"type":"assistant", "isApiErrorMessage":true, "error":"rate_limit",
+        "message":{"content":[{"type":"text","text":five_hour}]}});
+    let mut sdk_error = error.clone();
+    sdk_error
+        .as_object_mut()
+        .unwrap()
+        .remove("isApiErrorMessage");
+    assert_eq!(
+        claude_failure(&sdk_error).and_then(FailureEvidence::limit),
+        Some(true)
+    );
+    let mut sidechain = error.clone();
+    sidechain["isSidechain"] = json!(true);
+    let mut refusal = error;
+    refusal["message"]["stop_reason"] = json!("refusal");
+    for row in [sidechain, refusal] {
+        assert_eq!(
+            claude_failure(&row).and_then(FailureEvidence::limit),
+            Some(false)
+        );
+    }
+
+    for (assistant_text, assistant_code, result_text, result_code, limited) in [
+        (
+            five_hour,
+            None,
+            "Request failed",
+            Some("authentication_failed"),
+            false,
+        ),
+        (
+            "Request failed",
+            Some("authentication_failed"),
+            five_hour,
+            None,
+            false,
+        ),
+        (
+            "New diagnostic",
+            Some("rate_limit"),
+            "Request failed",
+            None,
+            true,
+        ),
+    ] {
+        let assistant = json!({"type":"assistant","isApiErrorMessage":true,"error":assistant_code,
+            "message":{"content":[{"type":"text","text":assistant_text}]}});
+        let result =
+            json!({"type":"result","is_error":true,"result":result_text,"error":result_code});
+        assert_eq!(
+            FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
+                .and_then(FailureEvidence::limit),
+            Some(limited)
+        );
+    }
+}

@@ -129,7 +129,6 @@ impl From<CodexTurnError> for StreamMessage {
     fn from(error: CodexTurnError) -> Self {
         Self::Error {
             message: error.message,
-            stdout: String::new(),
             stderr: error.code,
             exit_code: None,
         }
@@ -226,8 +225,6 @@ pub enum StreamMessage {
     /// Error
     Error {
         message: String,
-        #[allow(dead_code)]
-        stdout: String,
         stderr: String,
         #[allow(dead_code)]
         exit_code: Option<i32>,

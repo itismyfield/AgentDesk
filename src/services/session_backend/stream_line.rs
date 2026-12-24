@@ -22,7 +22,7 @@ pub struct StreamLineState {
     /// terminal result event.
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
-    pub stdout_error: Option<(String, String)>,
+    pub stdout_error: Option<String>,
     pub tool_use_names: HashMap<String, String>,
     pub task_starts: HashMap<String, TaskStartInfo>,
     /// #3281 observability-only harvest counters (never gate delivery); see
@@ -186,7 +186,7 @@ pub fn process_claude_transcript_line(
             }
         }
         StreamMessage::Error { message, .. } => {
-            state.stdout_error = Some((message.clone(), line.to_string()));
+            state.stdout_error = Some(message.clone());
             return true;
         }
         _ => {}
@@ -320,10 +320,9 @@ fn parse_stream_message_with_state(json: &Value, state: &StreamLineState) -> Opt
             None
         }
         "result" => {
-            if let Some(error_message) = crate::domain::provider_error::claude_result_error(json) {
+            if let Some((message, _)) = crate::domain::provider_error::claude_result_error(json) {
                 return Some(StreamMessage::Error {
-                    message: error_message,
-                    stdout: String::new(),
+                    message,
                     stderr: String::new(),
                     exit_code: None,
                 });

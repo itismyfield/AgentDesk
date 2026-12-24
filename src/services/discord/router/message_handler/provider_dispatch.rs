@@ -112,7 +112,6 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
     tracing::error!("  [{}] PANIC: {}", scope, message);
     StreamMessage::Error {
         message: format!("Internal error (panic): {}", message),
-        stdout: String::new(),
         stderr: String::new(),
         exit_code: None,
     }
@@ -121,7 +120,6 @@ pub(super) fn producer_panic(scope: &str, info: Box<dyn std::any::Any + Send>) -
 pub(super) fn producer_error(error: String) -> StreamMessage {
     StreamMessage::Error {
         message: error,
-        stdout: String::new(),
         stderr: String::new(),
         exit_code: None,
     }
