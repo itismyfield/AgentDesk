@@ -188,7 +188,6 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     (channel_id, observed): (ChannelId, ClaimObservation),
     msg: &Message,
     intervention_text: &str,
-    _: (&[u64], health::UtilityBotUserIdResolution),
     already_noticed: bool,
     consumed: &consumed_commands::ConsumedCommands,
 ) -> MailboxEnqueueOutcome {
