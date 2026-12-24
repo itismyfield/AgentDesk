@@ -191,6 +191,17 @@ impl ChannelLaunchSettings {
     }
 }
 
+pub(in crate::services::discord) async fn channel_model_and_effort(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+) -> (Option<String>, Option<String>) {
+    channel_launch_settings(shared, channel)
+        .await
+        .model_and_effort(provider)
+        .await
+}
+
 async fn channel_launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
@@ -292,8 +303,6 @@ fn runtime_model_for_turn(
 
 mod effort;
 pub(super) mod provider_settings;
-#[cfg(test)]
-pub(in crate::services::discord) use effort::channel_model_and_effort;
 pub(in crate::services::discord) use effort::{
     channel_effort_level, effort_entry_choices, herdr_now, update_channel_effort,
     validate_effort_entry,

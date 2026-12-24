@@ -255,6 +255,15 @@ pub fn resolve_agy_binary() -> BinaryResolution {
     resolution
 }
 
+pub fn agy_command() -> Result<Command, String> {
+    let resolution = resolve_agy_binary();
+    let path = resolution.resolved_path.as_deref().ok_or("agy not found")?;
+    let mut command = Command::new(path);
+    apply_binary_resolution(&mut command, &resolution);
+    crate::config::test_instance::environment::configure_child_command(&mut command)?;
+    Ok(command)
+}
+
 pub fn probe_provider_binary_version(provider: &str) -> BinaryVersionProbe {
     let mut candidates = resolution::resolve_provider_binary_set(provider);
     if candidates.len() == 1 {

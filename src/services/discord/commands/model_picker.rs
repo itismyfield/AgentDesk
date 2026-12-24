@@ -4,7 +4,7 @@ use std::sync::Arc;
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
-use super::super::model_catalog::provider_supports_model_override;
+use super::super::model_catalog::{load_known_models, provider_supports_model_override};
 use super::super::{Context, Error, SharedData, check_auth};
 use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
@@ -72,6 +72,10 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
         "/model",
         provider = ctx.data().provider.as_str()
     );
+    if ctx.data().provider == ProviderKind::Antigravity {
+        ctx.defer().await?;
+        load_known_models(&ctx.data().provider).await;
+    }
     let view = build_model_picker_view(&ctx.data().shared, channel_id, &ctx.data().provider).await;
     let posted = ctx
         .send(

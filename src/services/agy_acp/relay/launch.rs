@@ -674,6 +674,7 @@ mod recorded_tests {
                 prompt: "original",
                 system: None,
                 model: None,
+                effort: None,
                 resume: None,
                 cancel,
                 budget: WAIT_CAP,

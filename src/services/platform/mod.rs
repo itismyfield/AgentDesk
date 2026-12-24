@@ -19,8 +19,9 @@ pub mod windows_job;
 
 pub use binary_resolver::active_provider_context;
 pub use binary_resolver::{
-    BinaryResolution, apply_binary_resolution, merged_runtime_path, probe_provider_binary_version,
-    resolve_agy_binary, resolve_provider_binary, with_provider_execution_context,
+    BinaryResolution, agy_command, apply_binary_resolution, merged_runtime_path,
+    probe_provider_binary_version, resolve_agy_binary, resolve_provider_binary,
+    with_provider_execution_context,
 };
 pub use dump_tool::capture_process_dump;
 mod instance_identity;

@@ -10,7 +10,6 @@ use anyhow::{Context, bail};
 use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::platform::apply_binary_resolution;
 use crate::services::provider_usage::{policy, snapshots};
 
 pub(crate) mod backoff;
@@ -156,7 +155,9 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
     loop {
         interval.tick().await;
         let Some(result) = antigravity_usage_tick(|| async {
-            let command = tokio::task::spawn_blocking(antigravity_usage_command).await??;
+            let command = tokio::task::spawn_blocking(crate::services::platform::agy_command)
+                .await?
+                .map_err(anyhow::Error::msg)?;
             fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
         })
         .await
@@ -203,19 +204,6 @@ fn config_uses_antigravity(config: &crate::config::Config) -> bool {
                     None => is_agy(key) && channel.target().is_some(),
                 })
     })
-}
-
-fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
-    let resolution = crate::services::platform::resolve_agy_binary();
-    let path = resolution
-        .resolved_path
-        .as_deref()
-        .context("agy not found")?;
-    let mut command = std::process::Command::new(path);
-    apply_binary_resolution(&mut command, &resolution);
-    crate::config::test_instance::environment::configure_child_command(&mut command)
-        .map_err(anyhow::Error::msg)?;
-    Ok(command)
 }
 
 async fn fetch_antigravity_usage(

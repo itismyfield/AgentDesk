@@ -9,6 +9,7 @@ mod idle;
 pub mod retention;
 pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
+pub use model::effort_suffix;
 pub mod plan;
 pub mod protocol;
 pub mod relay;

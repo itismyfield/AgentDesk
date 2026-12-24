@@ -304,6 +304,7 @@ impl Rig {
             let allowed = result.is_ok();
             assert!(
                 matches!(name, "cancel-queued" | "effort" | "usage-footer")
+                    || (name == "model" && data.provider == ProviderKind::Antigravity)
                     || self.writes.lock().unwrap().is_empty(),
                 "unexpected non-callback HTTP write"
             );
@@ -1055,6 +1056,65 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("ultra를 지원하지 않아"), "{said}");
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_model_and_effort_choices_follow_the_installed_agy_list() {
+    use std::os::unix::fs::PermissionsExt;
+    effort_fixture(async {
+        let rig = Rig::new_for_channel("example-ag").await;
+        let data = data(ProviderKind::Antigravity);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let models = [
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-low",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-high",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy");
+        let listed = models.map(|model| format!("{model}\tName of {model}\n"));
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = models ] || {{ echo 1.6.4; exit 0; }}\ncat <<'EOF'\n{}EOF\n",
+            listed.concat()
+        );
+        std::fs::write(&agy, script).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _bin = set("AGENTDESK_AGY_PATH", &agy);
+
+        let picker = rig.invoke(&data, "model", None).await;
+        let card = picker["messages"].as_array().unwrap().last().unwrap();
+        let options = card["components"][0]["components"][0]["options"].as_array();
+        let values = options.unwrap().iter().map(|option| &option["value"]);
+        assert_eq!(values.collect::<Vec<_>>(), models);
+
+        for (model, offered) in [
+            ("claude-opus-5-5-low", vec!["low", "high"]),
+            ("gemini-pro-orchestrator", vec![]),
+            ("gemini-4-neon-high", vec!["low", "high", "xhigh"]),
+        ] {
+            effort_model(&data, model);
+            assert_eq!(rig.effort_choices(&data, "").await, offered, "{model}");
+        }
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.contains("다음 턴부터 적용"), "{said}");
+        let read = crate::services::discord::commands::channel_model_and_effort;
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let provider = ProviderKind::Antigravity;
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched.as_deref(), Some("xhigh"));
+        effort_model(&data, "claude-opus-5-5-high");
+        let before = effort_state(&data).await;
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.starts_with("effort를 바꾸지 않았습니다"), "{said}");
+        assert_eq!(effort_state(&data).await, before);
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched, None);
     });
 }
 
