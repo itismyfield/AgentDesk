@@ -23,6 +23,8 @@ mod observe_memo;
 #[cfg(unix)]
 mod terminal_capture;
 #[cfg(unix)]
+use super::super::actor::native_input::ReceiptReply;
+#[cfg(unix)]
 use super::super::input_facts::native::receipt_note::{held, held_pending, unbound};
 use super::super::input_notices::NoticeOrigin;
 #[cfg(unix)]
@@ -717,7 +719,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::tui_o::writer) fn native_state(&self) -> (u64, bool) {
+    pub(crate) fn native_state(&self) -> (u64, bool) {
         self.native
             .as_ref()
             .map_or((0, false), |n| (n.source_revision, n.in_progress()))
@@ -972,7 +974,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                unsettled.insert(source.clone());
+                let newly_unsettled = unsettled.insert(source.clone());
                 let Ok((mut current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -993,9 +995,20 @@ impl<B: BindingEvents> Sources<B> {
                 offered.receipts.swap(0, index);
                 current.receipts.swap(0, index);
                 match port.inner.receipt(offered, current, origin.clone()).await {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok(ReceiptReply::Recorded) => {}
+                    Ok(ReceiptReply::Contested) => {
                         note(seq, "receipt_submit")(&"native receipt ownership unresolved".into());
+                        index += 1;
+                        continue;
+                    }
+                    Ok(ReceiptReply::Unbound) => {
+                        note(seq, "receipt_submit")(&"Refused(Unbound)".into());
+                        if !self.current.historical(&source) {
+                            continue 'sources;
+                        }
+                        if newly_unsettled {
+                            unsettled.remove(&source);
+                        }
                         index += 1;
                         continue;
                     }
