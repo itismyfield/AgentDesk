@@ -183,7 +183,7 @@ Create Discord bots in the [Discord Developer Portal](https://discord.com/develo
 
 | Bot key | Role | Required Permissions |
 |---------|------|---------------------|
-| **`command`** | Authoritative trigger source: agent-to-agent messages and handoffs routed through `/api/discord/send` and `agentdesk send-to-agent`. Other agent bots treat its messages as turn triggers. Its former name `announce` is still accepted, and startup moves the old bot key and `credential/announce_bot_token` to the new name. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
+| **`command`** | Authoritative trigger source: agent-to-agent messages and handoffs routed through `/api/discord/send` and `agentdesk send-to-agent`. Other agent bots treat its messages as turn triggers. Send requests still accept `announce` as an alias for `command`; its credential file is `credential/command_bot_token`. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
 | **`notify`** | Informational notifications only — issue announcement cards and system alerts. Its user id is intentionally NOT in `allowed_bot_ids`, so its messages do not trigger agent turns. | Send Messages, Read Message History |
 | **Per-provider** (`claude`, `codex`, …) | User-facing bots humans @-mention in agent channels. When a user posts in a channel mapped to one of these bots, AgentDesk runs a turn for that provider. Add one bot per provider you plan to use. | Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads (the wizard's generated invite includes all of these) |
 

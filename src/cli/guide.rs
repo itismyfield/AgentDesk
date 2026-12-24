@@ -284,14 +284,7 @@ pub(crate) fn render(
 }
 
 pub(super) fn run(topic: Option<&str>, json: bool) -> Result<(), String> {
-    let provider_bot = if topic == Some("bots") {
-        crate::config::runtime_config_optional()
-            .and_then(|config| config.discord.provider_bot(false).map(|(key, _)| key))
-            .unwrap_or("provider")
-    } else {
-        "provider"
-    };
-    println!("{}", render(topic, json, provider_bot)?);
+    println!("{}", render(topic, json, "provider")?);
     Ok(())
 }
 

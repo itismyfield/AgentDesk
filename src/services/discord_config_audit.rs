@@ -152,7 +152,7 @@ pub async fn audit_and_reconcile_config_with_pool(
 
 fn prepare_audit(
     root: &Path,
-    mut config: Config,
+    config: Config,
     yaml_path: PathBuf,
     yaml_present: bool,
     dry_run: bool,
@@ -169,10 +169,6 @@ fn prepare_audit(
         },
         ..ConfigAuditReport::default()
     };
-
-    if !dry_run {
-        runtime_layout::migrate_discord_bots(root, &yaml_path, &mut config.discord);
-    }
 
     AuditRunOutcome { config, report }
 }
