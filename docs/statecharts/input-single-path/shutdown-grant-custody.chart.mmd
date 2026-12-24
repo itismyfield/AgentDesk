@@ -16,13 +16,16 @@ stateDiagram-v2
         state "Items" as Items
         state "Front grant under epoch gate" as Granted
         state "Handoff admitted" as Handoff
+        state "Durable refusal, owed to the queue" as Refused
         state "Sent once" as Sent
         [*] --> Items
         Items --> Granted: running and grant allowed
         Items --> Items: shutdown denies grant
         Granted --> Items: shutdown observed before return
         Granted --> Handoff: return while running
-        Handoff --> Sent: admitted handoff submits
+        Handoff --> Sent: payload commit while running
+        Handoff --> Refused: shutdown refuses before first key
+        Refused --> Items: queue settles, live or at boot
         Granted --> Items: successor recovers proven no first key
         Handoff --> Items: successor recovers proven no first key
     }
@@ -41,5 +44,5 @@ stateDiagram-v2
         Held --> Released: exact native terminal or control evidence
         Owed --> Released: exact native terminal or control evidence
         Visible --> Released: exact native terminal or control evidence
-        Released --> [*]: cleanup permitted
+        Released --> [*]: boot resume drains the reaction debt
     }
