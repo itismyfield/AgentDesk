@@ -45,11 +45,6 @@ async fn provider_channels_antigravity_new_session_pg() {
     .await
     .unwrap();
     let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
-    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
-        Arc::new(host.pool.clone()),
-        Some(host.registry.clone()),
-    ));
-    let capture = host.capture_turn(channel, "direct");
     let request = json!({"channel_id":agy,"prompt":"direct-new-session","new_session":true});
     let (status, body) = post(
         &app,
@@ -57,12 +52,9 @@ async fn provider_channels_antigravity_new_session_pg() {
         &request.to_string(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["channel_id"], agy);
-    assert_eq!(body["session_cleared"], true);
-    let (prompt, previous) = capture.await;
-    assert!(prompt.contains("direct-new-session"));
-    assert_eq!(previous, None);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["status"], "invalid_target");
+    assert_eq!(body["ok"], false);
     for (provider, id) in [
         (None, Some(agy.as_str())),
         (Some("antigravity"), None),
@@ -90,7 +82,6 @@ async fn provider_channels_antigravity_new_session_pg() {
         .await,
         Some(parent)
     );
-    outbox.abort();
     drop(app);
     host.close().await;
 }
@@ -182,6 +173,16 @@ async fn turn_start_thread_clear_busy_delivery_contract_pg() {
             "channel_id":thread.to_string(), "prompt":prompt,
             "source":"wake-watch", "origin_id":"cold-thread-start"
         });
+        if provider == ProviderKind::Antigravity {
+            let (status, body) = post(&app, &uri, &request.to_string()).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert_eq!(body["status"], "invalid_target");
+            assert_eq!(body["ok"], false);
+            outbox.abort();
+            drop(app);
+            host.close().await;
+            continue;
+        }
         let capture = host.capture_turn(thread, "cold");
         let (status, body) = post(&app, &uri, &request.to_string()).await;
         assert_eq!(
