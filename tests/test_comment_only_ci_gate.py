@@ -361,7 +361,7 @@ class GateProcessTests(unittest.TestCase):
 
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["steps"]
         checkout = next(step for step in steps if pinned_action(step.get("uses"), "actions/checkout"))
-        depth = checkout["with"]["fetch-depth"]
+        depth, objects = checkout["with"]["fetch-depth"], checkout["with"]["filter"]
         self.assertGreater(depth, 0)
         with tempfile.TemporaryDirectory() as directory:
             runner = Path(directory)
@@ -372,7 +372,7 @@ class GateProcessTests(unittest.TestCase):
 
             git("init", "-q")
             git("remote", "add", "origin", self.root.as_uri())
-            git("fetch", "-q", f"--depth={depth}", "origin", "refs/pull/1/merge")
+            git("fetch", "-q", f"--depth={depth}", f"--filter={objects}", "origin", "refs/pull/1/merge")
             git("checkout", "-q", "--detach", "FETCH_HEAD")
             shutil.copytree(REPO_ROOT / "scripts/ci", runner / "scripts/ci", dirs_exist_ok=True)
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "BASE_SHA": base, "HEAD_SHA": head,
@@ -381,8 +381,9 @@ class GateProcessTests(unittest.TestCase):
             log = ""
             for step in steps[steps.index(checkout) + 1:]:
                 if "run" in step:
-                    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=runner, env=env, check=True,
+                    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=runner, env=env,
                                             capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
                     log += result.stdout + result.stderr
                 if step.get("id") == "comment_only":
                     break

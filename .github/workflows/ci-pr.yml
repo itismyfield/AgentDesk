@@ -84,6 +84,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          filter: blob:none
       - name: Detect changed areas
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
@@ -1328,7 +1329,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 7eaa911637ea64a69fd39631e092806f3e1eeb1241409d29ff59eb0ca1a69d3f
-          pin scripts/check-ci-runner-hardening.sh 3a32e6e7468e6c352cd78615f74fff4290cb74620b503be1ee1918b34169b24a
+          pin scripts/check-ci-runner-hardening.sh 6f19af356216bdfd7bbbf82b2480fa698fad0102c405f7988daa421a144eac4b
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

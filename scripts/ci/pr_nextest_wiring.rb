@@ -32,7 +32,7 @@ module PrNextestWiring
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   PR_NEXTEST_SETUP_SHA = "d61475e111ce794e56b3ec47af47ea8d37c02dd127f982780ff5a0ccf6684a7f"
   SCRIPT_CHECKS_SETUP_SHA = "27d29775594978a504fc7d347ed1b836a63b484dc1683d33d6baa9e7e4c17cbf"
-  CACHE_LOOKUP_SHA = "62dab377ca964087212c9c3ff77b55bc52d13a788d64d6881ab6433db34000d5"
+  CACHE_LOOKUP_SHA = "e38c7fa4901b8da274f161e974f1853a397e2f313d516d4d7bc506f493c9e656"
   MAIN_REUSE_JOB_SHA = "53b11d17605ab40be4521eeef7aef1237269a3b191f73b5789904aeb8a8005f1"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/

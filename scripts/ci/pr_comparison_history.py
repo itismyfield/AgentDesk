@@ -39,10 +39,11 @@ def fetch_merge_bases(base, head):
     raise SystemExit("cannot fetch the history between the pull request base and head")
 
 
-def prefetch_files(commit):
-    tree = f"{commit}^{{tree}}"
-    git("cat-file", "-e", tree)
-    objects = git("rev-list", "--objects", "--no-object-names", "--missing=print", tree).splitlines()
+def prefetch_files(commits):
+    trees = [f"{commit}^{{tree}}" for commit in commits]
+    for tree in trees:
+        git("cat-file", "-e", tree)
+    objects = git("rev-list", "--objects", "--no-object-names", "--missing=print", *trees).splitlines()
     missing = "".join(f"{line[1:]}\n" for line in objects if line.startswith("?"))
     if missing:
         git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
@@ -50,5 +51,5 @@ def prefetch_files(commit):
 
 
 if __name__ == "__main__":
-    for commit in fetch_merge_bases(os.environ["BASE_SHA"], os.environ["HEAD_SHA"]):
-        prefetch_files(commit)
+    comparison = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+    prefetch_files([*fetch_merge_bases(*comparison), *comparison])
