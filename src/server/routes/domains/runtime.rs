@@ -6,7 +6,6 @@ use super::super::{
     health_api, monitoring, projects, prompt_audit, protected_api_domain, provider_cli_api,
     queue_api, queued_inputs_api, request_actor::DashboardState, transcript_rotation, user_session,
 };
-use crate::services::discord::health::HealthRegistry;
 use axum::{
     Router,
     routing::{delete, get, post, put},
@@ -45,16 +44,15 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/dispatched-sessions/webhook",
-                post(dispatched_sessions::hook_session::<HealthRegistry>)
-                    .delete(dispatched_sessions::delete_session::<HealthRegistry>),
+                post(dispatched_sessions::hook_session).delete(dispatched_sessions::delete_session),
             )
             .route(
                 "/dispatched-sessions/claude-session-id",
-                get(dispatched_sessions::get_claude_session_id::<HealthRegistry>),
+                get(dispatched_sessions::get_claude_session_id),
             )
             .route(
                 "/dispatched-sessions/clear-stale-session-id",
-                post(dispatched_sessions::clear_stale_session_id::<HealthRegistry>),
+                post(dispatched_sessions::clear_stale_session_id),
             )
             .route(
                 "/dispatched-sessions/clear-session-id",
@@ -66,11 +64,11 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/sessions/{session_key}/idle-cleanup",
-                post(dispatched_sessions::cleanup_idle_session::<HealthRegistry>),
+                post(dispatched_sessions::cleanup_idle_session),
             )
             .route(
                 "/sessions/idle-cleanup-candidates",
-                post(dispatched_sessions::idle_cleanup_candidates::<HealthRegistry>),
+                post(dispatched_sessions::idle_cleanup_candidates),
             )
             .route(
                 "/sessions/{session_key}/reconcile-stale-turn",
@@ -82,7 +80,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route(
                 "/sessions/{id}/output",
-                get(dispatched_sessions::session_output::<HealthRegistry>),
+                get(dispatched_sessions::session_output),
             )
             .route(
                 "/channels/{id}/queued-inputs",
