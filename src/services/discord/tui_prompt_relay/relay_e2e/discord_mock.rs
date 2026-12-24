@@ -120,6 +120,7 @@ pub(crate) struct DiscordMockState {
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
     threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
+    pub(crate) opened_threads: Arc<AtomicUsize>,
     /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     /// Channels whose `GET` fails, and how many such `GET`s failed.
@@ -172,6 +173,7 @@ impl DiscordMockState {
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            opened_threads: Arc::default(),
             named: Arc::new(Mutex::new(std::collections::HashMap::new())),
             failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
             failed_reads: Arc::new(AtomicUsize::new(0)),
@@ -655,6 +657,20 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         if channel_allowed {
             let unknown = json!({"message": "Unknown Channel", "code": 10003});
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
+        }
+    }
+    if method == Method::POST
+        && let Some(id) = route_channel
+        && path == format!("/api/v10/channels/{id}/threads")
+    {
+        let parent = id.to_string();
+        let threads = state.threads.lock().expect("threads").clone();
+        if let Some(thread) = threads
+            .values()
+            .find(|thread| thread["parent_id"] == parent)
+        {
+            state.opened_threads.fetch_add(1, Ordering::SeqCst);
+            return (StatusCode::CREATED, Json(thread.clone())).into_response();
         }
     }
     if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
