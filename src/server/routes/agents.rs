@@ -18,10 +18,7 @@ use crate::services::agents::query::{
 use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
 };
-use crate::services::agents::turn::{
-    AgentTurnStatus, collect_turn_tool_events, inflight_recent_output, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
-};
+use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::health::turn_busy;
@@ -155,14 +152,6 @@ pub async fn agent_diag(
         .last_tool_at
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
-    let inflight = load_inflight_snapshot(
-        session.provider.as_deref(),
-        session.thread_channel_id.as_deref(),
-        &session.session_key,
-    );
-    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
-    let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
-    let last_tool = events.iter().rev().find(|event| event.kind == "tool");
     let child_inventory = load_child_inventory_by_parent_key_pg(pool, &session.session_key)
         .await
         .unwrap_or_default();
@@ -180,12 +169,6 @@ pub async fn agent_diag(
         .min()
         .map(|value| value.to_rfc3339());
 
-    // #1671: surface `relay_stall_state`, `pending_queue_depth`,
-    // `inflight_age_secs`, and `task_notification_kind` directly on the diag
-    // payload. Operators previously had to call
-    // `/api/channels/{id}/watcher-state` to see these signals; folding them
-    // into `agentdesk diag` shortens the same-class incident playbook.
-    //
     // codex P2 — scope the watcher-state snapshot to *this* session's
     // provider. The unscoped helper returns the FIRST registered provider
     // that knows the channel, so when multiple providers share a Discord
@@ -222,15 +205,6 @@ pub async fn agent_diag(
         .and_then(|value| value.get("relay_health"))
         .and_then(|value| value.get("queue_depth"))
         .and_then(serde_json::Value::as_u64);
-    let inflight_age_secs = inflight
-        .as_ref()
-        .and_then(|state| state.updated_at.as_deref())
-        .and_then(parse_local_timestamp_to_unix)
-        .map(|unix| Utc::now().timestamp().saturating_sub(unix).max(0));
-    let task_notification_kind = inflight
-        .as_ref()
-        .and_then(|state| state.task_notification_kind.clone());
-
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -262,19 +236,10 @@ pub async fn agent_diag(
                 session.provider.as_deref(),
                 session.provider_session_id.as_deref(),
             ),
-            "last_tool": last_tool.map(|event| json!({
-                "tool_name": event.tool_name,
-                "summary": event.summary,
-                "status": event.status,
-                "line": event.line,
-            })),
-            "recent_loop_suspicion": loop_suspicion(&events),
             // #1671 — observability fields lifted from the watcher-state
             // endpoint. `null` when the registry/channel is unavailable.
             "relay_stall_state": relay_stall_state,
-            "inflight_age_secs": inflight_age_secs,
             "pending_queue_depth": pending_queue_depth,
-            "task_notification_kind": task_notification_kind,
         })),
     ))
 }
@@ -784,14 +749,22 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin, keep_accept_card,
-        require_superseded_stopped,
+        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
+        require_superseded_stopped, thread_worker::runs_in_own_thread,
     };
+    use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
+    let delegates = body.delegation == Some(true);
+    let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let refuse = |(status, error): (u16, &str)| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        delegation_error(status, error)
+    };
     let supersedes = body.supersedes_origin_id.as_deref();
     let terms = DelegationTerms::from_request(
-        body.delegation == Some(true),
+        delegates,
         &body.from_agent_id,
         body.report_by,
         body.next_check_at.as_deref(),
@@ -806,26 +779,16 @@ pub async fn agent_handoff(
     };
     let terms = match admitted {
         Ok(terms) => terms,
-        Err((status, error)) => {
-            super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return delegation_error(status, error);
-        }
+        Err(refusal) => return refuse(refusal),
     };
-    let reply_to = match body.requester_channel_id.as_deref().map(str::trim) {
-        None => None,
-        Some(_) if body.delegation != Some(true) => {
-            return delegation_error(StatusCode::BAD_REQUEST, "delegation_required");
-        }
-        Some(raw) => {
-            let from = body.from_agent_id.trim();
-            let resolve = super::agents_turn_target::resolve_agent_turn_target;
-            match resolve(pool, Some(registry), from, None, Some(raw)).await {
-                Ok(target) => Some((target.channel_id, target.provider)),
-                Err(refused) => return refused,
-            }
-        }
-    };
+    use super::agents_turn_target::{delegation_requester, delegation_worker};
+    let requested = body.requester_channel_id.as_deref();
+    let requester =
+        match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested).await
+        {
+            Ok(requester) => requester,
+            Err(refused) => return refused,
+        };
     let metadata = match body.interrupt_policy {
         Some(policy) => match policy.place(body.metadata) {
             Ok(metadata) => Some(metadata),
@@ -833,78 +796,130 @@ pub async fn agent_handoff(
         },
         None => body.metadata,
     };
-    let prompt = match body.message_kind {
-        Some(kind) => kind.quoted(body.prompt),
-        None => body.prompt,
+    let mut admission = None;
+    let caller = body.origin_id.as_deref().map(str::trim);
+    if delegates && let Some(id) = caller.filter(|id| !id.is_empty() && !id.contains('\0')) {
+        use crate::db::postgres::PooledAdvisoryLock;
+        admission = match PooledAdvisoryLock::acquire(pool, "delegation_accept", id).await {
+            Ok(lock) => Some(lock),
+            Err(_) => return refuse((503, "delegation_state_unavailable")),
+        };
+    }
+    let mut prepared = match handoff_origin(
+        pool,
+        &body.from_agent_id,
+        &to_agent_id,
+        delegates,
+        body.origin_id.as_deref(),
+        metadata,
+        requester
+            .as_ref()
+            .map(|target| (target.channel_id, target.provider.clone())),
+    )
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(refusal) => return refuse(refusal),
+    };
+
+    let reused = match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread).await
+    {
+        Ok(worker) => worker,
+        Err(reason) => return refuse(reason),
     };
     let HandoffOrigin {
         requester_bindings,
         metadata,
         delegation,
-        accept_card_message_id,
+        accept_card_message_id: card_id,
         mut route,
-    } = match handoff_origin(
-        pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        body.delegation == Some(true),
-        body.origin_id.as_deref(),
-        metadata,
-        reply_to,
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err((status, error)) => {
-            super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return delegation_error(status, error);
+    } = prepared;
+    let requested_parent = body.parent_turn_id.as_deref();
+    let parent_turn_id = match &requester {
+        Some(target) => {
+            target
+                .handoff_parent_turn_id(pool, registry, &body.from_agent_id, requested_parent)
+                .await
+        }
+        None => {
+            super::agents_turn_target::handoff_parent_turn_id(
+                pool,
+                registry,
+                requester_bindings.as_ref(),
+                &body.from_agent_id,
+                requested_parent,
+            )
+            .await
         }
     };
-
-    let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
-        pool,
-        registry,
-        requester_bindings.as_ref(),
-        &body.from_agent_id,
-        body.parent_turn_id.as_deref(),
-    )
-    .await;
-    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-        registry,
-        pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        &prompt,
-        channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
-        body.source,
-        metadata,
-        &terms.with_parent(parent_turn_id.as_deref()),
-        route.as_mut(),
-    )
-    .await;
+    let terms = terms.with_parent(parent_turn_id.as_deref());
+    let header = body
+        .prefix
+        .unwrap_or(true)
+        .then_some(body.message_kind.unwrap_or_default());
+    let minted = route.is_none();
+    let started = match &delegation {
+        Some(delegation) if own_thread => {
+            let handoff = ThreadWorkerHandoff {
+                agent_id: &to_agent_id,
+                prompt: &body.prompt,
+                header,
+                expect_reply: body.expect_reply,
+                source: body.source,
+                metadata,
+                terms,
+                delegation,
+                parent: requester
+                    .as_ref()
+                    .map_or(delegation.origin.requester_channel, |target| {
+                        target.logical_channel()
+                    }),
+                private: requester.as_ref().is_some_and(|target| target.private()),
+                reused,
+            };
+            Box::pin(handoff.start(registry, pool, route.take())).await
+        }
+        _ => {
+            start_agent_handoff_turn(
+                registry,
+                pool,
+                &body.from_agent_id,
+                &to_agent_id,
+                &body.prompt,
+                channel_kind,
+                header,
+                body.expect_reply,
+                body.source,
+                metadata,
+                &terms,
+                route.as_mut(),
+            )
+            .await
+        }
+    };
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
-    if let (true, None, Some(delegation)) = (never_started, &route, &delegation)
+    if let (true, Some(delegation)) = (never_started && minted, &delegation)
         && let Err(error) = forget_next_check(pool, &delegation.origin).await
     {
         tracing::warn!(%error, "refused delegation keeps its next check");
     }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.
-        if settle_delegation_route(route, !never_started)
-            .await
-            .is_err()
-        {
+        let settled = if never_started {
+            route.rollback().await
+        } else {
+            route.commit().await
+        };
+        if let Err(error) = settled {
+            tracing::warn!(%error, "delegation route settlement failed");
             return delegation_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "delegation_route_unavailable",
             );
         }
     }
-    match started {
+    let reply = match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,
@@ -915,18 +930,9 @@ pub async fn agent_handoff(
             .await;
             let mut value = response.to_value();
             if let Some(delegation) = delegation {
-                use crate::services::discord::delegation_card::post_accept_card;
-                let card = match accept_card_message_id {
-                    Some(message_id) => Ok(message_id),
-                    None => post_accept_card(registry, &delegation, response.channel_id_num)
-                        .await
-                        .map(|message_id| message_id.to_string()),
-                };
-                if let Ok(message_id) = &card
-                    && let Err(error) = keep_accept_card(pool, &delegation.origin, message_id).await
-                {
-                    tracing::warn!(%error, "a retried handoff may repeat its accept card");
-                }
+                use crate::services::discord::delegation_card::accept_card;
+                let worker = response.channel_id_num;
+                let card = accept_card(pool, registry, &delegation, worker, card_id).await;
                 value["origin_id"] = json!(delegation.origin.id());
                 value["accept_card"] = match card {
                     Ok(message_id) => json!({"message_id": message_id}),
@@ -944,20 +950,13 @@ pub async fn agent_handoff(
             );
             (error.status(), Json(error.body()))
         }
-    }
-}
-
-#[tracing::instrument(skip_all, level = "debug", err(Debug))]
-async fn settle_delegation_route(
-    route: sqlx::Transaction<'_, sqlx::Postgres>,
-    keep: bool,
-) -> Result<(), anyhow::Error> {
-    let result = if keep {
-        route.commit().await
-    } else {
-        route.rollback().await
     };
-    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
+    if let Some(lock) = admission
+        && let Err(error) = lock.unlock().await
+    {
+        tracing::warn!(%error, "delegation admission unlock failed");
+    }
+    reply
 }
 
 #[cfg(all(test, unix))]

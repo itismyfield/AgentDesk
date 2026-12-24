@@ -224,6 +224,10 @@ mod forum {
 
     #[derive(Default)]
     struct Forum {
+        channel_read: Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
         name: Option<&'static str>,
         thread: Option<u64>,
         archived: bool,
@@ -389,6 +393,11 @@ mod forum {
     }
 
     async fn read_channel(State(mock): State<Mock>, Path(id): Path<u64>) -> Json<Value> {
+        let pause = mock.lock().unwrap().channel_read.take();
+        if let Some((ready, resume)) = pause {
+            ready.send(()).unwrap();
+            resume.await.unwrap();
+        }
         Json(channel_json(id, &mock.lock().unwrap()))
     }
 
@@ -1172,6 +1181,63 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_forum_starter_shows_pending_and_failed_selection_delivery_pg() {
+        let waiting = "세션 전달 대기 중";
+        let failed = "세션에 전달하지 못함";
+        for (settle_failure, expected, excluded) in
+            [(false, waiting, failed), (true, failed, waiting)]
+        {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            let open = rig.read(id).await;
+            let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+            assert_eq!(
+                discussion::select(&chosen, &rig.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+            let selected_at = rig.read(id).await.selected_at.unwrap();
+            let pending = store::pending(&rig.pool, id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert!(pending[0].1.contains("선택: 축소"));
+
+            if settle_failure {
+                rig.settle_as(id, "selection", "failed").await;
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+
+            let (text, disabled) = rig.starter();
+            let choice = format!(
+                "선택: 2. 축소 · <t:{}:f> · {expected}",
+                selected_at.timestamp()
+            );
+            assert!(text.contains(&choice), "{text}");
+            assert!(!text.contains(excluded), "{text}");
+            assert!(!text.contains("세션에 전달됨"), "{text}");
+            assert_eq!(disabled, [true, true]);
+            assert_eq!(rig.mock.lock().unwrap().last_edit_target, Some((800, 800)));
+
+            let events: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT event_id FROM decision_input_events
+                 WHERE request_id = $1 AND kind = 'selection'",
+            )
+            .bind(id)
+            .fetch_all(&rig.pool)
+            .await
+            .unwrap();
+            assert_eq!(events, [pending[0].0]);
+            let remaining = store::pending(&rig.pool, id).await.unwrap();
+            if !settle_failure {
+                assert_eq!(remaining, pending);
+            } else {
+                assert!(remaining.is_empty());
+            }
+            rig.close().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deleted_decision_post_closes_once_without_rereading_or_losing_inputs_pg() {
         for missing in [10003, 10008] {
             let rig = Rig::new().await;
@@ -1286,6 +1352,103 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(notice.starts_with("의견 전달됨"), "{notice}");
         assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
         rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unanswered_approval_repost_once_pg() {
+        for case in [
+            "silent",
+            "fresh",
+            "answered",
+            "closed",
+            "answered_late",
+            "closed_during_read",
+        ] {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            if case != "fresh" {
+                sqlx::query(
+                    "UPDATE decision_publications SET started_at = NOW() - INTERVAL '2 hours'",
+                )
+                .execute(&rig.pool)
+                .await
+                .unwrap();
+            }
+            match case {
+                "answered" => {
+                    rig.says(OWNER, "조금 더 생각해 볼게요");
+                }
+                "closed" => {
+                    let owner = (id, CAPABILITY);
+                    assert!(followup::close(&rig.pool, owner, "끝냄").await.unwrap());
+                }
+                _ => {}
+            }
+            rig.sweep().await;
+            rig.sweep().await;
+            let staged: (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), COUNT(o.id) FROM decision_followups f
+                 LEFT JOIN message_outbox o ON o.id = f.outbox_id
+                 WHERE f.request_id = $1 AND f.idempotency_key = 'unanswered-1'",
+            )
+            .bind(id)
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+            let expected = i64::from(matches!(
+                case,
+                "silent" | "answered_late" | "closed_during_read"
+            ));
+            assert_eq!(staged, (expected, expected), "{case}");
+            if case == "answered_late" {
+                rig.says(OWNER, "진행");
+                rig.sweep().await;
+            }
+            if expected == 1 {
+                let inputs = store::pending(&rig.pool, id).await.unwrap().len();
+                assert_eq!(inputs, usize::from(case == "answered_late"), "{case}");
+                let before = rig.mock.lock().unwrap().messages.len();
+                let sent = if case == "closed_during_read" {
+                    let (ready, reading) = tokio::sync::oneshot::channel();
+                    let (resume, paused) = tokio::sync::oneshot::channel();
+                    rig.mock.lock().unwrap().channel_read = Some((ready, paused));
+                    let close = async {
+                        reading.await.unwrap();
+                        assert!(
+                            followup::close(&rig.pool, (id, CAPABILITY), "끝냄")
+                                .await
+                                .unwrap()
+                        );
+                        resume.send(()).unwrap();
+                    };
+                    tokio::join!(rig.drain(), close).0
+                } else {
+                    rig.drain().await
+                };
+                let posted = rig.mock.lock().unwrap().messages.len() - before;
+                let answer = match case {
+                    "silent" => ("200 OK", 1),
+                    _ => ("422 Unprocessable Entity", 0),
+                };
+                assert_eq!((sent[0].0.as_str(), posted), answer, "{case}: {sent:?}");
+            }
+            if case == "silent" {
+                let refused = sqlx::query(
+                    "INSERT INTO decision_followups (followup_id, request_id, kind,
+                         idempotency_key, body_sha256, outbox_id)
+                     VALUES ($1, $2, 'repost', 'unanswered-1', '', 0)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(id)
+                .execute(&rig.pool)
+                .await
+                .unwrap_err();
+                let code = refused.as_database_error().and_then(|error| error.code());
+                assert_eq!(code.as_deref(), Some("23514"));
+            }
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

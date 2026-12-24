@@ -123,7 +123,8 @@ class Run:
 
     def identity(self):
         return {"channel_id": self.ctx.channel_id, "execution_nonce": self.proof["execution_nonce"],
-                "provider_pid": self.proof["pid"], "provider_start": self.proof["started"]}
+                "provider_pid": self.proof["pid"], "provider_start": self.proof["started"],
+                "requested_signal": self.proof.get("requested_signal"), "signaled_at": self.proof.get("signaled_at")}
 
     def observe_exit(self, timeout):
         if self.proof is None:
@@ -146,8 +147,9 @@ class Run:
                 delivery = interrupted_live.exit_delivery(
                     self.before_rows, self.before_messages, self.post_signal_messages, self.exit_messages,
                     self.proof["session_id"], start, self.ctx.provider_bot_id, None, self.exit_rows)
-                if (delivery.get("exit_notice_ids") or delivery.get("restart_notice_ids")
-                        or any(delivery.get("published_ids", {}).values()) or time.monotonic() >= end):
+                published = delivery.get("published_ids", {}).values()
+                if (delivery.get("exit_notice_ids") and all(published)
+                        or delivery.get("restart_notice_ids") or time.monotonic() >= end):
                     return
             if time.monotonic() >= end:
                 raise self.driver.HarnessEvidenceError("pre-resume settled target and attributed provider exit not established")

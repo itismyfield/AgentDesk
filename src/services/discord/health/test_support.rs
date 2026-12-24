@@ -1,5 +1,3 @@
-//! Durable-record fingerprints and runtime port installation for health tests.
-
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -11,6 +9,45 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 pub(crate) use crate::services::discord::router::message_handler::HeadlessHost;
+
+#[cfg(unix)]
+pub(crate) fn admit_child_thread(
+    parent: ChannelId,
+    thread: ChannelId,
+    kind: crate::services::agent_protocol::RuntimeHandoffKind,
+) -> impl Sized {
+    use crate::services::herdr_admission::{Admission, force_for_test};
+    use crate::services::tui_o::cutover::{intake_route, test_override};
+    let boot = test_override::force_channels(&[(parent.get(), kind)]);
+    let root = crate::config::runtime_root().unwrap();
+    let ids = [parent.get(), thread.get()];
+    let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, &ids);
+    for id in ids {
+        store
+            .open_channel(&era, id)
+            .unwrap()
+            .unwrap()
+            .set_binding_checkpoint(1)
+            .unwrap();
+    }
+    let intake = intake_route::test_probe::answer_with(move |id| {
+        if id == parent.get() {
+            return true;
+        }
+        id == thread.get()
+            && store.peek_binding_checkpoint(id).unwrap().is_some()
+            && test_override::with_channels(|boot| {
+                boot.and_then(|boot| boot.child(id))
+                    .and_then(Result::ok)
+                    .is_some_and(|child| child.candidate.confirm_store_for_test())
+            })
+    });
+    let switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+    let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+    let admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+    (admission, writer, codex, switch, intake, boot)
+}
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;
 
@@ -34,10 +71,6 @@ pub(in crate::services::discord) fn tree_fingerprint(
         }
     }
     out
-}
-
-pub(in crate::services::discord) fn install_runtime_ports_for_tests() {
-    crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
 }
 
 #[cfg(unix)]
@@ -109,13 +142,6 @@ impl Drop for WakeHook {
     }
 }
 
-/// The liveness evidence path reaches `latest_runtime_activity_unix_nanos`,
-/// which resolves the runtime-store root. Under a live release
-/// `AGENTDESK_ROOT_DIR` (the normal dev-machine env) the #3293 guard now
-/// falls back to a shared throwaway tempdir instead of the live root (#4514).
-/// Point it at a per-test throwaway root so these tests stay isolated and run
-/// anywhere, not just under CI's temp root.
-///
 /// `AGENTDESK_ROOT_DIR` is process-global, so we hold the shared test env lock
 /// (same as the sibling `recovery.rs` tests) for the whole test — otherwise a
 /// parallel test's `Drop` could restore the live root mid-run. Hold the

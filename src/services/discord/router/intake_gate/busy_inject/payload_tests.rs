@@ -33,6 +33,7 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
     LiveText {
         channel_id: message.channel_id,
         message,
+        verified_human_origin: false,
         text: &message.content,
         reply_context: None,
         has_reply_boundary: false,

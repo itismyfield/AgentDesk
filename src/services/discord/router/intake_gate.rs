@@ -46,7 +46,6 @@ async fn report_queue_save_failure(
         &ctx.http,
         commit.channel_id,
         "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
-        false,
     )
     .await;
     Err(format!(
@@ -125,6 +124,9 @@ pub(in crate::services::discord) async fn handle_event(
     }
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
+            if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
+                return super::super::chat_cards::modal_submit(ctx,modal,data).await;
+            }
             if let Some(component) = interaction.as_message_component()
                 && super::super::user_pairing::component(ctx, component, data).await?
             {
@@ -415,6 +417,12 @@ pub(in crate::services::discord) async fn handle_event(
             if !authorized {
                 return Ok(());
             }
+            use crate::services::cluster::intake_turn::IntakePromptOrigin;
+            let prompt_origin = if is_allowed_bot_sender {
+                IntakePromptOrigin::Unknown
+            } else {
+                IntakePromptOrigin::from_discord_message(new_message)
+            };
             let preserve_on_cancel = false;
             if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
@@ -457,6 +465,7 @@ pub(in crate::services::discord) async fn handle_event(
                         has_reply_boundary,
                         dm_hint: Some(false),
                         turn_kind,
+                        prompt_origin,
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::RawAttachment,
@@ -602,6 +611,7 @@ pub(in crate::services::discord) async fn handle_event(
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,
+                verified_human_origin: prompt_origin.verified_human(),
                 text,
                 reply_context: reply_context.as_deref(),
                 has_reply_boundary,
@@ -828,6 +838,7 @@ pub(in crate::services::discord) async fn handle_event(
                         has_reply_boundary,
                         dm_hint: Some(false),
                         turn_kind,
+                        prompt_origin,
                         preserve_on_cancel,
                     },
                     origin: super::IntakeOrigin::LiveMessage,

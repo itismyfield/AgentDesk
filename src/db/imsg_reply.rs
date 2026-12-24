@@ -305,29 +305,6 @@ pub async fn release_episode(
     Ok(changed.rows_affected() == 1)
 }
 
-/// A paste the pane refused leaves its busy episode: the GUID waits as queue entry `queued`, and
-/// no end of that episode can count for it. The nonce stays for diagnosis.
-pub async fn hand_back_busy(
-    pool: &PgPool,
-    origin_id: &str,
-    (episode, nonce): (&str, &str),
-    queued_message_id: &str,
-) -> Result<bool, sqlx::Error> {
-    let changed = sqlx::query(
-        "UPDATE imsg_reply_obligations SET episode_key = NULL,
-             queued_message_id = $4, terminal_seen_at = NULL
-         WHERE origin_id = $1 AND admission = 'admitting'
-           AND episode_key = $2 AND inject_nonce = $3 AND queued_message_id IS NULL",
-    )
-    .bind(origin_id)
-    .bind(episode)
-    .bind(nonce)
-    .bind(queued_message_id)
-    .execute(pool)
-    .await?;
-    Ok(changed.rows_affected() == 1)
-}
-
 #[cfg(test)]
 #[path = "imsg_reply_tests.rs"]
 mod tests;

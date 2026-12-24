@@ -149,10 +149,15 @@ impl Runner {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
             let input = self.input(&opened, resumed).await?;
-            let command = command(config, workspace, &opened[0].1, log.try_clone()?)?;
-            let cancelled = self.cancelled.subscribe();
-            let stopped = move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
-            tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
+            match command(config, workspace, &opened[0].1, log.try_clone()?) {
+                Ok(command) => {
+                    let cancelled = self.cancelled.subscribe();
+                    let stopped =
+                        move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
+                    tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
+                }
+                Err(error) => Err((Outcome::Errored, error.to_string())),
+            }
         };
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
@@ -208,6 +213,9 @@ impl Runner {
         report: Result<Option<&Value>, (Outcome, String)>,
     ) -> Result<()> {
         let why = match report {
+            Err(_) if run.agent().is_some() => {
+                return lane::settle(&self.pool, config, open, run, None).await;
+            }
             Err((outcome, why)) => return end(&self.pool, config, run, outcome, &why).await,
             Ok(report) if run.agent().is_some() => {
                 return lane::settle(&self.pool, config, open, run, report).await;

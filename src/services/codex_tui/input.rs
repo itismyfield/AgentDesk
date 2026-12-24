@@ -15,10 +15,6 @@ pub use submission::owned_prompt_plan;
 
 pub const PROMPT_READY_CANCELLED_ERROR: &str = host_input::LEGACY_INPUT.cancelled();
 
-pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
-    error.starts_with("timeout waiting for codex tui")
-}
-
 #[derive(Debug)]
 pub enum CodexFollowupPromptSubmitOutcome {
     Submitted,

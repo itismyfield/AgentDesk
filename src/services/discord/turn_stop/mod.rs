@@ -32,21 +32,9 @@ use stop_host::{StopOutcome, StopTarget};
 
 #[cfg(unix)]
 pub use codex_stop_delivery::herdr_marked;
-#[cfg(any(test, feature = "test-support"))]
-pub use judged_stop::begin_command_stop;
 pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_stop, keeps_turn};
 
 pub(super) use interrupt_policy::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON;
-
-#[cfg(unix)]
-pub fn tmux_generation_file_mtime_ns(tmux_session_name: &str) -> i64 {
-    crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux_session_name)
-}
-
-#[cfg(not(unix))]
-pub fn tmux_generation_file_mtime_ns(_tmux_session_name: &str) -> i64 {
-    0
-}
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
@@ -77,7 +65,7 @@ pub async fn stop_active_turn_with_outcome(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let target = StopTarget::for_token(token);
+    let target = StopTarget::for_token(provider, token);
     stop_active_turn_on(&target, provider, token, cleanup_policy, reason).await
 }
 
@@ -89,9 +77,12 @@ pub async fn stop_active_turn_on(
     reason: &str,
 ) -> StopOutcome {
     let interrupt_outcome = match target {
-        StopTarget::Process => {
-            interrupt_process_backend_turn(provider, token.child_pid_value(), reason)
-        }
+        StopTarget::Process => Some(interrupt_process_backend_turn(
+            provider,
+            token.child_pid_value(),
+            reason,
+        )),
+        StopTarget::Recorded => None,
         StopTarget::Refused { name, refusal } => {
             tracing::warn!(
                 %name,
@@ -100,11 +91,13 @@ pub async fn stop_active_turn_on(
                 reason,
                 "stop interrupt refused: no owned execution target"
             );
-            stop_host::not_sent()
+            None
         }
     };
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
-    if matches!(target, StopTarget::Process) && !cleanup_policy.should_cleanup_tmux() {
+    if let Some(interrupt_outcome) = interrupt_outcome
+        && !cleanup_policy.should_cleanup_tmux()
+    {
         hard_stop_unresponsive_process_backend_turn(provider, token, &interrupt_outcome, reason)
             .await;
     }
@@ -123,11 +116,10 @@ fn cancel_active_token_on(
     let cleanup_policy = target.map_or(cleanup_policy, |target| {
         target.effective_policy(cleanup_policy)
     });
-    token.set_restart_mode(cleanup_policy.preserves_inflight());
     let child_pid = token.child_pid_value();
     let has_tmux_session = target.map_or_else(
         || token.tmux_session_name().is_some(),
-        |target| !matches!(target, StopTarget::Process),
+        |target| !target.reaches_legacy_host(),
     );
     if !has_tmux_session
         && cleanup_policy.should_cleanup_tmux()
@@ -140,8 +132,7 @@ fn cancel_active_token_on(
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code,
         } => (TmuxCleanupIntent::CleanupSession, termination_reason_code),
-        TmuxCleanupPolicy::PreserveSession
-        | TmuxCleanupPolicy::PreserveSessionAndInflight { .. } => {
+        TmuxCleanupPolicy::PreserveSession | TmuxCleanupPolicy::PreserveSessionForQueue => {
             (TmuxCleanupIntent::PreserveSession, None)
         }
     };
@@ -155,42 +146,6 @@ fn cancel_active_token_on(
         Some(target) => token.request_cleanup_expecting(request, target.expected_binding()),
         None => token.request_cleanup(request),
     }
-}
-
-#[cfg(unix)]
-pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
-    use crate::services::session_host::session_temp_path;
-    (
-        session_temp_path(tmux_session_name, "jsonl"),
-        session_temp_path(tmux_session_name, "input"),
-    )
-}
-
-#[cfg(not(unix))]
-pub fn tmux_runtime_paths(tmux_session_name: &str) -> (String, String) {
-    let tmp = std::env::temp_dir();
-    (
-        tmp.join(format!("agentdesk-{}.jsonl", tmux_session_name))
-            .display()
-            .to_string(),
-        tmp.join(format!("agentdesk-{}.input", tmux_session_name))
-            .display()
-            .to_string(),
-    )
-}
-
-pub fn stale_inflight_message(saved_response: &str) -> String {
-    use super::response_sanitizer::sanitize_hidden_context_and_strip_chrome;
-    const INCOMPLETE_RESPONSE_NOTICE: &str =
-        "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요.";
-
-    let cleaned = sanitize_hidden_context_and_strip_chrome(saved_response.trim());
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        return INCOMPLETE_RESPONSE_NOTICE.to_owned();
-    }
-    let formatted = format_for_discord(cleaned);
-    format!("{formatted}\n\n{INCOMPLETE_RESPONSE_NOTICE}")
 }
 
 #[cfg(any(test, feature = "test-support"))]

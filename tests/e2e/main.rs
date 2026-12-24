@@ -304,6 +304,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["discord"]["bots"]["provider"]["auth"] =
                     json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
+            if kind == "codex" && matches!(name, "dialog" | "duplicate" | "restart") {
+                config["discord"]["bots"]["provider_2"]["auth"] =
+                    json!({"allowed_tools":["Read","Grep","Glob"]});
+            }
             if name == "idle-first-http-retained" {
                 config["runtime"]["herdr_terminate_enabled"] = json!(false);
             }
@@ -362,7 +366,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .unwrap();
             let mock = DiscordMockState::new();
-            mock.park_first_placeholder.store(false, Ordering::SeqCst);
             mock.allow_guild_channel(CHANNEL_ID, "scenario");
             mock.allow_guild_channel(CHANNEL_ID + 10, "other");
             mock.add_thread(THREAD_ID, CHANNEL_ID);
@@ -461,15 +464,15 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.restart_with(executable()).await;
         }
 
-        pub(crate) fn inflight_path(&self) -> PathBuf {
-            self.root
-                .path()
-                .join("runtime/discord_inflight")
-                .join(self.provider)
-                .join(format!("{}.json", self.channel))
+        pub(crate) async fn drain(&mut self) {
+            self.drain_with_release(false).await;
         }
 
-        pub(crate) async fn drain(&mut self) {
+        pub(crate) async fn drain_releasing_held_input(&mut self) {
+            self.drain_with_release(true).await;
+        }
+
+        async fn drain_with_release(&mut self, release: bool) {
             let mut server = self.server.take().unwrap();
             assert!(
                 Command::new("kill")
@@ -479,6 +482,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     .unwrap()
                     .success()
             );
+            if release {
+                self.until("published shutdown with queued input", || {
+                    self.runtime_log().contains("SIGTERM initial drain")
+                })
+                .await;
+                self.release();
+            }
             self.until("previous dcserver drain", || {
                 server.0.try_wait().unwrap().is_some_and(|status| {
                     assert!(status.success(), "previous dcserver exited {status}");
@@ -490,7 +500,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
-            assert!(!self.inflight_path().try_exists().unwrap());
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -870,8 +879,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             })
             .await;
             t.visible("halt-ok8118").await;
-            t.until("stopped turn settled", || !t.inflight_path().exists())
-                .await;
             inputs.push("halt8118");
             t.assert_inputs(&inputs);
             let resumed = t.receipts("inputs");
@@ -1009,6 +1016,68 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert!(unfinished().is_empty());
         }
 
+        pub(crate) async fn agy_restart_mid_turn() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "running8339":{"events":[{"hold_tool":"parked8339"}]},
+                    "offline8339":{"answer":"offline-answer8339"},
+                    "joined8339":{"answer":"joined-answer8339"}
+                }),
+            )
+            .await;
+            t.send("running8339");
+            t.until("running tool", || t.evidence.join("parked8339").is_file())
+                .await;
+            t.server.take();
+            t.seed_input(discord_mock::history_message_json(
+                t.mock.message_id(),
+                "offline8339",
+                false,
+            ));
+            let booted = t.runtime_log().len();
+            let log_path = t.root.path().join("logs/dcserver.stdout.log");
+            let log_without_refusal = || {
+                let log = fs::read_to_string(&log_path).unwrap();
+                for refused in [
+                    "agy previous output still has custody",
+                    "cancel_token_missing_runtime_target",
+                    "no_verified_process_backend_target",
+                ] {
+                    assert!(!log.contains(refused), "{refused}");
+                }
+                log
+            };
+            t.restart().await;
+            t.until("boot recovery finished", || {
+                log_without_refusal()[booted..]
+                    .lines()
+                    .any(|line| line.contains("Reconcile complete") && line.contains("antigravity"))
+            })
+            .await;
+            t.expect_mailbox("restarted turn shown active", |mailbox| {
+                mailbox["agent_turn_status"] == "active" && mailbox["has_cancel_token"] == true
+            })
+            .await;
+            t.send("joined8339");
+            t.until("new input joined the running turn", || {
+                log_without_refusal();
+                t.receipts("inputs")
+                    .iter()
+                    .any(|input| input["current"].as_str().unwrap().contains("joined8339"))
+            })
+            .await;
+            assert_eq!(t.receipts("starts").len(), 1);
+            let stop = t.slash("stop", "fixture-agy-restarted-stop").await;
+            assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
+            t.until("provider cancelled the running turn", || {
+                t.evidence.join("cancelled.json").is_file()
+            })
+            .await;
+            log_without_refusal();
+        }
+
         pub(crate) async fn agy_owner_restart() {
             use crate::mock_support::{BOT_ID, discord_user_json};
             use adk_engine::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1078,10 +1147,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             let warm = t.send("warm9884");
             t.completed(&warm).await;
-            t.until("warm turn closed", || {
-                t.summaries() == 1 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("warm turn closed", || t.summaries() == 1).await;
             t.expect_idle_queue_hold(false).await;
             t.restart_with(executable()).await;
 
@@ -1121,18 +1187,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
-            let reply = client
-                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
-                .header(reqwest::header::ORIGIN, endpoint)
-                .json(&json!({
-                    "channel_id":t.channel.to_string(),"prompt":"idle-http9884","source":"wake-watch","origin_id":"idle-first-http9884"
-                }))
-                .send()
-                .await
-                .unwrap();
-            let status = reply.status();
-            let accepted: Value = reply.json().await.unwrap();
-            assert!(status.is_success(), "{status} {accepted}");
+            t.wake_watch("idle-http9884", "idle-first-http9884").await;
             t.visible("idle-done9884").await;
             t.until("HTTP turn completed", || t.summaries() == 2).await;
             let queued = client
@@ -1168,6 +1223,25 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 assert_ne!(inputs[1]["session_id"], session);
             }
             pool.close().await;
+        }
+
+        pub(crate) async fn wake_watch(&self, prompt: &str, origin_id: &str) {
+            let endpoint = self.health_url.strip_suffix("/api/health").unwrap();
+            let reply = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{endpoint}/api/agents/scenario/turn/start"))
+                .header(reqwest::header::ORIGIN, endpoint)
+                .json(&json!({
+                    "channel_id":self.channel.to_string(),"prompt":prompt,"source":"wake-watch","origin_id":origin_id
+                }))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status();
+            let body = reply.text().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::OK, "{body}");
         }
 
         async fn http_start_and_post(&self, answer: &str, new_session: bool) -> String {
@@ -1267,16 +1341,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             )
             .await;
             t.http_start_and_post("started9284", true).await;
-            t.until("HTTP turn closed", || {
-                t.summaries() == 1 && !t.inflight_path().exists()
-            })
-            .await;
+            t.until("HTTP turn closed", || t.summaries() == 1).await;
             t.release();
             t.until("idle provider", || t.evidence.join("idle.json").is_file())
                 .await;
             let event = t.send("followup9284");
             t.visible("delivered9284").await;
-            let closed = |n: usize| t.summaries() == n && !t.inflight_path().exists();
+            let closed = |n: usize| t.summaries() == n;
             t.until("Discord turn closed", || closed(2)).await;
             t.assert_injection_delay(&event, "followup9284");
             let mut markers = vec!["cold9747", "followup9284"];
@@ -1561,9 +1632,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     self.assert_handled();
                     let done = self.reactions(event).contains("✅");
                     let busy = self.reactions(event).contains("⏳");
-                    let inflight = self.inflight_path().try_exists().unwrap();
-                    if !done || busy || inflight {
-                        return Err(format!("done={done} busy={busy} inflight={inflight}"));
+                    if !done || busy {
+                        return Err(format!("done={done} busy={busy}"));
                     }
                     Ok(())
                 },
@@ -1582,16 +1652,20 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             ))
         }
 
-        fn dispatch_input(&self, mut message: Value) -> Value {
+        fn dispatch_input(&self, message: Value) -> Value {
+            let event = self.seed_input(message);
+            self.mock.dispatch.send(event.clone()).unwrap();
+            event
+        }
+
+        fn seed_input(&self, mut message: Value) -> Value {
             let now = chrono::Utc::now();
             self.first_sent.get_or_init(|| now);
             message["channel_id"] = json!(self.channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
             self.mock.seed_history_message(message.clone());
-            let event = json!({"op":0,"t":"MESSAGE_CREATE","d":message});
-            self.mock.dispatch.send(event.clone()).unwrap();
-            event
+            json!({"op":0,"t":"MESSAGE_CREATE","d":message})
         }
 
         pub(crate) fn agy_delivery_dir(&self) -> PathBuf {
@@ -1765,7 +1839,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            assert!(!t.inflight_path().exists());
             let sessions = t.root.path().join("runtime/sessions");
             let markers: Vec<_> = fs::read_dir(&sessions)
                 .unwrap()
@@ -1806,7 +1879,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            assert!(!t.inflight_path().try_exists().unwrap());
             let cleared = "세션을 초기화했어요.";
             if thread {
                 t.send("!clear");
@@ -1837,7 +1909,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             );
             t.send("next10184");
             t.blocked().await;
-            assert!(!t.inflight_path().try_exists().unwrap());
             if thread {
                 t.send("!stop");
             } else {
@@ -2085,7 +2156,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             })
                         })
                 }) && read(&queue).is_some_and(|snapshot| snapshot["retained_inputs"] == json!([]))
-                    && !test.inflight_path().exists()
                     && test.summaries() == 1
             })
             .await;
@@ -2158,6 +2228,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         async fn expect_idle_queue_hold(&self, held: bool) {
+            self.expect_mailbox(&format!("idle queue hold={held}"), |mailbox| {
+                mailbox["agent_turn_status"] == "idle"
+                    && mailbox["has_cancel_token"] == false
+                    && mailbox["queue_depth"] == 0
+                    && mailbox["queue_holds_input"] == held
+            })
+            .await;
+        }
+
+        async fn expect_mailbox(&self, what: &str, ready: impl Fn(&Value) -> bool) {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             poll_within(
@@ -2182,15 +2262,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             })
                         })
                         .ok_or("expected mailbox missing")?;
-                    (mailbox["agent_turn_status"] == "idle"
-                        && mailbox["has_cancel_token"] == false
-                        && mailbox["queue_depth"] == 0
-                        && mailbox["queue_holds_input"] == held)
+                    ready(mailbox)
                         .then_some(())
-                        .ok_or_else(|| format!("waiting for idle queue hold={held}: {mailbox}"))
+                        .ok_or_else(|| format!("waiting for {what}: {mailbox}"))
                 },
                 FAKE_E2E_WAIT_CAP,
-                "idle queue hold",
+                what,
             )
             .await
             .unwrap();

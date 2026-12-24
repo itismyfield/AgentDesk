@@ -37,6 +37,7 @@ class CellHelpers(unittest.TestCase):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
+                (root / "outputs").mkdir(mode=0o700)
                 argv = [
                     "relay", "--cli-cell-smoke", "--cell", "claude-herdr", "--channel-id", parent,
                     "--handoff-from-agent", "codex", "--handoff-to-agent", "claude",
@@ -57,7 +58,7 @@ class CellHelpers(unittest.TestCase):
                     command_bot_id=command, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
                 )
                 ctx.owned_threads = cli_cell_context.CellThreads(
-                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
+                    SimpleNamespace(manifest={"instance_id":instance, "root":str(root), "profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
                 )
                 public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
                 key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
@@ -148,7 +149,8 @@ class CellHelpers(unittest.TestCase):
                                 "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
                                 "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
                             )
-                            text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
+                            quoted = "\n".join("> " + line for line in val("--message").split("\n"))
+                            text = f"↪ codex → claude · 요청\n\n{quoted}\n\n──────────\n{contract}"
                             if fault != "missing-post" or want != "true":
                                 public.append(post(mid, parent, notify if fault == "wrong-bot" else command, text))
                             reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",

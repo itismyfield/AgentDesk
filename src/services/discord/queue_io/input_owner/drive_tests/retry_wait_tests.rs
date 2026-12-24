@@ -90,6 +90,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let passed = step.clone();
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -171,6 +172,7 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
     let actor = mailbox.clone();
     let attempts = AtomicUsize::new(0);
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox,
         channel,
         settled: None,
@@ -291,15 +293,10 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let history = crate::services::tui_input::human_frame::history::v2::Registry::runtime();
     let at = ("claude", channel, now());
     let queue = (path, "input-owner".to_string());
-    crate::services::discord::queue_io::input_owner::recovery::recover(
-        &mailbox,
-        queue,
-        history.unwrap(),
-        None,
-        at,
+    crate::services::discord::queue_io::input_owner::recovery::recover_owner(
+        &mailbox, queue, None, at,
     )
     .await
     .unwrap();
@@ -311,6 +308,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     };
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -375,6 +373,7 @@ async fn held_front_rechecks_without_wake_or_arm() {
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -445,6 +444,7 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
         })
     });
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff,
@@ -498,6 +498,7 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let drive = Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
@@ -555,6 +556,7 @@ async fn waiting_drive(
     let mailbox = owner(registry, channel, 1).await;
     super::super::test_clock::pin(channel, start);
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), Failure>>())),
@@ -742,6 +744,7 @@ async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
         .await
         .unwrap();
     let drive = Arc::new(Drive {
+        shutdown: None,
         mailbox,
         channel,
         handoff: Arc::new(|_| unreachable!()),
@@ -805,6 +808,7 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
             Completion::Held(NoKey::new(cause, reason))
         };
         let drive = Arc::new(Drive {
+            shutdown: None,
             notice: Some(notice),
             mailbox: mailbox.clone(),
             channel,
@@ -922,6 +926,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         );
         let drive = |mailbox: &ChannelMailboxHandle| {
             Arc::new(Drive {
+                shutdown: None,
                 notice: Some(notice.clone()),
                 mailbox: mailbox.clone(),
                 channel,
@@ -990,7 +995,7 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         let restarted = ChannelMailboxRegistry::default();
         let mailbox = restarted.handle(id);
         let now = test_clock::now(channel).unwrap();
-        recovery::recover_owner(&mailbox, queue, None, None, ("claude", channel, now))
+        recovery::recover_owner(&mailbox, queue, None, ("claude", channel, now))
             .await
             .unwrap();
         wake(drive(&mailbox));
@@ -1008,4 +1013,166 @@ async fn native_delivery_clears_its_posted_delay_notice_across_a_failed_edit_and
         assert!(submissions.try_recv().is_err(), "submitted once");
         assert!(!v2_channels(&provider, token).contains(&id));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_272_812;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = owner(&registry, channel, 2).await;
+    let before = snapshot(&mailbox).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (signals, delivered) = (shared.clone(), seen.clone());
+    let first = original(channel, 0).message_id;
+    let drive = Arc::new(Drive {
+        shutdown: Some(shared.restart.grant_fence()),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(
+            mailbox.clone(),
+            channel,
+            move |front| {
+                let (signals, delivered) = (signals.clone(), delivered.clone());
+                let id = front.1.message_id;
+                Box::pin(async move {
+                    delivered.lock().unwrap().push(id);
+                    if id == first {
+                        signals.restart.legacy_sigterm();
+                    }
+                })
+            },
+            |_| Completion::Submitted,
+        ),
+        settled: None,
+        notice: None,
+    });
+    let mut racing = Box::pin(grant(&drive, false, Pass::Wake));
+    assert!(futures::poll!(racing.as_mut()).is_pending());
+    shared.restart.legacy_deferred_begin();
+    assert!(racing.await.is_none());
+    assert_eq!(snapshot(&mailbox).await, before);
+    assert!(
+        !mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()))
+            .await
+            .unwrap()
+    );
+
+    shared.restart.legacy_deferred_rollback();
+    run_pass(drive, Pass::Wake).await;
+    assert_eq!(*seen.lock().unwrap(), [first]);
+    let after = snapshot(&mailbox).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1, "{after}");
+    let remaining = original(channel, 1).message_id;
+    assert_eq!(after["items"][0]["message_id"], remaining);
+    assert!(after["head_injection"].is_null());
+
+    let fresh = crate::services::discord::make_shared_data_for_tests();
+    let restarted = owner(&ChannelMailboxRegistry::default(), channel, 0).await;
+    let delivered = seen.clone();
+    run_pass(
+        Arc::new(Drive {
+            shutdown: Some(fresh.restart.grant_fence()),
+            mailbox: restarted.clone(),
+            channel,
+            handoff: handoff(
+                restarted.clone(),
+                channel,
+                move |front| {
+                    let id = front.1.message_id;
+                    let delivered = delivered.clone();
+                    Box::pin(async move {
+                        delivered.lock().unwrap().push(id);
+                    })
+                },
+                |_| Completion::Submitted,
+            ),
+            settled: None,
+            notice: None,
+        }),
+        Pass::Wake,
+    )
+    .await;
+    assert_eq!(*seen.lock().unwrap(), [first, remaining]);
+    assert!(
+        snapshot(&restarted).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = 7_272_813;
+    let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
+    let (delivered, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        shutdown: Some(shared.restart.grant_fence()),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(
+            mailbox.clone(),
+            channel,
+            move |front| {
+                let delivered = delivered.clone();
+                let message = front.1.message_id;
+                Box::pin(async move {
+                    delivered.send(message).unwrap();
+                })
+            },
+            |_| Completion::Submitted,
+        ),
+        settled: None,
+        notice: None,
+    });
+    shared.restart.legacy_deferred_begin();
+    let lane = lane(channel);
+    wake(drive.clone());
+    poll_within(
+        async || {
+            lane.request()
+                .as_ref()
+                .is_some_and(|request| !request.changed)
+                .then_some(())
+                .ok_or_else(|| "drive has not taken its pass".into())
+        },
+        WAIT_CAP,
+        "drive parked",
+    )
+    .await
+    .unwrap();
+    assert!(!lane.passing.load(Ordering::Relaxed));
+    assert!(received.try_recv().is_err());
+    let reopened = Instant::now();
+    shared.restart.legacy_deferred_rollback();
+    let message = await_within(received.recv(), WAIT_CAP).await.unwrap();
+    assert_eq!(message, original(channel, 0).message_id);
+    assert_eq!(Instant::now(), reopened, "rollback woke without a timer");
+    assert!(
+        settled(&mailbox).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    shared.restart.legacy_sigterm();
+    shared.restart.legacy_deferred_rollback();
+    assert!(
+        shutting_down(drive.shutdown.as_ref()),
+        "hard shutdown cannot be reopened"
+    );
+    assert!(matches!(
+        admit(&mailbox, &original(channel, 1), AdmissionTicket::new()).await,
+        super::super::super::admission::Admission::Accepted(_)
+    ));
+    assert!(grant(&drive, false, Pass::Wake).await.is_none());
+    assert_eq!(
+        snapshot(&mailbox).await["items"][0]["message_id"],
+        original(channel, 1).message_id
+    );
 }

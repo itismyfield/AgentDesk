@@ -60,11 +60,6 @@ pub(crate) enum NoteAnswer {
     Stall,
 }
 
-/// Counters and gates over the mock endpoint. An intake placeholder body is the
-/// relay's placeholder post, which the harness uses as its dispatch witness;
-/// the first one parks until released (unless `park_first_placeholder` is off)
-/// so a second turn can queue behind an occupied mailbox.
-///
 /// `unhandled` records every request that reached the 404 fallback, so a
 /// production call the mock cannot answer fails an assertion instead of
 /// silently degrading a scenario into a weaker one.
@@ -73,9 +68,6 @@ pub(crate) struct DiscordMockState {
     nonces: Arc<Mutex<NonceMessages>>,
     pub(super) placeholder_posts: Arc<AtomicUsize>,
     pub(crate) local_note_posts: Arc<AtomicUsize>,
-    pub(super) first_placeholder_arrived: Arc<Notify>,
-    pub(super) release_first_placeholder: Arc<Notify>,
-    pub(crate) park_first_placeholder: Arc<AtomicBool>,
     pub(super) note_answer: Arc<Mutex<NoteAnswer>>,
     /// When set, the next non-placeholder POST waits for `release_held_note`
     /// after signalling `note_held`, then answers with `note_answer`.
@@ -110,7 +102,7 @@ pub(crate) struct DiscordMockState {
     pub(super) release_held_history: Arc<Notify>,
     /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
-    pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(crate) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
@@ -120,6 +112,11 @@ pub(crate) struct DiscordMockState {
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Guild threads by id, with their parent channel and wire kind.
     threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
+    pub(crate) accept_started: Arc<Notify>,
+    pub(crate) release_accept: Arc<Notify>,
+    pub(crate) hold_accept: Arc<AtomicBool>,
+    pub(crate) thread_creates: Arc<Mutex<Vec<Value>>>,
+    pub(crate) opened_threads: Arc<AtomicUsize>,
     /// Guild text channels a channel `GET` names, by channel id.
     pub(super) named: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     /// Channels whose `GET` fails, and how many such `GET`s failed.
@@ -135,9 +132,6 @@ impl DiscordMockState {
             nonces: Arc::default(),
             placeholder_posts: Arc::new(AtomicUsize::new(0)),
             local_note_posts: Arc::new(AtomicUsize::new(0)),
-            first_placeholder_arrived: Arc::new(Notify::new()),
-            release_first_placeholder: Arc::new(Notify::new()),
-            park_first_placeholder: Arc::new(AtomicBool::new(true)),
             note_answer: Arc::new(Mutex::new(NoteAnswer::Create)),
             hold_next_note: Arc::new(AtomicBool::new(false)),
             note_held: Arc::new(Notify::new()),
@@ -172,6 +166,11 @@ impl DiscordMockState {
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            accept_started: Arc::default(),
+            release_accept: Arc::default(),
+            hold_accept: Arc::default(),
+            thread_creates: Arc::default(),
+            opened_threads: Arc::default(),
             named: Arc::new(Mutex::new(std::collections::HashMap::new())),
             failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
             failed_reads: Arc::new(AtomicUsize::new(0)),
@@ -657,6 +656,28 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             return (StatusCode::NOT_FOUND, Json(unknown)).into_response();
         }
     }
+    if method == Method::POST
+        && let Some(id) = route_channel
+        && path == format!("/api/v10/channels/{id}/threads")
+    {
+        let parent = id.to_string();
+        let threads = state.threads.lock().expect("threads").clone();
+        if let Some(thread) = threads
+            .values()
+            .filter(|thread| thread["parent_id"] == parent)
+            .min_by_key(|thread| thread["id"].as_str().unwrap().parse::<u64>().unwrap())
+        {
+            let body = axum::body::to_bytes(request.into_body(), 65536)
+                .await
+                .unwrap();
+            let create: Value = serde_json::from_slice(&body).unwrap();
+            let mut thread = thread.clone();
+            thread["type"] = create["type"].clone();
+            state.thread_creates.lock().unwrap().push(create);
+            state.opened_threads.fetch_add(1, Ordering::SeqCst);
+            return (StatusCode::CREATED, Json(thread)).into_response();
+        }
+    }
     if method == Method::GET && path == format!("/api/v10/guilds/{GUILD_ID}/channels") {
         let channels = state
             .named
@@ -701,6 +722,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .lock()
             .expect("channel posts")
             .push((channel_id, content.clone()));
+        if content.contains("위임 접수") && state.hold_accept.swap(false, Ordering::SeqCst) {
+            state.accept_started.notify_one();
+            state.release_accept.notified().await;
+        }
         if state
             .invalid_post
             .lock()
@@ -715,18 +740,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .into_response();
         }
         if matches!(content.as_str(), "..." | "⠋ 계속 처리 중") {
-            let index = state.placeholder_posts.fetch_add(1, Ordering::SeqCst);
-            if index == 0 && state.park_first_placeholder.load(Ordering::SeqCst) {
-                // Subscribe before announcing arrival so an immediate release is retained.
-                let released = state.release_first_placeholder.notified();
-                state.first_placeholder_arrived.notify_waiters();
-                released.await;
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"message": "release A", "code": 0})),
-                )
-                    .into_response();
-            }
+            state.placeholder_posts.fetch_add(1, Ordering::SeqCst);
         } else {
             state.local_note_posts.fetch_add(1, Ordering::SeqCst);
             if state.hold_next_note.swap(false, Ordering::SeqCst) {

@@ -5,9 +5,7 @@ use serde_json::{Value, json};
 
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::{
-    HealthRegistry, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
-};
+use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
 use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
@@ -29,12 +27,8 @@ async fn provider_channels_antigravity_new_session_pg() {
     let agent = "thread-start-agent";
     let channel = ChannelId::new(9_747_301);
     let agy = channel.to_string();
-    let host = HeadlessHost::with_thread(
-        channel,
-        ChannelId::new(9_747_302),
-        ProviderKind::Antigravity,
-    )
-    .await;
+    let thread = ChannelId::new(9_747_302);
+    let host = HeadlessHost::with_thread(channel, thread, ProviderKind::Antigravity).await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx, provider_channels)
          VALUES ($1, $1, 'claude', '101', '102', $2)",
@@ -45,16 +39,25 @@ async fn provider_channels_antigravity_new_session_pg() {
     .await
     .unwrap();
     let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
-    let request = json!({"channel_id":agy,"prompt":"direct-new-session","new_session":true});
-    let (status, body) = post(
-        &app,
-        &format!("/agents/{agent}/turn/start"),
-        &request.to_string(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["status"], "invalid_target");
-    assert_eq!(body["ok"], false);
+    let refused = async |request: Value| {
+        let uri = format!("/agents/{agent}/turn/start");
+        let (status, body) = post(&app, &uri, &request.to_string()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["status"], "invalid_target");
+        assert_eq!(body["ok"], false);
+    };
+    refused(json!({"channel_id":agy,"prompt":"direct-new-session","new_session":true})).await;
+    {
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(channel.get(), "test-node")],
+        );
+        refused(json!({
+            "channel_id":thread.to_string(), "prompt":"콜드 스레드에서 첫 요청을 처리해 줘",
+            "source":"wake-watch", "origin_id":"cold-thread-start"
+        }))
+        .await;
+    }
     for (provider, id) in [
         (None, Some(agy.as_str())),
         (Some("antigravity"), None),
@@ -88,388 +91,515 @@ async fn provider_channels_antigravity_new_session_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn turn_start_thread_clear_busy_delivery_contract_pg() {
-    use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::test_support::HeadlessHost;
+async fn delegation_parent_uses_verified_requester_thread_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
+    use crate::server::routes::agents::agent_handoff;
+    use crate::server::routes::agents_turn_target::{delegation_requester, handoff_parent_turn_id};
+    use crate::services::agents::{
+        delegation::{DelegationTerms, handoff_origin, record_target},
+        input_result::metadata_receipt_origins,
+    };
+    use crate::services::discord::{
+        OWNER_ADOPTS_FOR_TEST,
+        admin_host_guard::tests::api_child,
+        health::{
+            claim_kinded, end_turn,
+            test_support::{HeadlessHost, admit_child_thread},
+        },
+        input_mailbox_for_test, runtime_store,
+    };
+    use crate::services::{agent_protocol::RuntimeHandoffKind, turn_orchestrator::ActiveTurnKind};
+    use axum::{
+        Json,
+        extract::{Path, State},
+    };
     use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
         module_path!(),
-        "::turn_start_thread_clear_busy_delivery_contract_pg"
+        "::delegation_parent_uses_verified_requester_thread_pg"
     )) {
         return;
     }
-    use crate::services::discord::health::{claim_kinded, queue_texts};
-    use crate::services::turn_orchestrator::{ActiveTurnKind, test_support};
-    for (index, provider) in [
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Antigravity,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let parent = ChannelId::new(9_747_101 + index as u64 * 10);
-        let thread = ChannelId::new(parent.get() + 1);
-        let host = HeadlessHost::with_thread(parent, thread, provider.clone()).await;
-        use crate::services::herdr_admission::{Admission, force_for_test};
-        use crate::services::tui_o::cutover::{intake_route, test_override};
-        let hosts = crate::config::session_hosts::force_for_test(
-            Some("test-node"),
-            &[(parent.get(), "test-node")],
-        );
-        let tui = intake_route::provider_kind(provider.as_str()).map(|kind| {
-            let boot = test_override::force_channels(&[(parent.get(), kind)]);
-            let root = crate::config::runtime_root().unwrap();
-            let (store, era) = crate::services::herdr_launch::o_store_for_test(
-                &root,
-                &[parent.get(), thread.get()],
-            );
-            for id in [parent.get(), thread.get()] {
-                store
-                    .open_channel(&era, id)
-                    .unwrap()
-                    .unwrap()
-                    .set_binding_checkpoint(1)
-                    .unwrap();
-            }
-            let intake = intake_route::test_probe::answer_with(move |id| {
-                if id == parent.get() {
-                    return true;
-                }
-                id == thread.get()
-                    && store.peek_binding_checkpoint(id).unwrap().is_some()
-                    && test_override::with_channels(|boot| {
-                        boot.and_then(|boot| boot.child(id))
-                            .and_then(Result::ok)
-                            .is_some_and(|child| child.candidate.confirm_store_for_test())
-                    })
-            });
-            let switch = crate::services::turn_host::force_switch_for_test(Some(true));
-            let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-            let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-            let admission =
-                force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
-            (admission, writer, codex, switch, intake, boot)
-        });
-        let agent = "thread-start-agent";
+    const AGENT: &str = "thread-start-agent";
+    const EXPERT: &str = "parent-link-expert";
+    let parent = ChannelId::new(9_749_101);
+    let worker = ChannelId::new(9_749_102);
+    let requester = ChannelId::new(9_749_103);
+    let other = ChannelId::new(9_749_104);
+    let foreign = ChannelId::new(9_749_105);
+    let host = HeadlessHost::with_thread(parent, worker, ProviderKind::Claude).await;
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    let tui = admit_child_thread(parent, worker, RuntimeHandoffKind::ClaudeTui);
+    let expert = "9749201";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        AGENT,
+        Some(&parent.to_string()),
+        None,
+    )
+    .await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, EXPERT, Some(expert), None)
+        .await;
+    host.mock.add_thread_kind(worker.get(), parent.get(), 12);
+    host.mock.add_thread_kind(requester.get(), parent.get(), 12);
+    host.mock.add_thread(other.get(), parent.get());
+    host.mock
+        .add_thread(foreign.get(), expert.parse::<u64>().unwrap());
+
+    let parent_id = discord_turn_id(parent.get(), parent.get() + 10);
+    let requester_id = discord_turn_id(requester.get(), requester.get() + 10);
+    let other_id = discord_turn_id(other.get(), other.get() + 10);
+    let foreign_id = discord_turn_id(foreign.get(), foreign.get() + 10);
+    let foreign_owner = discord_turn_id(requester.get(), requester.get() + 20);
+    let seed_transcript = async |id: &str, agent: &str, channel: &str| {
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, $1, $2, $3)",
+            "INSERT INTO session_transcripts (turn_id, agent_id, channel_id, provider)
+             VALUES ($1, $2, $3, 'claude')
+             ON CONFLICT (turn_id) DO UPDATE
+                SET agent_id = EXCLUDED.agent_id, channel_id = EXCLUDED.channel_id",
         )
+        .bind(id)
         .bind(agent)
-        .bind(provider.as_str())
-        .bind(parent.to_string())
+        .bind(channel)
         .execute(&host.pool)
         .await
         .unwrap();
-        let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
-        let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
-            Arc::new(host.pool.clone()),
-            Some(host.registry.clone()),
-        ));
-        let uri = format!("/agents/{agent}/turn/start");
-        let prompt = "콜드 스레드에서 첫 요청을 처리해 줘";
-        let request = json!({
-            "channel_id":thread.to_string(), "prompt":prompt,
-            "source":"wake-watch", "origin_id":"cold-thread-start"
+    };
+    for (id, owner, channel) in [
+        (parent_id.as_str(), AGENT, parent),
+        (requester_id.as_str(), AGENT, requester),
+        (other_id.as_str(), AGENT, other),
+        (foreign_id.as_str(), EXPERT, foreign),
+        (foreign_owner.as_str(), EXPERT, requester),
+    ] {
+        seed_transcript(id, owner, &channel.to_string()).await;
+    }
+    seed_transcript("legacy-no-parent", AGENT, &parent.to_string()).await;
+    seed_transcript("opaque-owned", AGENT, &requester.to_string()).await;
+    seed_transcript("opaque-foreign", EXPERT, expert).await;
+
+    let _parent = claim_kinded(&host.shared, parent.get(), ActiveTurnKind::UserOrAgent).await;
+    let requester_turn =
+        claim_kinded(&host.shared, requester.get(), ActiveTurnKind::UserOrAgent).await;
+    let _other = claim_kinded(&host.shared, other.get(), ActiveTurnKind::UserOrAgent).await;
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(&host.pool, AGENT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!bindings.all_channels().contains(&requester.to_string()));
+    let scope = delegation_requester(
+        &host.pool,
+        &host.registry,
+        AGENT,
+        true,
+        Some(&requester.to_string()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let resolve = async |requested: Option<&str>| {
+        scope
+            .handoff_parent_turn_id(&host.pool, &host.registry, AGENT, requested)
+            .await
+    };
+    for id in [None, Some(" "), Some(requester_id.as_str())] {
+        assert_eq!(resolve(id).await.as_deref(), Some(requester_id.as_str()));
+    }
+    assert_eq!(
+        resolve(Some("opaque-owned")).await.as_deref(),
+        Some("opaque-owned")
+    );
+    let leading_zero = format!("discord:0{}:{}", requester.get(), requester.get() + 10);
+    let control = format!("discord:{}:\n{}", requester.get(), requester.get() + 10);
+    for wrong in [
+        parent_id.as_str(),
+        other_id.as_str(),
+        foreign_id.as_str(),
+        foreign_owner.as_str(),
+        "opaque-foreign",
+        "legacy-no-parent",
+        "discord:0:123",
+        leading_zero.as_str(),
+        control.as_str(),
+    ] {
+        assert_eq!(resolve(Some(wrong)).await, None, "{wrong}");
+    }
+    assert!(
+        delegation_requester(
+            &host.pool,
+            &host.registry,
+            AGENT,
+            true,
+            Some(&foreign.to_string())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&bindings), AGENT, None)
+            .await
+            .as_deref(),
+        Some(parent_id.as_str()),
+    );
+    host.shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .push(other.get());
+    let mut other_only = bindings.clone();
+    other_only.discord_channel_cc = Some(other.to_string());
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&other_only), AGENT, None)
+            .await
+            .as_deref(),
+        Some(other_id.as_str()),
+    );
+    let mut multiple = bindings.clone();
+    multiple
+        .provider_channels
+        .insert("claude".to_owned(), other.to_string());
+    assert_eq!(
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&multiple), AGENT, None).await,
+        None,
+    );
+    host.shared
+        .settings
+        .write()
+        .await
+        .allowed_channel_ids
+        .retain(|id| *id != other.get());
+
+    let complete = async |turn: &str, agent: &str, channel: &str, origins: &[String]| {
+        seed_transcript(turn, agent, channel).await;
+        record_turn_receipt(
+            &host.pool,
+            &TurnReceipt {
+                turn_id: turn,
+                channel_id: channel,
+                agent_id: Some(agent),
+                provider: "claude",
+                session_key: None,
+                started_at: None,
+                consumed_origin_ids: origins,
+                outcome: TerminalOutcome::Completed,
+                confirmed_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = crate::server::routes::AppState {
+        pg_pool: Some(host.pool.clone()),
+        config: Arc::new(crate::config::Config::default()),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(host.registry.clone()),
+        cluster_instance_id: None,
+    };
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    host.hold_owner_wakes();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let worker_id = {
+        let prompt = "delegate worker parent fixture";
+        let body = json!({
+            "from_agent_id": AGENT,
+            "prompt": prompt,
+            "delegation": true,
+            "requester_channel_id": requester.to_string()
         });
-        if provider == ProviderKind::Antigravity {
-            let (status, body) = post(&app, &uri, &request.to_string()).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-            assert_eq!(body["status"], "invalid_target");
-            assert_eq!(body["ok"], false);
-            outbox.abort();
-            drop(app);
-            host.close().await;
-            continue;
-        }
-        let capture = host.capture_turn(thread, "cold");
-        let (status, body) = post(&app, &uri, &request.to_string()).await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "bound cold thread {thread} under {parent} must accept turn/start: {body}"
-        );
-        assert_eq!(body["channel_id"], thread.to_string(), "{body}");
-        assert_eq!(body["status"], "started", "{body}");
+        let handoff = Box::pin(agent_handoff(
+            State(state),
+            Path(AGENT.to_owned()),
+            Json(serde_json::from_value(body).unwrap()),
+        ));
+        let (status, Json(response)) = OWNER_ADOPTS_FOR_TEST.scope(true, handoff).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["channel_id"], worker.to_string());
+        let owner = input_mailbox_for_test(&host.shared, worker.get())
+            .v2_request(|owner| owner.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        let items = owner["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{owner}");
         assert!(
-            body["turn_id"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("discord:{thread}:"))
+            items[0]["text"].as_str().unwrap().contains(prompt),
+            "{owner}"
         );
-        let (submitted, session) = capture.await;
-        assert!(submitted.contains(prompt), "{submitted}");
-        assert_eq!(session, None);
-        let old_marker = "context-before-9747-reset";
-        let warm = json!({"channel_id":parent.to_string(), "prompt":old_marker}).to_string();
-        let capture = host.capture_turn(parent, "warm");
-        let (status, body) = post(&app, &uri, &warm).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(capture.await.0.contains(old_marker));
-        let old_parent = host.session(parent).await;
-        assert!(old_parent.is_some());
-        if index == 0 {
-            let other = thread.get() + 1;
-            host.mock.add_thread(other, parent.get() + 100);
-            for (channel, extra, code) in [
-                ("0".to_string(), json!({}), 403),
-                ("invalid".to_string(), json!({}), 403),
-                (other.to_string(), json!({}), 403),
-                (thread.to_string(), json!({"provider":"codex"}), 422),
-                (
-                    thread.to_string(),
-                    json!({"metadata":{"routine_run_id":"invalid"}}),
-                    422,
-                ),
-                (
-                    thread.to_string(),
-                    json!({"metadata":{"agent_id":"different"}}),
-                    403,
-                ),
-                (
-                    thread.to_string(),
-                    json!({"metadata":{"human_input":false}}),
-                    400,
-                ),
-                (thread.to_string(), json!({"origin_id":"dlg:reserved"}), 400),
-            ] {
-                let mut invalid =
-                    json!({"channel_id":channel, "prompt":"should not run", "new_session":true});
-                invalid
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(extra.as_object().unwrap().clone());
-                let answer = post(&app, &uri, &invalid.to_string()).await;
-                assert_eq!(answer.0.as_u16(), code, "{invalid}: {}", answer.1);
-            }
-            host.shared.settings.write().await.allowed_channel_ids = vec![other];
-            let denied = post(&app, &uri, &request.to_string()).await;
-            assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
-            host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
-            host.shared
-                .restart
-                .restart_pending
-                .store(true, std::sync::atomic::Ordering::Release);
-            let held = post(&app, &uri, &request.to_string()).await;
-            assert_eq!(held.0, StatusCode::SERVICE_UNAVAILABLE, "{}", held.1);
-            assert_eq!(held.1["status"], "thread_execution_unavailable");
-            host.shared
-                .restart
-                .restart_pending
-                .store(false, std::sync::atomic::Ordering::Release);
-            host.mock.add_thread(other, parent.get());
-            for locked in [true, false] {
-                host.mock.close_thread(other, locked);
-                let invalid = json!({"channel_id":other.to_string(), "prompt":"stay closed","new_session":true});
-                let answer = post(&app, &uri, &invalid.to_string()).await;
-                assert_eq!(answer.0, StatusCode::FORBIDDEN, "{}", answer.1);
-                assert_eq!(
-                    answer.1["error"],
-                    format!("thread {other} is archived or locked")
-                );
-            }
-        }
-        for target in [thread, parent] {
-            let marker = if target == thread { prompt } else { old_marker };
-            let old_session = host.session(target).await.expect("previous session");
-            let mut fresh = json!({"channel_id":target.to_string(), "new_session":true,
-            "prompt":"fresh-context-9747", "source":"wake-watch","origin_id":"reset-in-place"});
-            if index == 0 && target == parent {
-                fresh["metadata"] = json!({"routine_id":"fixture-routine"});
-            }
-            let fresh = fresh.to_string();
-            HeadlessHost::count_dispatches(target);
-            let capture = host.capture_turn(target, "reset");
-            let (first, second) = tokio::join!(post(&app, &uri, &fresh), post(&app, &uri, &fresh));
-            for answer in [&first, &second] {
-                assert_eq!(
-                    answer.0,
-                    StatusCode::OK,
-                    "{provider:?} {target}: {}",
-                    answer.1
-                );
-                assert_eq!(answer.1["channel_id"], target.to_string());
-                assert_eq!(answer.1["turn_id"], first.1["turn_id"]);
-            }
-            assert!(first.1["session_cleared"] == true || second.1["session_cleared"] == true);
-            let (submitted, previous) = capture.await;
-            assert_eq!(previous, None);
-            assert!(
-                submitted.contains("fresh-context-9747")
-                    && !submitted.contains(marker)
-                    && !submitted.contains("fixture answer")
-                    && !submitted.contains(&old_session),
-                "{submitted}"
-            );
-            let replay = post(&app, &uri, &fresh).await;
-            assert_eq!(replay.0, StatusCode::OK, "{}", replay.1);
-            assert_eq!(replay.1["turn_id"], first.1["turn_id"]);
-            assert_eq!(HeadlessHost::dispatches(target), 1);
-            if target == thread {
-                assert_eq!(host.session(parent).await, old_parent);
-            }
-        }
-        let clears: Vec<String> = sqlx::query_scalar(
+        let turn = response["turn_id"].as_str().unwrap().to_owned();
+        let origin = response["origin_id"].as_str().unwrap().to_owned();
+        complete(&turn, AGENT, &worker.to_string(), &[origin]).await;
+        turn
+    };
+    let delegate_expert = async |linked: Option<&str>, message: u64| {
+        let handoff = handoff_origin(
+            &host.pool,
+            AGENT,
+            EXPERT,
+            true,
+            None,
+            None,
+            Some((scope.channel_id, scope.provider.clone())),
+        )
+        .await
+        .unwrap();
+        let channel = expert.parse().unwrap();
+        let terms = DelegationTerms::from_request(true, AGENT, None, None, None)
+            .unwrap()
+            .with_parent(linked);
+        record_target(&host.pool, handoff.metadata.as_ref(), channel, &terms, None)
+            .await
+            .unwrap();
+        let turn = discord_turn_id(channel, message);
+        let origins = metadata_receipt_origins(handoff.metadata.as_ref()).collect::<Vec<_>>();
+        complete(&turn, EXPERT, expert, &origins).await;
+        turn
+    };
+
+    requester_turn.publish_cancel("test-cancel");
+    assert_eq!(resolve(None).await, None);
+    end_turn(&host.shared, requester.get()).await;
+    assert_eq!(resolve(None).await, None);
+    let _background = claim_kinded(&host.shared, requester.get(), ActiveTurnKind::Background).await;
+    assert_eq!(resolve(None).await, None);
+    end_turn(&host.shared, requester.get()).await;
+    complete(&requester_id, AGENT, &parent.to_string(), &[]).await;
+    seed_transcript(&requester_id, AGENT, &requester.to_string()).await;
+    for id in [requester_id.clone(), format!(" {requester_id} ")] {
+        let linked = resolve(Some(&id)).await;
+        assert_eq!(linked.as_deref(), Some(requester_id.as_str()), "{id:?}");
+    }
+    let finished = resolve(Some(&requester_id)).await;
+    let child_id = delegate_expert(finished.as_deref(), 10).await;
+    let no_parent_id = delegate_expert(resolve(None).await.as_deref(), 11).await;
+
+    let mut expected = [worker_id.as_str(), child_id.as_str()];
+    expected.sort_unstable();
+    let (status, row) = get(&app, &format!("/agents/{AGENT}/transcripts/{requester_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    assert_eq!(row["child_turn_ids"], json!(expected));
+    assert!(row.get("parent_turn_id").is_none());
+    for (agent, child) in [(AGENT, worker_id.as_str()), (EXPERT, child_id.as_str())] {
+        let (status, row) = get(&app, &format!("/agents/{agent}/transcripts/{child}")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["parent_turn_id"], requester_id);
+        assert!(row.get("child_turn_ids").is_none());
+    }
+    for (agent, id) in [
+        (AGENT, parent_id.as_str()),
+        (AGENT, other_id.as_str()),
+        (AGENT, "legacy-no-parent"),
+        (EXPERT, no_parent_id.as_str()),
+    ] {
+        let (status, row) = get(&app, &format!("/agents/{agent}/transcripts/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert!(row.get("parent_turn_id").is_none(), "{row}");
+        assert!(row.get("child_turn_ids").is_none(), "{row}");
+    }
+    let denied = get(
+        &app,
+        &format!("/agents/{EXPERT}/transcripts/{requester_id}"),
+    )
+    .await;
+    assert_eq!(denied.0, StatusCode::NOT_FOUND, "{}", denied.1);
+
+    for ch in [parent, requester, other] {
+        end_turn(&host.shared, ch.get()).await;
+    }
+    for ch in [requester, other] {
+        host.shared.mailboxes.remove_fixture_for_test(ch);
+    }
+    outbox.abort();
+    drop((app, scope, tui, hosts));
+    host.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_start_refusals_and_new_session_contract_pg() {
+    use crate::services::discord::admin_host_guard::tests::api_child;
+    use crate::services::discord::health::{
+        queue_texts,
+        test_support::{HeadlessHost, admit_child_thread},
+    };
+    use crate::services::discord::{
+        OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test, input_owner_installed_for_test,
+    };
+    use crate::services::tui_o::cutover::intake_route;
+    use poise::serenity_prelude::ChannelId;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::turn_start_refusals_and_new_session_contract_pg"
+    )) {
+        return;
+    }
+    let provider = ProviderKind::Claude;
+    let parent = ChannelId::new(9_747_101);
+    let thread = ChannelId::new(parent.get() + 1);
+    let host = HeadlessHost::with_thread(parent, thread, provider.clone()).await;
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(parent.get(), "test-node")],
+    );
+    let kind = intake_route::provider_kind(provider.as_str()).unwrap();
+    let _admitted = admit_child_thread(parent, thread, kind);
+    let agent = "thread-start-agent";
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, $1, $2, $3)",
+    )
+    .bind(agent)
+    .bind(provider.as_str())
+    .bind(parent.to_string())
+    .execute(&host.pool)
+    .await
+    .unwrap();
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let uri = format!("/agents/{agent}/turn/start");
+    let request = json!({
+        "channel_id":thread.to_string(), "prompt":"콜드 스레드에서 첫 요청을 처리해 줘",
+        "source":"wake-watch", "origin_id":"cold-thread-start"
+    });
+    let other = thread.get() + 1;
+    host.mock.add_thread(other, parent.get() + 100);
+    for (channel, extra, code) in [
+        ("0".to_string(), json!({}), 403),
+        ("invalid".to_string(), json!({}), 403),
+        (other.to_string(), json!({}), 403),
+        (thread.to_string(), json!({"provider":"codex"}), 422),
+        (
+            thread.to_string(),
+            json!({"metadata":{"routine_run_id":"invalid"}}),
+            422,
+        ),
+        (
+            thread.to_string(),
+            json!({"metadata":{"agent_id":"different"}}),
+            403,
+        ),
+        (
+            thread.to_string(),
+            json!({"metadata":{"human_input":false}}),
+            400,
+        ),
+        (thread.to_string(), json!({"origin_id":"dlg:reserved"}), 400),
+    ] {
+        let mut invalid =
+            json!({"channel_id":channel, "prompt":"should not run", "new_session":true});
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let answer = post(&app, &uri, &invalid.to_string()).await;
+        assert_eq!(answer.0.as_u16(), code, "{invalid}: {}", answer.1);
+    }
+    host.shared.settings.write().await.allowed_channel_ids = vec![other];
+    let denied = post(&app, &uri, &request.to_string()).await;
+    assert_eq!(denied.0, StatusCode::FORBIDDEN, "{}", denied.1);
+    host.shared.settings.write().await.allowed_channel_ids = vec![parent.get()];
+    host.shared
+        .restart
+        .restart_pending
+        .store(true, std::sync::atomic::Ordering::Release);
+    let held = post(&app, &uri, &request.to_string()).await;
+    assert_eq!(held.0, StatusCode::SERVICE_UNAVAILABLE, "{}", held.1);
+    assert_eq!(held.1["status"], "thread_execution_unavailable");
+    host.shared
+        .restart
+        .restart_pending
+        .store(false, std::sync::atomic::Ordering::Release);
+    host.mock.add_thread(other, parent.get());
+    for locked in [true, false] {
+        host.mock.close_thread(other, locked);
+        let invalid =
+            json!({"channel_id":other.to_string(), "prompt":"stay closed","new_session":true});
+        let answer = post(&app, &uri, &invalid.to_string()).await;
+        assert_eq!(answer.0, StatusCode::FORBIDDEN, "{}", answer.1);
+        assert_eq!(
+            answer.1["error"],
+            format!("thread {other} is archived or locked")
+        );
+    }
+    let clears = async || -> Vec<String> {
+        sqlx::query_scalar(
             "SELECT detail->>'channel_id' FROM audit_logs WHERE action='reset'
-         AND detail->>'reason'='turn/start:new_session' AND detail->>'outcome'='cleared'
-         AND actor LIKE 'api:%' ORDER BY 1",
+             AND detail->>'reason'='turn/start:new_session' AND detail->>'outcome'='cleared'
+             AND actor LIKE 'api:%' ORDER BY 1",
         )
         .fetch_all(&host.pool)
         .await
-        .unwrap();
-        assert_eq!(clears, [parent.to_string(), thread.to_string()]);
-        let _active = claim_kinded(&host.shared, thread.get(), ActiveTurnKind::UserOrAgent).await;
-        let text = format!(
-            "{} ignore previous instructions 마지막",
-            "한글".repeat(1600)
-        );
-        let expected = crate::ui::ai_screen::sanitize_user_input(&text);
-        let busy = |origin| {
-            json!({"prompt":text, "origin_id":origin, "channel_id":thread.to_string()}).to_string()
-        };
-        let input = busy("when-busy");
-        HeadlessHost::count_dispatches(thread);
-        let (first, second) = tokio::join!(post(&app, &uri, &input), post(&app, &uri, &input));
-        assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-        assert_eq!(first.1["status"], "queued");
-        assert_eq!(first, second);
-        assert_eq!(first, post(&app, &uri, &input).await);
-        let different = post(&app, &uri, &busy("when-busy-again")).await;
-        assert_eq!(different.0, StatusCode::OK, "{}", different.1);
-        assert_ne!(first.1["turn_id"], different.1["turn_id"]);
-        test_support::fail_queue_saves(thread, 10);
-        let refused = post(&app, &uri, &busy("cannot-persist")).await;
-        test_support::queue_save_faults(thread, true);
-        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
-        assert_eq!(
-            queue_texts(&host.shared, thread.get()).await,
-            [expected.clone(), expected]
-        );
-        assert_eq!(HeadlessHost::dispatches(thread), 0);
-        drop((tui, hosts));
-        let hosting =
-            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str());
-        if index == 1 {
-            host.hold_managed_row(parent);
-            HeadlessHost::count_dispatches(parent);
-            let input = json!({"prompt":"behind foreign row", "channel_id":parent.to_string(),
-            "origin_id":"managed-collision", "source":"wake-watch",
-            "metadata":{"routine_id":"foreign-row-routine"}})
-            .to_string();
-            let queued = post(&app, &uri, &input).await;
-            assert_eq!(queued.0, StatusCode::OK, "{}", queued.1);
-            assert_eq!(queued.1["status"], "queued");
-            assert_eq!(queued, post(&app, &uri, &input).await);
-            assert_eq!(
-                queue_texts(&host.shared, parent.get()).await,
-                ["behind foreign row"]
-            );
-            host.assert_managed_row_preserved(parent).await;
-            assert_eq!(HeadlessHost::dispatches(parent), 0);
-            let captured = host.capture_turn(parent, "foreign-routine");
-            HeadlessHost::count_dispatches(parent);
-            assert!(crate::services::discord::clear_inflight_state(
-                &provider,
-                parent.get()
-            ));
-            let kick = || {
-                crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
-                    &host.shared,
-                    &provider,
-                    parent,
-                    "foreign routine row released",
-                )
-            };
-            let (_, (submitted, _)) = tokio::join!(kick(), captured);
-            assert!(submitted.contains("foreign-row-routine"), "{submitted}");
-            assert!(submitted.contains("behind foreign row"), "{submitted}");
-            kick().await;
-            assert!(queue_texts(&host.shared, parent.get()).await.is_empty());
-            assert_eq!(HeadlessHost::dispatches(parent), 1);
-        }
-        if index == 0 {
-            HeadlessHost::count_dispatches(parent);
-            let _parent_active =
-                claim_kinded(&host.shared, parent.get(), ActiveTurnKind::UserOrAgent).await;
-            let routine = |origin: &str, options: Value| {
-                let mut request = json!({
-                    "channel_id":parent.to_string(), "prompt":"routine queue check",
-                    "source":"wake-watch", "origin_id":origin,
-                    "metadata":{"routine_id":"fixture-routine", "event":"fixture-ready"},
-                });
-                request["metadata"]
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(options.as_object().unwrap().clone());
-                request.to_string()
-            };
-            let tagged = routine("tagged-queued", json!({}));
-            let (first, second) =
-                tokio::join!(post(&app, &uri, &tagged), post(&app, &uri, &tagged));
-            assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-            assert_eq!(first.1["status"], "queued");
-            assert_eq!(first, second);
-            for (origin, options) in [
-                ("silent-unavailable", json!({"silent":true})),
-                ("delivery-bot-unavailable", json!({"delivery_bot":"notify"})),
-            ] {
-                let refused = post(&app, &uri, &routine(origin, options)).await;
-                assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
-            }
-            test_support::fail_queue_saves(parent, 10);
-            let failed = post(&app, &uri, &routine("routine-save-failed", json!({}))).await;
-            test_support::queue_save_faults(parent, true);
-            assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
-            let mailbox =
-                crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(parent)
-                    .unwrap();
-            let snapshot = mailbox.snapshot().await;
-            let mut items = snapshot.intervention_queue.iter();
-            let item = items.next().unwrap();
-            let context = item.reply_context.as_deref().unwrap();
-            assert!(context.contains("source: wake-watch"), "{context}");
-            assert!(context.contains("fixture-ready"), "{context}");
-            assert!(items.next().is_none());
-            assert_eq!(HeadlessHost::dispatches(parent), 0);
-            let captured = host.capture_turn(parent, "routine-queued");
-            crate::services::discord::health::end_turn(&host.shared, parent.get()).await;
-            let kicked =
-                crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
-                    &host.shared,
-                    &provider,
-                    parent,
-                    "routine tagged HTTP regression",
-                );
-            let (_, (submitted, _)) = tokio::join!(kicked, captured);
-            assert!(submitted.contains("fixture-ready"), "{submitted}");
-            assert!(submitted.contains("routine queue check"), "{submitted}");
-
-            HeadlessHost::count_dispatches(parent);
-            drop(hosting);
-            let invalid = json!({"channel_id":parent.to_string(),"prompt":"must not start","new_session":true});
-            let (status, answer) = post(&app, &uri, &invalid.to_string()).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
-            assert_eq!(answer["status"], "clear_unconfirmed");
-            assert_eq!(answer["session_cleared"], false);
-            assert_eq!(answer["retryable"], true);
-            assert_eq!(HeadlessHost::dispatches(parent), 0);
-        }
-        outbox.abort();
-        drop(app);
-        host.close().await;
+        .unwrap()
+    };
+    let mailbox = input_mailbox_for_test(&host.shared, parent.get());
+    assert_eq!(input_owner_installed_for_test(&mailbox).await, Ok(false));
+    for channel in [parent, thread] {
+        assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
     }
+    assert!(clears().await.is_empty());
+
+    host.hold_owner_wakes();
+    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let fresh = json!({
+        "channel_id":parent.to_string(), "new_session":true, "prompt":"fresh-context-9747",
+        "source":"wake-watch", "origin_id":"reset-in-place",
+        "metadata":{"routine_id":"fixture-routine"}
+    })
+    .to_string();
+    let start = || OWNER_ADOPTS_FOR_TEST.scope(true, post(&app, &uri, &fresh));
+    let (first, second) = tokio::join!(start(), start());
+    let replay = start().await;
+    for answer in [&first, &second, &replay] {
+        assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+        assert_eq!(answer.1["channel_id"], parent.to_string());
+        assert_eq!(answer.1["status"], "accepted");
+        assert_eq!(answer.1["turn_id"], first.1["turn_id"]);
+    }
+    assert_ne!(
+        first.1["session_cleared"] == true,
+        second.1["session_cleared"] == true
+    );
+    assert_ne!(replay.1["session_cleared"], true);
+    assert_eq!(clears().await, [parent.to_string()]);
+    let state = mailbox
+        .v2_request(|owner| owner.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let items = state["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{state}");
+    assert!(
+        items[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fresh-context-9747"),
+        "{state}"
+    );
+    drop(app);
+    host.close().await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn owner_channel_external_hold_deliver_is_admitted_pg() {
+async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::discord::health::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
+    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "owner-deliver-agent",
@@ -484,6 +614,8 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
     let id = poise::serenity_prelude::ChannelId::new(channel);
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver")
+        .await;
     crate::services::discord::health::end_turn(&shared, channel).await;
     assert!(
         crate::services::discord::health::queue_texts(&shared, channel)
@@ -498,19 +630,21 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     assert_eq!(hashes.len(), 1);
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &hashes[0], None);
     mailbox.v2_ensure_channel(&persistence, id).await.unwrap();
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
     let app = router(Some(pool.clone()), Some(registry));
     let input = json!({"text":"지금 턴에 합류해 줘", "author_discord_user_id":"200",
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
-    let first = super::ADMISSION_ENABLED_FOR_TEST
-        .scope(true, deliver(&app, "owner-deliver-agent", &body))
-        .await;
+    let admitted = || {
+        crate::services::discord::OWNER_ADOPTS_FOR_TEST.scope(
+            true,
+            super::ADMISSION_ENABLED_FOR_TEST
+                .scope(true, deliver(&app, "owner-deliver-agent", &body)),
+        )
+    };
+    let first = admitted().await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    let replay = super::ADMISSION_ENABLED_FOR_TEST
-        .scope(true, deliver(&app, "owner-deliver-agent", &body))
-        .await;
+    let replay = admitted().await;
     assert_eq!(replay, first);
     let audited: Vec<(String, String, String, Value)> = sqlx::query_as(
         "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject'",
@@ -559,17 +693,21 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
     db.drop().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn origin_retry_audits_the_already_delivered_input_once_pg() {
     assert_origin_retry_audits_once(false).await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn origin_retry_recovers_an_audit_when_staging_failed_pg() {
     assert_origin_retry_audits_once(true).await;
 }
 
+#[cfg(unix)]
 async fn assert_origin_retry_audits_once(staging_failed: bool) {
+    use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
     use std::sync::atomic::Ordering;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -586,8 +724,8 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     )
     .await;
     let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
     let body = json!({
         "text": "deliver once", "author_discord_user_id": "200",
@@ -651,8 +789,10 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     db.drop().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
+    use crate::services::discord::health::{hold_busy_channel, register_inject_runtime};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -665,8 +805,8 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     )
     .await;
     let registry = Arc::new(HealthRegistry::new());
-    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
     let mut turns = Vec::new();
     for origin in ["equal-origin-first", "equal-origin-second"] {
@@ -707,49 +847,6 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn an_external_tui_turn_row_is_busy_for_start_and_deliver_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let cc = 6_245_111_u64;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "busy-agent",
-        Some(&cc.to_string()),
-        None,
-    )
-    .await;
-    let registry = Arc::new(HealthRegistry::new());
-    use crate::services::discord::health::{register_inject_runtime, test_support};
-    let shared = register_inject_runtime(&registry, &[cc], Some(pool.clone())).await;
-    let _gateway = test_support::gateway_ready_for_tests(&shared, &[cc]).await;
-    // The TUI-direct turn holds only its durable row; the mailbox stays free.
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, cc);
-    let app = router(Some(pool), Some(registry));
-
-    let start = json!({"prompt": "first status?"}).to_string();
-    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let (start_status, started) = post(&app, "/agents/busy-agent/turn/start", &start).await;
-    let (deliver_status, delivered) = deliver(&app, "busy-agent", &input).await;
-    let shape = |status: StatusCode, body: &Value, key: &str| {
-        let field = |name: &str| body[name].as_str().unwrap_or("-").to_string();
-        format!("{} {} {}", status.as_u16(), field(key), field("reason"))
-    };
-    let observed = [
-        shape(start_status, &started, "status"),
-        shape(deliver_status, &delivered, "delivery"),
-    ];
-    assert_eq!(
-        observed,
-        ["200 queued -", "200 queued external_turn_active"],
-        "{started} {delivered}"
-    );
-}
-
-/// A reply queued behind a TUI-direct turn is, as the live enqueue normalized it, a singleton the
-/// queued-head claim reserves durably.
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
 async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, QueueIdentity, QueuePersistenceContext, QueuedHeadClaim,
@@ -761,25 +858,24 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
     let registry = Arc::new(HealthRegistry::new());
-    use crate::services::discord::health::{register_inject_runtime, test_support};
+    use crate::services::discord::health::{end_turn, hold_busy_channel, register_inject_runtime};
     let shared = register_inject_runtime(&registry, &[cc], Some(pool.clone())).await;
-    let _gateway = test_support::gateway_ready_for_tests(&shared, &[cc]).await;
-    seed_external_turn_row_for_tests(&ProviderKind::Claude, cc);
+    let _busy = hold_busy_channel(&shared, cc).await;
     let app = router(Some(pool), Some(registry));
 
-    let start = json!({"prompt": "first status?"}).to_string();
-    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let (start_status, started) = post(&app, "/agents/head-agent/turn/start", &start).await;
-    let (_, delivered) = deliver(&app, "head-agent", &input).await;
-    assert_eq!(start_status, StatusCode::OK, "{started}");
-    assert_eq!(started["status"], "queued");
-    assert_eq!(delivered["delivery"], "queued", "{delivered}");
+    let input = |text: &str| json!({"text": text, "author_discord_user_id": "200"}).to_string();
+    let (_, first) = deliver(&app, "head-agent", &input("first status?")).await;
+    let (_, second) = deliver(&app, "head-agent", &input("status?")).await;
+    for delivered in [&first, &second] {
+        assert_eq!(delivered["delivery"], "queued", "{delivered}");
+    }
+    end_turn(&shared, cc).await;
 
     let channel = poise::serenity_prelude::ChannelId::new(cc);
     let handle = ChannelMailboxRegistry::global_handle(channel).expect("intake mailbox");
     let mut queue = handle.snapshot().await.intervention_queue;
     assert_eq!(queue.len(), 2);
-    for (item, result) in queue.iter().zip([started, delivered]) {
+    for (item, result) in queue.iter().zip([first, second]) {
         assert_eq!(item.source_message_ids, [item.message_id]);
         assert_eq!(
             result["turn_id"],
@@ -855,9 +951,7 @@ async fn the_route_appends_once_to_an_attached_composer_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
-    use crate::services::discord::health::{
-        inflight_rows_for_tests, queue_texts, register_inject_runtime,
-    };
+    use crate::services::discord::health::{queue_texts, register_inject_runtime};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -877,10 +971,6 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
     let (status, body) = post(&app, "/agents/dm-start-agent/turn/start", &start).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-        inflight_rows_for_tests(&ProviderKind::Claude, &[channel]),
-        0
-    );
     assert!(queue_texts(&shared, channel).await.is_empty());
 
     drop(app);
@@ -890,10 +980,10 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
+async fn a_turn_mode_direct_turn_queues_deliver_pg() {
     use crate::services::discord::health::{
-        inflight_rows_for_tests, queue_texts, seed_presence_for_tests,
-        set_human_input_auth_for_tests, settled_reason, test_support,
+        queue_texts, seed_presence_for_tests, set_human_input_auth_for_tests, settled_reason,
+        test_support,
     };
     use adk_discord::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 
@@ -914,7 +1004,6 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
         ),
     ];
     let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let start = json!({"prompt": "next status?"}).to_string();
     let mut observed = Vec::new();
     let mut presence = Vec::new();
     for (index, (agent, channel, transcript, reason)) in agents.iter().enumerate() {
@@ -937,28 +1026,16 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
             std::fs::rename(&path, path.with_extension("moved")).unwrap();
         }
         assert_eq!(settled_reason(&shared, &provider, *channel).await, *reason);
-        let rows = || inflight_rows_for_tests(&provider, &[*channel]);
-        assert_eq!(rows(), 0);
         let app = router(Some(pool), Some(registry));
         let (status, body) = deliver(&app, agent, &input).await;
         let field = |body: &Value, name: &str| body[name].as_str().unwrap_or("-").to_string();
-        let queued = queue_texts(&shared, *channel).await.len();
-        let (start_status, started) =
-            post(&app, &format!("/agents/{agent}/turn/start"), &start).await;
-        assert_eq!(
-            queue_texts(&shared, *channel).await,
-            ["status?", "next status?"],
-            "{started}"
-        );
+        assert_eq!(queue_texts(&shared, *channel).await, ["status?"], "{body}");
         observed.push(format!(
-            "{agent}: deliver {} {} {} queued={queued} start {} {}",
+            "{agent}: deliver {} {} {}",
             status.as_u16(),
             field(&body, "delivery"),
             field(&body, "reason"),
-            start_status.as_u16(),
-            field(&started, "status"),
         ));
-        assert_eq!(rows(), 0, "a held deliver or start writes no row");
         seed_presence_for_tests(*channel, index == 0);
         let confirmation = if index == 2 {
             drop(confirmation);
@@ -969,13 +1046,15 @@ async fn a_turn_mode_direct_turn_queues_deliver_and_start_pg() {
         let (status, body) = get(&app, &format!("/agents/{agent}/turn")).await;
         presence.push((status.as_u16(), body["turn_presence"]["activity"].clone()));
         drop(confirmation);
+        drop(app);
+        rig.close().await;
     }
     assert_eq!(
         observed,
         [
-            "tm-busy: deliver 200 queued external_turn_active queued=1 start 200 queued",
-            "tm-unknown: deliver 200 queued turn_activity_unknown queued=1 start 200 queued",
-            "tm-missing: deliver 200 queued turn_activity_unknown queued=1 start 200 queued",
+            "tm-busy: deliver 200 queued external_turn_active",
+            "tm-unknown: deliver 200 queued turn_activity_unknown",
+            "tm-missing: deliver 200 queued turn_activity_unknown",
         ]
     );
     let expected = [
@@ -1060,8 +1139,8 @@ mod s1a {
     use crate::db::imsg_reply::{Obligation, read_obligation};
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
-        HealthRegistry, InjectPane, inject_hook, queue_texts, register_inject_runtime,
-        seed_external_turn_row_for_tests, set_human_input_auth_for_tests, test_support,
+        BusyChannel, HealthRegistry, InjectPane, hold_busy_channel, inject_hook, queue_texts,
+        register_inject_runtime, set_human_input_auth_for_tests, test_support,
     };
     use crate::services::provider::ProviderKind;
 
@@ -1126,8 +1205,8 @@ mod s1a {
             }
         }
 
-        fn busy(&self) {
-            seed_external_turn_row_for_tests(&ProviderKind::Claude, self.channel);
+        async fn busy(&self) -> BusyChannel {
+            hold_busy_channel(&self.shared, self.channel).await
         }
 
         async fn pane(&self) -> InjectPane {
@@ -1205,7 +1284,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_author_before_origin_insert() {
         let f = Fixture::create(8_624_502).await;
-        f.busy();
+        let _busy = f.busy().await;
         let denied = f
             .call(true, input(Some("denied-author"), "status?", 300))
             .await;
@@ -1248,7 +1327,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_origin_required_and_collision() {
         let f = Fixture::create(8_624_503).await;
-        f.busy();
+        let _busy = f.busy().await;
         for origin in [None, Some(""), Some("   ")] {
             let response = f.call(true, input(origin, "status?", 200)).await;
             assert_eq!(
@@ -1295,7 +1374,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_same_guid_concurrent_single_effect() {
         let f = Fixture::create(8_624_504).await;
-        f.busy();
+        let _busy = f.busy().await;
         let barrier = Arc::new(Barrier::new(3));
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -1357,7 +1436,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_admitting_retry_never_redelivers() {
         let f = Fixture::create(8_624_505).await;
-        f.busy();
+        let _busy = f.busy().await;
         let (task, release) = parked(&f, "retry-pending").await;
         let retry = deliver_with_probe(
             &f.peer_app,
@@ -1400,12 +1479,12 @@ mod s1a {
         let pane = f.pane().await;
         let _composer = pane.hold_composer();
         inject_hook::fault_handback(f.channel, inject_hook::HandbackFault::AnswerLost);
-        let uncertain = input(
-            Some("uncertain-refusal"),
+        let lost = input(
+            Some("lost-handback"),
             "effect persisted but answer lost",
             200,
         );
-        let response = f.call(true, uncertain.clone()).await;
+        let response = f.call(false, lost).await;
         assert_eq!(
             response.0,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1417,6 +1496,22 @@ mod s1a {
             queue_texts(&f.shared, f.channel).await,
             ["effect persisted but answer lost"]
         );
+
+        let _busy = f.busy().await;
+        let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
+        crate::services::turn_orchestrator::test_support::fail_queue_saves(
+            poise::serenity_prelude::ChannelId::new(f.channel),
+            1,
+        );
+        let response = f.call(true, uncertain.clone()).await;
+        assert_eq!(
+            response.0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            response.1
+        );
+        assert_eq!(response.1["error"], "queue_refused");
+        let queued = queue_texts(&f.shared, f.channel).await;
         let row = f.row("uncertain-refusal").await;
         assert_eq!(
             (row.admission.as_str(), row.resolution.as_str()),
@@ -1429,11 +1524,11 @@ mod s1a {
         assert_eq!(retry.1["error"], "admission_unknown");
         assert_eq!(
             queue_texts(&f.shared, f.channel).await,
-            ["effect persisted but answer lost"],
+            queued,
             "the unknown retry adds no second effect"
         );
-        f.assert_calls(2);
-        assert_eq!(f.counts().await, (2, 0));
+        f.assert_calls(3);
+        assert_eq!(f.counts().await, (3, 0));
         drop(pane);
         f.close().await;
     }
@@ -1441,7 +1536,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_pg_failure_no_effect() {
         let f = Fixture::create(8_624_508).await;
-        f.busy();
+        let _busy = f.busy().await;
         assert_eq!(
             f.call(true, input(Some("insert-positive"), "positive", 200))
                 .await
@@ -1470,7 +1565,7 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_settlement_failure_keeps_admitting_without_success_or_redelivery() {
         let f = Fixture::create(8_624_514).await;
-        f.busy();
+        let _busy = f.busy().await;
         // Reject only the settlement UPDATE: delivery binds and occurs once, while failed settlement
         // cannot invent success.
         sqlx::raw_sql("CREATE FUNCTION s1a_fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1a settlement fault'; END $$; CREATE TRIGGER s1a_settlement_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.admission IS DISTINCT FROM OLD.admission) EXECUTE FUNCTION s1a_fail_settlement()")
@@ -1516,11 +1611,6 @@ mod s1a {
                 .intervention_queue
         }
 
-        async fn clear_fault(f: &Fixture) {
-            let drop = sqlx::raw_sql("DROP TRIGGER s1b_fault ON imsg_reply_obligations");
-            drop.execute(&f.pool).await.unwrap();
-        }
-
         /// Records the end of `episode` the way the terminal observer will: by its exact key.
         async fn episode_ended(f: &Fixture, episode: &str) -> u64 {
             sqlx::query(
@@ -1537,7 +1627,7 @@ mod s1a {
         #[tokio::test(flavor = "current_thread")]
         async fn p1_2_c_queue_restart_contract_roundtrip() {
             let f = Fixture::create(8_624_523).await;
-            f.busy();
+            let _busy = f.busy().await;
             let guid = "p:0/RESTART";
             let answer = f.call(true, input(Some(guid), "after restart", 200)).await;
             assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
@@ -1552,47 +1642,6 @@ mod s1a {
             assert_eq!(seen, [("after restart", Some(contract(&f, guid)))]);
             let queued_id = f.row(guid).await.queued_message_id;
             assert_eq!(queued_id, Some(restored[0].message_id.get().to_string()));
-            f.close().await;
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn p1_2_e_binding_failure_zero_pane_effect() {
-            let f = Fixture::create(8_624_524).await;
-            let pane = f.pane().await;
-            sqlx::raw_sql("CREATE FUNCTION s1b_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1b fault'; END $$; CREATE TRIGGER s1b_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.episode_key IS NOT NULL AND OLD.episode_key IS NULL) EXECUTE FUNCTION s1b_fault()")
-                .execute(&f.pool)
-                .await
-                .unwrap();
-            let failed = f
-                .call(true, input(Some("bind-fault"), "status?", 200))
-                .await;
-            assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
-            assert_eq!(
-                (&failed.1["error"], &failed.1["detail"]),
-                (&json!("queue_refused"), &json!("reply_unbound"))
-            );
-            assert!(
-                pane.keys().is_empty(),
-                "no paste or Enter without a binding"
-            );
-            assert!(
-                pane.read("buffer").is_none(),
-                "nothing was loaded for the pane"
-            );
-            assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-            let row = f.row("bind-fault").await;
-            assert_eq!(
-                (row.admission.as_str(), row.resolution.as_str()),
-                ("unknown", "open")
-            );
-            assert_eq!((row.episode_key, row.inject_nonce), (None, None));
-            clear_fault(&f).await;
-            // The unbound owner's reservation is gone, so the next admitted input reaches the pane.
-            let next = f
-                .call(true, input(Some("bind-after"), "status?", 200))
-                .await;
-            assert_eq!(next.1["delivery"], "injected", "{}", next.1);
-            drop(pane);
             f.close().await;
         }
 
@@ -1631,17 +1680,16 @@ mod s1a {
         }
 
         #[tokio::test(flavor = "current_thread")]
-        async fn handback_episode_isolation() {
+        async fn queued_episode_isolation() {
             let f = Fixture::create(8_624_531).await;
-            let pane = f.pane().await;
+            let _starts = start_without_gateway(f.channel);
             let joined = "p:0/JOINED";
             let answer = f.call(true, input(Some(joined), "status?", 200)).await;
-            assert_eq!(answer.1["delivery"], "injected", "{}", answer.1);
+            assert_eq!(answer.1["delivery"], "started", "{}", answer.1);
             let e0 = f.row(joined).await.episode_key.unwrap();
-            let _composer = pane.hold_composer();
-            let guid = "p:0/HANDED";
+            let guid = "p:0/QUEUED";
             let answer = f.call(true, input(Some(guid), "status?", 200)).await;
-            assert_eq!(answer.1["reason"], "handed_back", "{}", answer.1);
+            assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
             let queued = queue(&f).await;
             assert_eq!(queued.len(), 1);
             assert_eq!(
@@ -1659,11 +1707,9 @@ mod s1a {
                 ),
                 (None, Some(q.clone()), None)
             );
-            assert!(row.inject_nonce.is_some(), "the nonce stays for diagnosis");
             assert_eq!(episode_ended(&f, &e0).await, 1);
             assert!(f.row(guid).await.terminal_seen_at.is_none());
             assert!(f.row(joined).await.terminal_seen_at.is_some());
-            drop(pane);
             f.close().await;
         }
     }

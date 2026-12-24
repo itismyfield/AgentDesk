@@ -4,7 +4,10 @@ use std::sync::atomic::Ordering;
 use chrono::Utc;
 use tokio::sync::watch;
 
-use super::world::{PASSED, SOON, World, headless, pending, reasons, thread};
+use super::world::{
+    CommentFault, PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker,
+    headless, pending, reasons, registered_lanes, thread,
+};
 use super::*;
 use crate::config_live_reload::install;
 use crate::services::discord::pg_wakeup::FALLBACK;
@@ -112,8 +115,9 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
     }
     let (first, then) = (refused("first").await, refused("then").await);
 
-    let after = json!({"expected_revision": 1, "depends_on": ["first"]});
     let path = "/projects/code/items/then";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let after = json!({"expected_revision": revision, "depends_on": ["first"]});
     world.site.done("PATCH", path, after).await;
     ended(&then, "cancelled").await;
 
@@ -259,6 +263,30 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
 }
 
 #[tokio::test]
+async fn the_third_attempt_still_sees_why_the_first_one_failed_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "제목").await;
+    for text in ["빈 글", "초안"] {
+        let turn = world.turn().await;
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        world.report(&turn, report).await;
+    }
+    let turn = world.turn().await;
+    let work = world.write(&turn).await;
+    assert_eq!(reasons(&work), ["제목이 빠졌습니다"]);
+    let earlier = work["earlier"].as_array().unwrap().iter();
+    let earlier: Vec<_> = earlier
+        .map(|by| (&by["attempt"], &by["failures"][0]["reasons"][0]))
+        .collect();
+    let (first, second) = (json!("초안이 빠졌습니다"), json!("제목이 빠졌습니다"));
+    assert_eq!(earlier, [(&json!(1), &first), (&json!(2), &second)]);
+    world.steps("code", "fix").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
     const WHY: [&str; 2] = ["제목이 빠졌습니다", "버튼이 눌리지 않습니다"];
     const IDS: [&str; 2] = ["thread", "headless"];
@@ -369,19 +397,47 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     untrusted.push(json!({"body": "외부 사유", "author": actor("User", "outsider")}));
     let owner = comment("OWNER", actor("User", "owner"), "이전 사유");
     let member = comment("MEMBER", actor("User", "member"), WHY);
-    let mut comments = vec![owner.clone(), member];
-    comments.extend(untrusted.iter().cycle().take(18).cloned());
-    world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+    let crowd = |n| untrusted.iter().cycle().take(n).cloned();
+    let mut comments: Vec<_> = crowd(20).collect();
+    comments.extend([owner.clone(), member]);
+    comments.extend(crowd(40));
+    world.event_at = Some(Utc::now());
+    for fault in [
+        CommentFault::MissingCursor,
+        CommentFault::RepeatedCursor,
+        CommentFault::Unreachable,
+    ] {
+        let pages = world
+            .sync_comments("OPEN", "ReopenedEvent", comments.clone(), Some(fault))
+            .await;
+        assert_eq!(pages, ["comment:42"]);
+        let items = world.site.get("/projects/code/items").await;
+        assert_eq!(
+            items["sources"]["github"]["error"]["reason"],
+            "github_unreachable"
+        );
+        let item = world.site.get("/projects/code/items/issue-7").await;
+        assert_eq!(item["item"]["status"], "done");
+    }
+    let pages = world
+        .sync_comments("OPEN", "ReopenedEvent", comments.clone(), None)
+        .await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
     assert_eq!(given["item"]["body"], world.body);
     let wanted = given["criteria"].as_array().unwrap().iter();
     let wanted: Vec<_> = wanted.map(|by| &by["text"]).collect();
     assert_eq!(wanted, ["눌린다", "저장된다"]);
-    let given = reasons(&given);
-    assert!(given.len() == 1 && given[0].ends_with(WHY), "{given:?}");
+    let expected = format!("GitHub 이슈가 다시 열렸습니다. {WHY}");
+    assert_eq!(reasons(&given), [expected.as_str()]);
+    assert_eq!(pages, ["comment:42", "comment:22"]);
     let again = world.steps("code", "issue-7").await;
     assert_eq!(again[1..], [&PASSED[1..], &PASSED[..]].concat());
+    world
+        .sync_comments("OPEN", "ReopenedEvent", comments, None)
+        .await;
+    assert_eq!(world.steps("code", "issue-7").await, again);
+    world.event_at = None;
     let landed = world.called("land-issue-7", 2).await;
     let left = landed
         .iter()
@@ -391,19 +447,37 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     stale["createdAt"] = json!(Utc::now() - chrono::Duration::minutes(2));
     let bot = comment("NONE", actor("Bot", "github-actions"), "자동 검사");
     let collaborator = comment("COLLABORATOR", actor("User", "collaborator"), "협업 사유");
-    for (round, (candidate, crowd, reason)) in [
-        (owner.clone(), 6, "GitHub 이슈가 다시 열렸습니다. 이전 사유"),
-        (collaborator, 6, "GitHub 이슈가 다시 열렸습니다. 협업 사유"),
-        (bot, 6, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
-        (stale, 6, "GitHub 이슈가 다시 열렸습니다."),
-        (owner, 20, "GitHub 이슈가 다시 열렸습니다."),
+    let blank = comment("MEMBER", actor("User", "member"), "  ");
+    for (round, (candidates, crowd, reason)) in [
+        (
+            vec![owner.clone()],
+            6,
+            "GitHub 이슈가 다시 열렸습니다. 이전 사유",
+        ),
+        (
+            vec![collaborator],
+            6,
+            "GitHub 이슈가 다시 열렸습니다. 협업 사유",
+        ),
+        (vec![bot], 6, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
+        (vec![stale.clone()], 6, "GitHub 이슈가 다시 열렸습니다."),
+        (
+            vec![owner.clone()],
+            20,
+            "GitHub 이슈가 다시 열렸습니다. 이전 사유",
+        ),
+        (vec![owner, blank], 20, "GitHub 이슈가 다시 열렸습니다."),
     ]
     .into_iter()
     .enumerate()
     {
-        let mut comments = vec![candidate];
+        let mut comments = vec![stale.clone(); 20];
+        comments.extend(candidates);
         comments.extend(untrusted.iter().cycle().take(crowd).cloned());
-        world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+        let pages = world
+            .sync_comments("OPEN", "ReopenedEvent", comments, None)
+            .await;
+        assert_eq!(pages.len(), usize::from(crowd == 20));
         let turn = world.turn().await;
         assert_eq!(reasons(&world.work(&turn).await), [reason]);
         world
@@ -472,7 +546,10 @@ async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
     for id in ["code", "tools"] {
         world.project(id, headless()).await;
     }
-    let bare = |body: &mut Value| body["project"]["umbrella_issue"] = Value::Null;
+    let bare = |body: &mut Value| {
+        body["project"]["repo"] = Value::Null;
+        body["project"]["umbrella_issue"] = Value::Null;
+    };
     world.shaped("alone", headless(), bare).await;
     assert!(world.sync("OPEN", "", "").await.is_empty());
     for (from, to, parent, changed) in [
@@ -532,6 +609,215 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
     for id in ["first", "second"] {
         assert_eq!(world.steps("code", id).await, PASSED);
     }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg() {
+    let world = registered_lanes().await;
+    world.project("code", headless()).await;
+    let mut server = world.serve(SOON);
+    let plan = |value: Value| world.file("host-plan", &value.to_string());
+    let args = |call: &Value| call["args"].clone();
+
+    world.flag("host-no-accounts");
+    plan(json!({}));
+    world.add("code", "no-accounts", "초안").await;
+    let no_accounts = actual_lane_maker(&world, "code", "no-accounts", 0).await;
+    actual_lane_finished(&world, &no_accounts, |run| run["outcome"] == "not_started").await;
+    assert!(world.calls("lane-host").is_empty());
+    let cancel = json!({"action": "cancel", "reason": "시험 종료"});
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/no-accounts/actions",
+            cancel.clone(),
+        )
+        .await;
+    world.lift("host-no-accounts");
+
+    world.flag("host-hold");
+    world.flag("check-rework.hold");
+    plan(
+        json!({"quota": "first", "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}),
+    );
+    world.add("code", "rework", "초안").await;
+    let initial = actual_lane_maker(&world, "code", "rework", 0).await;
+    let called = world.called("lane-host", 1).await;
+    let first = args(&called[0]);
+    assert_eq!(called[0]["action"], "start");
+    assert_eq!(first["--account"], "first");
+    assert_eq!(first["--model"], "claude-opus-5-6");
+    assert_eq!(first["--effort"], "max");
+    assert_eq!(first["--provider"], "claude");
+    let started = actual_lane_finished(&world, &initial, |run| {
+        run["state"] == "started" && !run["check_after"].is_null()
+    })
+    .await;
+    let old = started["check_after"].as_str().unwrap();
+    let polled = actual_lane_finished(&world, &initial, |run| {
+        run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
+    world.called("lane-host", 1).await;
+    drop(server);
+    server = world.serve(SOON);
+    let old = polled["check_after"].as_str().unwrap();
+    actual_lane_finished(&world, &initial, |run| {
+        run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
+    world.called("lane-host", 1).await;
+    world.lift("host-hold");
+    actual_lane_finished(&world, &initial, |run| run["outcome"].is_string()).await;
+    let calls = world.called("lane-host", 2).await;
+    assert_eq!(calls[1]["action"], "resume");
+    let second = args(&calls[1]);
+    assert_eq!(second["--account"], "second");
+    for key in ["--session", "--model", "--effort", "--provider"] {
+        assert_eq!(second[key], first[key]);
+    }
+    world.reached("check-rework", 1).await;
+    plan(json!({}));
+    world.lift("check-rework.hold");
+    let rework = actual_lane_maker(&world, "code", "rework", 1).await;
+    actual_lane_finished(&world, &rework, |run| run["outcome"].is_string()).await;
+    assert_eq!(
+        world.steps("code", "rework").await,
+        [&["make rejected", "check failed"][..], &PASSED].concat()
+    );
+    let calls = world.called("lane-host", 3).await;
+    assert_eq!(calls[2]["action"], "resume");
+    assert_eq!(args(&calls[2]), second);
+
+    let mut count = 3;
+    for (item, failure) in [
+        ("missing", "omit"),
+        ("invalid", "invalid"),
+        ("nonfinite", "nonfinite"),
+    ] {
+        let mut control = json!({});
+        control[failure] = json!(true);
+        plan(control);
+        world.add("code", item, "초안").await;
+        let run = actual_lane_maker(&world, "code", item, 0).await;
+        let settled = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+        assert_eq!(world.steps("code", item).await, PASSED);
+        count += 2;
+        let calls = world.called("lane-host", count).await;
+        let start = &calls[count - 2];
+        let ask = &calls[count - 1];
+        assert_eq!(start["action"], "start");
+        assert_eq!(ask["action"], "ask");
+        assert_eq!(args(start), args(ask));
+        let mut replay = ask["input"].clone();
+        let entry = replay["run"].take();
+        replay["runs"] = json!([entry]);
+        replay["mode"] = json!("ask");
+        replay["ask_id"] = settled["evidence"]["ask_id"].clone();
+        replay["accounts"] = json!({"running": null, "blocked": null});
+        let mut child = std::process::Command::new(world.tools.path().join("lane_run.sh"))
+            .args([
+                "mac",
+                world.tools.path().join("worker.py").to_str().unwrap(),
+                world.tools.path().join("lane-state").to_str().unwrap(),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            replay.to_string().as_bytes(),
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let result = &result["results"][settled["id"].as_str().unwrap()];
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["ask_id"], settled["evidence"]["ask_id"]);
+        world.called("lane-host", count).await;
+    }
+
+    plan(json!({}));
+    world.flag("host-hold");
+    world.add("code", "orphan", "초안").await;
+    let orphan = actual_lane_maker(&world, "code", "orphan", 0).await;
+    let held = actual_lane_finished(&world, &orphan, |run| {
+        run["state"] == "started" && !run["check_after"].is_null()
+    })
+    .await;
+    count += 1;
+    let calls = world.called("lane-host", count).await;
+    let child = &calls[count - 1];
+    actual_lane_kill(child, "parent");
+    let old = held["check_after"].as_str().unwrap();
+    actual_lane_finished(&world, &orphan, |run| {
+        run["state"] == "started" && run["check_after"].as_str().is_some_and(|next| next > old)
+    })
+    .await;
+    world.called("lane-host", count).await;
+    actual_lane_kill(child, "pid");
+    let errored = actual_lane_finished(&world, &orphan, |run| run["outcome"].is_string()).await;
+    assert_eq!(errored["outcome"], "errored");
+    world.called("lane-host", count).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/orphan/actions",
+            cancel.clone(),
+        )
+        .await;
+    world.lift("host-hold");
+
+    world.flag("host-hold");
+    world.add("code", "cancel-live", "초안").await;
+    let stopped = actual_lane_maker(&world, "code", "cancel-live", 0).await;
+    actual_lane_finished(&world, &stopped, |run| run["state"] == "started").await;
+    count += 1;
+    world.called("lane-host", count).await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/cancel-live/actions",
+            cancel.clone(),
+        )
+        .await;
+    let ended = actual_lane_finished(&world, &stopped, |run| run["outcome"].is_string()).await;
+    assert_eq!(ended["outcome"], "cancelled");
+    world.called("lane-host", count).await;
+    world.lift("host-hold");
+
+    world.flag("host-unavailable");
+    world.add("code", "unreachable", "초안").await;
+    let unreachable = actual_lane_maker(&world, "code", "unreachable", 0).await;
+    actual_lane_finished(&world, &unreachable, |run| run["state"] == "unknown").await;
+    world.called("lane-host", count).await;
+    world.lift("host-unavailable");
+    actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
+    assert_eq!(world.steps("code", "unreachable").await, PASSED);
+    world.called("lane-host", count + 1).await;
+    count += 1;
+
+    let mut writer = headless();
+    writer["lane"] = json!("lane-wsl");
+    world.project("wsl", writer).await;
+    world.add("wsl", "other-host", "초안").await;
+    let run = actual_lane_maker(&world, "wsl", "other-host", 0).await;
+    let finished = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+    assert_eq!(finished["handle"]["host"], "wsl");
+    assert_eq!(world.steps("wsl", "other-host").await, PASSED);
+    let calls = world.called("lane-host", count + 1).await;
+    assert_eq!(calls[count]["args"]["--host"], "wsl");
+    assert_eq!(calls[count]["args"]["--model"], first["--model"]);
+    assert_eq!(calls[count]["args"]["--effort"], first["--effort"]);
+    let snapshots = world.calls("lane-snapshot");
+    assert!(snapshots.iter().any(|by| by["host"] == "mac"));
+    assert!(snapshots.iter().any(|by| by["host"] == "wsl"));
     world.close(server).await;
 }
 

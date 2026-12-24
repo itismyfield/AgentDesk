@@ -1,4 +1,8 @@
 <!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/claude/stream_result.rs src/services/discord/channel_effects.rs src/services/discord/routine_presentation.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_banner.rs src/services/discord/turn_bridge/completion_postlude/channel_writeback.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/output.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 # 루틴 실행 방식 네 가지 설계 r2c 최종 (#8117)
 
 > **퇴역 안내 (#8595, #8738, #8372)** 이 문서는 2026-11-12 설계 스냅숏이다. `139358f258`에서 루틴 에이전트 실행기와 `routines` 설정 키 `max_agent_polls_per_tick`, `agent_timeout_secs`, `headless_fresh_agents`를 삭제했다. 아래에서 인용한 실행기의 `execution.rs`, `launch.rs`, `start_deferral.rs`, `owner_input.rs`는 더 이상 없으며, 백엔드 선택과 설정 적용 시점 설명은 당시 설계에만 해당한다.

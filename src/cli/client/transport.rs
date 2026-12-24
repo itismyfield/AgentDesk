@@ -142,6 +142,16 @@ pub(crate) fn post_local_with(
     local_request(base, path, Sent::Json(body), read_timeout, header)
 }
 
+pub(crate) fn put_local_with(
+    base: &str,
+    path: &str,
+    body: &Value,
+    read_timeout: std::time::Duration,
+    header: (&str, &str),
+) -> Result<(u16, Value), LocalPostError> {
+    local_request(base, path, Sent::Put(body), read_timeout, Some(header))
+}
+
 /// A GET under the same loopback-only rules, carrying one request header.
 pub(crate) fn get_local_with(
     base: &str,
@@ -171,6 +181,7 @@ pub(crate) fn put_local_file(
 enum Sent<'a> {
     Nothing,
     Json(&'a Value),
+    Put(&'a Value),
     File(std::fs::File, &'a str),
 }
 
@@ -199,6 +210,11 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
     let (status, reply) =
         post_local_with(&base, path, &body, LOCAL_POST_READ, media).map_err(failure)?;
     if !(200..300).contains(&status) {
+        if action == "discord-sendcard"
+            && let Some(detail) = reply["detail"].as_str()
+        {
+            return Err(format!("invalid_card: {detail}"));
+        }
         if action == "send-to-agent"
             && let Some(line) = crate::domain::agent_handoff::one_line(&reply)
         {
@@ -231,6 +247,7 @@ fn local_request(
         .build();
     let mut request = match &body {
         Sent::Json(_) => agent.post(&url).set("Content-Type", "application/json"),
+        Sent::Put(_) => agent.put(&url).set("Content-Type", "application/json"),
         Sent::File(_, media) => agent.put(&url).set("Content-Type", media),
         Sent::Nothing => agent.get(&url),
     };
@@ -241,7 +258,7 @@ fn local_request(
         request = request.set(name, value);
     }
     let sent = match body {
-        Sent::Json(body) => request.send_string(&body.to_string()),
+        Sent::Json(body) | Sent::Put(body) => request.send_string(&body.to_string()),
         Sent::File(file, _) => request.send(file),
         Sent::Nothing => request.call(),
     };

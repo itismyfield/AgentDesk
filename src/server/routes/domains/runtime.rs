@@ -1,14 +1,15 @@
 //! Node-local execution, health, hooks and session control shared by all profiles.
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
-    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
+    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, calendar,
     channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
-    health_api, monitoring, projects, prompt_audit, protected_api_domain, provider_cli_api,
-    queue_api, queued_inputs_api, request_actor::DashboardState, transcript_rotation, user_session,
+    health_api, monitoring, my_tasks, personal_site, projects, prompt_audit, protected_api_domain,
+    provider_cli_api, queue_api, queued_inputs_api, request_actor::DashboardState,
+    transcript_rotation, user_session,
 };
 use axum::{
     Router,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
@@ -131,6 +132,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/agents/{id}/input-result",
                 get(agents_input_result::input_result),
             )
+            .route(
+                "/agents/{id}/remote-requests",
+                post(agents_input_result::remote_request),
+            )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
             .route("/decision", post(decision_api::decide))
             .route(
@@ -158,7 +163,26 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         state.clone(),
     )
     .merge(handoff)
+    .merge(personal(state.clone()))
     .merge(project_runs(state))
+}
+
+pub(crate) fn personal(state: AppState) -> ApiRouter {
+    let routes = Router::new()
+        .route(
+            "/calendar/entries",
+            get(calendar::list).post(calendar::create),
+        )
+        .route(
+            "/calendar/entries/{id}",
+            patch(calendar::patch).delete(calendar::delete),
+        )
+        .route("/my-tasks", get(my_tasks::list).post(my_tasks::create))
+        .route(
+            "/my-tasks/{task_id}",
+            patch(my_tasks::update).delete(my_tasks::remove),
+        );
+    protected_api_domain(routes.with_state(personal_site::Site::from(&state)), state)
 }
 
 pub(crate) fn project_runs(state: AppState) -> ApiRouter {

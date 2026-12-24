@@ -41,7 +41,6 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("long_turn_watchdog", LOOPBACK),
     policy!("relay_signal_rollup", LOOPBACK),
     policy!("dispatch_watchdog", LOOPBACK),
-    policy!("stall_watchdog", LOOPBACK),
     policy!("tui_o_alarm", LOOPBACK),
     policy!("adopt_fence_forward_notice", LOOPBACK),
     policy!("decision_followup", LOOPBACK),
@@ -56,10 +55,6 @@ pub(crate) fn is_allowed_static_source(source: &str, caller_mask: u8) -> bool {
     POLICIES
         .iter()
         .any(|policy| policy.label == source && policy.caller_mask & caller_mask != 0)
-}
-
-pub(crate) fn is_static_loopback_source(source: &str) -> bool {
-    is_allowed_static_source(source, LOOPBACK)
 }
 
 #[cfg(test)]

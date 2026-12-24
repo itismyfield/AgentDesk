@@ -134,12 +134,11 @@ pub(in crate::services::discord) fn local_custody(
         use crate::services::tui_o::writer::activation::test_hook;
         test_hook::run(channel, test_hook::Step::CustodyRead)?;
     }
-    match super::super::terminal_delivery_custody::retains_channel(channel) {
-        Ok(false) if pending_start => Ok(Custody::PendingStart(None)),
-        Ok(false) => Ok(Custody::Free),
-        Err(error) if !pending_start => Err(error),
-        _ => Ok(Custody::Active),
-    }
+    Ok(if pending_start {
+        Custody::PendingStart(None)
+    } else {
+        Custody::Free
+    })
 }
 
 impl HostIo for GatewayHost {
@@ -387,11 +386,6 @@ impl HostIo for GatewayHost {
         }
     }
 
-    fn relaying(&self, channel: u64) -> bool {
-        self.shared
-            .relay_emission_in_flight(ChannelId::new(channel))
-    }
-
     /// The re-post transport is built only on its first enabled turn.
     fn repost(&self, channel: u64, port: &Arc<GatewayPort>) -> Option<host::RepostTurn<Self>> {
         use crate::services::tui_o::repost::{io::probe::evidence::RunScope, runner};
@@ -574,25 +568,6 @@ pub(super) fn spawn(
 pub(super) mod test_host {
     use super::*;
 
-    pub(in crate::services::discord::runtime_bootstrap) fn save_claude_row(channel: u64) {
-        use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
-        let row = InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            1,
-            10,
-            0,
-            "hi".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        save_inflight_state(&row).unwrap();
-    }
-
     /// The gateway host over `shared`, waiting `self_id_wait` for the published self id unless
     /// clustering configured `configured_id`.
     pub(in crate::services::discord::runtime_bootstrap) fn over(
@@ -725,10 +700,6 @@ mod fence_tests {
 
         fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
             self.0.intake_busy(channel)
-        }
-
-        fn relaying(&self, channel: u64) -> bool {
-            self.0.relaying(channel)
         }
 
         fn adopted(&self, channel: u64, provider: ShadowProvider) {

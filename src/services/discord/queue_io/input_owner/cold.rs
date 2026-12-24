@@ -11,6 +11,37 @@ use std::sync::Arc;
 pub(super) type NativeOwner = Arc<crate::services::discord::native_owners::ChannelOwner>;
 
 #[derive(Clone)]
+pub(super) enum Settler {
+    Native(NativeOwner),
+    #[cfg(any(test, feature = "test-support"))]
+    Unowned(std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
+}
+
+pub(super) enum Settled {
+    Native(NativeAttempt),
+    #[cfg(any(test, feature = "test-support"))]
+    Unowned(String, history::native::Ticket),
+}
+
+impl Settled {
+    pub(super) fn native(&self) -> Option<&NativeAttempt> {
+        match self {
+            Self::Native(native) => Some(native),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Unowned(..) => None,
+        }
+    }
+
+    fn scope(&self) -> (&str, &history::native::Ticket) {
+        match self {
+            Self::Native(native) => (&native.id.namespace, &native.ticket),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Unowned(namespace, ticket) => (namespace, ticket),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct NativeAttempt {
     pub(super) owner: NativeOwner,
     pub(super) id: AttemptId,
@@ -20,21 +51,28 @@ pub(super) struct NativeAttempt {
 pub struct ColdOutcome<O> {
     pub result: Result<O, String>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
-    pub(super) native: Option<NativeAttempt>,
+    pub(super) settled: Settled,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn v2_cold_observed<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     now: u64,
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
-    observe(mailbox, (now, clock), effect, None, None)
-        .await
-        .map_err(|failure| match failure {
-            ColdFailure::BeforeLeaf(refusal) => refusal.into(),
-            ColdFailure::Worker(detail) => detail,
-        })
+    observe(
+        mailbox,
+        (now, clock.clone()),
+        effect,
+        Settler::Unowned(clock),
+        None,
+    )
+    .await
+    .map_err(|failure| match failure {
+        ColdFailure::BeforeLeaf(refusal) => refusal.into(),
+        ColdFailure::Worker(detail) => detail,
+    })
 }
 
 pub(super) enum ColdFailure {
@@ -46,14 +84,13 @@ pub(super) async fn observe<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     (now, clock): (u64, std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
-    native_owner: Option<NativeOwner>,
+    settler: Settler,
     reserved: Option<&AttemptRef>,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
     use crate::services::claude_tui::owner_input;
     use std::sync::Mutex;
-    let channel_owner = native_owner.is_some();
     let reserved = reserved.cloned();
-    let (key, original, frame, ledger, channel) = mailbox
+    let (key, original, frame, channel) = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let key = owner.active_attempt()?;
@@ -69,24 +106,12 @@ pub(super) async fn observe<O: Send + 'static>(
             let frame = head.payload.as_ref().ok_or("unprepared")?.frame.clone();
             let original = head.original.clone();
             let channel = original.channel_id.ok_or("missing channel")?;
-            let ledger = if channel_owner {
-                None
-            } else {
-                let registry = history::Registry::runtime()?;
-                owner.prepare_history(&registry)?;
-                let namespace = owner
-                    .snapshot
-                    .namespace
-                    .clone()
-                    .ok_or("missing namespace")?;
-                Some((registry, namespace, owner.arm_bootstrap(&key, now)))
-            };
-            Ok((key, original, frame, ledger, channel))
+            Ok((key, original, frame, channel))
         })
         .await
         .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?;
-    let (permit, ledger, native) = match (native_owner, ledger) {
-        (Some(owner), None) => {
+    let (permit, settled) = match settler {
+        Settler::Native(owner) => {
             let mut store = owner.lock().await;
             let (id, permit) = store
                 .prepare_first_key(mailbox, &key, &original, now)
@@ -104,43 +129,14 @@ pub(super) async fn observe<O: Send + 'static>(
                     "native attempt ticket unavailable".into(),
                 ))
             })?;
-            if let AttemptSource::Existing {
-                session_id,
-                transcript,
-                file,
-                offset,
-            } = &key.attempt.source
-            {
-                ticket.source = Some(history::Source {
-                    target: ticket.key.target(),
-                    provider: key.attempt.provider.clone(),
-                    session_id: session_id.clone(),
-                    transcript: std::path::PathBuf::from(transcript.as_str()),
-                    file: *file,
-                    offset: *offset,
-                    binding_watermark: None,
-                });
+            if let Some(source) = existing_source(&key, &ticket.key) {
+                ticket.source = Some(source);
             }
-            (
-                permit,
-                None,
-                Some(NativeAttempt {
-                    owner: owner.clone(),
-                    id,
-                    ticket,
-                }),
-            )
+            drop(store);
+            (permit, Settled::Native(NativeAttempt { owner, id, ticket }))
         }
-        (None, Some((history, namespace, permit))) => (
-            permit.map_err(ColdFailure::BeforeLeaf)?,
-            Some((history, namespace)),
-            None,
-        ),
-        _ => {
-            return Err(ColdFailure::BeforeLeaf(BeforeEffect::Other(
-                "native effect backend mismatch".into(),
-            )));
-        }
+        #[cfg(any(test, feature = "test-support"))]
+        Settler::Unowned(_) => unowned::arm(mailbox, &key, channel, now).await?,
     };
     let identity = serde_json::to_value(&key)
         .map_err(|e| ColdFailure::BeforeLeaf(BeforeEffect::Other(e.to_string())))?;
@@ -152,7 +148,7 @@ pub(super) async fn observe<O: Send + 'static>(
         let outcome = (|| {
             let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>)));
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
-            let native_approval = native.clone();
+            let native_approval = settled.native().cloned();
             let approved = std::sync::atomic::AtomicBool::new(false);
             let approve: owner_input::Approve = Arc::new(move || {
                 let (key, clock) = (k.clone(), c.clone());
@@ -231,6 +227,7 @@ pub(super) async fn observe<O: Send + 'static>(
             let mut target =
                 serde_json::to_value(&key.attempt.target).map_err(|e| e.to_string())?;
             target["_attempt"] = identity.clone();
+            let (namespace, ticket) = settled.scope();
             let run = || {
                 owner_input::capture_owner_scope(
                     key.attempt.provider.clone(),
@@ -240,9 +237,8 @@ pub(super) async fn observe<O: Send + 'static>(
                     pin,
                     hold,
                     || {
-                        if let Some(native) = &native
-                            && let Some(source) = &native.ticket.source
-                            && let Err(error) = source.validate(&native.ticket.key)
+                        if let Some(source) = &ticket.source
+                            && let Err(error) = source.validate(&ticket.key)
                         {
                             owner_input::vetoed(&error);
                             return Err(error);
@@ -251,15 +247,7 @@ pub(super) async fn observe<O: Send + 'static>(
                     },
                 )
             };
-            match (native.as_ref(), ledger) {
-                (Some(native), None) => {
-                    history::with_channel_attempt(&native.id.namespace, &native.ticket, &frame, run)
-                }
-                (None, Some((registry, namespace))) => {
-                    history::with_attempt(&registry, &namespace, &identity, run)
-                }
-                _ => Err("native effect backend mismatch".into()),
-            }
+            history::with_channel_attempt(namespace, ticket, &frame, run)
         })();
         let (result, not_sent) = match outcome {
             Ok(pair) => pair,
@@ -270,10 +258,35 @@ pub(super) async fn observe<O: Send + 'static>(
             ColdOutcome {
                 result,
                 not_sent,
-                native,
+                settled,
             },
         )
     })
     .await
     .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))
 }
+
+fn existing_source(key: &AttemptRef, ticket: &history::Key) -> Option<history::Source> {
+    let AttemptSource::Existing {
+        session_id,
+        transcript,
+        file,
+        offset,
+    } = &key.attempt.source
+    else {
+        return None;
+    };
+    Some(history::Source {
+        target: ticket.target(),
+        provider: key.attempt.provider.clone(),
+        session_id: session_id.clone(),
+        transcript: std::path::PathBuf::from(transcript.as_str()),
+        file: *file,
+        offset: *offset,
+        binding_watermark: None,
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "cold_unowned_test_support.rs"]
+mod unowned;

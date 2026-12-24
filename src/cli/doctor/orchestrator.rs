@@ -821,7 +821,6 @@ mod profile_filter_tests {
                     "has_cancel_token": true,
                     "queue_depth": 0,
                     "watcher_attached": false,
-                    "inflight_state_present": false,
                     "tmux_present": false,
                     "process_present": false,
                     "active_dispatch_present": false

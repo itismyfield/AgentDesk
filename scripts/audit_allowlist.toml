@@ -38,40 +38,6 @@ direct_discord_sends = [
   # announce-token fallback is removed; deliver_outbound currently collapses
   # HTTP status / Discord error code into a string on edit failures.
   "src/services/issue_announcements.rs#direct_discord_sends:a3617f8ec5ac540f",
-  # #3089 S2: existing status-panel-v2 response-placeholder send moved out of
-  # turn_bridge/mod.rs into the bridge footer helper while preserving behavior.
-  # #3479 SPC-shadow removal: re-fingerprinted (same `gateway.send_message`
-  # placeholder call; context hash shifted only by deleting the dead
-  # `shadow_register_bridge_panel` helper above it + renaming the now-unused
-  # `shared`/`provider` params to `_shared`/`_provider` — no new direct send).
-  # Re-fingerprinted again when the retired status-panel-v2 argument left the nearby gate call.
-  "src/services/discord/turn_bridge/single_message_footer.rs#direct_discord_sends:36e51bf47d6725a5",
-  # #3805 P2 PR-B: the two-message SINK create — same `gateway.send_message`
-  # status-panel placeholder send as the OFF separate-panel path above, but
-  # gated on `two_message_panel_enabled` and ordered answer-first (the panel is
-  # the NEW message BELOW the answer). Retires with the #1436 outbound v3
-  # extraction alongside the other bridge panel sends.
-  # 2026-07-24 #4860 re-fingerprint: same PR-B `gateway.send_message` panel
-  # create; context hash shifted by the singleton re-anchor sequence (prior-
-  # binding load + durable persist + old-panel retire) around the send.
-  "src/services/discord/turn_bridge/two_message_panel.rs#direct_discord_sends:c4e8a3a063c75061",
-  # #3038 turn_bridge S1: status-panel completion direct gateway calls moved
-  # verbatim from turn_bridge/mod.rs to turn_bridge/status_panel.rs.
-
-  # 2026-07-24 #4860 size-cap relief: the completion fallback send moved verbatim
-  # from status_panel.rs to status_panel/fallback.rs (same call, same hash).
-  # REST workers now use the same existing gateway send; no new send surface.
-  "src/services/discord/turn_bridge/status_panel/fallback.rs#direct_discord_sends:36db2b66f66a243c",
-]
-
-# Footer view writes: #4049 S4-b1 intentionally centralizes only the completion
-# path. These live in-progress footer/status-panel write paths are S4-b2-owned
-# and must be removed from this allowlist when the live footer cascade moves into
-# footer_view_reconciler.
-footer_view_writes = [
-  # 2026-07-24 #4860 re-fingerprint: same S4-b2-owned live panel write (create);
-  # context hash shifted by the singleton re-anchor sequence around the send.
-  "src/services/discord/turn_bridge/two_message_panel.rs#footer_view_writes:1e52b256e43e9a29"
 ]
 
 # Manual JSON row mapping: legacy mapping callsites pending typed migration.

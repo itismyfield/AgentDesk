@@ -12,7 +12,9 @@ use crate::services::discord::{
 use crate::services::provider::ProviderKind;
 
 use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
-use crate::services::discord::turn_finalizer::test_support::register_ended_process;
+use crate::services::discord::turn_finalizer::test_support::{
+    end_process, register_ended_process, register_running_process,
+};
 use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::QueuedCancelTarget;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -80,7 +82,7 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     let registry = HealthRegistry::new();
     registry.register("claude".into(), shared.clone()).await;
     let token = anchor_fixture(&shared, channel, true).await;
-    let bridge = token.native_stop.register_bridge();
+    let process = register_running_process(&token);
     let (mut dispatched, _hook) = capture_dispatch(channel);
     let drain = schedule_pending_queue_drain_after_cancel(
         &registry,
@@ -102,18 +104,18 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         held.cancel_token
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the live bridge"
+        "the first slow cycle cannot bypass the live process"
     );
     let original = MessageId::new(channel.get() + 2);
     assert_eq!(held.intervention_queue.len(), 1);
     assert_eq!(held.intervention_queue[0].message_id, original);
     assert!(dispatched.is_empty());
-    drop(bridge);
+    end_process(process);
     fire(channel).await;
     let after = shared.mailbox(channel).snapshot().await;
     assert!(
         after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its bridge disappears"
+        "a later slow cycle must re-evaluate and release the cancelled anchor after its process ends"
     );
     assert_eq!(dispatched.try_recv().unwrap(), original);
     assert!(dispatched.is_empty());
@@ -121,10 +123,6 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
 }
 
 use crate::services::discord::queue_io::cancel_backstop_test_support as support;
-use crate::services::discord::turn_finalizer::{
-    FinalizeContext, GuardedFinishResidue, TerminalEvent, TurnKey,
-};
-use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
 use std::time::Duration;
 
 async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
@@ -133,23 +131,6 @@ async fn wait_observation(label: &str, mut ready: impl FnMut() -> bool) {
         assert!(
             std::time::Instant::now() < deadline,
             "timed out waiting for {label}"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-async fn wait_idle(shared: &Arc<SharedData>, channel: ChannelId) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while shared
-        .mailbox(channel)
-        .snapshot()
-        .await
-        .cancel_token
-        .is_some()
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for guarded mailbox release"
         );
         tokio::task::yield_now().await;
     }
@@ -252,13 +233,13 @@ fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookReset
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_live_bridge_is_preserved_for_five_actual_slow_cycles() {
+async fn cancelled_live_process_is_preserved_for_five_actual_slow_cycles() {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(6_016_202_200);
     let token = anchor_fixture(&shared, channel, true).await;
-    let _bridge = token.native_stop.register_bridge();
+    let process = register_running_process(&token);
     let queue_before = format!(
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
@@ -290,169 +271,10 @@ async fn cancelled_live_bridge_is_preserved_for_five_actual_slow_cycles() {
         assert_eq!(
             kicks.load(Ordering::SeqCst),
             0,
-            "a retained bridge cannot reach kickoff"
+            "a live process cannot reach kickoff"
         );
     }
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_205_000);
-    let token = anchor_fixture(&shared, channel, true).await;
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    let queue_before = format!("{:?}", snapshot.intervention_queue);
-    let residue = GuardedFinishResidue {
-        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(
-            channel,
-            channel.get() + 1,
-            0,
-        ),
-        active_user_msg_id: channel.get() + 1,
-        provider: ProviderKind::Claude,
-        terminal_turn_nonce: snapshot.active_turn_nonce.clone(),
-        active_turn_nonce: snapshot.active_turn_nonce.clone(),
-        observed_before: std::time::Instant::now(),
-        allow_completion_cleanup: false,
-        terminal_was_cancel: true,
-    };
-    assert!(residue.matches_observed_owner(&snapshot));
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .insert(channel, residue);
-    let (kicks, _hook) = record_kicks(channel);
-    arm(&shared, channel).await;
-    fire(channel).await;
-    assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    assert!(
-        shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel)
-    );
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
-
-    shared
-        .turn_finalizer
-        .submit_terminal(
-            TurnKey::new(ChannelId::new(channel.get() + 1), 0, 0),
-            ProviderKind::Claude,
-            TerminalEvent::Complete,
-            FinalizeContext::watcher(),
-            shared.clone(),
-        )
-        .await;
-    yield_tasks().await;
-    tokio::time::advance(Duration::from_secs(1)).await;
-    wait_idle(&shared, channel).await;
-    wait_observation("existing reconciler consumed its matching residue", || {
-        !shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel)
-    })
-    .await;
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared.mailbox(channel).snapshot().await.intervention_queue
-        ),
-        queue_before
-    );
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_205_100);
-    let token = anchor_fixture(&shared, channel, true).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    assert!(
-        !shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .contains_key(&channel),
-        "no earlier residue check can mask the mutation boundary"
-    );
-    let barrier = release_support::install_release_pause(channel);
-    let (kicks, _hook) = record_kicks(channel);
-    let slot = arm(&shared, channel).await;
-    let before = support::completed_fires(channel);
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    barrier.wait(Duration::from_secs(10)).await;
-    let observed = shared.mailbox(channel).snapshot().await;
-    assert!(
-        observed
-            .cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &token))
-    );
-    let residue = GuardedFinishResidue {
-        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(
-            channel,
-            channel.get() + 1,
-            0,
-        ),
-        active_user_msg_id: channel.get() + 1,
-        provider: ProviderKind::Claude,
-        terminal_turn_nonce: observed.active_turn_nonce.clone(),
-        active_turn_nonce: observed.active_turn_nonce.clone(),
-        observed_before: std::time::Instant::now(),
-        allow_completion_cleanup: false,
-        terminal_was_cancel: true,
-    };
-    assert!(residue.matches_observed_owner(&observed));
-    let residue_before = format!("{residue:?}");
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .insert(channel, residue);
-    barrier.release();
-    wait_observation("late-residue candidate completed", || {
-        support::completed_fires(channel) > before
-    })
-    .await;
-    wait_observation("late residue retained the recovery owner", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    assert_owner_kept(&shared, channel, &token, &queue_before).await;
-    assert_eq!(release_support::finish_status(channel), None);
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .get(&channel)
-                .expect("the existing residue retains release responsibility")
-                .value()
-        ),
-        residue_before
-    );
-    assert!(Arc::ptr_eq(
-        shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
+    end_process(process);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

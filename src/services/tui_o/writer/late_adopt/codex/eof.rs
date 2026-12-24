@@ -62,8 +62,7 @@ pub(super) async fn take<I: HostIo>(
             pinned.unchanged()?;
             Ok(vec![pinned.init()])
         };
-        let local =
-            || Ok(io.local_custody(channel, provider)? != Custody::Free || io.relaying(channel));
+        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
         gate.admit(|epoch| {
             (epoch == expected).then(|| {
                 activation::activate_with(store, channel, Ok(facts), local, candidate, sources)

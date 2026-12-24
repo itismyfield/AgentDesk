@@ -43,7 +43,6 @@ pub use mailbox_observation::MailboxObservationFailure;
 pub mod checked_purge;
 mod overflow;
 mod pending_queue_persistence;
-pub mod policy_close;
 mod queue_cancellation;
 mod queue_enqueue;
 pub mod queued_head;
@@ -1061,12 +1060,6 @@ enum ChannelMailboxMsg {
         request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
     },
-    /// A before-start policy close and its later tail claim on the same actor (`policy_close.rs`).
-    PolicyClose {
-        request: Box<policy_close::PolicyCloseRequest>,
-        reply: oneshot::Sender<policy_close::PolicyMailboxOutcome>,
-    },
-    ClaimPolicyTail(policy_close::tail::TailClaim),
     #[cfg(any(test, feature = "test-support"))]
     HardStop {
         reply: oneshot::Sender<FinishTurnResult>,
@@ -1266,8 +1259,6 @@ struct ChannelMailboxState {
     turn_started_instant: Option<Instant>,
     /// Which persisted episode a recovery re-mint may still re-open.
     remint_fence: remint_fence::FenceCell,
-    /// The latest policy close this actor committed; see `policy_close.rs`.
-    policy_witness: Option<policy_close::PolicyWitness>,
     /// The queue snapshot's head reservation and submitted sources; see `queued_head.rs`.
     queued_head: queued_head::HeadLedger,
 }
@@ -1462,7 +1453,7 @@ fn purge_queue(
     let cleared_active_anchor = clear_cancelled_active_anchor && state.active_cancelled();
     let allowed = queued_head::refuse_destructive(state, channel_id, &persistence).and_then(|()| {
         if cleared_active_anchor {
-            policy_close::permit_ordinary_release(state)
+            state.permit_ordinary_release()
         } else {
             Ok(())
         }
@@ -2010,9 +2001,6 @@ fn input_mailbox_step(
         }
         ChannelMailboxMsg::FinishTurnIfMatches { request, reply } => {
             episode_identity::finish_turn_if_matches(&mut state, channel_id, *request, reply);
-        }
-        msg @ (ChannelMailboxMsg::PolicyClose { .. } | ChannelMailboxMsg::ClaimPolicyTail(_)) => {
-            policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
         }
         #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::HardStop { reply } => {

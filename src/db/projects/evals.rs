@@ -18,6 +18,7 @@ const EVALUATED: &str = "judge_evaluated";
 const TRIES: usize = 4;
 const BAD_SAMPLES: i32 = 5;
 const SETTLED_DAYS: i64 = 7;
+const MODEL_MINUTES: i64 = 10;
 const GOOD: [&str; 3] = ["pass", "retry_stage", "wait"];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,7 +107,7 @@ pub async fn create(
             level: input.candidate.level.clone(),
             ..sample.item
         };
-        let item = items::add(&mut tx, &project, item, actor)
+        let item = items::add(&mut tx, &project, item, actor, false)
             .await
             .map_err(at)?;
         let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
@@ -155,6 +156,13 @@ pub fn unasked(open: &Open) -> Option<(&str, &str)> {
     place.filter(|_| !busy && answer(open).is_none())
 }
 
+fn unnamed(open: &Open) -> bool {
+    let since = open.case.now - Duration::minutes(MODEL_MINUTES);
+    let spoken = |run: &&Run| run.evidence["turn_id"].is_string();
+    let mut spoken = open.case.runs.iter().filter(spoken);
+    spoken.any(|run| run.evidence["model"].is_null() && run.settled_at > Some(since))
+}
+
 pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
     let mut batches: BTreeMap<&str, Vec<(&Value, &Open)>> = BTreeMap::new();
     for open in opened {
@@ -170,9 +178,15 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
             .map(|(eval, open)| Some((eval["expected"].as_str()?, answer(open)?)));
         let answers: Option<Vec<_>> = answers.collect();
         let whole = eval["of"].as_u64() == Some(samples.len() as u64);
-        let Some(answers) = answers.filter(|_| whole) else {
+        let named = !samples.iter().any(|(_, open)| unnamed(open));
+        let Some(answers) = answers.filter(|_| whole && named) else {
             continue;
         };
+        let runs = samples.iter().flat_map(|(_, open)| &open.case.runs);
+        let models: BTreeSet<_> = runs
+            .filter_map(|run| run.evidence["model"].as_str())
+            .collect();
+        let model = models.first().filter(|_| models.len() == 1);
         let good = |by: &str| GOOD.contains(&by);
         let count = |rule: &dyn Fn(bool, Option<bool>) -> bool| {
             let counted = answers.iter();
@@ -182,7 +196,8 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
         let agreed = answers.iter().filter(|(told, said)| *said == Some(told));
         let result = json!({
             "judge": eval["judge"], "stage": eval["stage"], "candidate": eval["candidate"],
-            "samples": answers.len(), "agreement": agreed.count() as f64 / answers.len() as f64,
+            "model": model, "samples": answers.len(),
+            "agreement": agreed.count() as f64 / answers.len() as f64,
             "bad": count(&|told, _| !told),
             "false_pass": count(&|told, said| !told && said == Some(true)),
             "false_fail": count(&|told, said| told && said == Some(false)),
@@ -209,7 +224,13 @@ pub async fn trusted(pool: &PgPool, rule: &JudgeEval) -> Result<BTreeSet<String>
              ORDER BY payload->>'judge', seq DESC) latest
          WHERE (p->>'samples')::INT >= $1 AND (p->>'agreement')::FLOAT8 >= $2
            AND (p->>'bad')::INT >= $3
-           AND (p->>'false_pass')::FLOAT8 <= $4 * (p->>'bad')::FLOAT8",
+           AND (p->>'false_pass')::FLOAT8 <= $4 * (p->>'bad')::FLOAT8
+           AND (p->'candidate'->>'agent' IS NULL OR p->>'model' IS NOT DISTINCT FROM (
+               SELECT r.evidence->>'model' FROM stage_runs r
+               WHERE r.executor->>'agent' = p->'candidate'->>'agent'
+                 AND r.executor->>'provider' = p->'candidate'->>'provider'
+                 AND r.evidence ? 'model'
+               ORDER BY r.started_at DESC NULLS LAST LIMIT 1))",
     )
     .bind(rule.min_samples as i32)
     .bind(rule.min_agreement)
@@ -252,21 +273,44 @@ struct ProjectEvalOverride {
     stage: String,
     accepted: i64,
     redone: i64,
+    missed: i64,
 }
 
 pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
     let evals = events::list(pool, project, Some(EVALUATED), 0).await?;
     let overruled = sqlx::query_as(
-        "SELECT j.stage_id AS stage,
-             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND m.accepted_by IS NOT NULL) AS accepted,
-             COUNT(*) FILTER (WHERE j.outcome = 'passed' AND m.failures @> '[{\"from\": null}]') AS redone
-         FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
-         JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
-         JOIN LATERAL jsonb_array_elements(v.definition->'stages') s ON s->>'id' = j.stage_id
-         JOIN stage_runs m ON m.item_uid = i.uid AND m.stage_id = s->>'judges'
-             AND j.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
-         WHERE i.project_id = $1 AND i.eval IS NULL AND j.executor->>'type' = 'agent'
-         GROUP BY j.stage_id ORDER BY j.stage_id",
+        "WITH RECURSIVE judged AS (
+             SELECT j.id, j.item_uid, j.stage_id, j.outcome, j.settled_at, j.input, m.id AS made,
+                 m.accepted_by, m.failures, v.definition->'stages' AS stages, s.at
+             FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
+             JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
+             JOIN LATERAL jsonb_array_elements(v.definition->'stages') WITH ORDINALITY s(stage, at)
+                 ON s.stage->>'id' = j.stage_id
+             JOIN stage_runs m ON m.item_uid = i.uid AND m.stage_id = s.stage->>'judges'
+                 AND j.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
+             WHERE i.project_id = $1 AND i.eval IS NULL AND j.executor->>'type' = 'agent'
+         ), seen AS (
+             SELECT id, input FROM judged WHERE outcome = 'passed'
+             UNION
+             SELECT s.id, r.input FROM seen s, jsonb_array_elements(s.input->'refs') f
+             JOIN stage_runs r ON r.id = (f->>'run_id')::UUID
+         ), redone AS (
+             SELECT DISTINCT ON (m.id) j.stage_id, j.item_uid
+             FROM seen s JOIN judged j ON j.id = s.id
+             JOIN stage_runs m ON s.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
+             WHERE m.item_uid = j.item_uid AND m.failures @> '[{\"from\": null}]'
+             ORDER BY m.id, j.settled_at DESC
+         )
+         SELECT j.stage_id AS stage,
+             COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by IS NOT NULL) AS accepted,
+             (SELECT COUNT(DISTINCT r.item_uid) FROM redone r WHERE r.stage_id = j.stage_id) AS redone,
+             COUNT(DISTINCT j.made) FILTER (WHERE j.outcome = 'passed' AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(j.failures) f
+                 JOIN stage_runs b ON b.id = (f->>'from')::UUID AND b.outcome = 'failed'
+                 JOIN jsonb_array_elements(j.stages) WITH ORDINALITY n(stage, at)
+                     ON n.stage->>'id' = b.stage_id AND n.at > j.at
+                 WHERE f->>'class' <> 'conflict')) AS missed
+         FROM judged j GROUP BY j.stage_id ORDER BY j.stage_id",
     )
     .bind(project)
     .fetch_all(pool)

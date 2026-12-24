@@ -1,6 +1,7 @@
 # agy ACP channel session with steering (#8339 design)
 <!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs src/services/discord/recovery_engine/restart_notice.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs -->
 
 <!-- doc-path-refs: external AcpSessionRuntime.ts -->
 
@@ -131,7 +132,7 @@ Shortest paths, in the charts' words:
 
 ## Transitions and code
 
-Coordinates at this slice's head. "Not in slice 1" marks a design step that a later slice builds. The tables describing the direct actor below are historical. In the current channel path, `intake_turn/agy_recorded.rs` admits recorded ACP. Without that admission a channel cannot run the print CLI; `turn_host::for_key` reserves `TurnHost::StreamJson` for independent Unix dispatch. Onboarding uses `provider_exec::execute_simple_with_timeout` independently.
+Coordinates at this slice's head. "Not in slice 1" marks a design step that a later slice builds. The tables describing the direct actor below are historical. In the current channel path, `intake_turn/agy_recorded.rs` admits recorded ACP. Without that admission the turn is refused; no channel input, `DISPATCH:` included, runs the print CLI (#7651). Onboarding uses `provider_exec::execute_simple_with_timeout` independently.
 
 | Transition | Code |
 |---|---|
@@ -464,6 +465,26 @@ Stabilize → Boot → Backstop and then stalled on the waiting head (TLC exit 1
 `QueueWakeProgress`, 152 generated / 72 distinct). The scoped checker matched
 all six committed-model configurations. These are model checks, not a live
 ACP run.
+
+## Planned restart while a recorded turn is starting (#8339)
+
+A recorded turn has no inflight row, and its journal cannot rerun an input that never reached the provider. Before this change the planned restart waited only for claimed intake ticks. A Discord input whose agy launch was still preparing was therefore absent from the saved queue, and boot sealed it as failed without running it (test instance, 2026-12-24). [`AgyAcpRestartDrain.tla`](AgyAcpRestartDrain.tla) follows that one input across the restart.
+
+| Config | TLC 1.7.4 result | Evidence |
+|---|---|---|
+| [Start counted](AgyAcpRestartDrain.cfg) | GREEN, exit 0, 63 generated / 50 distinct | `RunsAtMostOnce`, `InputKept`, `InputRuns` and `RestartCompletes` hold. |
+| [Start not counted](AgyAcpRestartDrainUncounted.cfg) | RED, exit 12 | `InputKept` and `InputRuns` fail: the queue is saved while the input is still preparing, so boot has nothing to run. |
+
+| Transition | Code |
+|---|---|
+| `Start` | `intake_turn/agy_recorded.rs::candidate` takes a `RestartHold` before it checks the channel. |
+| `PromptHandoff` | `producer.rs::Writer::on_handed_off` runs the callback from `Handoff::run`, which releases the hold. From here the journal and relay carry the turn. |
+| `ReturnUnsent` | A failed `Candidate::prepare` on the Discord path and `Handoff::run`'s `unsent` exit return the input before the last hold drops. A failed HTTP preparation answers 409 instead, so the caller still owns that input. |
+| `Fence` / `DrainAndSave` | `deferred_restart.rs::prepare_deferred_restart` waits on `IntakeWorkerLifecycle::wait_until_drained`, then `mailbox_restart_drain_all` saves the queue. |
+| `QueueWhileDraining` | `router/intake_gate.rs` queues new input once `restart_pending` is set. |
+| `Exit` / `Boot` | `runtime_bootstrap/spawns.rs` exits after publishing the receipt. Boot starts the saved input. |
+
+The model covers a planned restart only. A crash, SIGKILL or SIGTERM during preparation does not wait for the hold. Boot then reports the unsent input as failed and does not rerun it.
 
 ## Settlement from the delivery record (#8339, #9802)
 

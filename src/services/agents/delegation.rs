@@ -1,6 +1,3 @@
-//! A delegation: a handoff whose origin names the requesting channel, with `[상태]`/`[중단]` controls
-//! and one result card per ended run its records back; `/message` reports are not checked.
-
 use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,8 +5,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, InputResult, TerminalDetails, lookup, origin_channels, resolve_channel,
-    start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, lookup, origin_channels,
+    resolve_channel, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
@@ -22,21 +19,18 @@ use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
 use crate::services::provider::ProviderKind;
 
+pub mod thread_worker;
+
 const NONCE_LEN: usize = 16;
-/// Discord rejects a component whose custom_id is longer.
 const CUSTOM_ID_MAX: usize = 100;
 const STATUS_TAG: &str = "dlg-status";
 const MAX_ORIGIN_LEN: i32 = (CUSTOM_ID_MAX - STATUS_TAG.len() - 1) as i32;
 const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z0-9_.-]+$";
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
-/// Receipts older than this are left alone. It stays inside outbox retention, so a card that was
-/// sent and later pruned is never posted again.
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
-/// The channel recorded before a delegation starts, so result checks use the execution's channel.
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
 const TARGET_PREFIX: &str = "channel=";
-/// Where a result whose origin does not match the delegation records is kept instead of posted.
 const WITHHELD_AUDIT_TYPE: &str = "delegation_result";
 const WITHHELD_AUDIT_ACTOR: &str = "delegation-result-publisher";
 const ANSWER_PREVIEW_CHARS: usize = 1500;
@@ -77,6 +71,8 @@ pub struct DelegationTerms {
     pub report_by: ReportBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_check_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_parent: Option<u64>,
 }
 
 impl DelegationTerms {
@@ -109,6 +105,7 @@ impl DelegationTerms {
             requester_agent: Some(requester_agent.trim().to_string()),
             report_by: report_by.unwrap_or_default(),
             next_check_at_ms,
+            thread_parent: None,
         })
     }
 
@@ -133,7 +130,7 @@ impl DelegationTerms {
 struct RecordedDelegation {
     origin: DelegationOrigin,
     requester_agent: Option<String>,
-    channel: Option<u64>,
+    channel: Option<DelegatedChannel>,
 }
 
 async fn sole_agent_on(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
@@ -176,6 +173,7 @@ async fn recorded_delegation(
     let Some(origin) = route.as_ref().map(CallerRoute::origin).or_else(minted) else {
         return Ok(None);
     };
+    let own_thread = (terms.as_ref()).is_some_and(|terms| terms.0.thread_parent.is_some());
     let named = route
         .map(|route| route.requester_agent)
         .or_else(|| terms.and_then(|terms| terms.0.requester_agent));
@@ -186,7 +184,7 @@ async fn recorded_delegation(
     Ok(Some(RecordedDelegation {
         origin,
         requester_agent,
-        channel: recorded_target(&action),
+        channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
     }))
 }
 
@@ -194,7 +192,7 @@ pub async fn delegated_channel(
     pool: &PgPool,
     agent_id: &str,
     origin_id: &str,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<DelegatedChannel>, String> {
     let recorded = recorded_delegation(pool, origin_id).await?;
     Ok(recorded
         .filter(|recorded| recorded.origin.worker_agent == agent_id)
@@ -334,7 +332,6 @@ impl StopFence {
     }
 }
 
-/// The public input ID and the route needed by the requesting channel's card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegationOrigin {
     pub requester_channel: u64,
@@ -353,7 +350,6 @@ impl DelegationOrigin {
             nonce,
             caller_id: None,
         };
-        // Every id minted must come back unchanged from a button's custom_id.
         match parse_click(&Click::Status.custom_id(&origin)) {
             Some((_, CardOrigin::Minted(parsed))) if parsed == origin => Ok(origin),
             _ => Err("delegation_worker_id_unsupported"),
@@ -366,6 +362,11 @@ impl DelegationOrigin {
         }
         let (channel, nonce) = (self.requester_channel, &self.nonce);
         format!("{ORIGIN_PREFIX}{channel}:{nonce}:{}", self.worker_agent)
+    }
+
+    fn reference(&self) -> String {
+        let caller_id = self.caller_id.as_deref();
+        caller_id.map_or_else(|| self.id(), receipt_reference)
     }
 
     pub fn card_id_text(&self) -> String {
@@ -390,7 +391,6 @@ impl DelegationOrigin {
     }
 }
 
-/// A delegation handoff: its origin and the provider whose bot runs the requesting channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation {
     pub origin: DelegationOrigin,
@@ -459,7 +459,6 @@ pub struct HandoffOrigin {
     pub route: Option<Transaction<'static, Postgres>>,
 }
 
-/// Keeps the caller's route provisional until admission. The unique key serializes contenders.
 pub async fn handoff_origin(
     pool: &PgPool,
     from_agent_id: &str,
@@ -547,7 +546,16 @@ pub async fn handoff_origin(
     })
 }
 
-/// Records the start channel for a delegation. A caller route and its target commit together.
+fn target_entity(metadata: Option<&Value>, routed: bool) -> Option<String> {
+    metadata_receipt_origins(metadata).find(|origin| {
+        if routed {
+            is_receipt_reference(origin)
+        } else {
+            DelegationOrigin::parse(origin).is_some()
+        }
+    })
+}
+
 pub async fn record_target(
     pool: &PgPool,
     metadata: Option<&Value>,
@@ -555,14 +563,7 @@ pub async fn record_target(
     terms: &DelegationTerms,
     route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<(), String> {
-    let origin = metadata_receipt_origins(metadata).find(|origin| {
-        if route.is_some() {
-            is_receipt_reference(origin)
-        } else {
-            DelegationOrigin::parse(origin).is_some()
-        }
-    });
-    let Some(origin) = origin else {
+    let Some(origin) = target_entity(metadata, route.is_some()) else {
         return Ok(());
     };
     let insert = sqlx::query(
@@ -592,7 +593,7 @@ pub async fn keep_accept_card(
     };
     sqlx::query(
         "UPDATE kv_meta SET value = (value::JSONB || jsonb_build_object(
-                'accept_card_message_id', $2::TEXT))::TEXT WHERE key = $1",
+                'accept_card_message_id', $2::TEXT))::TEXT WHERE key = $1 AND NOT (value::JSONB ? 'accept_card_message_id')",
     )
     .bind(receipt_reference(caller_id))
     .bind(message_id)
@@ -608,7 +609,7 @@ pub async fn forget_next_check(pool: &PgPool, origin: &DelegationOrigin) -> Resu
           WHERE entity_type = $1 AND entity_id = $2 AND detail ? 'next_check_at_ms'",
     )
     .bind(TARGET_AUDIT_TYPE)
-    .bind(origin.id())
+    .bind(origin.reference())
     .execute(pool)
     .await
     .map(|_| ())
@@ -627,11 +628,7 @@ impl Click {
             Self::Status => STATUS_TAG,
             Self::Stop => "dlg-stop",
         };
-        let id = origin
-            .caller_id
-            .as_deref()
-            .map_or_else(|| origin.id(), receipt_reference);
-        format!("{tag}|{id}")
+        format!("{tag}|{}", origin.reference())
     }
 }
 
@@ -661,7 +658,6 @@ impl CardOrigin {
     }
 }
 
-/// The one check every card click passes before any lookup.
 pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
     if custom_id.len() > CUSTOM_ID_MAX {
         return None;
@@ -680,7 +676,6 @@ pub fn parse_click(custom_id: &str) -> Option<(Click, CardOrigin)> {
     Some((click, origin))
 }
 
-/// Who pressed a card control and where.
 pub struct Actor {
     owner: Option<u64>,
     user: u64,
@@ -688,19 +683,19 @@ pub struct Actor {
 }
 
 impl Actor {
-    /// Resolves the owner from the exact channel where the interaction occurred.
     pub fn for_card_click(
         config: Option<&Config>,
         bot_owner: Option<u64>,
         user: u64,
         channel: ChannelId,
+        thread_parent: Option<ChannelId>,
     ) -> Self {
-        let owner = config
-            .and_then(|config| find_channel_binding(config, channel, None))
-            .and_then(|(_, _, binding)| match binding {
-                AgentChannel::Detailed(binding) => binding.owner_id,
-                AgentChannel::Legacy(_) => None,
-            })
+        let bound_owner = |channel| match find_channel_binding(config?, channel, None)?.2 {
+            AgentChannel::Detailed(binding) => binding.owner_id,
+            AgentChannel::Legacy(_) => None,
+        };
+        let owner = bound_owner(channel)
+            .or_else(|| thread_parent.and_then(bound_owner))
             .or(bot_owner);
         Self {
             owner,
@@ -710,7 +705,6 @@ impl Actor {
     }
 }
 
-/// The existing APIs a card control calls: input-result to read, the channel turn cancel to stop.
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
@@ -758,7 +752,6 @@ pub async fn click_reply(
         return format!("중단할 실행이 없습니다.\n{line}");
     };
     match control.stop(channel, &origin.id(), execution).await {
-        // A Herdr holder that refused its `/stop` answers 200 with the turn still running.
         Ok(answer) if answer["turn_status"] == "refused" => {
             let reason = answer["reason"].as_str().or(answer["intent"].as_str());
             let reason = reason.unwrap_or("refused");
@@ -774,25 +767,27 @@ pub async fn click_reply(
 
 const RETAINED_LABEL: &str = "📥 실행하지 않고 보관";
 
-fn outcome_label(outcome: &str) -> &str {
-    match outcome {
-        "completed" => "✅ 완료",
-        "cancelled" => "⏹ 중단됨",
-        "failed" => "❌ 실패",
-        "empty" => "∅ 빈 응답",
-        other => other,
-    }
+fn terminal_result_label(terminal: &Value) -> &'static str {
+    let present = |key: &str| terminal[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    let has_answer = present("final_answer_text");
+    let has_body = has_answer || present("summary");
+    let status = match (terminal["outcome"].as_str(), terminal["status"].as_str()) {
+        (Some("completed"), Some("success")) if !has_answer => "partial",
+        (Some("completed"), status) => status.unwrap_or("partial"),
+        (Some(outcome @ ("failed" | "cancelled" | "empty")), _) => outcome,
+        _ => return "결과 미확인",
+    };
+    stage_label(status, has_body)
 }
 
 fn status_line(state: &Value) -> String {
     let channel = state["channel_id"].as_str().unwrap_or("?");
     match (state["consumption"].as_str(), &state["terminal"]) {
-        (Some("accepted"), _) => format!("⏳ 대기 중 — 아직 시작 전입니다 · <#{channel}>"),
-        (Some("consumed"), Value::Null) => format!("▶️ 실행 중 · <#{channel}>"),
+        (Some("accepted"), _) => format!("⏳ 접수 · 대기 중 — 아직 시작 전입니다 · <#{channel}>"),
+        (Some("consumed"), Value::Null) => format!("▶️ 착수 · 실행 중 · <#{channel}>"),
         (Some("consumed"), terminal) => {
-            let outcome = terminal["outcome"].as_str().unwrap_or("?");
             let at = terminal["confirmed_at"].as_str().unwrap_or("?");
-            format!("{} · {at} · <#{channel}>", outcome_label(outcome))
+            format!("{} · {at} · <#{channel}>", terminal_result_label(terminal))
         }
         (Some("retained"), _) => {
             let reason = short_text(state["retained_reason"].as_str().unwrap_or("?"));
@@ -816,12 +811,19 @@ fn absence_text(reason: AnswerAbsenceReason) -> &'static str {
 }
 
 fn result_label(details: &TerminalDetails) -> &'static str {
-    match details.status {
+    stage_label(
+        details.status,
+        details.answer.is_some() || details.summary.is_some(),
+    )
+}
+
+fn stage_label(status: &str, has_body: bool) -> &'static str {
+    match status {
         "success" => "✅ 완료",
         "failed" => "❌ 실패",
         "cancelled" => "⏹ 중단됨",
         "retained" => RETAINED_LABEL,
-        _ if details.answer.is_none() && details.summary.is_none() => "∅ 빈 응답",
+        _ if !has_body => "∅ 빈 응답",
         _ => "⚠️ 부분 결과",
     }
 }
@@ -1112,7 +1114,6 @@ async fn publish_result_card_batch(
     pool: &PgPool,
     waker: Option<&dyn RequesterWaker>,
 ) -> Result<(usize, usize), String> {
-    // Compare padded channel strings in byte order so even malformed values need no numeric cast.
     let due: Vec<DueCard> = sqlx::query_as(
         "SELECT t.turn_id, t.channel_id, t.agent_id, t.provider, t.terminal_outcome, t.terminal_confirmed_at, t.retained_reason,
                 COALESCE(route.value::JSONB->>'origin_id', o.origin),
@@ -1207,8 +1208,6 @@ fn recorded_target(action: &str) -> Option<u64> {
     action.strip_prefix(TARGET_PREFIX)?.parse().ok()
 }
 
-/// Why a receipt may not report for `origin`: a named agent must be the worker, an agentless one
-/// must be from the recorded start channel (an unrecorded origin predates records: none to match).
 fn origin_mismatch(
     origin: &DelegationOrigin,
     turn_agent: Option<&str>,
@@ -1223,8 +1222,6 @@ fn origin_mismatch(
     (!worker_ran).then_some("worker_did_not_run_it")
 }
 
-/// Keeps an unverified report as a record only: no card, so no channel sees or wakes on it. The
-/// record skips only this execution, so the worker's own receipt for the origin still reports.
 async fn withhold_result(
     pool: &PgPool,
     origin_id: &str,

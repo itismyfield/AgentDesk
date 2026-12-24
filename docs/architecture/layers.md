@@ -25,9 +25,9 @@ rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 end
 논리 위치와 무관하게 adapter다. 혼재 모듈도 본체의 책임을 검토하고,
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
-`domain::lifecycle`이 재시작 mode enum·정적 변환을 소유하며 vocabulary다.
+`domain::lifecycle`은 stale turn 유예 시간 상수만 소유하며 vocabulary다.
 `domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::discord::settings`는 둘을 재노출한다.
-`services::discord::restart_mode`는 같은 타입을 재노출하는 vocabulary 호환 shim이고,
+`services::discord::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
 `cli::restart_terminal_proof`의 nonce·경로·파일 증거 판정은 foundation이다.
 두 leaf는 부모의 Discord/최종 조립 책임보다 긴 prefix 규칙으로 분류한다.
 모든 규칙의 이유와 `file:line` 근거는 TOML에 있으며, 미분류 모듈의 전체 목록은
@@ -89,7 +89,7 @@ allowlist로 덮지 않는다. 구조 경고는 기존 수치와 문구를 유�
 | 규칙 | 판정 | 증가 판단 |
 |---|---|---|
 | 순환 | error | 두 개 이상 모듈의 SCC 안에 속하게 된 새 방향 edge를 차단한다. |
-| 허브 | warning | `config`, `services::discord`, `services::discord::inflight`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
+| 허브 | warning | `config`, `services::discord`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
 | 공개 표면 | warning | `src/`의 크레이트 루트, 공개 최상위 모듈 및 핵심 경계 모듈별로 제한 없는 `pub` 선언과 재수출을 센다. 해석되는 glob은 전이 대상을 센다. 테스트 전용·제한 공개는 제외한다. 매크로가 생성하는 API까지 컴파일해서 확인하는 검사는 아니다. |
 | 미해석 공개 glob | error | base에 없던 미해석 공개 glob은 공개 심볼 수가 늘지 않아도 차단한다. |
 | 거대 파일 | warning | base에서 기존 giant가 아닌 파일이 프로덕션 모듈 그래프에 연결되며 제품 코드 1,000줄 이상이면 경고한다. 파일 이름이 시험처럼 보여도 프로덕션에 연결되면 잰다. 기존 1,000줄 이상 파일은 #6930의 경고·등록 정책을 그대로 따른다. |
@@ -264,16 +264,9 @@ C3 squash 결과는 검토한 C3 accepted의 매핑·부채 records·zero-rule�
 
 ### Lifecycle 값 소유권 이동
 
-`InflightRestartMode`의 실제 소유는 `domain::lifecycle`이다. 두 variant와 serde 이름,
-수치 1/2, invalid→None, label은 기존 정의와 동일하다. Discord root와
-`services::discord::restart_mode`는 같은 타입을 위에서 아래로 재노출한다.
-domain은 services 실행 타입을 참조하지 않으며 기존 known 층과 rank는 유지한다.
-
-`services::provider`의 4참조, `services::queue`의 2참조,
-`services::turn_lifecycle`의 1참조만 정본 경로로 바꿨다.
-시작 소스 e285a5cff1의 W595/G878에서 W588/G871로 줄었고,
-각 source의 canonical target도 restart_mode에서 domain::lifecycle로 이동했다.
-내부 legacy 소비자 경로와 CancelToken의 AtomicU8·0 sentinel·Relaxed ordering은 유지한다.
+재시작 mode enum `InflightRestartMode`는 정본을 `domain::lifecycle`로 옮긴 뒤,
+#7651에서 옛 중계와 함께 enum·재노출 모듈·CancelToken 필드를 모두 지웠다.
+`domain::lifecycle`에는 stale turn 유예 시간 상수만 남았고 층과 rank는 그대로다.
 동일하면 검토된 C4 canonical과 C3·C4 기록을 보존하여 충돌을 풀고, 다르면 `DESIGN_DELTA`로 멈춘다.
 새 병합 source anchor에서 `--update-reductions`와 일반 `--check`를 실행하며, 과거 C3 매핑으로 C4 편입을 다시 승인하지 않는다.
 C5·C6도 이전 조각의 실제 squash와 검토한 accepted를 대조하는 같은 착지 절차를 적용한다.
@@ -404,7 +397,7 @@ services namespace 1개와 위 보류 23개를 합친 24개다. 새 병합 뒤�
 ### 보류된 history·owner/V2 queue 편입
 
 C8은 C7에서 보류한 23개와 같은 history 가족에 새로 생긴 3개를 함께 검토한다.
-history의 native_row·notice_owner·v2::carried는 파일·metadata·registry 실행을
+history의 native_row·notice_owner는 파일·metadata·registry 실행을
 소유하므로 adapter다. history 저장 본체와 실행 자식도 adapter이며, 주어진 snapshot을
 비교하는 collision과 raw 문자열을 decode·변환하는 migration은 foundation으로 둔다.
 이 두 leaf의 파일·lock 실행은 부모 registry가 소유한다.
@@ -503,7 +496,7 @@ S04에서 정적 catalog helper의 실제 구현은 `domain::provider`로, 문�
 
 `domain::atomic_write`는 temp 생성·write·file sync와 rename을 소유하는 adapter다.
 `prepare`가 반환한 synced temp와 원본 I/O 오류를 상위로 돌려주며,
-`runtime_store::atomic_write`가 rename 전 inflight 진단과 ENOSPC 기록을 수행한다.
+`runtime_store::atomic_write`가 ENOSPC 기록을 수행한다.
 외부 consumer는 기존 관측 함수 경로를 유지하고, plain atomic write는 parent sync를 추가하지 않는다.
 S07 `domain::file_sync`의 Windows unflushed 성공 계약과 durable publication은 유지한다.
 `domain::process_incarnation`은 process당 한 번 만드는 owner incarnation UUID의 adapter 소유자이며, Discord replay_policy·replay_admission은 같은 함수를 재노출한다. replay hold notice의 db 소비자만 정본 경로를 쓰고 UUID 생성 시점·횟수와 admission·recovery 비교는 유지한다.

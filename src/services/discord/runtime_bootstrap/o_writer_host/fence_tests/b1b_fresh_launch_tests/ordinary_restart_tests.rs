@@ -225,37 +225,29 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
     let rehydration = fresh_process_tests::rehydrate(binding_boot, saved_binding);
     let result = std::panic::AssertUnwindSafe(async {
         if matches!(binding_boot, fresh_process_tests::BindingBoot::Missing) {
-            let paused = matches!(binding_boot, fresh_process_tests::BindingBoot::Missing);
-            if paused {
-                tokio::time::pause();
-            }
+            eventually(
+                || readiness.submission(CANARY_CHANNEL).is_some(),
+                "writer startup without a runtime binding",
+            )
+            .await;
             for _ in 0..100 {
                 assert!(
-                    readiness.submission(CANARY_CHANNEL).is_none(),
-                    "invalid persisted scope must never publish a live actor"
+                    !readiness.accepts(CANARY_CHANNEL),
+                    "a writer without its runtime binding must never accept input"
                 );
-                if paused {
-                    tokio::time::advance(Duration::from_millis(200)).await;
-                    tokio::task::yield_now().await;
-                } else {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            if paused {
-                tokio::time::resume();
-            }
-            assert!(!readiness.accepts(CANARY_CHANNEL));
             assert!(
                 matches!(
                     cutover::intake_route::for_input_placement("codex", CANARY_CHANNEL).await,
                     cutover::intake_route::IntakeRoute::Hold(_)
                 ),
-                "invalid persisted scope cannot admit fresh input"
+                "a writer without its runtime binding cannot admit fresh input"
             );
             assert_eq!(
                 output.texts(),
                 prior_posts,
-                "invalid persisted scope cannot POST saved delivery work"
+                "a writer without its runtime binding cannot POST saved delivery work"
             );
             let channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
             assert!(channel.ledger().piece(sent_serial).is_none());

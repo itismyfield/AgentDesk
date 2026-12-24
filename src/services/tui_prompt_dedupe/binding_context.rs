@@ -93,6 +93,12 @@ pub fn context_path(provider: &str, nonce: &str) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))
 }
 
+pub(crate) fn exit_status_suffix(context: &Path) -> String {
+    let path =
+        crate::services::process::shell_escape(&context.with_extension("status").to_string_lossy());
+    format!(r#"; (adk_rc=$?; set -C; printf '%s' "$adk_rc" > {path}; exit "$adk_rc")"#)
+}
+
 pub fn context_presence(provider: &str, nonce: &str) -> ContextPresence {
     let Ok(path) = context_path(provider, nonce) else {
         return ContextPresence::Unknown;
@@ -537,10 +543,6 @@ pub(crate) fn launch_mode(provider: &str, nonce: &str) -> Option<String> {
     (context.execution_nonce == nonce).then_some(context.launch_mode)
 }
 
-pub(crate) fn input_context(provider: &str, nonce: &str) -> Option<BindingContext> {
-    read_hook_context(&context_path(provider, nonce).ok()?).ok()
-}
-
 pub(super) fn pane_context(tmux: &str, nonce: &str) -> Option<BindingContext> {
     let ctx = read_hook_context(&context_path("claude", nonce).ok()?).ok()?;
     (ctx.schema == 1
@@ -614,7 +616,10 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
                 SpawnNonceMarker::Absent | SpawnNonceMarker::Unreadable => false,
             };
             if retired {
-                let _ = fs::remove_file(path);
+                let status = (!context_temp(path)).then(|| path.with_extension("status"));
+                for file in status.iter().chain([path]) {
+                    let _ = fs::remove_file(file);
+                }
             }
         });
     }

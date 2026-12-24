@@ -328,7 +328,7 @@ features:
   test_names:
   - src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
-  - src/services/routines/discord_log.rs::render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences
+  - src/services/routines/discord_log.rs::run_outcome_message_includes_result_summary_preview
   applicable:
   - host: herdr
     provider: claude
@@ -569,11 +569,11 @@ host_parity:
         input_source: legacy_automation
   - feature_id: message-delivery
     scope: 출력 본문·placeholder·도구 카드·푸터
-    tmux: O 선택 surface의 writer가 기록·전달, legacy는 기존 relay
+    tmux: O 선택 surface의 writer가 기록·전달
     herdr: O writer 수용을 확인하고 launch. 자식 surface의 O 선택·복원은 스레드 행에서 확인
     verdict: 같음
     owner: 'O-ready 활성 직접 채널의 출력 계약. 자식·복원 검증 #8118/#7651/#8120'
-    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:433`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
+    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:242`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
   - feature_id: message-delivery
     scope: API `turn/start`·`turn/deliver` 직접 채널
     tmux: owner 시작·busy inject·queue
@@ -666,7 +666,7 @@ host_parity:
       부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
   - feature_id: cancel-stop
     scope: '`/stop` 걸린 턴 해제'
-    tmux: 취소된 토큰이 남고 inflight가 없으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작
+    tmux: 취소된 토큰이 남으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작
     herdr: Herdr holder 응답 뒤 해당 후처리를 건너뜀. 일반 활성 턴 중단은 기존 경로로 가능
     verdict: 다름
     owner: '#8128 Z. #7583 S07c의 stop 호출부, holder 변경이 필요할 때 S07f와 조율'
@@ -757,7 +757,7 @@ host_parity:
       `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
-    tmux: row/marker/inflight 검사로 재연결
+    tmux: row/marker 검사로 재연결
     herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
@@ -858,7 +858,7 @@ host_parity:
     verdict: 같음
     owner: '#8813 공통 진입과 소유자 멘션 정책'
     evidence: '`src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`,
-      `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`, [삭제 전 채널 알림](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/services/discord/health/recovery/stall_alert.rs#L99-L164)'
+      `src/services/message_outbox/identity_tests.rs:91`, `src/server/routes/domains/runtime.rs:146`, [삭제 전 채널 알림](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/services/discord/health/recovery/stall_alert.rs#L99-L164)'
   - feature_id: routines
     scope: 예약·채널·새 스레드 입력과 후속 답장
     tmux: 루틴은 Announce 입력 한 건을 적재하며 세션은 일반 채널 인테이크가 맡는다.
@@ -937,7 +937,7 @@ host_parity:
     owner: '#8128 C. #7583 S07c 입력 포트, Claude readiness 변경 시 S07a'
     evidence: '`src/services/discord/commands/tui_passthrough.rs:171,190,197,243,373`. Cancel/clear와 같은 exact binding 사용'
   - feature_id: null
-    scope: '`/status`·`/health`·`/inflight` 및 `/skill` 진단'
+    scope: '`/status`·`/health` 및 `/skill` 진단'
     tmux: tmux live 상태와 화면 일부
     herdr: 일부 상태 본문은 공통, 이름 probe는 unsupported 또는 legacy label
     verdict: 다름
@@ -946,8 +946,8 @@ host_parity:
       `src/services/discord/commands/skill.rs:148,158,168`. stop/clear와 경합한 화면은 현재 locator의 결과로만 표시'
   - feature_id: null
     scope: '`/queue` 및 공통 목록'
-    tmux: 공통 queue·inflight/leases·metadata 조회
-    herdr: 공통 queue·inflight/leases·metadata 조회
+    tmux: 공통 queue·metadata 조회
+    herdr: 공통 queue·metadata 조회
     verdict: 같음
     owner: '공통 보고의 데이터 계약. #8120 실기'
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`,
@@ -958,8 +958,8 @@ host_parity:
     herdr: '`/output`은 현재 hosted locator의 관측만 반환한다. raw tmux 출력 API는 퇴역했다.'
     verdict: 다름
     owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
-    evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs:156,206,641,924,947`,
-      `src/services/agents/turn.rs:268,310,494`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs`의 `cmd_diag`,
+    evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs`의 `agent_diag`,
+      `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs`의 `cmd_diag`,
       `src/cli/run.rs:311`. watch-agent-turn이 이 API를 소비'
   - feature_id: null
     scope: watch-agent-turn

@@ -500,6 +500,13 @@ fn queued_submission(
             has_reply_boundary: intervention.has_reply_boundary,
             dm_hint: None,
             turn_kind: super::super::TurnKind::Foreground,
+            prompt_origin: if request_owner == intervention.author_id
+                && intervention.verified_human_origin()
+            {
+                crate::services::cluster::intake_turn::IntakePromptOrigin::DiscordHuman
+            } else {
+                crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown
+            },
             preserve_on_cancel: intervention.preserve_on_cancel(),
         },
         origin: IntakeOrigin::QueuedDrain((intervention.created_at, intervention.queued_route())),
@@ -579,7 +586,7 @@ async fn finish_admitted(
 
 #[cfg(test)]
 mod decision_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod transition_busy_tests;
 
 #[cfg(test)]

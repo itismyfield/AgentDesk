@@ -38,7 +38,7 @@ mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
-pub use child_retirement::{ChildStores, drained, keep_stoppable};
+pub use child_retirement::{ChildStores, drained, keep_stoppable, no_debt};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;
@@ -128,7 +128,6 @@ pub trait HostIo: Send + Sync + 'static {
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    fn relaying(&self, channel: u64) -> bool;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {

@@ -18,7 +18,7 @@ from . import discord_rest
 from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
-from .files import InstanceError, safe_absolute, _open_parent
+from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import request_json
 from .manifest import child_environment, read_json
 from .profile import AGY_ACP_PROFILE, home_move, home_cycle, snowflake
@@ -56,12 +56,13 @@ def open_instance_log(root):
         os.close(parent)
 
 
-def instance_log(manifest, *, tail=False):
+def instance_log(manifest, *, tail=False, start=0):
     limit = 8*1024*1024
     with open_instance_log(Path(manifest['root'])) as source:
         size = os.fstat(source.fileno()).st_size
-        if size <= limit:
-            return source.read(size)
+        if size - start <= limit:
+            source.seek(start)
+            return source.read(size - start)
         if not tail:
             raise InstanceError('instance diagnostic snapshot exceeds its bound')
         source.seek(size-limit-1)
@@ -82,16 +83,6 @@ def preserve_instance_log(manifest, provider='claude'):
     relative = f'outputs/{provider}-instance-startup-{uuid.uuid4().hex}.log'
     save_attempt_text(root, relative, content)
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
-
-
-def save_attempt_text(root, relative, content):
-    parent, name = _open_parent(root, relative, private=True)
-    try:
-        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
-        with os.fdopen(descriptor, 'w') as output:
-            output.write(content)
-    finally:
-        os.close(parent)
 
 
 def intake_evidence(manifest, inputs):
@@ -232,8 +223,8 @@ def inject_wake(manifest, provider, thread, marker, deadline):
         conn.close()
 
 
-def handoffs(manifest, thread, ids, *, direct=False):
-    log = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest).decode(errors='replace'))
+def handoffs(manifest, thread, ids, start, *, direct=False):
+    log = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', instance_log(manifest, start=start).decode(errors='replace'))
     observed = {}
     for line in log.splitlines():
         if not re.search(rf'\bchannel_id={thread}\b', line):
@@ -632,7 +623,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 summary.update(channel_id=target, herdr_launch_log=None)
             else:
                 summary['transmission_attempts'] = 1
-                target = client.create_thread(parent, 'adk-test-'+instance_id)
+                target = client.create_thread(parent)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             prompt = f'Reply with exactly: {marker}'
@@ -654,7 +645,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 original = client.message(target, message) if rows and (not direct or provider == 'codex') else None
                 if original and not direct and not witness:
                     with suppress(OSError, ValueError):
-                        if message in handoffs(manifest, target, {message}):
+                        if message in handoffs(manifest, target, {message}, offset):
                             witness = admission_witness(root, provider, parent, target, message,
                                                         bots['driver'], original, marker)
                 settled = bool(original) and completion_check_mark(original)
@@ -688,7 +679,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                             summary.update(transmission_attempts=3, api_started_ms=time.time_ns()//1000000)
                             wake = inject_wake(manifest, provider, target, second, deadline)
                             summary.update(transmissions=3, api_input_id=wake)
-                        times = handoffs(manifest, target, {message, wake}, direct=True)
+                        times = handoffs(manifest, target, {message, wake}, offset, direct=True)
                         if 'handoffs_ms' not in summary:
                             if not active_request(witness, marker):
                                 return summary
@@ -727,6 +718,12 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
         if not summary['status'].startswith('FAIL('):
             summary.update(status='UNEVALUABLE(observation)', transmissions=None)
         summary['observation_error'] = repr(error)
+    finally:
+        if 'thread_id' in summary:
+            try:
+                client.archive_thread(summary['thread_id'])
+            except (InstanceError, OSError, ValueError) as error:
+                summary['thread_archive_error'] = repr(error)
     return summary
 
 

@@ -47,12 +47,13 @@ impl RoutineStore {
         run_id: &str,
         (agent_id, channel_id): (&str, u64),
         ask: &DecisionAsk,
-        (result_json, checkpoint): (Option<Value>, Option<Value>),
+        saved: (Option<Value>, Option<Value>),
         last_result: Option<&str>,
     ) -> Result<bool> {
         let request_ref = format!("routine:{run_id}");
         let title = ask.title.trim();
-        let options = decision_options::stored_options(&ask.options, false).map_err(Error::msg)?;
+        let options =
+            decision_options::stored_options(&ask.options, false).map_err(anyhow::Error::msg)?;
         if !decision_options::fits([title, &ask.context, agent_id, &request_ref], &ask.options) {
             return Err(anyhow!("decision_post_too_long"));
         }
@@ -85,22 +86,8 @@ impl RoutineStore {
             recipient: None,
             stage_run_id: None,
         };
-        self.close_run(
-            run_id,
-            CloseRun {
-                run_status: "paused",
-                action: Some("pause"),
-                result_json,
-                checkpoint,
-                last_result,
-                next_due_at: NextDueAtUpdate::Clear,
-                pause_routine: true,
-                pause_reason: Some(PAUSE_REASON_MANUAL),
-                decision: Some(&decision),
-                ..Default::default()
-            },
-        )
-        .await
+        self.pause_run(run_id, saved, last_result, Some(&decision))
+            .await
     }
 
     pub async fn settle_decision_waits(&self) -> Result<u64> {

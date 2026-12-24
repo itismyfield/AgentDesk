@@ -5,18 +5,14 @@ pub enum HumanInputDelivery {
     Started {
         turn_id: String,
     },
-    /// `inject_veto` names why a busy turn could not take the input; `None` when none was asked.
     Queued {
         turn_id: String,
         reason: String,
         inject_veto: Option<String>,
     },
-    /// The busy turn's transcript recorded the input; `turn_id` is null unless the turn's durable
-    /// row names a Discord message.
     Injected {
         turn_id: Option<String>,
     },
-    /// A paste was attempted but not confirmed; nothing was queued.
     Unconfirmed {
         turn_id: Option<String>,
         detail: String,
@@ -42,16 +38,12 @@ impl HumanInputError {
     }
 }
 
-/// Queue reason when a turn that never claimed the mailbox holds the channel.
 pub const EXTERNAL_TURN_ACTIVE: &str = "external_turn_active";
 
-/// Queue reason when a confirmed turn-mode channel's transcript reads neither idle nor busy.
 pub const TURN_ACTIVITY_UNKNOWN: &str = "turn_activity_unknown";
 
-/// What keeps a start off a channel whose mailbox may be free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExternalHold {
-    Row,
     Busy,
     Unknown,
 }
@@ -59,7 +51,7 @@ pub enum ExternalHold {
 impl ExternalHold {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Row | Self::Busy => EXTERNAL_TURN_ACTIVE,
+            Self::Busy => EXTERNAL_TURN_ACTIVE,
             Self::Unknown => TURN_ACTIVITY_UNKNOWN,
         }
     }
@@ -87,7 +79,6 @@ mod tests {
     #[test]
     fn external_hold_reasons_are_stable() {
         for (hold, name, reason) in [
-            (ExternalHold::Row, "Row", "external_turn_active"),
             (ExternalHold::Busy, "Busy", "external_turn_active"),
             (ExternalHold::Unknown, "Unknown", "turn_activity_unknown"),
         ] {

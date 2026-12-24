@@ -633,6 +633,89 @@ fn api_refusal() -> Value {
         "message":{"stop_reason":"refusal","content":[{"type":"text","text":"blocked"}]}})
 }
 
+fn failed(code: &str) -> Value {
+    json!({"type":"assistant","isApiErrorMessage":true,"error":code,"uuid":"error","sessionId":"parent",
+        "message":{"id":"error","content":[{"type":"text","text":"API Error"}]}})
+}
+
+#[test]
+fn a_failure_recorded_before_its_error_row_closes_the_turn_on_that_row() {
+    use crate::services::tui_o::shadow::CapturedRecord;
+    let f = Fixture::new();
+    f.append(&[user("u1", "question")]);
+    let mut live = f.reopen();
+    let start = live.through();
+    let line = failed("rate_limit").to_string().into_bytes();
+    let end = start + line.len() as u64 + 1;
+    live.install_failures(vec![start]);
+    assert!(!live.idle(), "the error row is not captured yet");
+    live.append(&CapturedRecord { start, end, line }).unwrap();
+    assert!(live.idle());
+}
+
+#[test]
+fn a_late_failure_closes_its_own_turn_and_leaves_the_next_one_open() {
+    let f = Fixture::new();
+    f.append(&[user("u1", "first")]);
+    let first = f.reopen().through();
+    f.append(&[failed("rate_limit")]);
+    let first_end = f.reopen().through();
+    f.append(&[user("u2", "second"), failed("authentication_failed")]);
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let mut live = f.reopen();
+    live.install_failures(vec![first]);
+    let reopened = Projection::reopen_with_failures(
+        f.binding.clone(),
+        bytes.len() as u64,
+        &hex::encode(sha2::Sha256::digest(&bytes)),
+        vec![first],
+    );
+    for (case, projection) in [("live", live), ("reopened", reopened.unwrap().1.unwrap())] {
+        assert_eq!(projection.closed_through(), first_end, "{case}");
+        assert!(!projection.idle(), "{case}: the second turn has no end yet");
+    }
+}
+
+#[test]
+fn an_error_row_of_another_session_ends_no_turn() {
+    let f = Fixture::new();
+    f.append(&[user("u1", "first")]);
+    let start = f.reopen().through();
+    let mut foreign = failed("rate_limit");
+    foreign["sessionId"] = json!("foreign");
+    f.append(&[foreign]);
+    let mut facts = InputFacts::open(f.binding.clone()).unwrap();
+    facts.failed_openers.push(start);
+    facts.poll(u64::MAX).unwrap();
+    assert!(facts.open_window().is_some());
+}
+
+#[test]
+fn a_failed_turn_never_reads_as_executed() {
+    let f = Fixture::new();
+    let own = f.register_as("own", "first", true);
+    f.receipt(&own, "u1", "first");
+    f.append(&[user("u1", "first")]);
+    let start = f.reopen().through();
+    f.append(&[failed("authentication_failed")]);
+    let bytes = std::fs::read(&f.binding.source.path).unwrap();
+    let registrations = f.history.native_evidence_registrations().unwrap();
+    let hooked = Projection::reopen_with_failures(
+        f.binding.clone(),
+        bytes.len() as u64,
+        &hex::encode(sha2::Sha256::digest(&bytes)),
+        vec![start],
+    );
+    let hooked = hooked.unwrap().1.unwrap().evidence(&registrations).unwrap();
+    f.append(&[close()]);
+    let native = f.read();
+    for (case, proof) in [("hook", hooked), ("native closer", native)] {
+        assert_eq!(proof.len(), 1, "{case}");
+        assert_ne!(proof[0].disposition, Disposition::Executed, "{case}");
+        assert_ne!(proof[0].disposition, Disposition::Cancelled, "{case}");
+    }
+}
+
 fn posted(f: &Fixture, rows: &[Value], version: u32) -> Vec<String> {
     use crate::services::tui_o::shadow::CapturedRecord;
     use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
@@ -654,9 +737,7 @@ fn posted(f: &Fixture, rows: &[Value], version: u32) -> Vec<String> {
 
 #[test]
 fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
-    use crate::services::provider::ProviderKind::Claude;
     use crate::services::tui_o::shadow::IDENTITY_VERSION;
-    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
 
     let f = Fixture::new();
     let first = f.register_as("refused", "first", true);
@@ -675,9 +756,6 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].ticket, first);
     assert_eq!(refused[0].disposition, Disposition::Cancelled);
-    let path = &f.binding.source.path;
-    assert!(!jsonl_completion_scan_idle(&Claude, path));
-
     let reply = json!({"type":"assistant","uuid":"answer","sessionId":"parent","apiBlockIndex":0,
         "message":{"id":"reply","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}});
     let rest = [reply, close()];
@@ -690,7 +768,6 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
     };
     assert_eq!(disposition(&first), Some(&Disposition::Cancelled));
     assert_eq!(disposition(&joined), Some(&Disposition::Executed));
-    assert!(jsonl_completion_scan_idle(&Claude, path));
     assert_eq!(
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier", "reply:0"]
@@ -699,9 +776,7 @@ fn a_refused_prompt_leaves_the_joined_prompt_to_complete() {
 
 #[test]
 fn an_api_refusal_alone_closes_its_turn_with_one_notice() {
-    use crate::services::provider::ProviderKind::Claude;
     use crate::services::tui_o::shadow::{IDENTITY_VERSION, SAFETY_REFUSAL_VERSION};
-    use crate::services::tui_turn_state::jsonl_completion_scan_idle;
 
     let f = Fixture::new();
     let ticket = f.register("api-refused", "first");
@@ -711,7 +786,6 @@ fn an_api_refusal_alone_closes_its_turn_with_one_notice() {
     let evidence = f.read();
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].disposition, Disposition::Cancelled);
-    assert!(jsonl_completion_scan_idle(&Claude, &f.binding.source.path));
     assert_eq!(
         posted(&f, &rows, IDENTITY_VERSION),
         ["u1#safety_classifier"]

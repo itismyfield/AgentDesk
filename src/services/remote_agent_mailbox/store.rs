@@ -3,6 +3,8 @@ use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_on_tx_wit
 use sqlx::{Postgres, Transaction};
 
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
+const MAX_QUESTION_UTF16: usize = 32_768;
+const MAX_REGISTRATION_BYTES: usize = 65_536;
 
 fn digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
@@ -13,7 +15,7 @@ fn endpoint(mailbox: &Mailbox) -> String {
 }
 
 pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance, Error> {
-    if request.discord_message_id == 0
+    if !crate::services::tui_input::input_key::is_discord_key(request.discord_message_id)
         || request.origin_guild_id == 0
         || request.origin_channel_id == 0
         || request.reply_bot_identity == 0
@@ -73,6 +75,89 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     Ok(result)
 }
 
+fn check_question(question: &Question<'_>) -> Result<(), Error> {
+    let text = question.text;
+    let registration = serde_json::json!({
+        "request_id": question.request_id, "service": question.service, "text": text
+    });
+    if text.trim().is_empty()
+        || text.contains('\0')
+        || text.encode_utf16().count() > MAX_QUESTION_UTF16
+        || registration.to_string().len() > MAX_REGISTRATION_BYTES
+        || !question.mailbox.local_only()
+    {
+        return Err(Error::InvalidInput);
+    }
+    if crate::utils::redact::redact_known_secrets(text) != text {
+        return Err(Error::Secret);
+    }
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Asked {
+    #[sqlx(flatten)]
+    call: Call,
+    own_caller: bool,
+    same_question: bool,
+}
+
+pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
+    check_question(&question)?;
+    let input_digest = digest(question.text);
+    sqlx::query(
+        "INSERT INTO remote_agent_requests
+         (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
+          accepted_at,deadline_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
+                 statement_timestamp()+INTERVAL '600 seconds')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(question.request_id)
+    .bind(question.caller_agent_id)
+    .bind(question.service)
+    .bind(&question.mailbox.home_node)
+    .bind(endpoint(question.mailbox))
+    .bind(question.text)
+    .bind(&input_digest)
+    .execute(pool)
+    .await?;
+    let asked: Asked = sqlx::query_as(
+        "SELECT request_id,service,state,reply_text AS reply,deadline_at,
+                caller_agent_id IS NOT DISTINCT FROM $2 AS own_caller,
+                (service=$3 AND input_digest=$4) AS same_question
+         FROM remote_agent_requests
+         WHERE request_id=$1 OR (caller_agent_id=$2 AND service=$3 AND settled_at IS NULL)
+         ORDER BY request_id=$1 DESC LIMIT 1",
+    )
+    .bind(question.request_id)
+    .bind(question.caller_agent_id)
+    .bind(question.service)
+    .bind(&input_digest)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::Storage)?;
+    let same_number = asked.call.request_id == question.request_id;
+    match (asked.own_caller, asked.same_question) {
+        (false, _) => Err(Error::Denied),
+        (true, true) => Ok(asked.call),
+        (true, false) if same_number => Err(Error::Conflict),
+        (true, false) => Err(Error::Busy),
+    }
+}
+
+pub async fn answer(pool: &PgPool, caller: &str, request_id: Uuid) -> Result<Call, Error> {
+    sqlx::query_as(
+        "SELECT request_id,service,state,reply_text AS reply,deadline_at
+         FROM remote_agent_requests WHERE request_id=$1 AND caller_agent_id=$2",
+    )
+    .bind(request_id)
+    .bind(caller)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::Denied)
+}
+
 pub(super) async fn begin_wake(pool: &PgPool, mailbox: &Mailbox) -> Result<Vec<Wake>, Error> {
     Ok(sqlx::query_as(
         "WITH due AS (
@@ -94,8 +179,8 @@ pub(super) async fn begin_wake(pool: &PgPool, mailbox: &Mailbox) -> Result<Vec<W
 #[derive(sqlx::FromRow)]
 struct Locked {
     request_id: Uuid,
-    origin_channel_id: String,
-    reply_bot_identity: String,
+    origin_channel_id: Option<String>,
+    reply_bot_identity: Option<String>,
     wake_started_at: Option<DateTime<Utc>>,
     wake_accepted: bool,
     deadline_at: DateTime<Utc>,
@@ -123,15 +208,18 @@ async fn enqueue(
     row: &Locked,
     reason: &str,
     text: &str,
-) -> Result<i64, Error> {
-    let target = format!("channel:{}", row.origin_channel_id);
+) -> Result<Option<i64>, Error> {
+    let (Some(channel), Some(bot)) = (&row.origin_channel_id, &row.reply_bot_identity) else {
+        return Ok(None);
+    };
+    let target = format!("channel:{channel}");
     let session = format!("remote-request:{}:{}", row.request_id, digest(text));
-    enqueue_outbox_pg_on_tx_with_ttl(
+    let id = enqueue_outbox_pg_on_tx_with_ttl(
         tx,
         OutboxMessage {
             target: &target,
             content: text,
-            bot: &row.reply_bot_identity,
+            bot,
             source: "system",
             reason_code: Some(reason),
             session_key: Some(&session),
@@ -139,7 +227,8 @@ async fn enqueue(
         RETENTION_SECONDS,
     )
     .await?
-    .ok_or(Error::Storage)
+    .ok_or(Error::Storage)?;
+    Ok(Some(id))
 }
 
 enum Terminal<'a> {
@@ -241,16 +330,18 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     }
     match reply.kind {
         Kind::Progress => {
-            let id = enqueue(&mut tx, &row, "remote_agent.progress", text).await?;
+            let notice = enqueue(&mut tx, &row, "remote_agent.progress", text).await?;
+            let (hashes, ids): (Vec<String>, Vec<i64>) =
+                notice.map(|id| (hash, id)).into_iter().unzip();
             sqlx::query(
                 "UPDATE remote_agent_requests SET state='progress',wake_accepted=TRUE,
-                         progress_digests=array_append(progress_digests,$2),
-                         progress_outbox_ids=array_append(progress_outbox_ids,$3)
+                         progress_digests=progress_digests||$2::text[],
+                         progress_outbox_ids=progress_outbox_ids||$3::bigint[]
                          WHERE request_id=$1",
             )
             .bind(row.request_id)
-            .bind(hash)
-            .bind(id)
+            .bind(hashes)
+            .bind(ids)
             .execute(&mut *tx)
             .await?;
         }
@@ -356,6 +447,21 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn synthetic_inputs_skip_remote_history_but_real_inputs_require_storage() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
+        pool.close().await;
+        let synthetic = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        assert_eq!(
+            historical_messages(Some(&pool), vec![0, synthetic, u64::MAX]).await,
+            Ok(HashSet::new())
+        );
+        assert_eq!(
+            historical_messages(Some(&pool), vec![100, synthetic]).await,
+            Err(Error::Storage)
+        );
     }
 
     #[tokio::test]
@@ -655,6 +761,118 @@ mod tests {
                 .status(),
             StatusCode::NO_CONTENT
         );
+
+        let outbox_rows = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM message_outbox");
+        let posted = outbox_rows().fetch_one(&pool).await.unwrap();
+        let question = |request_id, caller_agent_id, text| Question {
+            request_id,
+            caller_agent_id,
+            service: "dot",
+            mailbox: &mailbox,
+            text,
+        };
+        let asked = Uuid::new_v4();
+        for number in [asked, asked, Uuid::new_v4()] {
+            let call = ask(&pool, question(number, "asker", "which day?"))
+                .await
+                .unwrap();
+            assert_eq!(
+                (call.request_id, call.state.as_str()),
+                (asked, "registered")
+            );
+        }
+        let secret = format!("Authorization: Bearer {}", "fixture-credential");
+        let oversized = "가".repeat(22_000);
+        for (number, caller, text, refusal) in [
+            (asked, "asker", "another day?", Error::Conflict),
+            (Uuid::new_v4(), "asker", "another day?", Error::Busy),
+            (asked, "stranger", "which day?", Error::Denied),
+            (Uuid::new_v4(), "stranger", secret.as_str(), Error::Secret),
+            (Uuid::new_v4(), "stranger", "a\0b", Error::InvalidInput),
+            (
+                Uuid::new_v4(),
+                "stranger",
+                oversized.as_str(),
+                Error::InvalidInput,
+            ),
+        ] {
+            let refused = ask(&pool, question(number, caller, text)).await;
+            assert_eq!(refused.unwrap_err(), refusal);
+        }
+        loopback::pump(&pool, &mailbox).await.unwrap();
+        loopback::pump(&pool, &mailbox).await.unwrap();
+        let sent = observed.lock().unwrap().clone();
+        assert_eq!(
+            sent.iter()
+                .filter(|body| body["service"] == "dot")
+                .collect::<Vec<_>>(),
+            [&json!({"request_id":asked,"service":"dot","text":"which day?"})]
+        );
+        let status = |request, kind: &'static str, text: &'static str| {
+            let sending = callback(request, kind, text).send();
+            async move { sending.await.unwrap().status() }
+        };
+        assert_eq!(
+            status(asked, "progress", "wake unconfirmed").await,
+            StatusCode::NO_CONTENT
+        );
+        let (one, two) = tokio::join!(
+            status(asked, "final", "Friday"),
+            status(asked, "final", "Friday")
+        );
+        assert_eq!(
+            [one, two, status(asked, "final", "Monday").await],
+            [
+                StatusCode::NO_CONTENT,
+                StatusCode::NO_CONTENT,
+                StatusCode::CONFLICT
+            ]
+        );
+        for _ in 0..2 {
+            let call = answer(&pool, "asker", asked).await.unwrap();
+            assert_eq!(
+                (call.state.as_str(), call.reply.as_deref()),
+                ("final", Some("Friday"))
+            );
+        }
+        assert_eq!(
+            answer(&pool, "stranger", asked).await.unwrap_err(),
+            Error::Denied
+        );
+        for (text, state) in [
+            ("reject", "registration_failed"),
+            ("uncertain", "delivery_unknown"),
+            ("silent", "timed_out"),
+        ] {
+            let number = Uuid::new_v4();
+            ask(&pool, question(number, "asker", text)).await.unwrap();
+            loopback::pump(&pool, &mailbox).await.unwrap();
+            sqlx::query(
+                "UPDATE remote_agent_requests SET accepted_at=now()-INTERVAL '2 seconds',
+                   deadline_at=now()-INTERVAL '1 second' WHERE request_id=$1",
+            )
+            .bind(number)
+            .execute(&pool)
+            .await
+            .unwrap();
+            expire_due(&pool).await.unwrap();
+            let call = answer(&pool, "asker", number).await.unwrap();
+            assert_eq!((call.state.as_str(), call.reply), (state, None));
+        }
+        assert_eq!(outbox_rows().fetch_one(&pool).await.unwrap(), posted);
+        for (request, change) in [
+            (asked, "origin_channel_id='20'"),
+            (id, "caller_agent_id='asker'"),
+        ] {
+            let mixed = format!("UPDATE remote_agent_requests SET {change} WHERE request_id=$1");
+            assert!(
+                sqlx::query(sqlx::AssertSqlSafe(mixed))
+                    .bind(request)
+                    .execute(&pool)
+                    .await
+                    .is_err()
+            );
+        }
         server.abort();
         driver.abort();
         pool.close().await;

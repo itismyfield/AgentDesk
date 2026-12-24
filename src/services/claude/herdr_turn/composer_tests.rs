@@ -49,6 +49,46 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget)
     (record, target)
 }
 
+fn tell_session_state(
+    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    payload: &serde_json::Value,
+) {
+    use crate::services::claude_tui::hook_server::{HookServerState, relay_receipts};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BINDING_HEADER, CapturedContext, HookBindingEnvelope,
+    };
+    use tower::ServiceExt;
+
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(context.clone().into()),
+        observed: Default::default(),
+    };
+    let now = chrono::Utc::now();
+    let request = axum::http::Request::post("/hooks/claude/SessionState?session_id=launch")
+        .header("content-type", "application/json")
+        .header(BINDING_HEADER, envelope.encode().unwrap())
+        .header(
+            relay_receipts::RELAY_REQUEST_ID_HEADER,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header(relay_receipts::RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339())
+        .header(
+            relay_receipts::RELAY_DEADLINE_HEADER,
+            (now + chrono::Duration::minutes(30)).to_rfc3339(),
+        )
+        .body(axum::body::Body::from(payload.to_string()))
+        .unwrap();
+    let router = crate::services::claude_tui::hook_server::hook_receiver_router_with_state(
+        HookServerState::new(),
+    );
+    let response = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(router.oneshot(request))
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+}
+
 #[test]
 fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() {
     use crate::services::claude_tui::hook_server::HookEventKind;
@@ -105,6 +145,26 @@ fn a_started_or_live_session_takes_each_message_once_without_reading_the_pane() 
                 "text":PERMISSION_WINDOW,"revision":1,"truncated":false}}),
         );
         let (_, target) = bound_target(&rig, &logical);
+        let menu = |context: &BindingContext, status: &str, waiting_for: Option<&str>| {
+            tell_session_state(context, &json!({"status":status,"waiting_for":waiting_for}));
+        };
+        menu(&context, "waiting", Some("dialog open"));
+        let mut stranger = context.clone();
+        stranger.execution_nonce = "ffeeddccbbaa99887766554433221100".into();
+        menu(&stranger, "idle", None);
+        READY_WAIT_FOR_TESTS.set(Some(Duration::from_millis(50)));
+        let submit = if live { run_followup } else { run_ready };
+        let blocked = submit(&logical, &path, &target, &[TuiInputAction::Enter], None);
+        READY_WAIT_FOR_TESTS.set(None);
+        assert!(
+            matches!(
+                blocked,
+                InputRun::Refused(InputRefusal::Unknown | InputRefusal::Waits(_))
+            ),
+            "live={live}: {blocked:?}"
+        );
+        assert!(rig.sends().is_empty(), "live={live}");
+        menu(&context, "waiting", Some("permission prompt"));
         let attached =
             super::super::Attached::for_test(NONCE.into(), native, path, target, live, false, None);
         let (sender, _receiver) = std::sync::mpsc::channel();
@@ -749,64 +809,4 @@ fn a_turn_that_starts_inside_compact_stops_its_next_key() {
     let sends = rig.sends();
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert!(sends[0]["text"].is_null());
-}
-
-#[test]
-fn auto_compact_sends_one_native_control_only_after_idle_and_never_reuses_it() {
-    use crate::services::claude_tui::composer_lock::with_composer_permit;
-    use crate::services::claude_tui::readiness::{
-        compact::{Outcome, Pending},
-        tests::Rig,
-    };
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let ready = Rig::new();
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
-    let _admission = crate::services::herdr_admission::force_for_test(
-        crate::services::herdr_admission::Admission::new(
-            true,
-            Some(root.path().join("absent-admission-stop")),
-        ),
-    );
-    let (target, unrelated) = native_pane(&ready, &rig);
-    assert!(
-        Pending::capture(
-            &ready.session,
-            crate::services::claude_tui::host_input::CompactPane(unrelated)
-        )
-        .is_none()
-    );
-    ready.assistant("checking the tally");
-    let mut pending = Pending::capture(
-        &ready.session,
-        crate::services::claude_tui::host_input::CompactPane(target),
-    )
-    .unwrap();
-    let mut poll = || {
-        with_composer_permit(&ready.session, |permit| {
-            pending.poll(permit, |publish| publish())
-        })
-    };
-    assert_eq!(poll(), Outcome::Pending);
-    assert!(rig.sends().is_empty());
-
-    ready.terminal();
-    assert!(ready.ready());
-    assert_eq!(poll(), Outcome::Submitted);
-    assert_eq!(poll(), Outcome::Pending);
-    let sends = rig.sends();
-    assert_eq!(sends.len(), 3);
-    assert_eq!(sends[0]["keys"], serde_json::json!(["ctrl+s"]));
-    assert_eq!(sends[1]["text"], "/compact");
-    assert_eq!(sends[2]["keys"], serde_json::json!(["enter"]));
-    assert!(!rig.requests().iter().any(|r| r["method"] == "pane.read"));
-
-    std::fs::write(
-        session_host::session_temp_path(&ready.session, "spawn_nonce"),
-        NONCE,
-    )
-    .unwrap();
-    assert_eq!(poll(), Outcome::Obsolete);
-    assert_eq!(rig.sends().len(), 3);
 }

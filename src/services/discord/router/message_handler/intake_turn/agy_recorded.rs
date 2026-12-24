@@ -1,15 +1,21 @@
-use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroU64,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use super::{
-    CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
+    CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::replay_policy::permit::EffectTarget;
-use crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart;
 use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
@@ -18,9 +24,9 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, TranscriptSource, TurnLease,
-        finish_recorded, idle_scan_complete, prepare_recorded, produce_recorded, settled_input,
-        unfinished,
+        ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff,
+        TranscriptSource, TurnLease, finish_recorded, idle_scan_complete, prepare_recorded,
+        produce_recorded, settled_input, unfinished,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -30,7 +36,7 @@ pub(super) fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, false) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider) && recorded_endpoint(channel.get(), logical.get()).is_some()
 }
 
 pub(super) fn admission(
@@ -38,15 +44,12 @@ pub(super) fn admission(
     (resolved, provider): (&ProviderKind, &ProviderKind),
     logical: ChannelId,
     turn: (ChannelId, MessageId),
-    dispatch: bool,
 ) -> Option<bool> {
-    if dispatch {
-        return Some(true);
-    }
     (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
-        .then(|| candidate(shared, provider, turn, false).is_some())
+        .then(|| ready_candidate(shared, provider, turn.0).is_some())
 }
 
+#[derive(Clone)]
 struct ReadyChannel {
     root: PathBuf,
     gate: Arc<OwnershipGate>,
@@ -54,18 +57,46 @@ struct ReadyChannel {
     target: AgyTarget,
 }
 
+struct RestartHold {
+    shared: Arc<SharedData>,
+    held: AtomicBool,
+}
+
+impl RestartHold {
+    fn new(shared: &Arc<SharedData>) -> Arc<Self> {
+        shared.restart.intake_worker_lifecycle.hold_drain();
+        Arc::new(Self {
+            shared: shared.clone(),
+            held: AtomicBool::new(true),
+        })
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::AcqRel) {
+            self.shared.restart.intake_worker_lifecycle.release_drain();
+        }
+    }
+}
+
+impl Drop for RestartHold {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Candidate {
+    restart: Arc<RestartHold>,
     planned_resume: Option<bool>,
     channel: ReadyChannel,
     destination: ChannelId,
     message: MessageId,
 }
 
-fn selected(provider: &ProviderKind, dispatch: bool) -> bool {
+fn selected(provider: &ProviderKind) -> bool {
     crate::services::agy_acp::plan::allows_input(
         crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
         provider,
-        dispatch,
     )
 }
 
@@ -73,10 +104,9 @@ fn ready_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,
-    dispatch: bool,
     observed_gate: impl FnOnce(&str) -> Option<(Arc<OwnershipGate>, ownership::GatewayOwnership)>,
 ) -> Result<ReadyChannel, &'static str> {
-    if !selected(provider, dispatch) || shared.provider != *provider {
+    if !selected(provider) || shared.provider != *provider {
         return Err("ACP recorded input is not selected");
     }
     if shared.pg_pool.is_none() {
@@ -115,33 +145,36 @@ pub(in crate::services::discord) fn agy_recorded_input_readiness(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(), &'static str> {
-    ready_channel(
-        shared,
-        &ProviderKind::Antigravity,
-        channel,
-        false,
-        |provider| {
-            let gate = ownership::try_registered_gate(provider)?;
-            let observed = gate.try_current().ok()?;
-            Some((gate, observed))
-        },
-    )
+    ready_channel(shared, &ProviderKind::Antigravity, channel, |provider| {
+        let gate = ownership::try_registered_gate(provider)?;
+        let observed = gate.try_current().ok()?;
+        Some((gate, observed))
+    })
     .map(drop)
 }
 
-pub(super) fn candidate(
+fn ready_candidate(
     shared: &SharedData,
     provider: &ProviderKind,
-    (destination, message): (ChannelId, MessageId),
-    dispatch: bool,
-) -> Option<Candidate> {
-    let channel = ready_channel(shared, provider, destination, dispatch, |provider| {
+    destination: ChannelId,
+) -> Option<ReadyChannel> {
+    ready_channel(shared, provider, destination, |provider| {
         let gate = ownership::gate(provider);
         let observed = gate.current();
         Some((gate, observed))
     })
-    .ok()?;
+    .ok()
+}
+
+pub(super) fn candidate(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    (destination, message): (ChannelId, MessageId),
+) -> Option<Candidate> {
+    let restart = RestartHold::new(shared);
+    let channel = ready_candidate(shared, provider, destination)?;
     Some(Candidate {
+        restart,
         planned_resume: None,
         channel,
         destination,
@@ -161,7 +194,7 @@ pub(super) struct Input<'a> {
 
 pub(super) struct Handoff {
     candidate: Candidate,
-    state: Box<InflightTurnState>,
+    state: Box<ExecutionContext>,
     http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
@@ -189,7 +222,7 @@ impl Candidate {
         id
     }
 
-    pub(super) fn stamp_target(&self, state: &mut InflightTurnState) {
+    pub(super) fn stamp_target(&self, state: &mut ExecutionContext) {
         if state.agy_imessage_source_sha256.is_none() && state.channel_id == self.destination.get()
         {
             state.logical_channel_id = Some(self.channel.target.logical_channel());
@@ -197,12 +230,11 @@ impl Candidate {
     }
 
     pub(super) async fn prepare(
-        self,
+        &self,
         http: &Arc<serenity::Http>,
         shared: &Arc<SharedData>,
-        state: &InflightTurnState,
+        state: &ExecutionContext,
         input: Input<'_>,
-        start: &ReplayStart,
     ) -> Result<(Handoff, TurnHost), SetupError> {
         let provider = ProviderKind::Antigravity;
         let channel = self.destination.get();
@@ -215,11 +247,10 @@ impl Candidate {
         }
         if state.channel_id != channel
             || state.user_msg_id != self.message.get()
-            || state.provider_kind() != Some(provider.clone())
+            || state.provider != provider
             || state.logical_channel_id != Some(self.channel.target.logical_channel())
             || self.channel.gate.current().epoch() != Some(self.channel.epoch.get())
             || state.turn_nonce.as_deref() != input.cancel.turn_nonce()
-            || start.receipt_id().is_some()
             || crate::services::provider::cancel_requested(Some(input.cancel.as_ref()))
         {
             return Err("agy recorded handoff is no longer the original channel turn".into());
@@ -301,7 +332,7 @@ impl Candidate {
             provider.as_str(),
             &channel.to_string(),
             &key.id.to_string(),
-            state.intake_outbox_id(),
+            state.intake_outbox_id,
         )
         .await?;
         let artifact = origin.as_ref().map(|origin| origin.seal(""));
@@ -342,7 +373,7 @@ impl Candidate {
         let default_usage_profile = request.auth_overlay.is_default();
         Ok((
             Handoff {
-                candidate: self,
+                candidate: self.clone(),
                 state: Box::new(state.clone()),
                 http: http.clone(),
                 placement,
@@ -359,11 +390,11 @@ impl Candidate {
                     session_key: session.to_owned(),
                     logical_channel: target.logical_channel(),
                     channel_name: state.channel_name.clone(),
-                    dispatch_id: state.dispatch_id.clone(),
+                    dispatch_id: None,
                     user_text: state.user_text.clone(),
                     started_at: state.started_at.clone(),
                     default_usage_profile,
-                    channel_context: !state.routine_presentation.out_of_conversation(),
+                    channel_context: true,
                 },
             },
             host,
@@ -411,7 +442,7 @@ impl Start {
         &self,
         http: &Arc<serenity::Http>,
         shared: &Arc<SharedData>,
-        state: &InflightTurnState,
+        state: &ExecutionContext,
         cancel: &Arc<CancelToken>,
         elapsed: Duration,
         error: SetupError,
@@ -452,25 +483,26 @@ fn recorded_failure(failure: ProduceFailure) -> SetupError {
 }
 
 impl Handoff {
-    pub(super) async fn run(
-        self,
-        shared: Arc<SharedData>,
-        start: ReplayStart,
-        mut entry: Start,
-    ) -> StartResult {
+    pub(super) async fn run(self, shared: Arc<SharedData>, mut entry: Start) -> StartResult {
         use HeadlessTurnStartError::Internal;
         let channel = self.candidate.destination.get();
-        let provider = ProviderKind::Antigravity;
         let projection = AgyProjection(shared.clone());
         let epoch = self.candidate.channel.epoch;
         let root = &self.candidate.channel.root;
         let gate = &self.candidate.channel.gate;
         let lease = self.lease;
         let execution = self.placement.nonce();
-        let handoff = match &mut entry {
+        let started = match &mut entry {
             Start::Discord => None,
             Start::Headless(tx) => tx.take(),
         };
+        let restart = &self.candidate.restart;
+        let handoff: PromptHandedOff<'_> = Box::new(move || {
+            restart.release();
+            if let Some(started) = started {
+                let _ = started.send(());
+            }
+        });
         let attempted = std::time::Instant::now();
         let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
@@ -495,13 +527,6 @@ impl Handoff {
             projection.note_released(lease).await;
             outcome
         };
-        let target = EffectTarget::ProviderStart {
-            provider: provider.as_str().into(),
-            channel: channel.to_string(),
-        };
-        if let Err(error) = start.spend(&target, &self.request.prompt, &self.cancel) {
-            return unsent(format!("{error:?}").into()).await;
-        }
         let leases = ChannelLeases::from_shared(shared.clone());
         let Some(pool) = shared.pg_pool.as_ref() else {
             return unsent("agy recorded pool missing".into()).await;
@@ -509,7 +534,7 @@ impl Handoff {
         let plan = produce_recorded(
             ApprovedTurn {
                 heartbeat_interval: Duration::from_secs(30),
-                handoff,
+                handoff: Some(handoff),
                 placement: self.placement,
                 request: &self.request,
                 root,
@@ -557,7 +582,6 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::inflight;
     use crate::services::tui_o::writer::agy_delivery::custody_open;
     use std::sync::atomic::Ordering;
 
@@ -683,12 +707,19 @@ mod tests {
             1
         };
         for index in 0..backlog {
-            let routine = serde_json::json!({
-                "prompt":format!("routine steer {index}"), "source":"wake-watch",
-                "origin_id":format!("acp-routine-{index}"),
-                "metadata":{"routine_id":"fixture","event":"ready"}
+            let (prompt, metadata) = if index == 1 {
+                ("DISPATCH: task", serde_json::json!({"event":"ready"}))
+            } else {
+                (
+                    "routine steer",
+                    serde_json::json!({"routine_id":"fixture","event":"ready"}),
+                )
+            };
+            let waiting = serde_json::json!({
+                "prompt":prompt, "source":"wake-watch",
+                "origin_id":format!("acp-waiting-{index}"), "metadata":metadata
             });
-            let response = send(&routine.to_string()).await.unwrap();
+            let response = send(&waiting.to_string()).await.unwrap();
             let status = response.status();
             let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
             let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -1034,8 +1065,7 @@ mod tests {
                 [channel.get()],
             );
             let input = (channel, MessageId::new(id));
-            assert!(candidate(&shared, &provider, input, false).is_some());
-            assert!(candidate(&shared, &provider, input, true).is_none());
+            assert!(candidate(&shared, &provider, input).is_some());
             enabled
         });
 
@@ -1090,8 +1120,7 @@ mod tests {
                     key,
                     revision: NonZeroU64::MIN,
                 },
-                execution,
-                transcript,
+                (execution, &[], transcript),
             );
         };
         reserve(turn, execution, source.as_ref());
@@ -1221,15 +1250,9 @@ mod tests {
             .turn_view_reconciler
             .record_test_reactions(Arc::new(serenity::Http::new("")));
         let before_recovery = shared.turn_view_reconciler.ops().len();
-        let mut typing = shared.inflight_signals.subscribe();
-        let mut typing_ended = |key: TurnKey| {
-            std::iter::from_fn(|| typing.try_recv().ok()).any(|event| {
-                matches!(
-                    event,
-                    inflight::InflightSignal::RecordedPromptEnded(ended) if ended == key
-                )
-            })
-        };
+        let mut typing = shared.recorded_prompt_ends.subscribe();
+        let mut typing_ended =
+            |key: TurnKey| std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == key);
         let projection = AgyProjection(shared.clone());
         let recover = || {
             boot_recovery::recover_pending(
@@ -1322,17 +1345,27 @@ mod tests {
                 assert_eq!(receipt.channel_id, source.logical_channel.to_string());
                 let details = terminal_details(&pool, &receipt, "fixture").await.unwrap();
                 let parts = details.answer.map(|a| (a.text, a.source, a.boundary));
-                let boundary = json!({"turn_id": turn_id,"result_event_index": 0});
+                let result_index = usize::from(said.len() > 1);
+                let boundary = json!({"turn_id": turn_id,"result_event_index": result_index});
                 let expected = ("recovered answer".into(), "agy_terminal_result", boundary);
                 assert_eq!(parts, Some(expected));
-                let model: Option<String> = sqlx::query_scalar(
-                    "SELECT events_json->0->>'model' FROM session_transcripts WHERE turn_id=$1",
+                let events: serde_json::Value = sqlx::query_scalar(
+                    "SELECT events_json FROM session_transcripts WHERE turn_id=$1",
                 )
                 .bind(&turn_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-                assert_eq!(model.as_deref(), Some("agy-fixture"));
+                assert_eq!(events[result_index]["kind"], "result");
+                assert_eq!(events[result_index]["model"], "agy-fixture");
+                let tools: Vec<_> = events
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event["kind"] == "tool_use")
+                    .map(|event| event["span_id"].as_str())
+                    .collect();
+                assert_eq!(tools, vec![Some("one"); result_index]);
             }
         };
         if completion_key.is_some() {
@@ -1443,7 +1476,7 @@ mod tests {
             }
             let next = MessageId::new(original.get() + 1);
             if restart_live.is_some() {
-                assert!(candidate(&shared, &provider, (channel, next), false).is_some());
+                assert!(candidate(&shared, &provider, (channel, next)).is_some());
             }
             let token = Arc::new(CancelToken::new());
             assert!(start_next(&shared, channel, token, user, next, None).await);
@@ -1705,21 +1738,14 @@ mod tests {
             std::fs::write(dir.join("1.json"), b"{").unwrap();
             target
         });
-        let mut state = InflightTurnState::new(
+        let mut state = ExecutionContext::new(
             provider.clone(),
             channel.get(),
-            None,
             7,
             message.get(),
-            0,
             "preserved input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
         );
-        state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+        state.followup_preserve_on_cancel = true;
         let mut posted = std::collections::BTreeMap::new();
         for attempt in 0..retry::MAX_BUSY_RETRY_COUNT {
             let _taken = if attempt > 0 {
@@ -1749,6 +1775,7 @@ mod tests {
                 SetupError::from(failure)
             } else {
                 let candidate = Candidate {
+                    restart: RestartHold::new(&shared),
                     planned_resume: None,
                     channel: ReadyChannel {
                         root: root.path().to_owned(),
@@ -1775,7 +1802,6 @@ mod tests {
                         &shared,
                         &state,
                         input,
-                        &ReplayStart::legacy(),
                     )
                     .await
                     .err()
@@ -1941,22 +1967,15 @@ mod tests {
                 break;
             };
             let cancel = start(&taken).await;
-            let mut state = InflightTurnState::new(
+            let mut state = ExecutionContext::new(
                 provider.clone(),
                 channel.get(),
-                None,
                 7,
                 taken.message_id.get(),
-                0,
                 taken.text.clone(),
-                None,
-                None,
-                None,
-                None,
-                0,
             );
             state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-            state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+            state.followup_preserve_on_cancel = true;
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
                 &state,
@@ -2017,7 +2036,7 @@ mod tests {
         channel: ChannelId,
         message: MessageId,
         outbox: Option<i64>,
-    ) -> (Arc<SharedData>, InflightTurnState, Arc<CancelToken>) {
+    ) -> (Arc<SharedData>, ExecutionContext, Arc<CancelToken>) {
         use crate::services::discord::{
             increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
         };
@@ -2025,23 +2044,16 @@ mod tests {
         let provider = ProviderKind::Antigravity;
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let cancel = Arc::new(CancelToken::new());
-        let mut state = InflightTurnState::new(
+        let mut state = ExecutionContext::new(
             provider,
             channel.get(),
-            None,
             100,
             message.get(),
-            0,
             "preserved input".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
         );
         state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-        state.adopt_intake_outbox(outbox);
-        state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+        state.intake_outbox_id = outbox;
+        state.followup_preserve_on_cancel = true;
         assert!(
             mailbox_try_start_turn(
                 &shared,
@@ -2208,7 +2220,7 @@ mod tests {
         shared: &Arc<SharedData>,
         channel: ChannelId,
         messages: &[MessageId],
-    ) -> (InflightTurnState, Arc<CancelToken>) {
+    ) -> (ExecutionContext, Arc<CancelToken>) {
         use crate::services::discord::{
             idle_queue_take_next_soft_if_ready, increment_global_active,
             mailbox_enqueue_intervention, mailbox_try_start_turn,
@@ -2230,22 +2242,15 @@ mod tests {
             mailbox_try_start_turn(shared, channel, cancel.clone(), user, taken.message_id).await
         );
         increment_global_active(shared, "agy queued input");
-        let mut state = InflightTurnState::new(
+        let mut state = ExecutionContext::new(
             provider,
             channel.get(),
-            None,
             7,
             taken.message_id.get(),
-            0,
             taken.text,
-            None,
-            None,
-            None,
-            None,
-            0,
         );
         state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
-        state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+        state.followup_preserve_on_cancel = true;
         (state, cancel)
     }
 
@@ -2281,6 +2286,7 @@ mod tests {
             .unwrap_or_else(|| agy_target(channel));
         assert_eq!(target.logical_channel(), logical);
         let candidate = Candidate {
+            restart: RestartHold::new(&shared),
             planned_resume: None,
             channel: ReadyChannel {
                 root: root.to_owned(),
@@ -2301,9 +2307,8 @@ mod tests {
             cancel: &cancel,
             context: &ProviderExecutionContext::default(),
         };
-        let start = ReplayStart::legacy();
         let error = candidate
-            .prepare(&offline_http(), shared, &state, input, &start)
+            .prepare(&offline_http(), shared, &state, input)
             .await
             .err()
             .expect("a settled input must not start again");
@@ -2327,6 +2332,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
+        use crate::services::tui_o::store::agy_delivery::running_input;
         use crate::services::tui_o::writer::agy_delivery::{
             LiveReplay, close_for_clear, record_custody_scan,
         };
@@ -2345,10 +2351,15 @@ mod tests {
             },
             revision: NonZeroU64::MIN,
         };
-        LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, execution, None);
+        let origins = ["G-cleared".to_string()];
+        let recorded = (execution, origins.as_slice(), None);
+        LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, recorded);
+        let running = || running_input(root.path(), channel.get(), "G-cleared").unwrap();
+        assert_eq!(running(), Some(message.into()));
         close_for_clear(root.path(), &gate, epoch, channel.get(), execution)
             .await
             .unwrap();
+        assert_eq!(running(), None);
         record_custody_scan(root.path(), [channel.get()]);
         let (outcome, notices) = reenter(
             &shared,
@@ -2474,7 +2485,7 @@ mod tests {
             let mut interrupted = lease;
             interrupted.key.nonce = uuid::Uuid::new_v4();
             let execution = uuid::Uuid::new_v4();
-            LiveReplay::reserve_for_test(root, &gate, epoch, interrupted, execution, None);
+            LiveReplay::reserve_for_test(root, &gate, epoch, interrupted, (execution, &[], None));
         }
         let placed = match stage {
             FailedStage::PlacementRefused => channel.get() + 100,
@@ -2519,6 +2530,7 @@ mod tests {
         .unwrap();
         let handoff = Handoff {
             candidate: Candidate {
+                restart: RestartHold::new(&shared),
                 planned_resume: None,
                 channel: ReadyChannel {
                     root: root.to_owned(),
@@ -2555,28 +2567,41 @@ mod tests {
         if matches!(stage, FailedStage::GatewayLost) {
             gate.lost();
         }
-        let mut typing = shared.inflight_signals.subscribe();
+        let mut typing = shared.recorded_prompt_ends.subscribe();
         let actor = shared.clone();
+        let restarting = shared.clone();
+        let restart_queue = tokio::spawn(async move {
+            let lifecycle = &restarting.restart.intake_worker_lifecycle;
+            lifecycle.wait_until_drained().await;
+            crate::services::discord::mailbox_snapshot(&restarting, channel)
+                .await
+                .intervention_queue
+                .iter()
+                .map(|input| input.message_id)
+                .collect::<Vec<_>>()
+        });
         if headless {
-            let result = Start::headless(move |entry| async move {
-                Box::pin(handoff.run(actor, ReplayStart::legacy(), entry)).await
-            })
-            .await;
+            let result =
+                Start::headless(
+                    move |entry| async move { Box::pin(handoff.run(actor, entry)).await },
+                )
+                .await;
             assert!(result.is_err(), "{stage:?}");
         } else {
             let _ = Start::intake(true, move |entry| async move {
-                Box::pin(handoff.run(actor, ReplayStart::legacy(), entry)).await
+                Box::pin(handoff.run(actor, entry)).await
             })
             .await;
         }
         let waiting = if headless { &inputs[1..] } else { &inputs[..] };
+        let saved = tokio::time::timeout(Duration::from_secs(5), restart_queue)
+            .await
+            .expect("a settled start releases the restart")
+            .unwrap();
+        assert_eq!(saved, waiting, "a restart during {stage:?} loses the input");
         assert_channel_free(&shared, channel, waiting).await;
         assert!(
-            std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(
-                event,
-                crate::services::discord::inflight::InflightSignal::RecordedPromptEnded(ended)
-                    if ended == lease.key
-            )),
+            std::iter::from_fn(|| typing.try_recv().ok()).any(|ended| ended == lease.key),
             "typing continues after {stage:?}"
         );
         for expected in waiting {

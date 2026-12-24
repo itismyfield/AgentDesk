@@ -446,7 +446,7 @@ pub(super) fn launch_planned(
             decision.instructions(turn).as_deref(),
             (turn.model, turn.effort, turn.fast_mode),
             hook_endpoint,
-            &auth,
+            (&auth, home),
         )
         .map_err(|e| launch_error("prepare_command", e))
     };

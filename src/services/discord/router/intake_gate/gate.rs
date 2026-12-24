@@ -423,5 +423,36 @@ mod tests {
             turn_message_rejection(&message, None, None, TurnBotIds::default()),
             Some(TurnMessageRejection::SystemKind)
         ));
+
+        use super::serenity::model::channel::MessageType;
+        use crate::services::cluster::intake_turn::IntakePromptOrigin;
+
+        let mut message = serenity::Message::default();
+        message.id = serenity::MessageId::new(940_000_007_290_501);
+        message.channel_id = serenity::ChannelId::new(7_290_501);
+        message.author.id = serenity::UserId::new(42);
+        for (bot, system, webhook, kind, expected) in [
+            (false, false, None, MessageType::Regular, true),
+            (false, false, None, MessageType::InlineReply, true),
+            (true, false, None, MessageType::Regular, false),
+            (false, true, None, MessageType::Regular, false),
+            (
+                false,
+                false,
+                Some(serenity::WebhookId::new(7)),
+                MessageType::Regular,
+                false,
+            ),
+            (false, false, None, MessageType::ThreadCreated, false),
+        ] {
+            message.author.bot = bot;
+            message.author.system = system;
+            message.webhook_id = webhook;
+            message.kind = kind;
+            assert_eq!(
+                IntakePromptOrigin::from_discord_message(&message).verified_human(),
+                expected
+            );
+        }
     }
 }

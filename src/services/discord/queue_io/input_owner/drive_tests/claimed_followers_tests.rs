@@ -222,6 +222,7 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
         Completion::Held(NoKey::new(Cause::Modal, MODAL))
     };
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
@@ -273,7 +274,7 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
     let id = ChannelId::new(channel);
     let registry = ChannelMailboxRegistry::default();
     let restored = registry.handle(id);
-    recovery::recover_owner(&restored, queue, None, None, ("claude", channel, now))
+    recovery::recover_owner(&restored, queue, None, ("claude", channel, now))
         .await
         .unwrap();
     let recovered = snapshot(&restored).await;
@@ -285,6 +286,7 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
     );
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
+        shutdown: None,
         mailbox: restored.clone(),
         channel,
         handoff: handoff(

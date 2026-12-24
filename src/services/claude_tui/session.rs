@@ -13,7 +13,9 @@ pub(crate) use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
-use crate::services::claude_tui::hook_bundle::{HookBundleConfig, write_claude_launch_settings};
+use crate::services::claude_tui::hook_bundle::{
+    HookBundleConfig, session_state, write_claude_launch_settings,
+};
 use crate::services::process::shell_escape;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,11 +354,6 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     let effort = LaunchEffort::parse(launch.effort)?;
     let files = config.session_files();
     let result = (|| {
-        // A freshly prepared hosted pane must never inherit a disarmed or
-        // ambiguous compact latch from a prior process that used this tmux
-        // name. The next completion establishes its own session/model/window
-        // identity.
-        crate::services::claude_compact_trigger::clear_for_tmux(&config.tmux_session_name);
         crate::services::tui_prompt_dedupe::register_provider_session(
             "claude",
             &config.session_id,
@@ -437,6 +434,12 @@ fn write_launch_script(
     }
     let mut args = build_claude_tui_args(config, hook_settings_path);
     effort.append_args(&mut args);
+    let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
+    session_state::write_plugin(&state_plugin)?;
+    args.extend([
+        "--plugin-dir".to_string(),
+        state_plugin.display().to_string(),
+    ]);
     // `resumed=` is read off the argv this script runs, since a launch may start fresh in place of
     // the session its turn asked for.
     let resumed = args
@@ -514,7 +517,6 @@ fn write_launch_script(
     );
     std::fs::write(path, script)
         .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))?;
-    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
     Ok(())
 }
 
@@ -531,10 +533,6 @@ mod fast_launch_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn context_state_guard() -> std::sync::MutexGuard<'static, ()> {
-        crate::services::claude_compact_context::state_test_guard()
-    }
 
     /// #5935 made "unset" a meaningful provider state, so every caller now states
     /// which one it needs: `None` exercises the no-export path, `Some(window)` pins
@@ -585,7 +583,6 @@ mod tests {
     #[test]
     fn launch_script_model_switch_cannot_leave_a_stale_auto_compact_window() {
         let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
         let dir = tempfile::tempdir().unwrap();
         // Model-independence is only observable when a window is actually exported,
         // so this test pins one rather than using the #5935 unset path.
@@ -689,7 +686,6 @@ mod tests {
     #[test]
     fn prepare_launch_cleans_settings_when_script_write_fails() {
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _context_guard = context_state_guard();
         let root = tempfile::tempdir().unwrap();
         let _config_path = pin_provider_config_after_env_lock(root.path(), None);
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(

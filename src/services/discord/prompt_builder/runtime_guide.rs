@@ -15,9 +15,9 @@ use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
-pub(super) use templates::render_section_body;
 use templates::{GUIDE_FILE, TOOL_OUTPUT_FILE, profile_template};
 pub(in crate::services::discord) use templates::{Rendered, render_section};
+pub(super) use templates::{render_secretary_policy, render_section_body};
 
 static BINDING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{([^{}\r\n]*)\}\}").expect("valid prompt binding regex"));
@@ -26,6 +26,7 @@ pub(super) struct PromptViewModel<'a> {
     channel_id: ChannelId,
     agent_id: Option<&'a str>,
     token: &'a str,
+    pub(super) cards: bool,
     bindings: OnceCell<Bindings>,
 }
 
@@ -35,6 +36,7 @@ impl<'a> PromptViewModel<'a> {
             channel_id,
             agent_id,
             token,
+            cards: cards_enabled(channel_id),
             bindings: OnceCell::new(),
         }
     }
@@ -119,6 +121,13 @@ impl Rendered {
     }
 }
 
+fn cards_enabled(channel_id: ChannelId) -> bool {
+    let logical = crate::services::discord::session_runtime::known_thread_parent(channel_id)
+        .map(ChannelId::new)
+        .unwrap_or(channel_id);
+    crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None)
+}
+
 pub(super) fn append(
     system_prompt: &mut String,
     manifest_layers: &mut Vec<PromptManifestLayer>,
@@ -134,18 +143,11 @@ pub(super) fn append(
     let sendfile_key =
         (!view_model.token.trim().is_empty()).then(|| discord_token_hash(view_model.token));
     let profile = profile.as_str();
-    let logical =
-        crate::services::discord::session_runtime::known_thread_parent(view_model.channel_id)
-            .map(ChannelId::new)
-            .unwrap_or(view_model.channel_id);
     let values = view_model
         .bindings()
         .clone()
         .value("sendfile_key", sendfile_key)
-        .flag(
-            "channel.cards",
-            crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None),
-        );
+        .flag("channel.cards", view_model.cards);
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
@@ -179,6 +181,9 @@ pub(super) fn append_tool_output_efficiency(
 
 #[cfg(test)]
 pub(in crate::services::discord) mod template_fixtures {
+    pub(in crate::services::discord::prompt_builder) use super::templates::{
+        SECRETARY_ACK, SECRETARY_POLICY,
+    };
     use super::{Bindings, PromptSection, render_section};
     use crate::config::TestRuntimeRootGuard;
     use crate::db::prompt_manifests::PromptContentVisibility;
@@ -193,7 +198,9 @@ pub(in crate::services::discord) mod template_fixtures {
             .into_iter()
             .filter(|section| !matches!(section, PromptSection::RuntimeGuide))
         {
-            let (file, _) = super::templates::section_template(section);
+            let Some((file, _)) = super::templates::section_template(section) else {
+                continue;
+            };
             fs::copy(source.join(file), target.join(file)).unwrap();
         }
     }

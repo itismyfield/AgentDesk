@@ -84,6 +84,17 @@ impl Fixture {
 }
 
 impl Registry {
+    pub fn scope_ticket(&self, namespace: &str, key: impl Into<Key>) -> Ticket {
+        let key = key.into();
+        Ticket {
+            source: Some(self.source(namespace, key.clone()).unwrap()),
+            key,
+            channel_id: 1,
+            extra: Default::default(),
+            owning_episode: None,
+        }
+    }
+
     fn edit_native_fixture(
         &self,
         namespace: &str,
@@ -96,14 +107,6 @@ impl Registry {
             }
             edit(saved)
         })
-    }
-
-    pub fn try_native_settlement(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-    ) -> Result<super::native::Settlement, String> {
-        self.native_settlement(namespace, ticket)
     }
 
     pub fn try_ack_native_cleanup(
@@ -129,68 +132,6 @@ impl Registry {
                 return Err("native fixture already keyed or settled".into());
             }
             saved.extra.insert("not_sent".into(), Value::Bool(true));
-            Ok(())
-        })
-    }
-
-    pub fn bind_native_source(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        source: &Source,
-    ) -> Result<(), String> {
-        source.validate(&ticket.key)?;
-        self.transaction(|state| {
-            let (registration, _) = state
-                .locate(namespace, &ticket.key)
-                .ok_or("native fixture missing")?;
-            let saved = registration
-                .native_settlement
-                .as_ref()
-                .ok_or("native fixture missing")?;
-            if !saved.matches_key_witness(ticket) {
-                return Err("native fixture ticket changed".into());
-            }
-            if let Some(old) = registration.source.as_ref() {
-                return (old == source)
-                    .then_some(())
-                    .ok_or("native fixture source changed".into());
-            }
-            if saved.outcome.is_some() || saved.not_sent() {
-                return Err("native fixture terminal".into());
-            }
-            if let Some(at) = state.planned.find(namespace, &ticket.key) {
-                let mut registration = state.planned.remove(at);
-                registration.source = Some(source.clone());
-                registration
-                    .native_settlement
-                    .as_mut()
-                    .unwrap()
-                    .ticket
-                    .source = Some(source.clone());
-                state.live.push(Bound {
-                    entry: registration.frame.bind(&ticket.key, source),
-                    registration,
-                });
-            } else {
-                let at = state
-                    .passive
-                    .find(namespace, &ticket.key)
-                    .ok_or("unbound native fixture missing")?;
-                let mut passive = state.passive.item_mut(at);
-                let registration = passive
-                    .registration
-                    .as_mut()
-                    .ok_or("native fixture missing")?;
-                registration.source = Some(source.clone());
-                registration
-                    .native_settlement
-                    .as_mut()
-                    .unwrap()
-                    .ticket
-                    .source = Some(source.clone());
-                passive.entry = Some(registration.frame.bind(&ticket.key, source));
-            }
             Ok(())
         })
     }

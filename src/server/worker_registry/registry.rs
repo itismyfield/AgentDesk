@@ -271,6 +271,25 @@ impl SupervisedWorkerRegistry {
                     });
                 }
             }
+            ServerWorkerId::Reminders => {
+                let Some(config) = crate::services::reminders::worker_config(
+                    &self.config,
+                    self.cluster_runtime.instance_id(),
+                ) else {
+                    self.log_skip(spec, "reminders worker not designated or not supported");
+                    return Ok(None);
+                };
+                if let Some(pool) = self.require_pg_pool(spec, "postgres pool unavailable") {
+                    let shutdown = self.shutdown.clone();
+                    self.register_tokio(spec, move || {
+                        crate::services::reminders::run(
+                            pool.clone(),
+                            config.clone(),
+                            shutdown.clone(),
+                        )
+                    });
+                }
+            }
             ServerWorkerId::WsBatchFlusher => {
                 let tx = broadcast_tx.ok_or_else(|| {
                     anyhow!(

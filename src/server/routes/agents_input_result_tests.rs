@@ -124,23 +124,101 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     }
 }
 
-/// An inflight row in the runtime the server reads, written as the execution's owner leaves it.
-fn write_row(provider: &str, channel: u64, contents: &str) {
-    let dir = crate::config::runtime_root()
-        .unwrap()
-        .join("runtime/discord_inflight")
-        .join(provider);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{channel}.json")), contents).unwrap();
+#[cfg(unix)]
+fn queued_input(channel: u64, id: u64) -> crate::services::turn_orchestrator::PendingQueueItem {
+    serde_json::from_value(
+        json!({"author_id":1,"message_id":id,"source_message_ids":[id],
+        "channel_id":channel,"queued_generation":5,"text":"start"}),
+    )
+    .unwrap()
 }
 
-fn running_row(message: u64, origins: &[&str]) -> String {
-    json!({"version": 1, "provider": "claude", "user_msg_id": message, "input_origin_ids": origins})
-        .to_string()
+#[cfg(unix)]
+async fn hold_inputs(
+    provider: crate::services::provider::ProviderKind,
+    channel: u64,
+    inputs: &[(u64, &str)],
+) -> (
+    std::path::PathBuf,
+    crate::services::turn_orchestrator::ChannelMailboxHandle,
+) {
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxRegistry, QueuePersistenceContext, v2_queue,
+    };
+    let id = poise::serenity_prelude::ChannelId::new(channel);
+    let (path, namespace) =
+        v2_queue(&QueuePersistenceContext::new(&provider, "", None), id).unwrap();
+    let handle = ChannelMailboxRegistry::default().handle(id);
+    handle.v2_adopt(path.clone(), namespace).await.unwrap();
+    for (message, origin) in inputs {
+        let context = json!({"origin":"headless","metadata":{"human_input":{"origin_id":origin}}});
+        let (original, ticket) = (queued_input(channel, *message), format!("t-{message}"));
+        let admitted = handle.v2_admit_ticket_with_context(original, ticket, context);
+        admitted.await.unwrap();
+    }
+    (path, handle)
 }
 
-/// Every answer comes from an owner record: the inflight row on any bound channel, then the
-/// committed receipt in either table. A delivery status kept elsewhere is never read as one.
+#[cfg(unix)]
+async fn send_held(
+    handle: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    provider: &str,
+    followers: Vec<crate::services::turn_orchestrator::PendingQueueItem>,
+) {
+    use crate::services::turn_orchestrator::queued_head::v2_types::{
+        AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity,
+    };
+    let attempt = AttemptIdentity {
+        nonce: format!("sent-{provider}"),
+        provider: provider.into(),
+        target: TargetIdentity {
+            host: "herdr".into(),
+            owner: "pane".into(),
+            root: "/test".into(),
+            execution_nonce: "run".into(),
+        },
+        source: AttemptSource::PreSource {
+            expected_session_id: None,
+            expected_transcript: None,
+            binding_watermark: None,
+        },
+    };
+    let payload = PreparedPayload {
+        frame: "frame".into(),
+        digest: "digest".into(),
+        attribution: json!({}),
+        followers,
+    };
+    let sent = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        let key = owner.reserve(attempt, payload)?;
+        owner.arm(&key, 0).map(drop)
+    });
+    sent.await.unwrap();
+}
+
+#[cfg(unix)]
+fn hold_recorded(channel: u64, message: u64, origin: &str) {
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::services::tui_o::writer::agy_delivery::{LiveReplay, TurnLease};
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let lease = TurnLease {
+        key: TurnKey {
+            destination: channel.try_into().unwrap(),
+            id: message.try_into().unwrap(),
+            nonce: uuid::Uuid::new_v4(),
+        },
+        revision: std::num::NonZeroU64::MIN,
+    };
+    let origins = [origin.to_string()];
+    let recorded = (uuid::Uuid::new_v4(), origins.as_slice(), None);
+    let root = crate::config::runtime_root().unwrap();
+    LiveReplay::reserve_for_test(&root, &gate, epoch, lease, recorded);
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -157,17 +235,25 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
     let ask = |origin: &str| format!("/agents/origin-agent/input-result?origin_id={origin}");
 
-    write_row("claude", primary, &running_row(55, &["G-primary"]));
-    write_row(
-        "codex",
-        counterpart,
-        &running_row(66, &["G-counter", "G-both"]),
-    );
-    for (origin, channel, message) in [
+    use crate::services::provider::ProviderKind::{Claude, Codex};
+    let (queue, claude) = hold_inputs(Claude, primary, &[(55, "G-primary")]).await;
+    let held = [(66, "G-counter"), (67, "G-both")];
+    let (_, codex) = hold_inputs(Codex, counterpart, &held).await;
+    let inputs = [
         ("G-primary", primary, 55),
         ("G-counter", counterpart, 66),
         ("G-both", counterpart, 66),
-    ] {
+    ];
+    for (origin, channel, _) in inputs {
+        let (status, body) = local_get(&app, &ask(origin)).await;
+        assert_eq!(status, StatusCode::OK, "{origin}: {body}");
+        assert_eq!(body["consumption"], "accepted", "{origin}: {body}");
+        assert_eq!(body["channel_id"], channel.to_string(), "{origin}: {body}");
+        assert_eq!(body["execution_id"], Value::Null, "{origin}: {body}");
+    }
+    send_held(&claude, "claude", Vec::new()).await;
+    send_held(&codex, "codex", vec![queued_input(counterpart, 67)]).await;
+    for (origin, channel, message) in inputs {
         let (status, body) = local_get(&app, &ask(origin)).await;
         let execution = format!("discord:{channel}:{message}");
         assert_eq!(status, StatusCode::OK, "{origin}: {body}");
@@ -211,7 +297,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
         }),
         json!({"outcome": "cancelled", "confirmed_at": "2026-10-28T01:02:03+00:00",
             "final_answer_text": null, "final_answer_boundary": null, "final_answer_source": null}),
-        "a committed receipt answers even while the row is still on disk"
+        "a committed receipt answers even while the queue still holds the input"
     );
 
     sqlx::query(
@@ -266,7 +352,7 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     );
 
     // An unreadable owner record is an error, never "unknown".
-    write_row("claude", primary, "{not json");
+    std::fs::write(&queue, "{not json").unwrap();
     let (status, body) = local_get(&app, &ask("G-never")).await;
     assert_eq!(
         (status, body["error"].as_str()),
@@ -405,7 +491,7 @@ async fn check_retained_cap(
         local_get(app, uri).await,
         (StatusCode::OK, expected.clone())
     );
-    crate::services::maintenance::jobs::db_retention::db_retention_job(pool, false)
+    crate::services::maintenance::jobs::db_retention::db_retention_job(pool)
         .await
         .unwrap();
     let archived: String =
@@ -463,7 +549,7 @@ async fn check_rejected_start(
         let number = owner.claim_number();
         let kind = StartFailureKind::ProviderUnsupported;
         let members = std::slice::from_ref(&front.1);
-        owner.start_failed(&front, number, members, None, kind, "fixture")
+        owner.start_failed(&front, number, members, kind, "fixture")
     });
     assert_eq!(kept.await.unwrap(), Some(true));
     let uri = "/agents/owed-agent/input-result?origin_id=G-rejected";
@@ -670,12 +756,9 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
             .await
             .unwrap();
         }
+        #[cfg(unix)]
         if origin == "agy-compatibility" {
-            write_row(
-                provider,
-                channel,
-                &running_row((index + 20) as u64, &[origin]),
-            );
+            hold_recorded(channel, (index + 20) as u64, origin);
             let (status, body) = local_get(&app, &uri).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_eq!(body.get("terminal"), Some(&Value::Null), "{body}");
@@ -1564,33 +1647,52 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
     }
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn thread_worker_live_origin_lookup_and_stop_pg() {
     use crate::services::agents::delegation::{
         DelegationTerms, handoff_origin, record_target, require_superseded_stopped,
     };
+    use crate::services::provider::ProviderKind::{Claude, Codex};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "requester", Some("7340920"), None).await;
-    seed(&pool, "threaded", Some(&bound.to_string()), None).await;
+    let retried = 7_340_923_u64;
+    let (cc, cdx) = (bound.to_string(), retried.to_string());
+    seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
+    let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
+    let handoff = handoff.await.unwrap();
+    let specialist = handoff.delegation.unwrap().origin.id();
+    record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
+        .await
+        .unwrap();
+    let (_, codex) = hold_inputs(Codex, retried, &[(66, specialist.as_str())]).await;
+    send_held(&codex, "codex", Vec::new()).await;
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
     let origin = handoff.delegation.unwrap().origin.id();
-    let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    terms.thread_parent = Some(bound);
     record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
         .await
         .unwrap();
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    let uri = format!("/agents/threaded/input-result?origin_id={specialist}");
+    let (status, body) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel_id"], retried.to_string(), "{body}");
     let uri = format!("/agents/threaded/input-result?origin_id={origin}");
     let (status, _) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
 
-    write_row("antigravity", thread, &running_row(77, &[&origin]));
+    let (_, claude) = hold_inputs(Claude, bound, &[(55, origin.as_str())]).await;
+    send_held(&claude, "claude", Vec::new()).await;
+    hold_recorded(thread, 77, &origin);
     let execution = format!("discord:{thread}:77");
     let (status, body) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1652,7 +1754,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         ),
         (
             bound,
-            fence("requester", &execution),
+            fence("requester", &format!("discord:{bound}:55")),
             (409, "delegation_execution_changed"),
         ),
     ] {

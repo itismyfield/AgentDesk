@@ -1,6 +1,8 @@
 # #8328 1단계 설계 (w5): owner 입력 바쁜 중 주입 — S1(Claude 바로 합류 + 답 anchor 귀속) 먼저, S2(Codex 항상 Tab + 채널 lease)는 뒤로
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs src/services/codex_tui/busy_inject/screen.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
+<!-- doc-path-refs: removed src/services/codex_tui/busy_inject/screen.rs -->
 
 <!-- doc-path-refs: proposed src/services/claude_tui/hosting/deferred_source.rs src/services/cluster/execution_capacity/channel_lease.rs src/services/tui_input/human_frame/history/v2/key_admit.rs src/services/codex_tui/busy_inject/tab_protocol.rs src/services/discord/recovery_engine/awaiting_echo_boot.rs src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs -->
 
@@ -143,7 +145,7 @@ S2 모델: `OwnerInputBusySplit.tla` cfg 30은 w3 그대로다(§13.5에 가드 
 | owner 자기 턴 장부(ClaudeIdle·CodexIdle) | OI:1501-1515 `execution_capacity::acquire`. match는 `ClaudeIdle \| CodexIdle`만이고 나머지는 `None`이다 | OI:1568 `drop(capacity)`, until_done 뒤 | 그대로(토큰 없는 B의 자기 턴) |
 | owner 합류 장부(ClaudeBusy, tmux·Herdr) | **없음**. OI:1493-1494 주석: "a busy pane writes into the turn that already holds it" | – | 그대로. 합류 B는 A의 guard로 돈다 |
 | tmux 스트리밍 턴(cold 시작 포함) | `provider_dispatch.rs:406-411` `_execution_guard` | 그 함수가 반환할 때 | 그대로(H3 세션 없음 → 기존 cold launch) |
-| Herdr 턴 실행 | `provider_dispatch.rs:623-628` `_execution_guard` | `provider_dispatch.rs:653`(Codex)·`:670`(Claude) 반환 때 drop | 그대로 |
+| Herdr 턴 실행 | `provider_dispatch.rs` `_execution_guard` | `provider_dispatch.rs`(Codex·Claude) 반환 때 drop | 그대로 |
 
 결론:
 - S1은 `execution_capacity`에 획득·보관·이전 호출을 하나도 더하지 않는다.
@@ -235,7 +237,7 @@ match origin:
 | never-started 복구 | OI:993 | 자기 턴 장부(그대로) |
 | Decision journal | `decision_drain.rs:212` | 그대로(U2) |
 | ➕ 표시 시점 | 키 직후 `turn_view_reconciler/injected.rs:179,204` | J2가 흡수(진행 중 턴 안의 `queued_command`·`absorbed_mid_turn`, `src/services/tui_o/writer/input_facts/native.rs:20-60`)를 확인한 뒤에만 단다. 별도 턴의 opener로 결합되면 달지 않는다. 키 직후 달린 ➕가 있으면(배포 직후) 거둔다(§6.2-2) |
-| 실행 용량 | 자기 턴 장부만 키마다 `acquire`(OI:1493-1515), tmux 턴 `provider_dispatch.rs:406-411`, Herdr 실행 `provider_dispatch.rs:623-628`. guard는 그 턴과 함께 drop된다 | **S1: 그대로**(§1.1). S2: 채널 lease 하나(§13.2-§13.4) |
+| 실행 용량 | 자기 턴 장부만 키마다 `acquire`(OI:1493-1515), tmux 턴 `provider_dispatch.rs:406-411`, Herdr 실행 `provider_dispatch.rs`. guard는 그 턴과 함께 drop된다 | **S1: 그대로**(§1.1). S2: 채널 lease 하나(§13.2-§13.4) |
 | 답 게시 주체 | Claude 합류 장부는 토큰 턴 relay, 외부 턴은 tui_o, 0단계 S1T는 A 턴 bridge | **tui_o writer 하나**(TW). 게시마다 §6의 reply anchor를 단다. 관찰자 게시 여부는 **durable output ownership**으로 정한다. 근거는 boot policy와 이 프로세스의 adoption이다(`tui_o/cutover.rs:1-4,76-92`, 판정 `tui_o::cutover::peek_o_owns_tui_output_for_channel`, 본문 송신은 `claim_then_send`·`o_keeps_body`(`tui_o/cutover/channel_gate.rs:232-263`) cutover fence).<br>O가 소유한 채널에서는 owner 관찰자(`busy_owner_observer` WF:739, Codex `warm_followup::owner_observer`)가 정산만 하고 본문을 게시하지 않는다. legacy 소유 채널의 관찰자 송신은 조회 결과만 보고 하지 않는다. 실제 송신을 `claim_then_send` 안에 두어, 조회 뒤 송신 전에 adoption이 `Pending → Committed`로 바뀌어도 본문 합계가 1회가 되게 한다(리뷰 i8328-design-3 P2). `tui_o::writer::host::channel_accepts`(`tui_o/writer/host.rs:269-278`: readiness·gateway 소유·stopping·resumed)는 readiness일 뿐이다. 이것이 거짓이어도 legacy 게시로 바꾸지 않는다. O 본문은 writer가 회복한 뒤 1회 나간다 |
 
 ## 5. 새로 필요한 것
@@ -287,7 +289,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 | E4 | Herdr `BusyObservation::admits` `src/services/claude_tui/host_input/busy.rs:245-261`(호출 `busy/herdr.rs:80-86`) | 관찰 source 경로 == 요청 transcript, `context.logical == request.session`, 읽기 상태 Busy·Idle, 다시 읽은 source id == 관찰 source id | 관찰 source가 None이면 false → `busy_source_unavailable` 보류 | 요청이 `pre_source`(transcript None)면 source 비교를 건너뛴다. 남기는 것: `context.logical`, pane target·writer(`Context` `target`·`writer`·`attempt_target`, `busy/herdr.rs:280-299`), 읽기 가능 상태. source가 결합된 요청은 지금처럼 비교한다 |
 | E5 | Herdr adapter `claude_tui/host_input/busy/herdr.rs:53-68` | `std::fs::metadata(request.transcript)` → `history::register(who, transcript, offset, frame)` | `TranscriptUnavailable` | `Request.transcript: Option<&Path>`. owner 범위면 `key_admit`(§5.5.2) → 키 |
 | E6 | tmux adapter `claude_tui/busy_inject.rs`의 `inject_locked` | `TurnGate::BusyOnly`면 `observe_claude_jsonl_turn_state(transcript).is_busy()`, 이어서 metadata → register | `NotBusy` 또는 `TranscriptUnavailable` | owner 범위에서는 BusyOnly 관문을 쓰지 않는다(S1은 바쁨을 보지 않는다). metadata는 E5와 같이 처리 |
-| E7 | history 등록 `src/services/tui_input/human_frame/history.rs:222-240` → `history/v2.rs:743-765` `scoped_register` → `registered`(`v2.rs:610-627`) | 결합된 source(`registry.source`, `v2.rs:602-609`)와 file id가 있어야 한다 | "source not bound" → 등록 실패 → 키 0 | owner 범위에서는 `key_admit`로 바꾼다. 결합 전이면 경로·offset 비교를 건너뛰고, 결합 뒤면 지금처럼 비교한다 |
+| E7 | history 등록 `src/services/tui_input/human_frame/history.rs:222-240` → [기준 SHA의 `scoped_register`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/tui_input/human_frame/history/v2.rs#L743-L765) → [`registered`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/tui_input/human_frame/history/v2.rs#L610-L627) | 결합된 source([`registry.source`](https://github.com/itismyfield/AgentDesk/blob/82702fe252aa8efe01f36d7d066d36a207a4a630/src/services/tui_input/human_frame/history/v2.rs#L602-L609))와 file id가 있어야 한다 | "source not bound" → 등록 실패 → 키 0 | owner 범위에서는 `key_admit`로 바꾼다. 결합 전이면 경로·offset 비교를 건너뛰고, 결합 뒤면 지금처럼 비교한다 |
 | E8 | 현재 hand_busy 보류 OI:455, OB:10(`busy_source_unavailable`), OI:490(`busy_turn_unobserved`) | active turn·phase·source | 보류 | 사람 Claude 입력에서는 삭제한다(§3, S1-D) |
 
 키 전에 남는 검사(대조군, 모두 키 0): pane 교체(E2 실행 세대, E4 pane target·writer), writer 소유(`owner_input::bind_writer`, `busy/herdr.rs:32-34`), 모달(H2), 초안(H1), composer 미준비(Hc), 전이 잠금.
@@ -493,7 +495,7 @@ U 결정(코드 근거, w1 그대로):
 | A7 | presence wake | `supervisor.rs:657,695,884` | wake 조건에서 토큰 제외(owner 보관 front), unknown 알림 조건에 `awaiting_echo` 추가, ➕는 합류 결합 뒤에만 ◇ | S1-A(➕), S1-C(wake·알림) |
 | A8 | #3277 deadline | `turn_finalizer/reconcile.rs:223,270,331` | 토큰 턴 유지, 귀속 대기는 자기 deadline ◆ | S1-C |
 | A9 | #8430 상한 | | 안전망 유지. 모달·작업 중 화면에는 미적용(U1) | 별도 |
-| A11 | (S2) 실행 용량 | `execution_capacity::acquire`(OI:1501-1515, `provider_dispatch.rs:623-628`), renew 실패 취소(`execution_capacity.rs:178-184`) | S1: 그대로(§1.1). S2: 채널 lease 하나(§13.2-§13.4) | S2 |
+| A11 | (S2) 실행 용량 | `execution_capacity::acquire`(OI:1501-1515, `provider_dispatch.rs`), renew 실패 취소(`execution_capacity.rs:178-184`) | S1: 그대로(§1.1). S2: 채널 lease 하나(§13.2-§13.4) | S2 |
 | A12 | 출력 cutover fence | `tui_o/cutover.rs:76-92` `owned_in`, `claim_then_send`·`o_keeps_body`(`tui_o/cutover/channel_gate.rs:232-263`) | 관찰자 본문 게시는 소유 판정으로만 정한다. readiness(`channel_accepts`)로 legacy에 넘기지 않는다 | S1-D |
 | A10 | tui_o 게시 확인·재게시 | `src/services/tui_o/writer/confirm.rs`, `src/services/tui_o/writer/local_retry.rs`, `tui_o/repost/` | 재게시·확인 스캔은 `Prepared.reply_to`를 그대로 쓴다. reference가 달라 같은 payload를 다른 조각으로 보는 일이 없게 한다 | S1-A |
 
@@ -678,7 +680,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 
 - w3 §5.4와 A6는 `owner_input.rs:1501,1568`과 Herdr의 획득만 지정했다.
 - tmux 스트리밍 턴(cold 시작 포함)은 `provider_dispatch.rs:406-411`에서 따로 잡는다. 이 A가 실행 중이면 B의 `join`은 표에서 lease를 못 찾아 두 번째 획득을 시도하고, slot 부족이나 PK 충돌로 보류된다.
-- Herdr는 guard를 표에 넘긴 뒤 `provider_dispatch.rs:653,670`에서 반환하므로, 명시한 반납 지점을 지나지 않는다.
+- Herdr는 guard를 표에 넘긴 뒤 `provider_dispatch.rs`에서 반환하므로, 명시한 반납 지점을 지나지 않는다.
 - 숙제: 세 실행 경로(OI 자기 턴, tmux 406, Herdr 623)를 같은 세대별 수명 관리에 연결해 모든 반환에서 종료를 정산한다.
 - 시험: slot 1·2에서 tmux A 실행 중 B 수락과 DB nonce 유지. Herdr 성공·오류·취소에서 마지막 턴 뒤 행 0, 다른 채널의 slot 획득.
 
@@ -698,7 +700,7 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
 - 자기 턴 장부만 키마다 잡고(OI:1493-1515), busy 가지는 "이미 잡은 턴에 쓴다"며 잡지 않는다. guard는 그 턴과 함께 drop된다(OI:1568). 이 때문에 바쁠 때 붙여넣은 입력이 A 뒤 자기 턴이 되면 lease 없이 돈다(모델 `CurrentBusy` RED `LeaseCovers`).
 
 목표: 새 child `src/services/cluster/execution_capacity/channel_lease.rs`(프로세스 안 채널별 표)
-- `hold(channel, guard)`: 턴을 시작한 쪽이 받은 `ExecutionGuard`를 채널 lease로 맡긴다. 맡기는 곳은 OI take_owned의 `capacity`(OI:1501-1515)와 Herdr 실행의 `_execution_guard`(`provider_dispatch.rs:623-628`)다. giant 두 곳에는 호출 교체만 한다.
+- `hold(channel, guard)`: 턴을 시작한 쪽이 받은 `ExecutionGuard`를 채널 lease로 맡긴다. 맡기는 곳은 OI take_owned의 `capacity`(OI:1501-1515)와 Herdr 실행의 `_execution_guard`(`provider_dispatch.rs`)다. giant 두 곳에는 호출 교체만 한다.
 - `join(channel, nonce)`: §2.1 3단계, 키 전에 부른다.
   - lease가 있으면 후속 입력 집합에 nonce를 더한다. DB 호출은 없다.
   - 없으면 기존 `acquire`로 하나 잡아 `hold`한다. 거절되면 `NotSent(capacity)`(Hk)이고 키는 0이다.

@@ -42,7 +42,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         return unverified_reset();
     }
     if reset_provider_state
-        && (active.as_ref().is_some_and(|token| {
+        && active.as_ref().is_some_and(|token| {
             token.tmux_session_name().is_some()
                 || token.herdr_interrupt_state().is_some()
                 || token.captured_child_process().is_some_and(|process| {
@@ -51,9 +51,7 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
                             == crate::services::process::ProcessIdentityProbe::GoneOrReused
                     })
                 })
-        }) || !crate::services::discord::host_teardown_gate::expiry_inflight_empty(
-            provider, channel_id,
-        ))
+        })
     {
         return unverified_reset();
     }

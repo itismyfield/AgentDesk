@@ -1,5 +1,4 @@
 //! The first attempt of an approved Decision event against fake ports and a real PG row.
-use super::super::super::ThreadTurnRuntime;
 use super::super::decision_ports::deliver_once;
 use super::super::{HealthRegistry, InjectAttempt, InjectMode, MailboxHolder};
 use super::*;
@@ -252,6 +251,17 @@ async fn decision_unapproved_or_unready_event_reserves_and_sends_nothing_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
+    cold_thread_starts_once(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_reaches_a_thread_whose_idle_store_was_retired_pg() {
+    cold_thread_starts_once(true).await;
+}
+
+#[cfg(unix)]
+async fn cold_thread_starts_once(retired: bool) {
     use super::super::inject::test_hook;
     use crate::services::discord::{
         self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
@@ -266,6 +276,7 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
         &[(parent.get(), "test-node")],
     );
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
     let _boot = test_override::force_channels(&[(parent.get(), ClaudeTui)]);
     let root = crate::config::runtime_root().unwrap();
@@ -276,6 +287,34 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
         .unwrap()
         .set_binding_checkpoint(1)
         .unwrap();
+    let _retired = retired.then(|| {
+        use crate::services::session_host::surface_policy::VerifiedSurface;
+        use crate::services::tui_o::store::InitOrigin;
+        let guild = serde_json::from_value(serde_json::json!({
+            "id": child.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "decision"
+        }))
+        .unwrap();
+        let surface = VerifiedSurface::from_discord_for_test(&guild, ClaudeTui).unwrap();
+        let mut init = store.read_init(parent.get()).unwrap().unwrap();
+        init.channel = child.get();
+        init.policy_parent = Some(parent.get());
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "tui_o": {"writer": {"channels": [parent.get()]}},
+            "agents": [{"id": "decision-agent", "name": "Decision", "channels": {
+                "claude": {"id": parent.to_string(), "runtime": "tui"}}}],
+        }))
+        .unwrap();
+        let scope = BootChannels::validate(&config)
+            .unwrap()
+            .init_scope_view_for_test();
+        store
+            .begin_era_as_for_test(&init, InitOrigin::Fresh, &scope, Some(&surface))
+            .unwrap();
+        let boot = || BootChannels::reboot_from_store_for_test(&config, &root).unwrap();
+        let child_store = store.open_channel(&era, child.get()).unwrap().unwrap();
+        test_override::bind_and_retire_child(&boot(), child_store);
+        test_override::force_boot(boot())
+    });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
     let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));

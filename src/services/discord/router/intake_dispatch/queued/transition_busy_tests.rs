@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::health::HerdrReadyChannel;
 use crate::services::discord::router::intake_dispatch::upload_take::pause_upload_take;
 use crate::services::discord::router::{IntakeExecution, message_handler::IntakeDeps};
 use crate::services::discord::{self as discord, DiscordSession, SharedData, queue_dispatch};
@@ -23,6 +25,7 @@ fn item(id: u64) -> Intervention {
             queued_generation: 7,
             enqueued_at_epoch_us: Some(123456),
             preserve_on_cancel: true,
+            verified_human: false,
             route: None,
             origin: None,
             origin_id: None,
@@ -51,7 +54,7 @@ fn session(path: &std::path::Path) -> DiscordSession {
         pending_uploads: vec!["U".into()],
         cleared: false,
         channel_id: None,
-        channel_name: None,
+        channel_name: Some("r1-test-cdx".into()),
         category_name: None,
         last_active: tokio::time::Instant::now(),
         worktree: None,
@@ -64,7 +67,8 @@ struct Fixture {
     provider: ProviderKind,
     http: Arc<serenity::Http>,
     task: tokio::task::JoinHandle<()>,
-    _hosting: crate::services::provider_hosting::ForcedHosting,
+    _db: TestPostgresDb,
+    _herdr: HerdrReadyChannel,
     _env: crate::config::TestEnvVarGuard,
     _routing: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
@@ -87,7 +91,9 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = super::local_admission_config_after_shared_test_env_lock(root.path());
-        let hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("codex");
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let herdr = HerdrReadyChannel::codex(channel);
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {
@@ -112,7 +118,7 @@ impl Fixture {
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let shared = discord::make_shared_data_for_tests();
+        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
         shared
             .core
             .lock()
@@ -126,7 +132,8 @@ impl Fixture {
             provider: ProviderKind::Codex,
             http,
             task,
-            _hosting: hosting,
+            _db: db,
+            _herdr: herdr,
             _env: env,
             _routing: routing,
             _config: config,
@@ -192,7 +199,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn t1_a_busy_restores_original_uploads_and_new_lease() {
+async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Fixture::new(8_001_000).await;
     let registry = Arc::new(discord::health::HealthRegistry::new());
@@ -397,7 +404,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
 }
 
 #[tokio::test]
-async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution() {
+async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let f = Fixture::new(8_091_401).await;
     let original = item(8_091_402);

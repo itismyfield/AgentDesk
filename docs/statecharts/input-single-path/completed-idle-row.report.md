@@ -1,6 +1,7 @@
 # 완료된 유휴 턴의 inflight 정리
 <!-- doc-path-refs: removed src/services/discord/health/recovery/stall_watchdog_task.rs src/services/discord/health/recovery/watchdog_pass.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass/completed_idle.rs src/services/discord/recovery_engine/o_delivery_progress.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/snapshot.rs src/services/discord/live_bridge.rs src/services/discord/router/message_handler/foreign_row.rs -->
 
 Refs #8656
 

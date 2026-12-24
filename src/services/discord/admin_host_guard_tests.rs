@@ -127,7 +127,7 @@ pub(crate) fn api_child(test: &str) -> bool {
 
 pub(crate) async fn start_writer_session(
     shared: &crate::services::discord::SharedData,
-    row: &crate::services::discord::inflight::InflightTurnState,
+    turn: &crate::services::discord::turn_finalizer::execution_context::ExecutionContext,
 ) -> String {
     use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
     let pool = shared.pg_pool.as_ref().unwrap();
@@ -137,14 +137,13 @@ pub(crate) async fn start_writer_session(
     )
     .await;
     internal_api::init(api.port(), Some(pool.clone()));
-    let key = row.session_key.clone().unwrap();
+    let key = turn.session_key.clone().unwrap();
     adk_session::record_turn_start_origin(
         shared,
         Some(&key),
         &shared.provider,
-        ChannelId::new(row.channel_id),
-        row.turn_nonce.as_deref(),
-        false,
+        ChannelId::new(turn.channel_id),
+        turn.turn_nonce.as_deref(),
     )
     .await;
     let active: (String, Option<String>) =
@@ -155,7 +154,7 @@ pub(crate) async fn start_writer_session(
             .unwrap();
     assert_eq!(
         active,
-        ("turn_active".into(), Some(row.turn_nonce.clone().unwrap()))
+        ("turn_active".into(), Some(turn.turn_nonce.clone().unwrap()))
     );
     key
 }
@@ -429,6 +428,7 @@ fn intake_request(
         has_reply_boundary: false,
         dm_hint: Some(false),
         turn_kind: crate::services::discord::TurnKind::Foreground,
+        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
     }
 }

@@ -30,7 +30,7 @@ use crate::db::decisions::requests::{
 use crate::db::postgres::connect_test_pool_with_max_connections;
 use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
 use crate::github::GitHubAdapter;
-use crate::github::sync::sync_github_issues_for_repo_pg_with_adapter;
+use crate::github::sync::sync_projects_with_adapter;
 use crate::server::routes::queue_api;
 use crate::services::discord::decisions::{ask_for_run, followup};
 use crate::services::discord::internal_api::with_scoped_for_tests;
@@ -142,10 +142,18 @@ impl RoutineBotHttpPort for Bots {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CommentFault {
+    MissingCursor,
+    RepeatedCursor,
+    Unreachable,
+}
+
 struct GitHub {
     child: Value,
+    fault: Option<CommentFault>,
     parent: Option<u64>,
-    changed: Mutex<Vec<String>>,
+    calls: Mutex<Vec<String>>,
 }
 
 impl GitHubAdapter for GitHub {
@@ -177,20 +185,40 @@ impl GitHubAdapter for GitHub {
         for change in ["addSubIssue", "removeSubIssue"] {
             if query.contains(change) {
                 let change = format!("{change} {} {}", field("parent="), field("child="));
-                self.changed.lock().unwrap().push(change);
+                self.calls.lock().unwrap().push(change);
             }
         }
         let parent = json!({"id": format!("I{parent}"), "number": parent});
         let mut child = self.child.clone();
-        if let Some(all) = child["comments"]["nodes"].as_array_mut() {
-            let cap = if query.contains("comments(last: 20)") {
-                20
-            } else {
-                1
-            };
-            let omit = all.len().saturating_sub(cap);
-            all.drain(..omit);
-            for comment in all {
+        let listing = query.contains("subIssues(");
+        if let Some((_, last)) = query.split_once("comments(last: ") {
+            let cap = last
+                .split([',', ')'])
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let all = child["comments"]["nodes"].as_array().unwrap();
+            let end =
+                if listing {
+                    all.len()
+                } else {
+                    assert!(query.contains("before: $before"));
+                    assert_eq!(field("number="), child["number"].to_string());
+                    let repo = format!("{}/{}", field("owner="), field("name="));
+                    assert!(repo.eq_ignore_ascii_case(
+                        child["repository"]["nameWithOwner"].as_str().unwrap()
+                    ));
+                    let before = field("before=");
+                    self.calls.lock().unwrap().push(before.clone());
+                    if matches!(self.fault, Some(CommentFault::Unreachable)) {
+                        return Box::pin(async { Err("earlier comments unavailable".to_owned()) });
+                    }
+                    before.strip_prefix("comment:").unwrap().parse().unwrap()
+                };
+            let start = end.saturating_sub(cap);
+            let mut nodes = all[start..end].to_vec();
+            for comment in &mut nodes {
                 let comment = comment.as_object_mut().unwrap();
                 for (field, requested) in [
                     ("author", "author { __typename login }"),
@@ -201,10 +229,27 @@ impl GitHubAdapter for GitHub {
                     }
                 }
             }
+            child["comments"] = json!({"nodes": nodes});
+            if query.contains("hasPreviousPage") {
+                child["comments"]["pageInfo"]["hasPreviousPage"] = json!(start > 0);
+            }
+            if query.contains("startCursor") {
+                let cursor = match self.fault.filter(|_| !listing) {
+                    Some(CommentFault::MissingCursor) => None,
+                    Some(CommentFault::RepeatedCursor) => Some(field("before=")),
+                    _ => (start < end).then(|| format!("comment:{start}")),
+                };
+                child["comments"]["pageInfo"]["startCursor"] = json!(cursor);
+            }
         }
-        let issue = json!({
-            "id": format!("I{}", field("number=")), "parent": parent,
-            "subIssues": {"nodes": [child]}});
+        let issue = if !listing && query.contains("comments(") {
+            json!({"comments": child["comments"]})
+        } else {
+            let children = json!({"pageInfo": {"hasNextPage": false}, "nodes": [child]});
+            json!({
+                "id": format!("I{}", field("number=")), "parent": parent, "title": "묶음",
+                "state": "OPEN", "subIssues": children})
+        };
         let reply = json!({"data": {"repository": {"issue": issue}}});
         Box::pin(async move { Ok(reply.to_string()) })
     }
@@ -237,11 +282,126 @@ pub(super) struct World {
     turns: UnboundedReceiver<Turn>,
     port: u16,
     _root: TestEnvVarGuard,
+    _gh: TestEnvVarGuard,
     _live: TestLiveGuard,
 }
 
 pub(super) fn thread() -> Value {
     json!({"agent": "lab-agent", "provider": "claude"})
+}
+
+pub(super) async fn actual_lane_finished(
+    world: &World,
+    run: &Value,
+    holds: impl Fn(&Value) -> bool,
+) -> Value {
+    let path = format!("/project-runs/{}", run["id"].as_str().unwrap());
+    let id = run["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
+    poll_within(
+        async || {
+            let run = world.site.get(&path).await["run"].clone();
+            if holds(&run) {
+                return Ok(run);
+            }
+            sqlx::query(
+                "UPDATE stage_runs SET check_after = NOW() WHERE id = $1 AND check_after > NOW()",
+            )
+            .bind(id)
+            .execute(&world.site.pool)
+            .await
+            .unwrap();
+            Err(run.to_string())
+        },
+        WAIT_CAP,
+        &path,
+    )
+    .await
+    .unwrap()
+}
+
+pub(super) async fn actual_lane_maker(
+    world: &World,
+    project: &str,
+    item: &str,
+    index: usize,
+) -> Value {
+    let path = format!("/projects/{project}/items/{item}");
+    let item = world.site.get(&path).await["item"].clone();
+    let made = |runs: &Value| {
+        let runs = runs.as_array().unwrap().iter().rev();
+        runs.filter(|run| run["item_uid"] == item["uid"] && run["stage_id"] == "make")
+            .nth(index)
+            .cloned()
+    };
+    let runs = world
+        .until("/project-runs", "runs", |runs| made(runs).is_some())
+        .await;
+    made(&runs).unwrap()
+}
+
+pub(super) fn actual_lane_kill(call: &Value, field: &str) {
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &call[field].as_u64().unwrap().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{call}");
+}
+
+pub(super) async fn registered_lanes() -> World {
+    let world = World::with(|source| {
+        let root =
+            std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
+        for (name, contents) in [
+            (
+                "lane_run.sh",
+                include_str!("../../../../../scripts/lane_run.sh"),
+            ),
+            (
+                "lane_session.py",
+                include_str!("../../../../../scripts/lane_session.py"),
+            ),
+            (
+                "lane_accounts.py",
+                include_str!("../../../../../scripts/lane_accounts.py"),
+            ),
+            (
+                "lane_quota.py",
+                include_str!("../../../../../scripts/lane_quota.py"),
+            ),
+            (
+                "lane_host_adapter.py",
+                include_str!("../../../../../scripts/lane_host_adapter.py"),
+            ),
+        ] {
+            let path = root.join(name);
+            std::fs::write(&path, contents).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let argv = json!([
+            "lane_run.sh",
+            "mac",
+            root.join("worker.py"),
+            root.join("lane-state")
+        ]);
+        source["workspaces"]["lab"]["tools"]["lane"]["argv"] = argv;
+        let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
+        wsl["argv"][1] = json!("wsl");
+        source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+    })
+    .await;
+    for (mode, expected) in [
+        ("adapter-contract", "3\n"),
+        ("account-contract", "12\n"),
+        ("quota-contract", "15\n"),
+    ] {
+        let contract = std::process::Command::new(world.tools.path().join("worker.py"))
+            .arg(mode)
+            .output()
+            .unwrap();
+        assert!(contract.status.success(), "{contract:?}");
+        assert_eq!(contract.stdout, expected.as_bytes());
+    }
+    world
 }
 
 pub(super) fn headless() -> Value {
@@ -288,6 +448,8 @@ impl World {
         let tools = tempfile::tempdir().unwrap();
         let root = "AGENTDESK_ROOT_DIR";
         let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
+        let gh = tools.path().join("no-gh");
+        let gh = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_GH_PATH", &gh);
         let worker = tools.path().join("worker.py");
         std::fs::write(&worker, WORKER).unwrap();
         std::fs::set_permissions(&worker, Permissions::from_mode(0o755)).unwrap();
@@ -352,6 +514,7 @@ impl World {
             turns,
             port,
             _root: root,
+            _gh: gh,
             _live: live,
         }
     }
@@ -470,6 +633,23 @@ impl World {
 
     pub async fn steps(&self, project: &str, id: &str) -> Vec<String> {
         self.trace(project, id, "done").await
+    }
+
+    pub async fn told(&self, notices: &[(&str, &str)]) {
+        let read = async || {
+            let rows = "SELECT target, content FROM message_outbox
+                        WHERE reason_code = 'project_done' ORDER BY id";
+            let rows = sqlx::query_as::<_, (String, String)>(rows).fetch_all(&self.site.pool);
+            let rows = rows.await.unwrap();
+            let ours = |((target, content), (channel, id)): (&(String, String), &(&str, &str))| {
+                *target == format!("channel:{channel}") && content.contains(id)
+            };
+            let all = rows.len() == notices.len() && rows.iter().zip(notices).all(ours);
+            all.then_some(()).ok_or_else(|| format!("{rows:?}"))
+        };
+        poll_within(read, WAIT_CAP, "one notice for each project")
+            .await
+            .unwrap();
     }
 
     pub async fn question(&self, project: &str, id: &str) -> Value {
@@ -594,6 +774,18 @@ impl World {
         assert_eq!((status, &reply["accepted"]), (200, &json!(true)), "{reply}");
     }
 
+    pub async fn report_as(&self, model: &str, turn: &Turn, report: Value) {
+        let run = turn.origin.trim_start_matches("project-run:");
+        let begun = |run: &Value| run["evidence"]["turn_id"] == *turn.origin;
+        let path = format!("/project-runs/{run}");
+        self.until(&path, "run", begun).await;
+        let said = "INSERT INTO session_transcripts (turn_id, events_json) VALUES ($1, $2)";
+        let said = sqlx::query(said).bind(&turn.origin);
+        let said = said.bind(json!([{"kind": "assistant", "model": model}]));
+        said.execute(&self.site.pool).await.unwrap();
+        self.report(turn, report).await;
+    }
+
     pub async fn write(&self, turn: &Turn) -> Value {
         let work = self.work(turn).await;
         let text = [vec!["초안"], reasons(&work)].concat().join(" ");
@@ -664,7 +856,7 @@ impl World {
     pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
         let comment = json!({"body": said, "authorAssociation": "OWNER",
             "author": {"__typename": "User", "login": "owner"}});
-        self.sync_comments(state, event, vec![comment]).await
+        self.sync_comments(state, event, vec![comment], None).await
     }
 
     pub async fn sync_comments(
@@ -672,6 +864,7 @@ impl World {
         state: &str,
         event: &str,
         mut comments: Vec<Value>,
+        fault: Option<CommentFault>,
     ) -> Vec<String> {
         let now = Utc::now();
         for comment in &mut comments {
@@ -683,18 +876,19 @@ impl World {
         let child = json!({
             "number": 7, "title": "초안", "body": self.body, "state": state,
             "repository": {"nameWithOwner": REPO},
-            "labels": {"nodes": [{"name": "priority:P1"}]},
+            "labels": {"nodes": [{"name": "priority:P1"}]}, "assignees": {"nodes": []},
+            "closedByPullRequestsReferences": {"nodes": []}, "mentions": {"nodes": []},
             "comments": {"nodes": comments},
             "timelineItems": {"nodes": [
                 {"__typename": event, "createdAt": at, "closer": self.closer}]}});
         let github = GitHub {
             child,
+            fault,
             parent: self.parent,
-            changed: Mutex::default(),
+            calls: Mutex::default(),
         };
-        let synced =
-            sync_github_issues_for_repo_pg_with_adapter(&self.site.pool, REPO, &[], &github);
-        synced.await.unwrap();
-        github.changed.into_inner().unwrap()
+        let workspaces = &self.site.config.workspaces;
+        sync_projects_with_adapter(&self.site.pool, workspaces, None, &github).await;
+        github.calls.into_inner().unwrap()
     }
 }

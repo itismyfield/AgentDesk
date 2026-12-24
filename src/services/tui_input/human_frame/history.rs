@@ -243,7 +243,7 @@ pub fn receipt(
     row: Option<&str>,
     frame: &str,
 ) -> Option<bool> {
-    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, kind, row, frame) {
+    if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, frame) {
         return receipt;
     }
     let file = file_id(&std::fs::metadata(transcript).ok()?);
@@ -354,7 +354,7 @@ fn observed_at_checked(
     row: Option<&str>,
     on_materialize: impl FnMut(),
 ) -> Result<ObservedAttempt, String> {
-    if let Some(observed) = v2::scoped_observed(provider, session, prompts, row) {
+    if let Some(observed) = v2::scoped_observed(provider, session, prompts) {
         return Ok(observed);
     }
     let hashes: Vec<_> = prompts
@@ -479,100 +479,6 @@ pub fn row_owner(provider: &str, session: &str, prompts: &[String], row: &str) -
     owner_in(&store, (provider, session), &hashes, row)
 }
 
-/// A queue-owned Discord registration remains proof after its display fields are compacted.
-pub fn discord_owner_attempt(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-    id: &str,
-) -> Result<bool, String> {
-    Ok(discord_stop_entries(session, native_session, transcript)?
-        .iter()
-        .any(|entry| entry.id == id))
-}
-
-fn discord_stop_entries(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-) -> Result<Vec<Entry>, String> {
-    let mut accepted = v2::reader::discord_stop_entries(
-        &path()?,
-        (session, native_session, transcript),
-        "claude",
-    )?;
-    accepted.sort_by_key(|entry| entry.offset);
-    Ok(accepted)
-}
-
-/// Enqueue positions pair once with exact, source-bound Discord registrations, never body text alone.
-pub fn discord_enqueue_owners(
-    session: &str,
-    native_session: &str,
-    transcript: &Path,
-    opener_end: u64,
-    enqueues: &[(u64, String)],
-    reserved: &[String],
-) -> Result<Vec<RowOwner>, String> {
-    let entries: Vec<_> = discord_stop_entries(session, native_session, transcript)?
-        .into_iter()
-        .filter(|entry| entry.offset >= opener_end && !reserved.contains(&entry.id))
-        .collect();
-    let mut by_frame = std::collections::BTreeMap::<String, Vec<usize>>::new();
-    for (index, (_, body)) in enqueues.iter().enumerate() {
-        by_frame.entry(hash(body.trim())).or_default().push(index);
-    }
-    let mut registered = std::collections::BTreeMap::<&str, Vec<&Entry>>::new();
-    for entry in &entries {
-        registered
-            .entry(entry.class_hash.as_str())
-            .or_default()
-            .push(entry);
-    }
-    let mut owners = vec![RowOwner::None; enqueues.len()];
-    for (frame_hash, indexes) in by_frame {
-        let last = indexes
-            .iter()
-            .map(|index| enqueues[*index].0)
-            .max()
-            .unwrap_or(0);
-        let Some(registered) = registered.get(frame_hash.as_str()) else {
-            continue;
-        };
-        let candidates: Vec<_> = registered
-            .iter()
-            .copied()
-            .filter(|entry| entry.offset <= last)
-            .collect();
-        let Some(first) = candidates.first() else {
-            continue;
-        };
-        let queued: Vec<_> = indexes
-            .into_iter()
-            .filter(|index| enqueues[*index].0 >= first.offset)
-            .collect();
-        // Extra identical inputs or reservations make an absorption's owner unknowable.
-        if candidates.len() != queued.len()
-            || candidates
-                .windows(2)
-                .any(|pair| pair[0].offset == pair[1].offset)
-            || candidates
-                .iter()
-                .zip(&queued)
-                .any(|(entry, index)| entry.offset > enqueues[*index].0)
-        {
-            for index in queued {
-                owners[index] = RowOwner::Unread;
-            }
-            continue;
-        }
-        for (entry, index) in candidates.into_iter().zip(queued) {
-            owners[index] = RowOwner::Command(entry.id.clone());
-        }
-    }
-    Ok(owners)
-}
-
 fn owner_in(
     store: &Store,
     (provider, session): (&str, &str),
@@ -645,10 +551,8 @@ fn pair<'a>(entries: &[&'a Entry], rows: &[Taken], row: &str) -> Option<&'a Entr
     None
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn receipt_row(id: &str, transcript: &Path) -> Option<String> {
-    if let Some(row) = v2::scoped_receipt_row(id, transcript) {
-        return row;
-    }
     // A V2 history's owned entries hold what a non-scoped writer recorded there.
     let store = readable(&path().ok()?).ok()?;
     store

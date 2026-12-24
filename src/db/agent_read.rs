@@ -11,13 +11,7 @@ macro_rules! agent_rows_query {
                a.status, a.sprite_number, a.created_at::text AS created_at,
                (SELECT COUNT(DISTINCT kc.id)::BIGINT FROM kanban_cards kc WHERE kc.assigned_agent_id = a.id AND kc.status = 'done') AS tasks_done,
                (SELECT COALESCE(SUM(s.tokens), 0)::BIGINT FROM sessions s WHERE s.agent_id = a.id) AS total_tokens,
-               (SELECT td2.id
-                  FROM task_dispatches td2
-                  JOIN kanban_cards kc ON kc.latest_dispatch_id = td2.id
-                 WHERE td2.to_agent_id = a.id
-                   AND kc.status = 'in_progress'
-                 ORDER BY td2.created_at DESC NULLS LAST, td2.id DESC
-                 LIMIT 1) AS current_task,
+               NULL::TEXT AS current_task,
                (SELECT s.thread_channel_id
                   FROM sessions s
                  WHERE s.agent_id = a.id

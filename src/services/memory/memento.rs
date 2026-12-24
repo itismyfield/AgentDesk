@@ -37,8 +37,8 @@ struct CachedMcpSession {
     session_id: String,
 }
 
-struct ToolCallResult {
-    payload: Value,
+pub struct ToolCallResult {
+    pub payload: Value,
     token_usage: TokenUsage,
 }
 
@@ -132,13 +132,8 @@ impl MementoBackend {
     }
 
     fn clear_session_id(&self, endpoint: &str) {
-        let mut guard = self.session_slot();
-        if guard
-            .as_ref()
-            .is_some_and(|session| session.endpoint == endpoint)
-        {
-            *guard = None;
-        }
+        self.session_slot()
+            .take_if(|session| session.endpoint == endpoint);
     }
 
     fn capture_session_id(
@@ -188,13 +183,12 @@ impl MementoBackend {
             .await
             .map_err(|err| format!("memento initialize response read failed: {err}"))?;
 
+        let safe = redact_memento_secret(&text, &config.access_key);
         if !status.is_success() {
-            let safe = redact_memento_secret(&text, &config.access_key);
             return Err(format!("memento initialize failed with {status}: {safe}"));
         }
 
         let payload: Value = serde_json::from_str(&text).map_err(|err| {
-            let safe = redact_memento_secret(&text, &config.access_key);
             format!("memento initialize response decode failed: {err}; body={safe}")
         })?;
         if let Some(error) = payload.get("error") {
@@ -205,19 +199,18 @@ impl MementoBackend {
         }
 
         session_id.ok_or_else(|| {
-            let safe = redact_memento_secret(&text, &config.access_key);
             format!("memento initialize succeeded without MCP-Session-Id header; body={safe}")
         })
     }
 
-    async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
+    pub async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
         if let Some(session_id) = self.cached_session_id(&config.endpoint) {
             return Ok(session_id);
         }
         self.initialize_session(config).await
     }
 
-    async fn call_tool(
+    pub async fn call_tool(
         &self,
         config: &MementoRuntimeConfig,
         tool_name: &str,
@@ -230,7 +223,7 @@ impl MementoBackend {
                 .remember_guarded(config, arguments, &root.join("state/memento-writer"))
                 .await;
         }
-        self.call_tool_transport(config, tool_name, arguments, true)
+        self.call_tool_transport(config, tool_name, arguments, tool_name == "context")
             .await
             .map_err(|error| error.message)
     }
@@ -370,50 +363,29 @@ impl MementoBackend {
     }
 
     pub async fn remember(&self, request: MementoRememberRequest) -> Result<TokenUsage, String> {
-        if request.content.trim().is_empty() {
-            return Err("memento remember requires non-empty content".to_string());
-        }
-        if request.topic.trim().is_empty() {
-            return Err("memento remember requires non-empty topic".to_string());
-        }
-        if request.kind.trim().is_empty() {
-            return Err("memento remember requires non-empty type".to_string());
+        for (value, field) in [
+            (&request.content, "content"),
+            (&request.topic, "topic"),
+            (&request.kind, "type"),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("memento remember requires non-empty {field}"));
+            }
         }
 
         let config = MementoRuntimeConfig::load()?;
-        let MementoRememberRequest {
-            content,
-            topic,
-            kind,
-            importance,
-            keywords,
-            source,
-            workspace,
-            global,
-            channel_id,
-            channel_name,
-            agent_id,
-            case_id,
-            goal,
-            outcome,
-            phase,
-            resolution_status,
-            assertion_status,
-            context_summary,
-        } = request;
-        let normalized_content = normalize_whitespace(&content);
-        let normalized_topic = normalize_whitespace(&topic);
-        let normalized_kind = normalize_whitespace(&kind);
-        if global && workspace.is_some() {
+        let channel_id = request.channel_id;
+        let channel_name = request.channel_name.as_deref();
+        if request.global && request.workspace.is_some() {
             return Err("memento remember cannot combine global=true with workspace".to_string());
         }
-        if matches!(channel_id, Some(0)) {
+        if channel_id == Some(0) {
             return Err(
                 "memento remember channel_id must be a non-zero Discord snowflake".to_string(),
             );
         }
-        if !global
-            && workspace.is_none()
+        if !request.global
+            && request.workspace.is_none()
             && channel_id.is_none()
             && config.workspace_override.is_none()
         {
@@ -423,22 +395,22 @@ impl MementoBackend {
             );
         }
         let agent_id = scope::resolve_remember_agent_id(
-            agent_id,
-            global,
-            workspace.as_deref(),
+            request.agent_id,
+            request.global,
+            request.workspace.as_deref(),
             channel_id,
-            channel_name.as_deref(),
+            channel_name,
         );
-        let resolved_workspace = if global {
+        let workspace = if request.global {
             None
         } else {
-            workspace.or_else(|| {
+            request.workspace.or_else(|| {
                 channel_id
                     .map(|channel_id| {
                         self.resolve_workspace(
                             UNBOUND_MEMORY_ROLE_ID,
                             channel_id,
-                            channel_name.as_deref(),
+                            channel_name,
                             &config,
                         )
                     })
@@ -447,14 +419,12 @@ impl MementoBackend {
         };
 
         let mut args = Map::new();
-        args.insert("content".to_string(), json!(normalized_content));
-        args.insert("topic".to_string(), json!(normalized_topic));
-        args.insert("type".to_string(), json!(normalized_kind));
-        if let Some(importance) = importance {
+        if let Some(importance) = request.importance {
             args.insert("importance".to_string(), json!(importance));
         }
 
-        let keywords = keywords
+        let keywords = request
+            .keywords
             .into_iter()
             .map(|value| normalize_whitespace(&value))
             .filter(|value| !value.is_empty())
@@ -464,16 +434,19 @@ impl MementoBackend {
         }
 
         for (key, value) in [
-            ("source", source),
-            ("workspace", resolved_workspace),
+            ("content", Some(request.content)),
+            ("topic", Some(request.topic)),
+            ("type", Some(request.kind)),
+            ("source", request.source),
+            ("workspace", workspace),
             ("agentId", agent_id),
-            ("caseId", case_id),
-            ("goal", goal),
-            ("outcome", outcome),
-            ("phase", phase),
-            ("resolutionStatus", resolution_status),
-            ("assertionStatus", assertion_status),
-            ("contextSummary", context_summary),
+            ("caseId", request.case_id),
+            ("goal", request.goal),
+            ("outcome", request.outcome),
+            ("phase", request.phase),
+            ("resolutionStatus", request.resolution_status),
+            ("assertionStatus", request.assertion_status),
+            ("contextSummary", request.context_summary),
         ] {
             if let Some(value) = value
                 .map(|value| normalize_whitespace(&value))
@@ -527,18 +500,12 @@ fn is_session_error(message: &str) -> bool {
 }
 
 fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResult, String> {
-    if payload
-        .get("result")
-        .and_then(|result| result.get("isError"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if payload.pointer("/result/isError").and_then(Value::as_bool) == Some(true) {
         return Err(format!("memento {tool_name} returned isError=true"));
     }
 
     let text = payload
-        .get("result")
-        .and_then(|result| result.get("content"))
+        .pointer("/result/content")
         .and_then(Value::as_array)
         .and_then(|items| {
             items
@@ -551,12 +518,7 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
     let parsed: Value = serde_json::from_str(text).map_err(|err| {
         format!("memento {tool_name} content decode failed: {err}; content={text}")
     })?;
-    if parsed
-        .get("success")
-        .and_then(Value::as_bool)
-        .map(|success| !success)
-        .unwrap_or(false)
-    {
+    if parsed.get("success").and_then(Value::as_bool) == Some(false) {
         let error = parsed
             .get("error")
             .and_then(Value::as_str)
@@ -574,18 +536,16 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
 #[cfg(test)]
 mod backend_tests {
     use super::*;
-    use crate::services::memory::{CaptureRequest, ReflectRequest};
+    use crate::services::memory::CaptureRequest;
     use crate::services::provider::ProviderKind;
 
     #[tokio::test]
-    async fn automatic_turn_capture_and_transcript_reflect_never_reach_memento_writers() {
+    async fn automatic_turn_capture_never_reaches_memento_writers() {
         let backend = MementoBackend::new(ResolvedMemorySettings {
             backend: crate::domain::memory::MemoryBackendKind::Memento,
             ..ResolvedMemorySettings::default()
         });
 
-        // These payloads cross both truncation boundaries that previously
-        // yielded 1,003-character episodes and 303-character reflect rows.
         let capture = backend
             .capture(CaptureRequest {
                 provider: ProviderKind::Codex,
@@ -597,29 +557,15 @@ mod backend_tests {
                 assistant_text: "a".repeat(2_500),
             })
             .await;
-        let reflect = backend
-            .reflect(ReflectRequest {
-                provider: ProviderKind::Codex,
-                role_id: "project-agentdesk".to_string(),
-                channel_id: 42,
-                channel_name: Some("agentdesk".to_string()),
-                session_id: "provider-session".to_string(),
-                reason: crate::services::memory::SessionEndReason::IdleExpiry,
-                transcript: "[Assistant]: progress update\n".repeat(40),
-            })
-            .await;
-
-        for result in [capture, reflect] {
-            assert!(result.skipped, "automatic persistence must stay disabled");
-            assert!(
-                result.warnings.is_empty(),
-                "policy skip is not a transport/runtime failure"
-            );
-            assert!(
-                result.token_usage.is_zero(),
-                "a skipped writer must not report an MCP call"
-            );
-        }
+        assert!(capture.skipped, "automatic persistence must stay disabled");
+        assert!(
+            capture.warnings.is_empty(),
+            "policy skip is not a transport/runtime failure"
+        );
+        assert!(
+            capture.token_usage.is_zero(),
+            "a skipped writer must not report an MCP call"
+        );
     }
 }
 

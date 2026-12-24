@@ -39,7 +39,6 @@ pub enum Foreground {
 struct Entry {
     revision: u64,
     turn: Option<Turn>,
-    stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
     prompted: Option<Turn>,
@@ -97,17 +96,11 @@ fn fold(
     if let Some(previous) = &entry.frame {
         frame.children.merge(&previous.children);
     }
-    if frame.stamp.len < entry.high_water
-        || entry
-            .stamp
-            .as_ref()
-            .is_some_and(|old| old.len == frame.stamp.len && old.modified != frame.stamp.modified)
-    {
+    if frame.stamp.len < entry.high_water {
         entry.tainted = true;
     }
     entry.high_water = entry.high_water.max(frame.stamp.len);
     entry.turn = frame.turn.clone();
-    entry.stamp = Some(frame.stamp.clone());
     entry.tools.reconcile(&frame);
     if frame.caught_up()
         && let Some(turn) = &frame.turn
@@ -131,14 +124,35 @@ fn fold(
     entry.frame = Some(frame);
 }
 fn read_source(source: &Source) -> Option<Frame> {
+    read_chunks(source, 1)
+}
+
+#[cfg(unix)]
+fn read_caught_up(source: &Source) -> Option<Frame> {
+    read_chunks(source, 64)
+}
+
+fn read_chunks(source: &Source, chunks: usize) -> Option<Frame> {
     let previous = ledger()
         .entries
         .get(source)
         .and_then(|entry| entry.frame.clone());
     let mut frame = transcript::read(source, previous)?;
+    let stamp = frame.stamp.clone();
+    for _ in 1..chunks {
+        if frame.through == stamp.len {
+            break;
+        }
+        let through = frame.through;
+        frame = transcript::read(source, Some(frame))?;
+        if frame.stamp != stamp || frame.through <= through {
+            return None;
+        }
+    }
     frame.children.refresh(source);
     Some(frame)
 }
+
 fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
     source.stamp().as_ref() == Some(&frame.stamp)
         && entry
@@ -420,29 +434,7 @@ pub fn recorded_idle(binding: RecordedBinding<'_>) -> bool {
 #[cfg(unix)]
 fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     let source = Source::recorded(binding)?;
-    let stamp = source.stamp()?;
-    let mut previous = ledger()
-        .entries
-        .get(&source)
-        .and_then(|entry| entry.frame.clone());
-    let mut caught_up = None;
-    for _ in 0..64 {
-        let through = previous.as_ref().map_or(0, |frame| frame.through);
-        let frame = transcript::read(&source, previous)?;
-        if frame.stamp != stamp {
-            return None;
-        }
-        if frame.caught_up() {
-            caught_up = Some(frame);
-            break;
-        }
-        if frame.through <= through {
-            return None;
-        }
-        previous = Some(frame);
-    }
-    let mut frame = caught_up?;
-    frame.children.refresh(&source);
+    let frame = read_caught_up(&source)?;
     let (mut entry, mut pending) = {
         let state = ledger();
         (
@@ -463,6 +455,12 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
     (Source::recorded(binding).as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp))
     .then_some(snapshot)
+}
+
+#[cfg(unix)]
+pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
+    poll::start();
+    observe_with(session, clock(session), false, read_caught_up).background
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
@@ -496,10 +494,19 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
+    observe_with(session, now, explicit_stop, read_source)
+}
+
+fn observe_with(
+    session: &str,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+    read: impl FnOnce(&Source) -> Option<Frame>,
+) -> Snapshot {
     let Some(source) = Source::current(session) else {
         return Snapshot::unknown();
     };
-    let Some(frame) = read_source(&source) else {
+    let Some(frame) = read(&source) else {
         return Snapshot::unknown();
     };
     let mut state = ledger();
@@ -574,31 +581,6 @@ fn make_snapshot(
         terminal: frame.terminal,
         release_stop: None,
     }
-}
-/// Footer reads use the timer's cached observation and never replay a rollout on its hot path.
-pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
-    let candidates: Vec<_> = ledger()
-        .entries
-        .keys()
-        .filter(|source| source.channel == channel)
-        .cloned()
-        .collect();
-    let mut current = candidates.into_iter().filter(|source| {
-        source.stamp().is_some() && Source::current(&source.session).as_ref() == Some(source)
-    });
-    let source = current.next()?;
-    if current.next().is_some() {
-        return None;
-    }
-    let state = ledger();
-    let snapshot = make_snapshot(
-        source.clone(),
-        state.entries.get(&source)?,
-        clock(&source.session),
-        false,
-    );
-    drop(state);
-    snapshot.current().then_some(snapshot)
 }
 
 #[cfg(any(test, feature = "test-support"))]

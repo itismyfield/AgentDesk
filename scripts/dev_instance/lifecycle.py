@@ -16,8 +16,8 @@ import sys
 import time
 
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
-from . import identity
-from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
+from . import discord_rest, identity
+from .lease import LEASE_ENV, LeaseBusy, acquire, acquire_bots, open_candidate
 from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import AGY_ACP_PROFILE, home_cycle, home_move, profile_spec, same_json
 
@@ -310,6 +310,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
         environment = child_environment(manifest, ambient)
         authority = acquire(root, instance_id) if measurement is not None else _acquire_instance(manifest, stop_grace)
         with authority as owner, ExitStack() as held:
+            bots = (held.enter_context(acquire_bots(root.parent, manifest["profile"]["bots"], ambient))
+                    if measurement is None else None)
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
             owner.verify()
@@ -326,16 +328,21 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 environment[identity.RUN_ENV] = json.dumps(run, separators=(",", ":"))
                 verification = (source.fileno(), binary_sha256, observed)
             if resources is not None:
+                result = {}
                 try:
-                    return _supervise_resources(manifest, resources, binary, environment, owner,
-                                                started + wall_timeout, stop_grace, spawn, control_stream,
-                                                verification, (measurement, source) if measurement is not None else None,
-                                                agy_acp_restart_once=agy_acp_restart_once)
+                    result = _supervise_resources(manifest, resources, binary, environment, owner,
+                                                  started + wall_timeout, stop_grace, spawn, control_stream,
+                                                  verification, (measurement, source) if measurement is not None else None,
+                                                  agy_acp_restart_once=agy_acp_restart_once, bots=bots)
+                    return result
                 except _VerificationRefused as error:
                     raise InstanceError(str(error) or "runtime witness verification refused") from None
+                finally:
+                    if observed is not None and result.get("status") != "STOPPED":
+                        discord_rest.archive_created_threads(manifest, observed)
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(owner.fd,))
+                          stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(owner.fd, bots.fd))
             status = "STOPPED"
             try:
                 owner.verify()
@@ -356,7 +363,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
 
 
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
-                         verification=None, measurement=None, *, agy_acp_restart_once=False):
+                         verification=None, measurement=None, *, agy_acp_restart_once=False, bots=None):
     from . import keeper
     if verification is None and profile_spec(manifest["profile"])["verified_run"]:
         raise InstanceError("this profile cannot start without a verified identity run")
@@ -400,7 +407,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         env = {**environment, "AGENTDESK_CONFIG": str(Path(manifest["root"]) / "config/standby.yaml")} if cycle and restarts == 1 else environment
         child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=env,
                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()), **launch)
+                      close_fds=True, pass_fds=(lease.fd,) + ((bots.fd,) if bots else ()) + ((verification[0],) if verification else ()),
+                      **launch)
         if verification is not None:
             try:
                 witness = identity.wait_health(manifest, lease.nonce, child.pid, verification[1],
@@ -477,6 +485,11 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 requested, forced = True, True
                 stop_end = time.monotonic() + grace
                 _stop_child(child, grace, stop_end)
+                break
+            if bots is not None and not bots.alive():
+                requested, forced = True, True
+                stop_end = time.monotonic() + grace
+                stop_gateway(stop_end)
                 break
             remaining = deadline-time.monotonic()
             if remaining <= 0:

@@ -5,22 +5,8 @@
 //! Rows are deleted by `client_id` after an in-memory hit, consumed one-shot after a
 //! restart, and swept by the `storage.cancel_tombstone_prune` maintenance job.
 
-use std::sync::OnceLock;
-
 use sqlx::PgPool;
 use uuid::Uuid;
-
-/// Runtime pool, set once at boot by `crate::server::run`, for callers with no
-/// `PgPool` in scope (e.g. `turn_lifecycle::stop_turn_with_policy`).
-static GLOBAL_PG_POOL: OnceLock<PgPool> = OnceLock::new();
-
-pub fn set_global_pool(pool: PgPool) {
-    let _ = GLOBAL_PG_POOL.set(pool);
-}
-
-pub fn global_pool() -> Option<&'static PgPool> {
-    GLOBAL_PG_POOL.get()
-}
 
 /// Row lifetime; mirrors the in-memory `RECENT_TURN_STOP_TTL`.
 pub const CANCEL_TOMBSTONE_TTL_SECS: i64 = 10 * 60;

@@ -247,7 +247,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 | ChoiceCommit · ChoiceOne | `decisions/discussion.rs` `select`, `src/db/decisions/discussion.rs` `admit` | 요청 행을 잠그고 event를 INSERT한다. 첫 선택만 남는다 |
 | Opinion · NoDuplicateOpinion · NoClosedAdmission | `decisions/discussion.rs` `record`·`classify`·`admit` | source message ID의 UNIQUE가 재관측을 한 입력으로 묶는다 |
 | Scan · CursorCoversAll | `decisions/discussion.rs` `catch_up`, `src/db/decisions/discussion.rs` `scanned` | 읽은 글을 모두 기록한 뒤에만 cursor를 올린다 |
-| Claim → Observe | `decisions/worker.rs` `deliver` → `health/turn_deliver/decision_target.rs` `deliver_once` | 시작할 수 없는 대상은 예약 전에 돌아가 `not_started`로 남는다 |
+| Claim → Observe | `decisions/worker.rs` `deliver` → `health/turn_deliver/decision_target.rs` `deliver_once` | 시작할 수 없는 대상은 예약 전에 돌아가 `not_started`로 남고, 사유는 worker 경고에 남는다. 유휴 정리로 저장소가 닫힌 스레드는 `health/turn_deliver/prepared.rs` `live_ports`가 권한 확인 뒤 입력 도착을 알려(`claimed_child_input`) 다시 연다 |
 | Reply · ReplyNoLifecycleChange | `decisions/followup.rs` `reply`·`send` | 공용 outbox 행 하나로 게시한다 |
 | Close · NoClosedWrites · NoRunnableAfterClose | `decisions/followup.rs` `close`, `src/db/decisions.rs` `advance` | 닫힌 뒤의 늦은 NotSent는 되돌리지 않고 `closing`으로 끝낸다 |
 | OpinionNotice · OpinionNoticeAtMostOnce | `decisions/followup.rs` `notify_settled`·`unconfirmed`·`confirm` | 응답이 유실된 안내는 footer로 찾고 다시 올리지 않는다 |
@@ -273,3 +273,21 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 ## 기한 만료 닫힘 (#9020)
 
 루틴이 만든 요청만 `expires_at`을 갖는다. 만료 닫힘과 선택의 경합은 [루틴 결정 대기 모델](../routine-run/routine-decision-wait.report.md)이 다룬다. 이 폴더의 모델은 바꾸지 않았다.
+
+## 답 없는 질문 1회 재표시 (#8540 묶음 2)
+
+기준 코드: `8715b7a4ce` 위의 묶음 2 변경. 게시한 지 60분이 지나고 24시간이 넘지 않은 열린 질문에 입력 event가 하나도 없으면 안내 하나를 올린다. 의견도 답으로 본다.
+
+| 모델 전이·규칙 | 코드 | 진입점 |
+|---|---|---|
+| RemindQueue · ReminderAtMostOnce | `src/services/discord/decisions/followup.rs:250` `remind_unanswered`. 요청 행을 잠그고 `("notice","unanswered-1")` 한 행만 넣는다 | `src/services/discord/decisions/worker.rs:151` 답글 스캔이 성공한 sweep |
+| RemindSend · NoReminderAfterAnswer | `src/services/discord/decisions/followup.rs` `lock_unanswered`. 게시 직전에 요청 행을 잠그고 다시 확인해 답이 있으면 올리지 않는다 | 공용 outbox → `src/services/discord/decisions/followup.rs:301` `send` |
+| ReminderIsNoInput | 안내는 followup 행이고 입력 event를 만들지 않는다 | — |
+
+| cfg | 바꾼 동작 | 기대 |
+|---|---|---|
+| DiscussionRemind | 없음 | 위반 없음 |
+| DiscussionRemindTwice | 게시 뒤 다시 예약 | `ReminderAtMostOnce` 반례 |
+| DiscussionRemindAnswered | 게시 직전 재확인 없음 | `NoReminderAfterAnswer` 반례 |
+
+확인을 마친 뒤 POST가 나가는 사이에 온 답은 막지 못한다. 이때도 안내는 한 번뿐이고 입력은 만들어지지 않는다.

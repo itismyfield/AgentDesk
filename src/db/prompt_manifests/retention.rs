@@ -35,13 +35,23 @@ pub struct PromptManifestRetentionReport {
     pub dry_run: bool,
     /// Rows whose `full_content` was set to NULL (or would be, in dry-run).
     pub trimmed_full_content: i64,
+    #[serde(default)]
+    pub deleted_manifests: i64,
     /// Cutoff used for trimming.
     pub horizon_at: Option<DateTime<Utc>>,
 }
 
-/// Apply the retention policy: rows with `created_at < now() - retention_days`
-/// have their `full_content` trimmed to NULL. `content_sha256` and metadata are
-/// preserved. No-op when `enabled = false` or `retention_days = 0`.
+macro_rules! expired_manifest_batch {
+    () => {
+        "WITH expired AS (
+             SELECT m.id FROM prompt_manifests m
+             WHERE m.created_at < NOW() - INTERVAL '90 days'
+               AND NOT EXISTS (SELECT 1 FROM prompt_manifest_layers l
+                               WHERE l.manifest_id = m.id AND l.full_content IS NOT NULL)
+             ORDER BY m.created_at, m.id LIMIT 1000"
+    };
+}
+
 pub async fn apply_retention_policy(
     pool: &PgPool,
     config: &PromptManifestRetentionConfig,
@@ -57,36 +67,30 @@ pub async fn apply_retention_policy(
     let horizon = horizon_for(config);
     report.horizon_at = Some(horizon);
 
-    if dry_run {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM prompt_manifest_layers AS l
-             JOIN prompt_manifests AS m ON m.id = l.manifest_id
-             WHERE l.full_content IS NOT NULL AND m.created_at < $1",
-        )
-        .bind(horizon)
-        .fetch_one(pool)
-        .await?;
-        report.trimmed_full_content = count;
-        return Ok(report);
+    (report.trimmed_full_content, report.deleted_manifests) = if dry_run {
+        sqlx::query_as(concat!(
+            expired_manifest_batch!(),
+            ") SELECT COUNT(*), (SELECT COUNT(*) FROM expired)
+               FROM prompt_manifest_layers l JOIN prompt_manifests m ON m.id = l.manifest_id
+               WHERE l.full_content IS NOT NULL AND m.created_at < $1"
+        ))
+    } else {
+        sqlx::query_as(concat!(
+            expired_manifest_batch!(),
+            " FOR UPDATE OF m SKIP LOCKED), trimmed AS (
+                 UPDATE prompt_manifest_layers l SET full_content = NULL, is_truncated = TRUE
+                 FROM prompt_manifests m WHERE m.id = l.manifest_id
+                   AND l.full_content IS NOT NULL AND m.created_at < $1
+                 RETURNING 1
+             ), deleted AS (
+                 DELETE FROM prompt_manifests m USING expired WHERE m.id = expired.id
+                 RETURNING 1
+             ) SELECT (SELECT COUNT(*) FROM trimmed), (SELECT COUNT(*) FROM deleted)"
+        ))
     }
-
-    // Mark trimmed rows as `is_truncated = TRUE` so observers can distinguish
-    // "never had full content" from "trimmed by retention". Hash + metadata
-    // remain intact.
-    let result = sqlx::query(
-        "UPDATE prompt_manifest_layers AS l
-            SET full_content = NULL,
-                is_truncated = TRUE
-          FROM prompt_manifests AS m
-         WHERE m.id = l.manifest_id
-           AND l.full_content IS NOT NULL
-           AND m.created_at < $1",
-    )
     .bind(horizon)
-    .execute(pool)
+    .fetch_one(pool)
     .await?;
-
-    report.trimmed_full_content = i64::try_from(result.rows_affected()).unwrap_or(i64::MAX);
     Ok(report)
 }
 

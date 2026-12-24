@@ -17,7 +17,7 @@ def delivery_state(root, channel, original):
     except FileNotFoundError:
         return None
     key = state["key"]
-    if (state["version"] not in (5, 6) or not isinstance(key, dict) or not isinstance(key["nonce"], str)
+    if (state["version"] not in (5, 6, 7) or not isinstance(key, dict) or not isinstance(key["nonce"], str)
             or not number(key["destination"]) or key["destination"] != channel
             or not number(key["id"]) or key["id"] != original):
         raise InstanceError("recorded ACP O turn custody differs")
@@ -173,9 +173,10 @@ def cancel_evidence(manifest, proof):
             exited, signalled = True, row["code"] is None and row["signal"] in (15, 9)
         elif kind == "seal":
             sealed = True
-    if prompt_written is True and cancel_written is True and (
-            response == "cancelled" or (response is None and signalled and sealed)):
+    if prompt_written is True and cancel_written is True and response == "cancelled":
         phase = "cancelled"
+    elif prompt_written is True and cancel_written is True and response is None and signalled and sealed:
+        phase = "escalated"
     elif response == "other" or prompt_written is False or cancel_written is False or sealed:
         phase = "other_terminal"
     elif cancel_intent is not None or exited or response is not None:

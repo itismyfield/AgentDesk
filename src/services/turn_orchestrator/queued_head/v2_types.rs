@@ -31,15 +31,16 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
     HeadInjection,
-    StartClosing,
     EffortRestart,
     #[cfg(unix)]
     OutstandingClaim,
     #[cfg(unix)]
     RetryWait,
+    #[cfg(unix)]
+    TurnRunning,
 }
 
 #[cfg(unix)]
@@ -292,6 +293,8 @@ impl RefusedInput {
         self.members.iter().any(|member| named(&member.identity))
     }
 }
+
+pub const RESTART_KEYED_NOTICE: &str = "restart_keyed";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct NoticeIntent {

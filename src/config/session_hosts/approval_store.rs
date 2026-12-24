@@ -95,37 +95,26 @@ impl ApprovalStore for FileApprovalStore {
             Err(_) => return Loaded::Unavailable("approval_snapshot_unreadable"),
         };
         let mut problem = interrupted.then_some("approval_snapshot_not_durable");
-        for name in ["current.json", "previous.json"] {
-            if interrupted && name == "current.json" {
-                continue;
-            }
+        for name in ["current.json", "previous.json"]
+            .into_iter()
+            .skip(usize::from(interrupted))
+        {
             let path = root.join(name);
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if !meta.is_file() => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
-                    continue;
-                }
+            let bytes = match std::fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
+                Ok(meta) if meta.is_file() => std::fs::read(path).ok(),
+                _ => None,
+            };
+            let failed = match bytes.map(|bytes| projection::decode(&bytes)) {
+                Some(Ok(Decoded::Known(hosts))) => return Loaded::Known(hosts, problem),
+                Some(Ok(Decoded::Newer)) => {
+                    problem = Some("approval_snapshot_newer");
                     continue;
                 }
-                _ => {}
-            }
-            match std::fs::read(path) {
-                Err(_) => {
-                    problem.get_or_insert("approval_snapshot_unreadable");
-                }
-                Ok(bytes) => match projection::decode(&bytes) {
-                    Ok(Decoded::Known(hosts)) => return Loaded::Known(hosts, problem),
-                    Ok(Decoded::Newer) => {
-                        problem = Some("approval_snapshot_newer");
-                    }
-                    Err(_) => {
-                        problem.get_or_insert("approval_snapshot_corrupt");
-                    }
-                },
-            }
+                Some(Err(_)) => "approval_snapshot_corrupt",
+                None => "approval_snapshot_unreadable",
+            };
+            problem.get_or_insert(failed);
         }
         problem.map_or(Loaded::Missing, Loaded::Unavailable)
     }

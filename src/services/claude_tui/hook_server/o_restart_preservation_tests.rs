@@ -52,10 +52,6 @@ impl HostIo for LoggedHost {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.0.intake_busy(channel)
     }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.0.relaying(channel)
-    }
 }
 
 fn body(id: &str, text: &str) -> Vec<u8> {

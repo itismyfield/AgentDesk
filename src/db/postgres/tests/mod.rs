@@ -486,6 +486,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
     config.github.repos = vec!["itismyfield/AgentDesk".to_string()];
     config.agents = vec![crate::config::AgentDef {
         id: "pg-agent".to_string(),
+        kind: None,
         name: "PG Agent".to_string(),
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),
@@ -1863,6 +1864,46 @@ async fn postgres_startup_advisory_lock_serializes_concurrent_startup_sections()
         .await
         .expect("close pool A");
     test_db.drop().await;
+}
+
+#[tokio::test]
+async fn locked_fixture_drop_abandons_after_one_attempt_pg() {
+    let target = TestDatabase::create().await;
+    let stats = TestDatabase::create().await;
+    let options = super::parse_test_postgres_options(&stats.database_url, "drop counter")
+        .unwrap()
+        .options([("lock_timeout", "100ms")]);
+    let admin = connect_test_pool(&target.admin_url, "drop blocker")
+        .await
+        .unwrap();
+    let mut lock = admin.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{}\" CONNECTION LIMIT -1",
+        target.database_name
+    )))
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let attempt =
+        super::drop_test_database_with_options(options, &target.database_name, "drop counter")
+            .await;
+    lock.rollback().await.unwrap();
+    assert!(attempt.is_ok(), "a timed-out fixture DROP is deferred");
+    sqlx::query("SELECT pg_terminate_backend(pid, 15000) FROM pg_stat_activity WHERE datname = $1")
+        .bind(&stats.database_name)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let rollbacks: i64 =
+        sqlx::query_scalar("SELECT xact_rollback FROM pg_stat_database WHERE datname = $1")
+            .bind(&stats.database_name)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(rollbacks, 1, "each failed DROP aborts one transaction");
+    admin.close().await;
+    target.drop().await;
+    stats.drop().await;
 }
 
 #[tokio::test]

@@ -10,20 +10,15 @@ use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 mod channel_gate;
 pub mod claude_thread;
 pub mod intake_route;
-#[cfg(unix)]
-pub use channel_gate::peek_o_owns_tui_output_for_channel_quiet;
 pub use channel_gate::{
-    BodyClaim, BodySend, BodySite, BodyTransport, IdentityError, claim_then_send,
-    claim_then_send_at, claim_then_send_held_at, legacy_sends_report, o_keeps_body,
-    o_owns_tui_output_for_channel_reserving, peek_o_owns_tui_output_for_channel,
+    BodyClaim, IdentityError, o_owns_tui_output_for_channel_reserving,
+    peek_o_owns_tui_output_for_channel,
 };
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use channel_gate::{
-    claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
-};
+pub use channel_gate::{o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux};
 
 pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
     test_override::with_channels(evaluate)
@@ -280,7 +275,7 @@ pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::Re
 }
 
 /// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
-fn claimed_child_input(channel: u64) -> Result<(), String> {
+pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
@@ -341,17 +336,6 @@ pub fn invalidate_codex_first(channel: Option<u64>, nonce: Option<&str>, tmux: O
             }
         }
     });
-}
-
-pub async fn wait_codex_first(channel: u64, nonce: Option<&str>) {
-    wait_codex_first_id(channel, nonce.map(channel_policy::first_nonce_id)).await;
-}
-
-async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
-    let candidate = test_override::with_channels(|boot| boot?.output_candidate(channel));
-    if let Some(candidate) = candidate {
-        candidate.wait_first(nonce).await;
-    }
 }
 
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
@@ -428,52 +412,6 @@ mod test_override {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    use std::path::Path;
-
-    pub fn assert_first_open_send(report: &str, expected_file: &Path, expected_stage: &str) {
-        let (_, open) = report
-            .split_once("oldest_open=seq=1,origin=")
-            .expect(report);
-        let (location, stage) = open.split_once(",stage=").expect(report);
-        let (stage, _) = stage.split_once(",open_secs=").expect(report);
-        let source = location.rsplitn(3, ':').nth(2).expect(report);
-        assert_eq!(Path::new(source), expected_file, "{report}");
-        assert_eq!(stage, expected_stage, "{report}");
-    }
-
-    /// Keeps a tmux runtime binding registered until dropped, so a panicking test cannot leave it behind.
-    pub struct TuiSessionGuard(String);
-
-    pub fn bind_claude_tui_session(tmux_session: &str, output_path: &str) -> TuiSessionGuard {
-        bind_tui_session(tmux_session, RuntimeHandoffKind::ClaudeTui, output_path)
-    }
-
-    /// Binds a tmux session as a Claude or Codex TUI until dropped.
-    pub fn bind_tui_session(
-        tmux_session: &str,
-        runtime_kind: RuntimeHandoffKind,
-        output_path: &str,
-    ) -> TuiSessionGuard {
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            tmux_session,
-            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind,
-                output_path: output_path.to_string(),
-                relay_output_path: None,
-                input_fifo_path: None,
-                session_id: None,
-                last_offset: 0,
-                relay_last_offset: None,
-            },
-        );
-        TuiSessionGuard(tmux_session.to_string())
-    }
-
-    impl Drop for TuiSessionGuard {
-        fn drop(&mut self) {
-            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&self.0);
-        }
-    }
     use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels};
     use std::cell::RefCell;
 
@@ -517,70 +455,9 @@ pub mod test_override {
         static CHANNELS: RefCell<Option<BootChannels>> = const { RefCell::new(None) };
     }
 
-    /// Set to a file path, every forced channel is a recorded thread child of its own selected
-    /// parent instead, and each forced child is appended to that file.
-    pub const AS_CHILD_ENV: &str = "ADK_TEST_O_TUI_AS_CHILD";
-
     /// Selected channels read as committed, as if each already had its store.
     fn snapshot(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
-        match std::env::var_os(AS_CHILD_ENV) {
-            Some(marks) => as_children(channels, std::path::Path::new(&marks)),
-            None => unadopted(channels).adopted(Adoption::Committed),
-        }
-    }
-
-    fn as_children(
-        channels: &[(u64, RuntimeHandoffKind)],
-        marks: &std::path::Path,
-    ) -> BootChannels {
-        use std::io::Write;
-        let parent = |channel: u64| channel ^ (1 << 52);
-        let parents: Vec<_> = channels
-            .iter()
-            .map(|&(id, kind)| (parent(id), kind))
-            .collect();
-        let boot = unadopted(&parents).adopted(Adoption::Committed);
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(marks)
-            .unwrap();
-        for &(channel, _) in channels {
-            boot.record_child_fixture(&crate::services::tui_o::store::Initialized {
-                initial_binding_seq: None,
-                channel,
-                sources: Vec::new(),
-                initial_anchor: 0,
-                build_digest: "fixture".into(),
-                at: chrono::Utc::now(),
-                policy_parent: Some(parent(channel)),
-            });
-            writeln!(file, "{channel} {}", parent(channel)).unwrap();
-        }
-        boot
-    }
-
-    /// Re-runs the funnel test at crate path `name` with its O channels as thread children.
-    #[cfg(unix)]
-    pub fn funnel_as_child(name: &str) {
-        let marks = tempfile::NamedTempFile::new().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(AS_CHILD_ENV, marks.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        assert!(
-            stdout.contains("1 passed; 0 failed; 0 ignored;"),
-            "{stdout}"
-        );
-        let forced = std::fs::read_to_string(marks.path()).unwrap();
-        assert!(
-            !forced.trim().is_empty(),
-            "{name} forced no O channel as a child"
-        );
+        unadopted(channels).adopted(Adoption::Committed)
     }
 
     fn unadopted(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
@@ -622,6 +499,19 @@ pub mod test_override {
     /// Selected channels as a node other than the O home `home` sees them.
     pub fn force_foreign(channels: &[(u64, RuntimeHandoffKind)], home: &str) -> ChannelsGuard {
         force_snapshot(unadopted(channels).foreign(home))
+    }
+
+    pub fn bind_and_retire_child(
+        boot: &BootChannels,
+        mut store: crate::services::tui_o::store::ChannelStore,
+    ) {
+        let channel = store.init().channel;
+        let rotation = store.rotation().unwrap();
+        store.commit_binding(&rotation, 1, None, None).unwrap();
+        drop(store);
+        let ticket = boot.child_retirement_ticket(channel).unwrap();
+        assert!(boot.begin_child_retirement(&ticket));
+        assert!(boot.commit_child_retirement(&ticket).unwrap());
     }
 
     /// Installs a booted snapshot, as `channel_policy::install` would leave it.

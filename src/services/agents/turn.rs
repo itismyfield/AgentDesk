@@ -1,11 +1,7 @@
 use super::query::{AgentQueryLookupError, pg_timestamp_to_rfc3339};
-use chrono::{TimeZone, Utc};
-use regex::Regex;
 use serde::Serialize;
-use serde_json::json;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
@@ -16,22 +12,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
 use crate::services::session_activity::SessionActivityResolver;
 
-const TURN_CAPTURE_TAIL_LINES: usize = 60;
-const TURN_OUTPUT_MAX_CHARS: usize = 4000;
-
-#[derive(Debug, Clone, Default)]
-pub struct InflightTurnSnapshot {
-    pub started_at: Option<String>,
-    pub updated_at: Option<String>,
-    pub current_tool_line: Option<String>,
-    pub prev_tool_status: Option<String>,
-    pub full_response: Option<String>,
-    /// #1671: persisted notification kind (`subagent`/`background`/
-    /// `monitor_auto_turn`) for the live turn, surfaced through `agentdesk
-    /// diag` so operators do not have to hit the watcher-state endpoint.
-    pub task_notification_kind: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct AgentTurnSession {
     pub session_key: String,
@@ -39,12 +19,10 @@ pub struct AgentTurnSession {
     pub last_heartbeat: Option<String>,
     pub created_at: Option<String>,
     pub thread_channel_id: Option<String>,
-    pub runtime_channel_id: Option<String>,
     pub effective_status: &'static str,
     pub effective_active_dispatch_id: Option<String>,
     pub is_working: bool,
     pub turn_nonce: Option<String>,
-    /// Why the session may not be probed or captured by its tmux name, if it may not.
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
     pub herdr_stop: Option<AgentHerdrStop>,
@@ -107,7 +85,6 @@ struct AgentTurnSessionRow {
     last_heartbeat: Option<String>,
     created_at: Option<String>,
     thread_channel_id: Option<String>,
-    runtime_channel_id: Option<String>,
     host_unsupported: Option<String>,
     #[cfg(unix)]
     herdr_stop: Option<AgentHerdrStop>,
@@ -126,7 +103,6 @@ impl AgentTurnSessionRow {
             last_heartbeat: pg_timestamp_to_rfc3339(row.try_get("last_heartbeat")?),
             created_at: pg_timestamp_to_rfc3339(row.try_get("created_at")?),
             thread_channel_id: row.try_get("thread_channel_id")?,
-            runtime_channel_id: row.try_get("runtime_channel_id")?,
             host_unsupported: match HostedLookup::from_session_row(row) {
                 HostedLookup::Found(found) => matches!(found.record, HostedRecord::Unknown(_)),
                 HostedLookup::Missing => false,
@@ -158,7 +134,6 @@ impl AgentTurnSessionRow {
             last_heartbeat: self.last_heartbeat,
             created_at: self.created_at,
             thread_channel_id: self.thread_channel_id,
-            runtime_channel_id: self.runtime_channel_id,
             effective_status: effective.status,
             effective_active_dispatch_id: effective.active_dispatch_id,
             is_working: effective.is_working,
@@ -180,13 +155,6 @@ pub struct TurnToolEvent {
     pub line: String,
 }
 
-#[derive(Debug, Clone)]
-struct ParsedTurnToolEvent {
-    event: TurnToolEvent,
-    identity_kind: &'static str,
-    identity_value: String,
-}
-
 fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnSession> {
     sessions
         .iter()
@@ -195,7 +163,6 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
         .cloned()
 }
 
-/// Every row's effective session state, in the rows' recency order.
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()
@@ -229,16 +196,8 @@ async fn load_agent_turn_rows_pg(
                 s.active_dispatch_id,
                 s.last_heartbeat,
                 s.created_at,
-                s.thread_channel_id::TEXT AS thread_channel_id,
-                COALESCE(
-                    s.thread_channel_id::TEXT,
-                    a.discord_channel_id,
-                    a.discord_channel_alt,
-                    a.discord_channel_cc,
-                    a.discord_channel_cdx
-                ) AS runtime_channel_id
+                s.thread_channel_id::TEXT AS thread_channel_id
          FROM sessions s
-         LEFT JOIN agents a ON a.id = s.agent_id
          WHERE s.agent_id = $1
          ORDER BY s.last_heartbeat DESC NULLS LAST, s.created_at DESC NULLS LAST, s.id DESC",
     )
@@ -360,15 +319,6 @@ fn build_agent_turn_status(
     let Some(session) = session else {
         return payload;
     };
-    let inflight = if session.is_working {
-        load_inflight_snapshot(
-            session.provider.as_deref(),
-            session.runtime_channel_id.as_deref(),
-            &session.session_key,
-        )
-    } else {
-        None
-    };
     payload.tmux_session = extract_tmux_name(&session.session_key);
     payload.session_key = Some(session.session_key);
     payload.provider = session.provider;
@@ -381,345 +331,12 @@ fn build_agent_turn_status(
 
     payload.status = session.effective_status;
     payload.active_dispatch_id = session.effective_active_dispatch_id;
-    payload.recent_output = inflight.as_ref().and_then(inflight_recent_output);
-    if payload.recent_output.is_some() {
-        payload.recent_output_source = "inflight";
-    }
-    payload.tool_events =
-        collect_turn_tool_events(payload.recent_output.as_deref(), inflight.as_ref());
-    payload.tool_count = payload
-        .tool_events
-        .iter()
-        .filter(|event| event.kind == "tool")
-        .count();
     payload.started_at = session.created_at;
-    if let Some(inflight) = inflight {
-        payload.started_at = inflight.started_at.or(payload.started_at);
-        payload.updated_at = inflight.updated_at;
-        payload.current_tool_line = inflight
-            .current_tool_line
-            .as_deref()
-            .and_then(sanitize_status_line);
-        payload.prev_tool_status = inflight
-            .prev_tool_status
-            .as_deref()
-            .and_then(sanitize_status_line);
-    }
     payload
 }
 
 pub fn extract_tmux_name(session_key: &str) -> Option<String> {
     crate::domain::session_identity::tmux_name_from_session_key(session_key)
-}
-
-fn ansi_escape_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").expect("valid ANSI regex"))
-}
-
-fn secret_assignment_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\b([A-Z0-9_]*(?:TOKEN|API[_-]?KEY|SECRET)[A-Z0-9_]*)\b(\s*[:=]\s*)([^\s]+)",
-        )
-        .expect("valid secret assignment regex")
-    })
-}
-
-fn strip_ansi(text: &str) -> String {
-    ansi_escape_re().replace_all(text, "").replace('\r', "")
-}
-
-fn sanitize_sensitive_text(text: &str) -> String {
-    let masked_headers = crate::utils::redact::redact_sensitive_headers(text, "[REDACTED]");
-    secret_assignment_re()
-        .replace_all(&masked_headers, "$1$2[REDACTED]")
-        .into_owned()
-}
-
-fn tail_chars(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_string();
-    }
-    let tail: String = text.chars().skip(total - max_chars).collect();
-    format!("…{tail}")
-}
-
-pub fn normalize_recent_output(text: &str) -> Option<String> {
-    let stripped = strip_ansi(text);
-    // Redact the complete capture before line selection. Header continuation
-    // lines do not repeat `Cookie:`/`Authorization:`, so sanitizing each
-    // physical line independently would expose obs-fold values—especially when
-    // the header begins just before the retained tail window.
-    let sanitized = sanitize_sensitive_text(&stripped);
-    let lines: Vec<&str> = sanitized.lines().collect();
-    let start = lines.len().saturating_sub(TURN_CAPTURE_TAIL_LINES);
-    let mut out = String::new();
-    let mut prev_blank = false;
-
-    for line in &lines[start..] {
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
-            if prev_blank {
-                continue;
-            }
-            prev_blank = true;
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            continue;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(trimmed);
-        prev_blank = false;
-    }
-
-    let normalized = out.trim();
-    (!normalized.is_empty()).then(|| tail_chars(normalized, TURN_OUTPUT_MAX_CHARS))
-}
-
-pub fn sanitize_status_line(text: &str) -> Option<String> {
-    let stripped = strip_ansi(text);
-    let sanitized = sanitize_sensitive_text(stripped.trim());
-    let normalized = sanitized.trim();
-    (!normalized.is_empty()).then(|| normalized.to_string())
-}
-
-pub fn load_inflight_snapshot(
-    provider: Option<&str>,
-    channel: Option<&str>,
-    session_key: &str,
-) -> Option<InflightTurnSnapshot> {
-    let provider = crate::services::provider::ProviderKind::from_str(provider?)?;
-    let channel = channel?
-        .parse::<u64>()
-        .ok()
-        .filter(|channel| *channel > 0)?;
-    let path = crate::config::runtime_root()?
-        .join("runtime")
-        .join("discord_inflight")
-        .join(provider.as_str())
-        .join(format!("{channel}.json"));
-    let data = std::fs::read_to_string(path).ok()?;
-    let state: serde_json::Value = serde_json::from_str(&data).ok()?;
-    if state["provider"].as_str() != Some(provider.as_str())
-        || state["channel_id"].as_u64() != Some(channel)
-        || state["session_key"].as_str() != Some(session_key)
-    {
-        return None;
-    }
-    let field = |name: &str| {
-        state
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    Some(InflightTurnSnapshot {
-        started_at: field("started_at"),
-        updated_at: field("updated_at"),
-        current_tool_line: field("current_tool_line"),
-        prev_tool_status: field("prev_tool_status"),
-        full_response: field("full_response"),
-        task_notification_kind: field("task_notification_kind"),
-    })
-}
-
-pub fn inflight_recent_output(snapshot: &InflightTurnSnapshot) -> Option<String> {
-    let mut sections = Vec::new();
-    if let Some(tool_line) = snapshot
-        .prev_tool_status
-        .as_deref()
-        .and_then(sanitize_status_line)
-    {
-        sections.push(tool_line);
-    }
-    if let Some(tool_line) = snapshot
-        .current_tool_line
-        .as_deref()
-        .and_then(sanitize_status_line)
-    {
-        sections.push(tool_line);
-    }
-    if let Some(response) = snapshot
-        .full_response
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        sections.push(response.to_string());
-    }
-    (!sections.is_empty())
-        .then(|| normalize_recent_output(&sections.join("\n\n")))
-        .flatten()
-}
-
-fn parse_turn_tool_event(line: &str) -> Option<ParsedTurnToolEvent> {
-    let trimmed = sanitize_status_line(line)?;
-
-    if trimmed.starts_with("💭") {
-        return Some(ParsedTurnToolEvent {
-            event: TurnToolEvent {
-                kind: "thinking",
-                status: "info",
-                tool_name: None,
-                summary: trimmed.trim_start_matches("💭").trim().to_string(),
-                line: trimmed.to_string(),
-            },
-            identity_kind: "thinking",
-            identity_value: "thinking".to_string(),
-        });
-    }
-
-    let (status, stripped) = if let Some(rest) = trimmed.strip_prefix("⚙") {
-        ("running", rest)
-    } else if let Some(rest) = trimmed.strip_prefix("✓") {
-        ("success", rest)
-    } else if let Some(rest) = trimmed.strip_prefix("✗") {
-        ("error", rest)
-    } else {
-        return None;
-    };
-
-    let stripped = stripped.trim();
-    if stripped.is_empty() {
-        return None;
-    }
-    let (tool_name, summary) = match stripped.split_once(':') {
-        Some((name, summary)) => (
-            Some(name.trim().to_string()).filter(|value| !value.is_empty()),
-            summary.trim().to_string(),
-        ),
-        None => (Some(stripped.to_string()), String::new()),
-    };
-    let summary = if summary.is_empty() {
-        tool_name.clone().unwrap_or_else(|| stripped.to_string())
-    } else {
-        summary
-    };
-
-    Some(ParsedTurnToolEvent {
-        event: TurnToolEvent {
-            kind: "tool",
-            status,
-            tool_name,
-            summary,
-            line: trimmed.to_string(),
-        },
-        identity_kind: "tool",
-        identity_value: stripped.to_string(),
-    })
-}
-
-pub fn collect_turn_tool_events(
-    recent_output: Option<&str>,
-    inflight: Option<&InflightTurnSnapshot>,
-) -> Vec<TurnToolEvent> {
-    let mut parsed = Vec::<ParsedTurnToolEvent>::new();
-    let mut push_line = |line: &str| {
-        let Some(event) = parse_turn_tool_event(line) else {
-            return;
-        };
-
-        if let Some(last) = parsed.last_mut() {
-            if last.identity_kind == event.identity_kind
-                && last.identity_value == event.identity_value
-            {
-                *last = event;
-                return;
-            }
-        }
-
-        parsed.push(event);
-    };
-
-    if let Some(previous) = inflight
-        .and_then(|snapshot| snapshot.prev_tool_status.as_deref())
-        .and_then(sanitize_status_line)
-    {
-        push_line(&previous);
-    }
-
-    if let Some(output) = recent_output {
-        for line in output.lines() {
-            push_line(line);
-        }
-    }
-
-    if let Some(current) = inflight
-        .and_then(|snapshot| snapshot.current_tool_line.as_deref())
-        .and_then(sanitize_status_line)
-    {
-        push_line(&current);
-    }
-
-    let len = parsed.len();
-    parsed
-        .into_iter()
-        .skip(len.saturating_sub(24))
-        .map(|entry| entry.event)
-        .collect()
-}
-
-pub fn loop_suspicion(events: &[TurnToolEvent]) -> serde_json::Value {
-    let mut tail = events
-        .iter()
-        .rev()
-        .filter(|event| event.kind == "tool")
-        .filter_map(|event| {
-            let tool = event.tool_name.as_deref()?.trim();
-            if tool.is_empty() {
-                return None;
-            }
-            let prefix: String = event.summary.chars().take(80).collect();
-            Some((tool.to_ascii_lowercase(), prefix))
-        });
-
-    let Some((tool, prefix)) = tail.next() else {
-        return json!({
-            "suspected": false,
-            "reason": null,
-            "repeat_count": 0,
-            "tool": null,
-        });
-    };
-    let mut count = 1usize;
-    for (next_tool, next_prefix) in tail {
-        if next_tool == tool && next_prefix == prefix {
-            count += 1;
-        } else {
-            break;
-        }
-    }
-
-    if count >= 5 {
-        json!({
-            "suspected": true,
-            "reason": format!("same tool/input prefix repeated {count} times"),
-            "repeat_count": count,
-            "tool": tool,
-        })
-    } else {
-        json!({
-            "suspected": false,
-            "reason": null,
-            "repeat_count": count,
-            "tool": tool,
-        })
-    }
-}
-
-/// #1671 — parse the inflight `started_at`/`updated_at` localtime encoding
-/// (`YYYY-MM-DD HH:MM:SS`) into a Unix timestamp.
-pub fn parse_local_timestamp_to_unix(value: &str) -> Option<i64> {
-    let naive = chrono::NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
-    chrono::Local
-        .from_local_datetime(&naive)
-        .single()
-        .map(|local| local.with_timezone(&Utc).timestamp())
 }
 
 #[cfg(test)]
@@ -740,20 +357,9 @@ mod tests {
             last_heartbeat: Some("2026-05-06T03:45:52Z".to_string()),
             created_at: Some("2026-05-06T03:40:00Z".to_string()),
             thread_channel_id: Some("thread-1".to_string()),
-            runtime_channel_id: Some("thread-1".to_string()),
             host_unsupported: None,
             #[cfg(unix)]
             herdr_stop: None,
-        }
-    }
-
-    fn tool_event(tool_name: &str, summary: &str) -> TurnToolEvent {
-        TurnToolEvent {
-            kind: "tool",
-            status: "ok",
-            tool_name: Some(tool_name.to_string()),
-            summary: summary.to_string(),
-            line: format!("{tool_name}: {summary}"),
         }
     }
 
@@ -782,64 +388,5 @@ mod tests {
         assert_eq!(selected.effective_status, "idle");
         assert_eq!(selected.thread_channel_id.as_deref(), Some("thread-1"));
         assert!(!selected.is_working);
-    }
-
-    #[test]
-    fn normalize_recent_output_masks_sensitive_headers_and_key_assignments() {
-        let output = normalize_recent_output(
-            "\u{1b}[32mAuthorization: Bearer secret-token\u{1b}[0m\nAuthorization: Bot bot-secret\nauthorization: basic dXNlcjpwYXNz\nauthorization: Digest username=\"u\", nonce=\"nonce-secret\", response=\"digest-secret\"\nauthorization: plain-secret\nCookie: sessionSecret trailing-data\nSet-Cookie: access=xyz; HttpOnly\nOPENAI_API_KEY=sk-secret\nvisible line",
-        )
-        .expect("normalized output");
-
-        assert!(output.contains("Authorization: Bearer [REDACTED]"));
-        assert!(output.contains("Authorization: Bot [REDACTED]"));
-        assert!(output.contains("authorization: basic [REDACTED]"));
-        assert!(output.contains("authorization: Digest [REDACTED]"));
-        assert!(output.contains("authorization: [REDACTED]"));
-        assert!(output.contains("Cookie: [REDACTED]"));
-        assert!(output.contains("Set-Cookie: [REDACTED]"));
-        assert!(output.contains("OPENAI_API_KEY=[REDACTED]"));
-        assert!(output.contains("visible line"));
-        assert!(!output.contains("secret-token"));
-        assert!(!output.contains("bot-secret"));
-        assert!(!output.contains("dXNlcjpwYXNz"));
-        assert!(!output.contains("nonce-secret"));
-        assert!(!output.contains("digest-secret"));
-        assert!(!output.contains("plain-secret"));
-        assert!(!output.contains("sessionSecret"));
-        assert!(!output.contains("trailing-data"));
-        assert!(!output.contains("access=xyz"));
-        assert!(!output.contains("sk-secret"));
-    }
-
-    #[test]
-    fn normalize_recent_output_masks_folded_header_continuations_before_line_selection() {
-        let output = normalize_recent_output(
-            "visible before\nCookie: first=secret\r\n continuation=secret-two\nvisible after",
-        )
-        .expect("normalized folded header output");
-
-        assert!(output.contains("Cookie: [REDACTED]"));
-        assert!(output.contains("visible before"));
-        assert!(output.contains("visible after"));
-        assert!(!output.contains("first=secret"));
-        assert!(!output.contains("continuation=secret-two"));
-    }
-
-    #[test]
-    fn loop_suspicion_reports_repeated_tail() {
-        let events = vec![
-            tool_event("read", "different"),
-            tool_event("bash", "same input"),
-            tool_event("bash", "same input"),
-            tool_event("bash", "same input"),
-            tool_event("bash", "same input"),
-            tool_event("bash", "same input"),
-        ];
-        let value = loop_suspicion(&events);
-
-        assert_eq!(value["suspected"], true);
-        assert_eq!(value["repeat_count"], 5);
-        assert_eq!(value["tool"], "bash");
     }
 }

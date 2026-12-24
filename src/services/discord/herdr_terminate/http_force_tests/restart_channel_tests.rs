@@ -205,7 +205,7 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
-        node.start(51, "restart-common-turn", None).await;
+        node.start(51, "restart-common-turn").await;
         let (observed, pool, key, shared) = (
             ran(),
             node.pool.clone(),
@@ -552,7 +552,7 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
         seed_selector(&node).await;
         install_owner(&node).await;
         waiting(&node).await;
-        node.start(51, "restart-greeting-turn", None).await;
+        node.start(51, "restart-greeting-turn").await;
         let (observed, mailbox, shared) =
             (ran(), node.shared.mailbox(channel()), node.shared.clone());
         let seen = observed.clone();
@@ -1289,7 +1289,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         std::fs::write(&context, serde_json::to_vec(&binding_context::BindingContext {
             schema: 1, provider: "claude".into(), created_at: now, execution_nonce: herdr::EXECUTION.into(),
             tmux_session: logical.clone(), channel_id: Some(CHANNEL), owner_runtime_root: record.owner.runtime_root.clone(),
-            host: Some("herdr".into()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
+            host: Some(record.owner.owner_node.clone()), expected_native_session_id: Some(SELECTOR.into()), launch_mode: "fresh".into(),
             provider_root: Some(projects.clone()), first_prompt_digest: None, source_policy: None, resume_start: None,
         }).unwrap()).unwrap();
         let spool = root.path().join("o_store").join(CHANNEL.to_string()).join("cursor");
@@ -1559,14 +1559,7 @@ fn restart_closes_a_rowless_active_herdr_turn_pg() {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         install_owner(&node).await;
-        test_turn::start_without_inflight(
-            &node.shared,
-            ProviderKind::Claude,
-            channel(),
-            51,
-            "restart-no-row",
-        )
-        .await;
+        test_turn::start(&node.shared, channel(), 51, "restart-no-row").await;
         let reply = invoke_command(&node, 900_812_802, "/restart").await;
         assert!(
             reply
@@ -1576,7 +1569,6 @@ fn restart_closes_a_rowless_active_herdr_turn_pg() {
         );
         ended(&node, &rig, 1, true).await;
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
-        assert_eq!(test_turn::inflight(channel()), None);
         node.finish().await;
     });
 }

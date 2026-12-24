@@ -1,9 +1,4 @@
-import type { SessionTranscript } from "../../api";
 import { parsePgTimestamp } from "../../lib/pgTimestamp";
-
-const UUID_LIKE_RE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i;
-const BRACKETED_PREFIX_RE = /^(\[[^\]]+\])\s+(.+)$/;
 
 export function parseTranscriptDate(value: string | null | undefined): Date | null {
   const ms = parsePgTimestamp(value);
@@ -19,61 +14,6 @@ export function formatTranscriptTimestamp(value: string, isKo: boolean): string 
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-export function buildTranscriptCardLabel(
-  transcript: Pick<SessionTranscript, "card_title" | "github_issue_number">,
-): string | null {
-  const title = transcript.card_title?.trim() || null;
-  const issueNumber = transcript.github_issue_number;
-  if (issueNumber != null && title) return `#${issueNumber} ${title}`;
-  if (issueNumber != null) return `#${issueNumber}`;
-  return title;
-}
-
-function isRawCardIdentifier(
-  value: string,
-  transcript: Pick<SessionTranscript, "kanban_card_id">,
-): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (transcript.kanban_card_id && trimmed === transcript.kanban_card_id) return true;
-  return UUID_LIKE_RE.test(trimmed);
-}
-
-export function transcriptSelectionLabel(
-  transcript: Pick<
-    SessionTranscript,
-    | "dispatch_title"
-    | "card_title"
-    | "github_issue_number"
-    | "kanban_card_id"
-    | "created_at"
-  >,
-  isKo: boolean,
-): string {
-  const dispatchTitle = transcript.dispatch_title?.trim() || "";
-  const cardLabel = buildTranscriptCardLabel(transcript);
-
-  if (dispatchTitle) {
-    const bracketed = dispatchTitle.match(BRACKETED_PREFIX_RE);
-    if (bracketed) {
-      const [, prefix, detail] = bracketed;
-      if (cardLabel && isRawCardIdentifier(detail, transcript)) {
-        return `${prefix} ${cardLabel}`;
-      }
-      if (!cardLabel && isRawCardIdentifier(detail, transcript)) {
-        return prefix;
-      }
-    }
-
-    if (cardLabel && isRawCardIdentifier(dispatchTitle, transcript)) {
-      return cardLabel;
-    }
-    return dispatchTitle;
-  }
-
-  return cardLabel ?? formatTranscriptTimestamp(transcript.created_at, isKo);
 }
 
 export function normalizeActiveEventIndex(

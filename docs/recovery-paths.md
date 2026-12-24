@@ -1,123 +1,81 @@
 # Recovery Paths Contract
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_paths/restart.rs src/services/discord/recovery_paths/shared.rs -->
 
-Source-of-truth for the two recovery paths that resurrect an inflight turn
-after tmux, watcher, or dcserver disruption. Tracks issue **#1074** (905-5)
-and absorbs issue #917.
+What this process restores after dcserver restarts, after its session host
+answers late, or after a gateway handover. It is the vocabulary for reading the
+boot log and for deciding where a new recovery step belongs.
 
-`src/services/discord/recovery_engine.rs` is now a facade for the recovery
-paths. The restart scan body lives in
-`src/services/discord/recovery_engine/restore_inflight.rs`; the runtime body lives
-in `recovery_engine/runtime.rs`. This document is the contract for those paths and
-their shared helpers.
+Until #7651 the relay kept one `discord_inflight` row file per channel and had two
+recovery paths that rebuilt a turn from it (issue #1074). That relay is gone: no
+step below reads or writes such a file, and there is no watcher registry to
+re-attach. The
+[last version that describes those paths](https://github.com/itismyfield/AgentDesk/blob/297f6ef222a04bcdf31a5fd3630a646bb499cdde/docs/recovery-paths.md)
+is history, not a runbook.
 
-## Path Inventory
+## What survives a restart
 
-| Path             | Entry point (fn)                                    | Trigger                                                   | Sync / Async |
-|------------------|-----------------------------------------------------|-----------------------------------------------------------|--------------|
-| restart          | `recovery_engine::restore_inflight_turns`           | dcserver startup, after DB/runtime init                   | async        |
-| runtime          | `recovery_engine::reregister_active_turn_from_inflight` | mid-execution: mailbox rediscovers inflight file it does not own | async |
+| State | Kept in | Restored by |
+|---|---|---|
+| Which host and pane run a channel's session | the session's `hosted_execution` record in PostgreSQL | `src/services/discord/recovery_engine/herdr_reader.rs` |
+| Queued input, and input already handed to a provider | the input owner's file and the native settlement of its channel (`src/services/turn_orchestrator/queued_head/`, `src/services/turn_orchestrator/native_settlement/`) | `src/services/discord/runtime_bootstrap/native_input.rs`, `src/services/discord/runtime_bootstrap/queued_recovery.rs` |
+| What was posted for each piece of an answer | the writer's ledger under `o_store` (`src/services/tui_o/store/`) | the writer itself, see I24 in [`relay-state-contract.md`](relay-state-contract.md) |
+| What an agy recorded turn still owes | its journal and spool | `src/services/discord/outbound/o_writer_io/agy/recovery.rs` |
+| What was answered | the PostgreSQL turn receipts | read by the steps below, see I26 and I27 |
 
-Current split layout:
+A turn itself is not rebuilt. Its session keeps running in the host, the writer
+continues the answer from the transcript, and the settlement of its input ends the
+turn.
 
-- `recovery_engine/restore_inflight.rs` — restart scan, watcher reattach, and
-  session-died retry handoff.
-- `recovery_engine/runtime.rs` — runtime rediscovery / active turn re-register.
-- `recovery_paths/restart.rs` and `recovery_paths/shared.rs` — restart-path
-  subroutines and shared relay-outcome helpers already consumed by the facade.
+## Boot order of one provider runtime
 
-## Entry Conditions
+`run_bot` in `src/services/discord/runtime_bootstrap.rs`:
 
-### restart
-- `dcserver` has just booted and the runtime root has been resolved.
-- DB is reachable; `ChannelMailboxRegistry::global()` is initialised.
-- For each persisted inflight file under `$RUNTIME_ROOT/runtime/discord_inflight/<provider>/*.json`:
-  - Provider binary is resolvable via `binary_resolver`.
-  - Recovery reads restart proofs before `restart_report::flush_restart_reports`
-    logs and retires terminal reports without posting a channel message.
-- Successful reconnection, completed delivery, and a confirmed end with no
-  response text do not produce recovery banners. Existing output owners still
-  deliver answers and retain their receipts and deduplication. A response that
-  could not be delivered keeps the existing guarded failure notice and asks the
-  user to resend only if they did not receive an answer.
+1. `owner_execution::prepare` restores execution authority before any local writer
+   can resume.
+2. `queued_recovery::prepare_native_boot` loads the stored input owners of Claude,
+   Codex and agy. State it cannot confirm yet is held: the step repeats before
+   intake opens, and health shows `native_boot_restore_held`. State it must refuse
+   stops this runtime with `native_boot_refused`. When it is ready, Claude and Codex
+   run one pass over this node's Herdr rows (`recovery_engine/herdr_reader.rs`).
+3. The channels that use the TUI relay are confirmed, and the relay starts. It
+   repeats the Herdr pass every five seconds, so a host that answers late is found
+   without a restart.
+4. The rest depends on the role:
+   - **Runner without a gateway:** starts the writers, restores the stored queues,
+     then takes intake. It never replays Discord history.
+   - **Standby:** the same without a gateway lease; it keeps asking for the lease.
+     Promotion is a restart of the process.
+   - **Gateway:** takes the lease, starts the writers, then runs the task below.
 
-### runtime
-- A turn is already running (watcher registry has a slot), **and**
-- An inflight file is discovered that does not match the current watcher
-  generation (hot-swap, rebind-in-progress, late restart cleanup).
-- The caller holds the mailbox handle for the target channel.
+## Gateway recovery task
 
-## Side Effects (per path)
+`src/services/discord/runtime_bootstrap/recovery_flush.rs`, in this order:
 
-| Effect                         | restart | runtime |
-|--------------------------------|---------|---------|
-| Deletes inflight file          | yes (on recovery terminal) | yes (on replace) |
-| Kills tmux session             | no      | no      |
-| Writes handoff file            | yes (interrupted path)     | yes (interrupted path)   |
-| Inserts DB turn row            | yes (completion or handoff)| yes (completion)         |
-| Emits `recovery_fired` metric  | yes     | yes     |
-| Mutates channel mailbox state  | yes     | yes     |
-| Spawns new watcher             | yes     | yes     |
+1. `boot_catch_up` restores the stored queues, then reads the Discord history of each
+   channel for messages that arrived while no process was listening
+   (`src/services/discord/catch_up.rs`). Only a gateway whose tenure is settled may
+   read history.
+2. `kickoff_idle_queues` starts channels that have queued input and no turn.
+3. `delete_stale_queued_placeholder_cards` removes waiting cards without an entry.
+4. `complete_active_reconcile` opens intake.
+5. `recover_pending` delivers what recorded agy turns still owe.
+6. `kickoff_idle_queues` runs again for messages queued during steps 1 to 4.
+7. Restart reports are retired in a loop. Terminal reports are logged, not posted.
 
-## Watcher Ownership
+## What the steps may do
 
-Normal watcher registration has one policy for all recovery paths: a tmux
-session has at most one live watcher. Duplicate attach attempts for the same
-`tmux_session_name` reuse the existing live handle and return that handle's
-owning Discord channel; callers must pause, resume, or mark delivery on the
-owner slot, not necessarily the requested channel. A same-session handle is
-replaced only when the existing handle is already cancelled, which is the
-registry's provable stale marker. A different tmux session on the same Discord
-channel may still replace the channel slot so new-turn recovery is not blocked
-by an older session.
-
-The missing-inflight reattach fallback repairs metadata without breaking tmux
-ownership. When a live watcher already owns the same tmux session, the fallback
-persists a synthetic rebind-origin inflight record and reuses that owner slot;
-it does not cancel the incumbent watcher or spawn a fresh generation. A new
-watcher is spawned only when no live watcher owns the tmux session.
-
-## Watcher Lifecycle And Route Ownership
-
-Watcher lifetime follows the tmux session, not the Discord route that most
-recently noticed it. The route that wins the watcher claim becomes the owner
-channel for that `tmux_session_name`; later start/attach, or restart
-recovery calls for the same live tmux session must reuse that owner slot.
-Those callers must apply turn rotation state (`paused`, `pause_epoch`,
-`resume_offset`, and `turn_delivered`) to the returned owner channel. Applying
-the state to the requested channel can strand the live relayer and recreate
-duplicate relay races.
-
-Normal watcher shutdown is tmux-liveness driven. A terminal-success event does
-not detach the watcher while the tmux pane remains alive; the watcher stops
-only after tmux death is observed, then removes its slot quietly. Operator
-stop/cancel paths that report `killed=false` preserve watcher ownership and do
-not raise the watcher's cancel flag. They also preserve persistent inflight
-state for live-session handoff, so the live tmux session remains the watcher's
-lifecycle authority. Force-kill and hard-stop paths are different: they remove
-the watcher slot, clear inflight state, and raise the watcher's cancel flag so
-the loop exits without issuing session-ended relay noise.
-
-## Common Finalizer Shape
-
-Both paths funnel into the mailbox "finish turn" sequence. The common
-contract for the finalizer:
-
-1. Transition mailbox state to `FinishingTurn` (exclusive).
-2. Persist final DB row (`turns`) with recovered response + token usage.
-3. Delete the channel's inflight file via the per-channel `clear_inflight_state`.
-4. Clear watchdog deadline override.
-5. Emit `turn_completed` / `recovery_fired` observability events.
-6. Decrement global active counter; check deferred restart.
-
-Normal completion, explicit cancel, recovery, and watchdog-timeout all flow
-through the same `finish_recovered_turn_mailbox` / `stop_turn_*` helper
-chain. This is the invariant #1074 protects.
+- The Herdr pass reads panes and never types into one. It can retire an execution
+  whose host was replaced, close the pane of a launch that was never recorded, and
+  then let that channel's queue start.
+- The queue steps start turns only through the input owner of the channel, so an
+  input that is already accounted for is not started again (I27).
+- An input whose run cannot be decided is kept as unconfirmed and reported. It is not
+  started again by recovery.
+- An answer is continued by the writer from its ledger and the transcript. No other
+  step posts answer text.
 
 ## Session Identity
 
-All three paths parse the same session-key shapes. Parsing is centralised in
+Every path parses the same session-key shapes. Parsing is centralised in
 `src/services/discord/session_identity.rs` (introduced under #1074). Forms:
 
 - legacy: `<host>:<tmux_name>`
@@ -154,30 +112,12 @@ Conflicts emit only a closed category, normalized provider, and numeric channel
 identifier; neither raw Discord tokens nor full token namespaces/locators enter
 the diagnostic.
 
-## Inflight Cleanup SSoT
-
-**Canonical owner**: `src/services/discord/inflight.rs`. Inflight JSON files are
-deleted by channel key (`clear_inflight_state` and its identity-checked variants),
-never by a tmux-name directory scan: another runtime's row may carry the same name.
-
 ## Discord Adapter Boundary
 
-Discord adapter layer (`router/`, `gateway.rs`, `discord_io.rs`) MUST NOT
-mutate lifecycle state (mailbox state, inflight files, watcher registry
-slots) directly. Those mutations belong to:
+The Discord adapter layer (`router/`, `gateway.rs`, `discord_io.rs`) MUST NOT
+change lifecycle state directly. A channel's mailbox, its input owner and its
+settlement change only through their actor. Adapters call the `pub(super)` or
+`pub(crate)` entry points of those layers.
 
-- the orchestrator/health layer, and
-- the recovery paths (restart / runtime).
-
-Adapter callers invoke those layers via public `pub(super)` / `pub(crate)`
-entry points. This boundary is tested indirectly by the high-risk recovery
-lane (`docs/high-risk-recovery-lane.md`).
-
-## Deferred Work
-
-Tracked under #1074 / #3834 follow-ups:
-
-- Continue splitting `recovery_engine/restore_inflight.rs` internally; it still
-  contains the large restart scan and session-retry flow.
-- Keep `recovery_engine.rs` as a thin facade until all external callers can move
-  to narrower recovery-path modules without alias churn.
+The high-risk recovery lane tests this boundary indirectly
+(`docs/high-risk-recovery-lane.md`).

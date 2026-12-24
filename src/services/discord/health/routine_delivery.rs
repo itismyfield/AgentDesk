@@ -138,31 +138,13 @@ async fn start_routine_turn(
     let provider = ProviderKind::from_str(&request.provider)
         .ok_or_else(|| anyhow!("unknown routine channel provider"))?;
     let thread = if channel != parent {
-        let prepare = async {
-            let (observed, mut thread) =
-                ThreadTurnRuntime::read(registry, parent, &provider, channel)
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-            if observed != Some(parent.get())
-                || thread.archived_or_locked
-                || !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http)
-            {
-                bail!("routine thread ownership could not be verified");
-            }
-            if thread.start_allowed().await != Ok(true) {
-                bail!("routine thread start not permitted");
-            }
-            thread
-                .wait_start_ready()
-                .await
-                .map_err(anyhow::Error::msg)?;
-            Ok(thread)
-        };
-        Some(
-            tokio::time::timeout(std::time::Duration::from_secs(5), prepare)
-                .await
-                .context("routine thread readiness timed out")??,
-        )
+        let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http) {
+            bail!("routine thread ownership could not be verified");
+        }
+        Some(thread)
     } else {
         None
     };
@@ -241,9 +223,7 @@ mod tests {
 
     async fn assert_failed_routine_edit() {
         use crate::services::discord::{
-            http::{edit_channel_message, send_channel_message},
-            outbound::send_gate::attempt_manual_delivery,
-            session_runtime::timed_channel_read,
+            outbound::send_gate::attempt_manual_delivery, session_runtime::timed_channel_read,
         };
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -270,9 +250,8 @@ mod tests {
             .await
             .unwrap();
         let text = "https://example.test";
-        let message = send_channel_message(&mock.http, thread, text, true)
-            .await
-            .unwrap();
+        let send = || dispatch_untrusted_channel_text(&mock.http, thread, text.to_owned());
+        send().await.unwrap();
         let result = attempt_manual_delivery(
             &HealthRegistry::new(),
             Some(&pool),
@@ -282,15 +261,14 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(("503 Service Unavailable", _))));
-        edit_channel_message(&mock.http, thread, message.id, text, true)
-            .await
-            .unwrap();
+        send().await.unwrap();
         let writes = mock.requests_for(thread.get());
-        for method in ["POST ", "PATCH "] {
-            let write = writes.iter().find(|line| line.starts_with(method)).unwrap();
+        let posts: Vec<_> = writes.iter().filter(|w| w.starts_with("POST ")).collect();
+        assert_eq!(posts.len(), 2);
+        for write in posts {
             let payload: serde_json::Value =
                 serde_json::from_str(write.splitn(3, ' ').nth(2).unwrap()).unwrap();
-            assert_eq!(payload["flags"], 0, "{method}");
+            assert_eq!(payload["flags"], 0, "{write}");
         }
         pool.close().await;
         db.drop().await;

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use super::cold::Settler;
 use super::drive::FrontClaim;
 use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
 use super::refusal::Failure;
@@ -44,6 +45,7 @@ pub async fn submit(
 
 /// As `submit`; given a turn's claim on the owner's front, that front is reserved once, never one
 /// the queue moved since the claim.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn submit_front(
     mailbox: &ChannelMailboxHandle,
     claim: Option<FrontClaim>,
@@ -52,7 +54,8 @@ pub async fn submit_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = serde_json::json!({"sources": prepared.sources});
-    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, None).await
+    let unowned = Settler::Unowned(clock.clone());
+    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, unowned).await
 }
 
 async fn submit_with_attribution(
@@ -62,12 +65,12 @@ async fn submit_with_attribution(
     attribution: serde_json::Value,
     clock: Clock,
     leaf: Leaf,
-    owner: Option<super::cold::NativeOwner>,
+    settler: Settler,
 ) -> Result<Completion, Failure> {
     let lane = lane(TargetKey::of(&prepared.attempt)?);
     let _writer = lane.lock().await;
     let key = reserve(mailbox, claim, prepared, attribution).await?;
-    effect::run_with_owner(mailbox, clock, leaf, owner, Some(key)).await
+    effect::run_with_owner(mailbox, clock, leaf, settler, Some(key)).await
 }
 
 async fn reserve(
@@ -129,7 +132,8 @@ pub async fn submit_native_front(
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
     let attribution = intent.attribution(&prepared.sources);
-    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, None).await
+    let unowned = Settler::Unowned(clock.clone());
+    submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf, unowned).await
 }
 
 pub async fn submit_channel_front(
@@ -149,7 +153,7 @@ pub async fn submit_channel_front(
         attribution,
         clock,
         leaf,
-        Some(owner),
+        Settler::Native(owner),
     )
     .await
 }

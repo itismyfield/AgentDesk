@@ -484,6 +484,7 @@ mod tests {
     ) -> crate::config::AgentDef {
         crate::config::AgentDef {
             id: "dispatcher".to_string(),
+            kind: None,
             name: "Dispatcher".to_string(),
             name_ko: None,
             provider: "codex".to_string(),
@@ -538,29 +539,29 @@ mod tests {
         assert_eq!(current().unwrap().server.port, 8799);
     }
 
-    // Retired placeholder panel switches left in an edited file still reload, warn-free.
     #[test]
-    fn reload_ignores_retired_placeholder_panel_switches() {
+    fn reload_ignores_a_retired_placeholder_section_and_runtime_switches() {
         let _guard = global_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
         write(
             &path,
-            "server:\n  port: 8791\nplaceholder:\n  tool_activity_display: class\n",
+            "server:\n  port: 8791\nruntime:\n  rate_limit_stale_sec: 600\n",
         );
         install(crate::config::load_from_path(&path).unwrap());
 
         write(
             &path,
-            "server:\n  port: 8791\nplaceholder:\n  live_events_enabled: false\n  status_panel_v2_enabled: false\n  tool_activity_display: class\n",
+            "server:\n  port: 8791\nplaceholder:\n  two_message_panel_enabled: true\n  tool_activity_display: raw\nruntime:\n  rate_limit_stale_sec: 600\n  publication_permit_mode: observe\n  context_compact_percent: 60\n  context_compact_percent_claude: 70\n  context_compact_lower_bound_tokens: 300000\n",
         );
         let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
-            panic!("retired placeholder switches must not reject the reload");
+            panic!("retired switches must not reject the reload");
         };
         assert!(restart_required.is_empty(), "{restart_required:?}");
         let saved = serde_yaml::to_string(&*current().unwrap()).unwrap();
-        assert!(!saved.contains("live_events_enabled"), "{saved}");
-        assert!(!saved.contains("status_panel_v2_enabled"), "{saved}");
+        assert!(!saved.contains("placeholder"), "{saved}");
+        assert!(!saved.contains("publication_permit_mode"), "{saved}");
+        assert!(!saved.contains("context_compact"), "{saved}");
     }
 
     #[derive(Clone, Default)]
@@ -873,21 +874,6 @@ mod tests {
         assert_eq!(
             restart_required_changes(&base, &github),
             vec!["github.sync_interval_minutes"]
-        );
-
-        let mut placeholder = base.clone();
-        placeholder.placeholder.tool_activity_display = match base.placeholder.tool_activity_display
-        {
-            crate::config::ToolActivityDisplay::Class => {
-                crate::config::ToolActivityDisplay::Summary
-            }
-            crate::config::ToolActivityDisplay::Summary => {
-                crate::config::ToolActivityDisplay::Class
-            }
-        };
-        assert_eq!(
-            restart_required_changes(&base, &placeholder),
-            vec!["placeholder"]
         );
 
         let mut prompt_retention = base.clone();

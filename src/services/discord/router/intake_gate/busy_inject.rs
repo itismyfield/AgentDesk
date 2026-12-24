@@ -149,6 +149,7 @@ pub(super) struct LiveText<'a> {
     /// The message; a handback's queue entry carries its id and author, and the paste names the
     /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
+    pub(super) verified_human_origin: bool,
     pub(super) text: &'a str,
     pub(super) reply_context: Option<&'a str>,
     pub(super) has_reply_boundary: bool,
@@ -273,8 +274,7 @@ async fn say(
     text: &str,
 ) {
     crate::services::discord::discord_io::rate_limit_wait(shared, channel).await;
-    let _ =
-        crate::services::discord::http::send_channel_message(&ctx.http, channel, text, false).await;
+    let _ = crate::services::discord::http::send_channel_message(&ctx.http, channel, text).await;
 }
 
 #[cfg(any(test, feature = "test-support"))]

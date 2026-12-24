@@ -22,17 +22,19 @@ SOURCE_TEST = Path("tests/test_relay_authority_mutations.py")
 RELAY_SOURCES = (MUTATION_SCRIPT, SOURCE_TEST, Path("tests/test_relay_authority_mutation_coupling.py"),
                  SOURCE_CHECK, Path("scripts/ci-script-checks.sh"), RELAY_CHECK)
 CONTRACT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
-TERMINAL_HANDOFF = Path("src/services/discord/session_relay_sink/terminal_handoff.rs")
-SESSION_RELAY_SINK = Path("src/services/discord/session_relay_sink.rs")
-# Both S4 fence rows live in the engine-owned registry module.
+DELIVERY_LEASE = Path("src/services/discord/health/relay_state/lease.rs")
+POST_OUTCOME = Path("src/services/tui_o/writer/deliver/prepared.rs")
+TURN_CLAIM = Path("src/services/discord/turn_finalizer/episode.rs")
 # Every file the script mutates; it backs up and hash-verifies all of them on
 # every row, so the fixture tree has to carry the whole set.
 MUTATION_FILES = (
-    TERMINAL_HANDOFF,
-    SESSION_RELAY_SINK,
+    DELIVERY_LEASE,
+    POST_OUTCOME,
+    TURN_CLAIM,
 )
 MUTATION_COUNT = 4
-MUTATION_NAMES = ("M10", "M6", "M8", "anchor-drop")
+MUTATION_NAMES = ("lease-held", "late-release", "uncertain-post", "foreign-claim")
+MUTATION_PACKAGES = ("adk-engine", "adk-engine", "adk-runtime", "adk-discord")
 PR_WORKFLOW = Path(".github/workflows/ci-pr.yml")
 NIGHTLY_WORKFLOW = Path(".github/workflows/ci-nightly.yml")
 MUTATION_JOB = "relay_authority_mutations"
@@ -43,10 +45,10 @@ FILTER_NAME = "relay_authority_mutation_sources"
 WIRING_ID = "mutation_wiring"
 WIRING_SCRIPT = "scripts/relay_mutation_wiring_digest.py"
 JUDGE_FILES = {
-    "M10": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "M6": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "M8": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "anchor-drop": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
+    "lease-held": "src/services/discord/health/relay_state/lease.rs",
+    "late-release": "src/services/discord/health/relay_state/lease.rs",
+    "uncertain-post": "src/services/tui_o/writer/actor_tests.rs",
+    "foreign-claim": "src/services/discord/turn_finalizer/episode.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
@@ -55,8 +57,7 @@ WIRING_FILES = ("scripts/run_relay_authority_mutations.sh", WIRING_SCRIPT)
 # `use super::<mod>::` (a sibling module); either can empty a judgment while
 # JUDGE_FILES and MUTATION_FILES both stay untouched, so the filter has to
 # select them too. `use super::{Item, ...}` is deliberately NOT followed: its
-# names mix re-exported items with sibling modules -- `inflight` in
-# destructive_cancel_gate.rs is src/services/discord/inflight.rs, 6046 lines --
+# names mix re-exported items with sibling modules,
 # and selecting those returns the job to the unconditional cost this filter
 # exists to remove.
 SUPER_IMPORT = re.compile(r"^use super::(\*|[a-z_][a-z0-9_]*::)", re.M)
@@ -166,8 +167,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; fi
 # fingerprint, so the cache proof still sees compiling=1 fresh=0.
 BUILD_BROKEN_RUNNER = _cargo_log(
     """   Compiling agentdesk v0.1.2 (/repo)
-error[E0425]: cannot find value `terminal_not_delivered` in this scope
-   --> src/services/discord/session_relay_sink/terminal_handoff.rs:111:31
+error[E0425]: cannot find value `deadline` in this scope
+   --> src/services/discord/health/relay_state/lease.rs:16:46
 
 error: aborting due to 1 previous error
 
@@ -285,7 +286,7 @@ exit 101
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
         cargo.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + FAKE_PACKAGE + _result_log(outcome)
-                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g; s/Compiling agentdesk v/Compiling $package v/\"\n")
+                         + "(\n" + body + ") | sed \"s/the_named_target/$4/g; s/Compiling agentdesk v/Compiling $package v/; s/.agentdesk. (lib test)/\\`$package\\` (lib test)/\"\n")
         cargo.chmod(0o755)
         result = self.run_script_with_fake_cargo(root, cargo)
         self.assert_sources_restored(self, root)
@@ -505,9 +506,9 @@ exit 101
         self.assertEqual(
             [line.rsplit(" --logfile ", 1)[0] for line in lines if line.startswith("ARGV ")],
             [
-                f"ARGV test --offline --lib {target}"
+                f"ARGV test --offline --lib {target} -p {package}"
                 " -- --exact --test-threads=1 --no-capture"
-                for target in targets
+                for target, package in zip(targets, MUTATION_PACKAGES, strict=True)
             ],
         )
 
@@ -522,15 +523,8 @@ exit 101
         root = self.copy_fixture()
         cargo = root / "fake-bin/cargo"
         cargo.parent.mkdir()
-        path = root / MUTATION_SCRIPT
-        script = path.read_text(encoding="utf-8")
-        prefix, anchor = script.split('  anchor-drop "$SESSION_RELAY_SINK"', 1)
-        target = "relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'\n"
-        self.assertEqual(anchor.count(target), 1)
-        path.write_text(prefix + '  anchor-drop "$SESSION_RELAY_SINK"' +
-                        anchor.replace(target, target.rstrip() + " adk-discord\n"), encoding="utf-8")
         shard = {
-            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("anchor-drop")),
+            "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": str(MUTATION_NAMES.index("foreign-claim")),
             "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": str(MUTATION_COUNT),
         }
         for log, code, rc in (
@@ -552,7 +546,7 @@ exit 101
                 cargo.chmod(0o755)
                 result = self.run_script_with_fake_cargo(root, cargo, extra_env=shard)
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
-                self.assertEqual("MUTATION_RESULT mutation=anchor-drop status=KILLED" in result.stdout, rc == 0)
+                self.assertEqual("MUTATION_RESULT mutation=foreign-claim status=KILLED" in result.stdout, rc == 0)
 
     def test_cache_proof_still_trips_on_a_cached_tree(self) -> None:
         root = self.copy_fixture()
@@ -584,32 +578,33 @@ exit 101
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M8" ]]; then\n' + BUILD_BROKEN_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "uncertain-post" ]]; then\n'
+            + BUILD_BROKEN_RUNNER.replace("agentdesk", "adk-runtime") + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 95, result.stdout + result.stderr)
-        self.assertIn("MUTATION_ORACLE mutation=M8 compile_ok=no", result.stdout)
+        self.assertIn("MUTATION_ORACLE mutation=uncertain-post compile_ok=no", result.stdout)
         self.assertIn("status=BUILD-BROKEN", result.stderr)
-        self.assertIn("mutation=M8", result.stderr)
-        self.assertNotIn("MUTATION_RESULT mutation=M8 status=KILLED", result.stdout)
+        self.assertIn("mutation=uncertain-post", result.stderr)
+        self.assertNotIn("MUTATION_RESULT mutation=uncertain-post status=KILLED", result.stdout)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
-        self.assertIn("could not compile `agentdesk`", result.stderr)
+        self.assertIn("could not compile `adk-runtime`", result.stderr)
         self.assert_sources_restored(self, root)
 
     def test_lost_test_name_is_no_test_ran_not_a_survived_report(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M6" ]]; then\n' + NO_TEST_RAN_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "late-release" ]]; then\n' + NO_TEST_RAN_RUNNER + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 94, result.stdout + result.stderr)
         self.assertIn("status=NO-TEST-RAN", result.stderr)
-        self.assertIn("mutation=M6", result.stderr)
+        self.assertIn("mutation=late-release", result.stderr)
         self.assertNotIn("mutation survived", result.stderr)
         self.assertNotIn("status=SURVIVED", result.stderr)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
@@ -697,16 +692,16 @@ exit 101
                 script = script_path.read_text(encoding="utf-8")
                 if fault == "missing":
                     script, replacements = re.subn(
-                        r"^register_mutation \\\n  M10 .*?(?=\n\n)",
+                        r"^register_mutation \\\n  lease-held .*?(?=\n\n)",
                         "", script, count=1, flags=re.M | re.S,
                     )
                     self.assertEqual(replacements, 1)
                     error = "ERROR mutation row count=3 expected=4"
                 else:
-                    old = '\n  M6 "$TERMINAL_HANDOFF"'
+                    old = '\n  late-release "$DELIVERY_LEASE"'
                     self.assertEqual(script.count(old), 1)
-                    script = script.replace(old, '\n  M10 "$TERMINAL_HANDOFF"')
-                    error = "ERROR duplicate mutation id=M10"
+                    script = script.replace(old, '\n  lease-held "$DELIVERY_LEASE"')
+                    error = "ERROR duplicate mutation id=lease-held"
                 script_path.write_text(script, encoding="utf-8")
                 result = self.run_script(root, runner)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -730,7 +725,7 @@ exit 101
                 })
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(
-                    f"ERROR mutation id=M10 shard assignments={assignments} expected=1",
+                    f"ERROR mutation id=lease-held shard assignments={assignments} expected=1",
                     result.stderr,
                 )
                 self.assertNotIn("MUTATION_RESULT", result.stdout)
@@ -739,16 +734,16 @@ exit 101
     def test_survivor_in_one_shard_fails_that_shard(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(
-            root, 'if [[ "$1" == "anchor-drop" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
+            root, 'if [[ "$1" == "foreign-claim" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
         )
         result = self.run_script(root, runner, {
             "RELAY_AUTHORITY_MUTATION_SHARD_INDEX": "1",
             "RELAY_AUTHORITY_MUTATION_SHARD_TOTAL": "2",
         })
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("MUTATION_SHARD index=1 total=2 count=2 ids=M6,anchor-drop", result.stdout)
-        self.assertIn("MUTATION_RESULT mutation=M6 status=KILLED", result.stdout)
-        self.assertIn("MUTATION_RESULT mutation=anchor-drop status=SURVIVED", result.stderr)
+        self.assertIn("MUTATION_SHARD index=1 total=2 count=2 ids=late-release,foreign-claim", result.stdout)
+        self.assertIn("MUTATION_RESULT mutation=late-release status=KILLED", result.stdout)
+        self.assertIn("MUTATION_RESULT mutation=foreign-claim status=SURVIVED", result.stderr)
         self.assertNotIn("MUTATION_SUMMARY", result.stdout)
         self.assert_sources_restored(self, root)
 
@@ -789,7 +784,7 @@ exit 101
         lock_dir.mkdir(parents=True)
         before = {
             relative: (root / relative).read_bytes()
-            for relative in (TERMINAL_HANDOFF, SESSION_RELAY_SINK)
+            for relative in MUTATION_FILES
         }
 
         result = self.run_script(root, runner)
@@ -817,18 +812,18 @@ exit 101
         root = self.copy_fixture()
         runner = self.write_runner(
             root,
-            'if [[ "$1" == "M6" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
+            'if [[ "$1" == "late-release" ]]; then\n' + SURVIVED_RUNNER + "fi\n" + KILLED_RUNNER,
         )
 
         result = self.run_script(root, runner)
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("MUTATION_RESULT mutation=M6 status=SURVIVED rc=0", result.stderr)
-        self.assertIn("ERROR mutation survived: M6", result.stderr)
+        self.assertIn("MUTATION_RESULT mutation=late-release status=SURVIVED rc=0", result.stderr)
+        self.assertIn("ERROR mutation survived: late-release", result.stderr)
         # #5243 case D: a test that ran and passed is still SURVIVED, not
         # NO-TEST-RAN — the two rc=0 shapes must stay distinguishable.
         self.assertIn(
-            "MUTATION_ORACLE mutation=M6 compile_ok=yes tests_passed=1 tests_failed=0",
+            "MUTATION_ORACLE mutation=late-release compile_ok=yes tests_passed=1 tests_failed=0",
             result.stdout,
         )
         self.assertNotIn("status=NO-TEST-RAN", result.stderr)
@@ -848,11 +843,11 @@ exit 101
     def test_missing_mutation_anchor_fails_closed_and_restores_sources(self) -> None:
         root = self.copy_fixture()
         runner = self.write_runner(root, KILLED_RUNNER)
-        source = root / TERMINAL_HANDOFF
+        source = root / DELIVERY_LEASE
         source.write_text(
             source.read_text(encoding="utf-8").replace(
-                "delivery_frontier::SinkDeliveryProofResult::Persisted => Self::Delivered,",
-                "delivery_frontier::SinkDeliveryProofResult::Persisted => Self::NotDelivered,",
+                "if lease.is_some_and(|(_, deadline)| now < deadline) {",
+                "if lease.is_some_and(|(_, deadline)| now >= deadline) {",
                 1,
             ),
             encoding="utf-8",
@@ -915,7 +910,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
 
     def test_the_fixture_owners_are_read_off_the_judges_not_restated(self) -> None:
         owners = judge_fixture_owners()
-        self.assertIn("src/services/discord/session_relay_sink/tests.rs", owners)
+        self.assertIn("src/services/discord/turn_finalizer.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
     def test_the_judges_this_fixture_copies_are_the_manifest_judges(self) -> None:
@@ -935,8 +930,8 @@ class MutationPathFilterContractTests(unittest.TestCase):
                 self.assertTrue((REPO_ROOT / pattern).is_file(), pattern)
 
     def test_each_row_is_judged_from_a_file_the_filter_selects(self) -> None:
-        """The mutated file and the file defining the test that grades it are
-        different for all four rows; both have to select the lane."""
+        """The mutated file and the file defining the test that grades it can
+        differ; both have to select the lane."""
         manifest = json.loads((REPO_ROOT / CONTRACT_MANIFEST).read_text(encoding="utf-8"))
         for row in manifest["condition3_mutations"]:
             with self.subTest(mutation=row["name"]):
@@ -969,7 +964,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertEqual(stats.get("if"), "always()")
 
     def test_the_wiring_digest_runs_unconditionally_before_any_gated_step(self) -> None:
-        """The digest runs unconditionally in changes over a full-history checkout."""
+        """The digest runs unconditionally in changes over a checkout that holds HEAD^1."""
         job = yaml.safe_load((REPO_ROOT / PR_WORKFLOW).read_text(encoding="utf-8"))["jobs"]["changes"]
         steps = job["steps"]
         digests = [index for index, step in enumerate(steps) if step.get("id") == WIRING_ID]
@@ -979,7 +974,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
         self.assertNotIn("if", digest)
         self.assertNotIn("continue-on-error", digest)
         checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
-        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        self.assertGreaterEqual(checkout["with"]["fetch-depth"], 2)
 
     def test_the_condition_runs_the_gate_unless_the_filter_said_unrelated(self) -> None:
         """Only verified rust_tests_skip or explicit false from both filter and digest may skip."""

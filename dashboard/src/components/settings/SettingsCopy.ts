@@ -28,33 +28,13 @@ export interface SettingKeyMeta {
   min?: number;
   max?: number;
   related?: RelatedSetting[];
-  /** Saving "" makes the server read this other key instead. */
-  inherits?: string;
 }
 
 const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
-  context_compact_percent: {
-    category: "context", input: "number", min: 0, max: 100,
-    descKo: "Claude·Codex 밖의 프로바이더가 쓰는 압축 기준이에요. Claude는 자기 값이 없으면 이 값을 따라요.",
-    descEn: "Compaction threshold for providers other than Claude and Codex. Claude follows it when its own value is empty.",
-    related: [{ key: "context_compact_percent_claude" }],
-  },
   context_compact_percent_codex: {
     category: "context", input: "number", min: 0, max: 100,
-    descKo: "Codex 대화에 쓰는 압축 기준이에요. 공통 값을 따르지 않아요.",
-    descEn: "Compaction threshold for Codex conversations. It does not follow the shared value.",
-  },
-  context_compact_percent_claude: {
-    category: "context", input: "number", min: 0, max: 100,
-    descKo: "Claude 대화에 쓰는 압축 기준이에요. 비워 두면 설정 파일의 Claude 값을 쓰고 그 값도 없으면 공통 값을 따라요. 0이면 자동 압축을 꺼요.",
-    descEn: "Compaction threshold for Claude conversations. Empty uses the config file's Claude value, else the shared value; 0 turns auto compaction off.",
-    related: [{ key: "context_compact_percent" }, { key: "context_compact_lower_bound_tokens" }],
-    inherits: "context_compact_percent",
-  },
-  context_compact_lower_bound_tokens: {
-    category: "context", input: "number", min: 0,
-    descKo: "Claude는 비율로 낸 압축 기준이 이 토큰 수보다 작으면 이 값을 써요. 그래도 창 크기에서 6만 4천 토큰을 뺀 안전 상한은 넘지 않아요. 20만 토큰 창이면 이 값이 30만이어도 13만 6천 토큰에서 압축해요.",
-    descEn: "Claude uses this many tokens when its percentage lands lower, but never above the window minus a 64K safety reserve. A 200K window compacts at 136K even with a 300K floor.",
+    descKo: "Codex 대화에 쓰는 압축 기준이에요.",
+    descEn: "Compaction threshold for Codex conversations.",
   },
   rateLimitWarningPct: {
     category: "usage", labelKo: "사용량 주의 표시 (%)", labelEn: "Usage warning at (%)", input: "number", min: 50, max: 99,

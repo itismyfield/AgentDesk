@@ -129,7 +129,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     pub async fn refresh_for_test(&mut self, provider: ShadowProvider) -> Result<(), WriterAlarm> {
         let bindings = self.bindings.as_ref();
         super::super::restart_end::refresh(&mut self.writer, &mut self.deriver, bindings, provider)
-            .await
+            .await?;
+        let openers = self.deriver.restart_projection().failed_openers();
+        self.sources.install_failures(openers);
+        Ok(())
     }
 
     /// Restores the actor's sources into its writer, deriver and owed queue.

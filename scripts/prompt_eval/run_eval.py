@@ -7,9 +7,11 @@ import sys
 from typing import Sequence
 
 if __package__:
+    from .assembler import attach_skill
     from .comparison import Comparison, Generator, Judge, compare, run_case
     from .dataset import Case, EvalError, external_file_path, load_dataset
 else:
+    from assembler import attach_skill
     from comparison import Comparison, Generator, Judge, compare, run_case
     from dataset import Case, EvalError, external_file_path, load_dataset
 
@@ -55,7 +57,8 @@ def prompts(location: str, cases: Sequence[Case], side: str, reserved: Path | No
         if root == reserved:
             raise EvalError("baseline cache must be separate from prompt files")
         if not root.is_dir():
-            return [read_prompt(root, f"{side} prompt")] * len(cases)
+            text = read_prompt(root, f"{side} prompt")
+            return [attach_skill(text, case.skill) if case.skill else text for case in cases]
     except (OSError, RuntimeError, ValueError):
         raise EvalError(f"cannot resolve {side} prompt location") from None
 
@@ -73,7 +76,8 @@ def prompts(location: str, cases: Sequence[Case], side: str, reserved: Path | No
             raise EvalError("baseline cache must be separate from prompt files")
         if source not in cache:
             cache[source] = read_prompt(source, where)
-        result.append(cache[source])
+        text = cache[source]
+        result.append(attach_skill(text, case.skill) if case.skill else text)
     return result
 
 
@@ -115,7 +119,7 @@ def builtin_adapters(unit_cost_usd: float | None) -> tuple[Generator, Judge]:
         from .adapters import ClaudeCliGenerator, DecisionApiJudge, LoopbackApi
     else:
         from adapters import ClaudeCliGenerator, DecisionApiJudge, LoopbackApi
-    return ClaudeCliGenerator(model="haiku"), DecisionApiJudge(
+    return ClaudeCliGenerator(), DecisionApiJudge(
         LoopbackApi.from_env(), unit_cost_usd=unit_cost_usd,
     )
 
@@ -139,6 +143,8 @@ def main(
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--negative-control", nargs="?", const="", metavar="CASE_ID")
     control.add_argument("--positive-control", action="store_true")
+    parser.add_argument("--positive-control-max-uncertain", type=int, default=5, metavar="N",
+                        help="uncertain cases a positive control may have and still pass (default: 5)")
     try:
         args = parser.parse_args(argv)
         source = args.dataset if args.dataset is not None else os.getenv(DATASET_ENV)
@@ -155,6 +161,8 @@ def main(
         cost = args.decision_unit_cost_usd
         if cost is not None and (not isfinite(cost) or cost < 0):
             raise EvalError("decision unit cost must be finite and nonnegative")
+        if args.positive_control_max_uncertain < 0:
+            raise EvalError("positive control max uncertain must be nonnegative")
         cases = load_dataset(source, REPOSITORY)
         if negative:
             if args.negative_control:
@@ -194,13 +202,16 @@ def main(
                              confirm_regressions=bool(args.adapter or args.confirm_regressions or control_name))
         report = comparison.report()
         failed = bool(comparison.regressions)
+        if negative:
+            failed = bool(comparison.uncertain) or not failed
+        elif args.positive_control:
+            failed = failed or len(comparison.uncertain) > args.positive_control_max_uncertain
         if control_name:
-            failed = bool(comparison.uncertain) or (not failed if negative else failed)
             report.update(control=control_name, control_status="failed" if failed else "passed")
         print(render(report, args.format))
         if failed:
             return 1
-        return 2 if comparison.uncertain else 0
+        return 2 if comparison.uncertain and not control_name else 0
     except EvalError as error:
         print(f"prompt eval: {error}", file=sys.stderr)
         return 2

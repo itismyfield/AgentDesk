@@ -39,7 +39,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired; warns once and ignores the value) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
-| `discord.secretary_channels` | live | `src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt) |
+| `discord.secretary_channels` | live | `src/config/agent_memory.rs` secretary_scope (live snapshot; exact posted channel only) |
 | `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (process-global map) |
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
@@ -47,6 +47,7 @@ seconds with content comparison, independently of native filesystem notification
 | `review_mcp_allowlist` | live | `src/config.rs` review_mcp_allowlist (legacy compatibility key, no runtime effect) |
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
+| `agents.*.kind` | live | `src/config/agent_memory.rs` secretary_scope (validated snapshot and resolved role per prompt; no session restart) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
@@ -112,16 +113,11 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
-| `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
-| `runtime.publication_permit_mode` | live | `src/services/discord/delivery_lease_cell/source_epoch_observer.rs` marker_if_enabled (current()) |
 | `runtime.relay_verdict_source` | live | `src/services/discord/health/reachability/composite.rs` relay_verdict_source (current()) |
 | `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_spawned_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_batch_limit` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
-| `runtime.context_compact_percent` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent |
 | `runtime.context_compact_percent_codex` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_codex |
-| `runtime.context_compact_percent_claude` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_claude |
-| `runtime.context_compact_lower_bound_tokens` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_lower_bound_tokens |
 | `runtime.context_compact_window_claude` | live | `src/services/claude_tui/session.rs` write_launch_script (validated snapshot per launch) |
 | `runtime.rate_limit_warning_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitWarningPct |
 | `runtime.rate_limit_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitDangerPct |
@@ -176,6 +172,8 @@ seconds with content comparison, independently of native filesystem notification
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |
 | `session_hosts` | restart | `src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots) |
+| `integrations.google_calendar` | restart | `src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot) |
+| `integrations.reminders` | restart | `src/services/reminders/worker.rs` (owner, worker, bridge and command marker policy captured at boot) |
 | `projects` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
 | `workspaces` | live | `src/server/routes/projects/mod.rs` Scope (validated snapshot per request) |
 | `config_hot_reload` | restart | `src/bootstrap.rs` prepare_dcserver_boot + `src/launch.rs` after_database_ready (watcher guard owned by bot/server lifetime) |

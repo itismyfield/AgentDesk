@@ -3,7 +3,7 @@
 #![cfg(unix)]
 use std::sync::Arc;
 
-use super::cold::{ColdFailure, NativeOwner, observe};
+use super::cold::{ColdFailure, Settled, Settler, observe};
 use super::refusal::{Attempt, Cause, Failure, NoKey};
 
 use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
@@ -71,30 +71,21 @@ pub async fn run(
     clock: Clock,
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
-    run_with_owner(mailbox, clock, leaf, None, None).await
+    let settler = Settler::Unowned(clock.clone());
+    run_with_owner(mailbox, clock, leaf, settler, None).await
 }
 
 async fn release(
     mailbox: &ChannelMailboxHandle,
-    owner: Option<NativeOwner>,
+    settler: Settler,
     key: AttemptRef,
     failure: &ColdFailure,
-    now: u64,
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
-    let Some(owner) = owner else {
-        return mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                if !died && owner.release_reserved(&key)? {
-                    return Ok(());
-                }
-                match owner.active_attempt() {
-                    Ok(active) if active == key => owner.settle(&key, false, now),
-                    _ => Ok(()),
-                }
-            })
-            .await;
+    let owner = match settler {
+        Settler::Native(owner) => owner,
+        #[cfg(any(test, feature = "test-support"))]
+        Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
     let mut store = owner.lock().await;
     let mut ended = store.release_unissued(mailbox, &key).await;
@@ -108,16 +99,16 @@ pub(super) async fn run_with_owner(
     mailbox: &ChannelMailboxHandle,
     clock: Clock,
     leaf: Leaf,
-    owner: Option<NativeOwner>,
+    settler: Settler,
     reserved: Option<AttemptRef>,
 ) -> Result<Completion, Failure> {
     let at = (clock(), clock.clone());
-    let observed = observe(mailbox, at, leaf, owner.clone(), reserved.as_ref()).await;
+    let observed = observe(mailbox, at, leaf, settler.clone(), reserved.as_ref()).await;
     let (identity, outcome) = match observed {
         Ok(observed) => observed,
         Err(failure) => {
             if let Some(key) = reserved
-                && let Err(error) = release(mailbox, owner, key, &failure, clock()).await
+                && let Err(error) = release(mailbox, settler, key, &failure).await
             {
                 tracing::warn!(%error, "an unsent attempt stays at the queue front");
             }
@@ -129,7 +120,7 @@ pub(super) async fn run_with_owner(
     };
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
-        let native_ticket = if let Some(native) = &outcome.native {
+        let native_ticket = if let Some(native) = outcome.settled.native() {
             let mut store = native.owner.lock().await;
             let ticket = store
                 .native_ticket(&native.id)
@@ -185,7 +176,7 @@ pub(super) async fn run_with_owner(
             })
             .await
             .map_err(Failure::before_key)?;
-        if let Some(native) = &outcome.native {
+        if let Some(native) = outcome.settled.native() {
             native
                 .owner
                 .lock()
@@ -205,23 +196,19 @@ pub(super) async fn run_with_owner(
             other => Completion::NotSent(NoKey::new(Cause::Other, format!("{other:?}"))),
         });
     }
-    if let Some(native) = &outcome.native {
-        native
+    match &outcome.settled {
+        Settled::Native(native) => native
             .owner
             .lock()
             .await
             .retain_native_custody(mailbox, &native.id)
             .await
-            .map_err(|error| format!("native original custody held: {error:?}"))?;
-    } else {
-        let delivered = matches!(completion, Completion::Submitted);
-        let now = clock();
-        mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                owner.settle(&parse(identity)?, delivered, now)
-            })
-            .await?;
+            .map_err(|error| format!("native original custody held: {error:?}"))?,
+        #[cfg(any(test, feature = "test-support"))]
+        Settled::Unowned(..) => {
+            let delivered = matches!(completion, Completion::Submitted);
+            unowned::settle(mailbox, parse(identity)?, delivered, clock()).await?;
+        }
     }
     crate::logging::intake_timing::settle(match &completion {
         Completion::Submitted => None,
@@ -283,6 +270,9 @@ mod codex;
 #[path = "effect/herdr_fixture_tests.rs"]
 mod herdr;
 #[cfg(any(test, feature = "test-support"))]
+#[path = "effect_unowned_test_support.rs"]
+mod unowned;
+#[cfg(any(test, feature = "test-support"))]
 pub use claude::pause_capture as pause_claude_capture;
 pub use claude::{BusyClaude, ProbeGuard};
 pub use codex::{BusyCodexHerdr, CodexInput};
@@ -290,7 +280,3 @@ pub use codex::{BusyCodexHerdr, CodexInput};
 #[cfg(test)]
 #[path = "effect_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "native_receipt_tests.rs"]
-mod native_receipt_tests;

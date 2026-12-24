@@ -8,7 +8,6 @@ pub(super) fn claim_card_memory(
     preferred_bot_key: &str,
     seed_content: &str,
     seed_hash: &str,
-    intent: StoreIntent,
 ) -> Result<CardClaim, String> {
     if let Some((message_id, bot_key)) = find_terminal_delivery_memory(scope, seed_hash)? {
         return Ok(CardClaim::Existing {
@@ -56,9 +55,7 @@ pub(super) fn claim_card_memory(
     }
     let exact_terminal_replay = scope.terminal_delivery_fingerprint.is_some()
         && row.terminal_delivery_fingerprint == scope.terminal_delivery_fingerprint;
-    if row.state == MemoryState::CardPosted
-        && (intent == StoreIntent::Promotion || exact_terminal_replay)
-    {
+    if row.state == MemoryState::CardPosted && exact_terminal_replay {
         return Ok(CardClaim::Existing {
             message_id: row
                 .message_id
@@ -70,7 +67,6 @@ pub(super) fn claim_card_memory(
     row.lease_expires_at = Some(lease_expires_at);
     row.last_error = None;
     let new_terminal_completion = row.state == MemoryState::CardPosted
-        && intent == StoreIntent::Observation
         && scope.terminal_delivery_fingerprint.is_some()
         && !exact_terminal_replay;
     let action = if new_terminal_completion {
@@ -104,7 +100,7 @@ pub(super) fn claim_card_memory(
         if row.terminal_delivery_fingerprint.is_none() {
             row.terminal_delivery_fingerprint = scope.terminal_delivery_fingerprint.clone();
         }
-        if intent == StoreIntent::Observation && row.post_started_at.is_none() {
+        if row.post_started_at.is_none() {
             row.rendered_content = seed_content.to_string();
             row.content_hash = seed_hash.to_string();
         }

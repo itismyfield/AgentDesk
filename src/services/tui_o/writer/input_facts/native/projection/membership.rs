@@ -101,7 +101,7 @@ impl Projection {
         }
         let mut executed = analysis.evidence;
         executed.retain(|e| {
-            e.disposition == Disposition::Executed
+            e.disposition.ran()
                 && e.membership_row.as_ref().is_some_and(|row| {
                     scoped.iter().any(|r| {
                         r.namespace == e.namespace

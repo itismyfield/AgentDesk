@@ -5,6 +5,8 @@
 
 S1의 `HerdrRootBefore.cfg`, `HerdrRootFixed.cfg`, `HerdrSameRoot.cfg`에는 S2 연결을 끄는 상수만 추가했다. 기대 위반 집합은 그대로다. Before는 claim 권리와 실제 start의 분리로 상태 수만 28→33이며 Fixed/SameRoot는 16/7로 유지된다. `HerdrSession.tla`·`HerdrSession.cfg`도 바꾸지 않았다.
 
+이후 #7651이 진행 중 턴의 행 파일과 이전 세대의 행을 정리하던 전이 `SettleRestartedInflight`를 없앴다. 모델의 `inflight`는 이제 메일박스에 남은 진행 중 턴이고, `quiet`는 메일박스와 Herdr 입장 판정을 읽는다. 아래 표의 좌표는 기준 SHA의 것이다.
+
 ## 검사 결과
 
 | 설정 | distinct states | 직접 TLC exit | 결과 |

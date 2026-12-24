@@ -108,39 +108,28 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             move |pool| prompt_manifest_retention(pool, retention.clone()),
         ),
         job("storage.target_sweep", 30 * DAY, 30, WorkerLocal, |_| {
-            jobs::target_sweep::run(jobs::target_sweep::Config::default_runtime())
+            jobs::target_sweep::run()
         }),
         job(
             "storage.worktree_orphan_sweep",
             HOUR,
             50,
             LeaderOnly,
-            |pool| {
-                jobs::worktree_orphan_sweep::run(
-                    jobs::worktree_orphan_sweep::Config::default_runtime(),
-                    Some(pool),
-                )
-            },
+            jobs::worktree_orphan_sweep::run,
         ),
         job(
             "storage.tmp_pipeline_sweep",
             DAY,
             65,
             WorkerLocal,
-            |pool| async move {
-                jobs::tmp_pipeline_sweep::run(
-                    jobs::tmp_pipeline_sweep::Config::default_runtime(),
-                    Some(&pool),
-                )
-                .await
-            },
+            |pool| async move { jobs::tmp_pipeline_sweep::run(Some(&pool)).await },
         ),
         job(
             "storage.hang_dump_cleanup",
             7 * DAY,
             70,
             WorkerLocal,
-            |_| jobs::hang_dump_cleanup::run(jobs::hang_dump_cleanup::Config::default_runtime()),
+            |_| jobs::hang_dump_cleanup::run(),
         ),
         job(
             "storage.db_retention",
@@ -148,7 +137,7 @@ fn job_table(retention: crate::config::PromptManifestRetentionConfig) -> Vec<Mai
             90,
             LeaderOnly,
             |pool| async move {
-                let report = jobs::db_retention::db_retention_job(&pool, false).await?;
+                let report = jobs::db_retention::db_retention_job(&pool).await?;
                 tracing::info!(
                     job = "storage.db_retention",
                     tables = ?report.summary(),
@@ -235,11 +224,12 @@ async fn prompt_manifest_retention(
     let report = crate::db::prompt_manifests::apply_retention_policy(&pool, &config, false)
         .await
         .map_err(|error| anyhow::anyhow!("prompt_manifest_retention failed: {error}"))?;
-    if report.trimmed_full_content > 0 {
+    if report.trimmed_full_content > 0 || report.deleted_manifests > 0 {
         tracing::info!(
             trimmed = report.trimmed_full_content,
+            deleted_manifests = report.deleted_manifests,
             horizon_at = ?report.horizon_at,
-            "[maintenance] prompt_manifest_retention trimmed full content"
+            "[maintenance] prompt_manifest_retention applied"
         );
     }
     Ok(())

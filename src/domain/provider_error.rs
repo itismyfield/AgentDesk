@@ -24,8 +24,29 @@ pub(crate) fn claude_result_error(row: &Value) -> Option<(String, FailureEvidenc
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureCause {
+    Limit,
+    Model,
+    Authentication,
+    Other,
+}
+
+impl FailureCause {
+    fn from_code(code: &str) -> Self {
+        match code {
+            "rate_limit" => Self::Limit,
+            "model_not_found" => Self::Model,
+            "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
+                Self::Authentication
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureEvidence {
-    Recorded(bool),
+    Recorded(FailureCause),
     Diagnostic(bool),
     Excluded,
 }
@@ -35,7 +56,7 @@ impl FailureEvidence {
         if row["isSidechain"] == true || row["message"]["stop_reason"] == "refusal" {
             Self::Excluded
         } else if let Some(code) = row.get("error").filter(|code| !code.is_null()) {
-            Self::Recorded(code.as_str() == Some("rate_limit"))
+            Self::Recorded(FailureCause::from_code(code.as_str().unwrap_or_default()))
         } else {
             Self::Diagnostic(diagnostic())
         }
@@ -51,7 +72,7 @@ impl FailureEvidence {
 
     pub(crate) fn limit(self) -> Option<bool> {
         match self {
-            Self::Recorded(limited) => Some(limited),
+            Self::Recorded(cause) => Some(cause == FailureCause::Limit),
             Self::Diagnostic(true) => Some(true),
             Self::Diagnostic(false) => None,
             Self::Excluded => Some(false),
@@ -185,56 +206,4 @@ pub(crate) fn has_account_quota_marker(diagnostic: &str) -> bool {
                     .is_some_and(|word| word == "not" || word.ends_with("n't"))
             })
         })
-}
-
-pub fn is_provider_outage(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    has_account_quota_marker(&lower)
-        || lower
-            .split(|c: char| !c.is_ascii_digit())
-            .any(|part| part == "429")
-        || [
-            "produced no output for",
-            "rate limit",
-            "rate_limit",
-            "rate-limit",
-            TEMPORARY_USAGE_LIMIT_MARKER,
-            "unresponsive",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-        || (lower.contains("tmux") && (lower.contains("dead") || lower.contains("not found")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_provider_outage;
-
-    #[test]
-    fn classify_provider_limits_without_generic_quota_false_positives() {
-        for error in [
-            "HTTP 429 Too Many Requests",
-            "rate_limit_error",
-            "RESOURCE_EXHAUSTED",
-            "You exceeded your current quota",
-            "You've hit your limit",
-            "usage limit reached",
-            "API Error: Server is temporarily limiting requests (not your usage limit) · The usage limit has been reached",
-            "AGY produced no output for 180 seconds",
-            "provider process is unresponsive",
-            "tmux session not found",
-        ] {
-            assert!(is_provider_outage(error), "{error}");
-        }
-        for error in [
-            "HTTP 401 invalid API key",
-            "permission denied",
-            "could not load quota settings",
-            "request id 14290 failed",
-            "context window exceeded",
-            "file not found",
-        ] {
-            assert!(!is_provider_outage(error), "{error}");
-        }
-    }
 }

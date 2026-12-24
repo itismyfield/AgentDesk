@@ -79,9 +79,6 @@ impl<I: HostIo> HostIo for Paused<I> {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.io.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.io.adopted(channel, provider);
     }
@@ -226,6 +223,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
             has_reply_boundary: true,
             dm_hint: Some(false),
             turn_kind: TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: true,
         },
         move || {

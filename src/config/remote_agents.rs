@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+pub const CALLABLE_SERVICE: &str = "dot";
 pub const LOCAL_BLOCKED: &str = "channel is bound to a remote mailbox";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -12,6 +13,8 @@ pub const LOCAL_BLOCKED: &str = "channel is bound to a remote mailbox";
 pub struct RemoteAgentsConfig {
     pub bindings: Vec<RemoteBinding>,
     pub mailbox: Option<Mailbox>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub callers: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -19,6 +22,8 @@ pub struct RemoteAgentsConfig {
 pub struct RemoteBinding {
     pub channel_id: u64,
     pub ingress_bot_user_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_bot: Option<String>,
     pub service: String,
 }
 
@@ -41,7 +46,13 @@ impl Mailbox {
 
 impl RemoteAgentsConfig {
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.mailbox.is_none()
+        self.bindings.is_empty() && self.mailbox.is_none() && self.callers.is_empty()
+    }
+
+    pub fn may_call(&self, agent: &str, service: &str) -> bool {
+        self.callers
+            .get(service)
+            .is_some_and(|agents| agents.iter().any(|allowed| allowed == agent))
     }
 
     pub(crate) fn validate(&self, cluster_enabled: bool) -> Result<()> {
@@ -56,6 +67,12 @@ impl RemoteAgentsConfig {
                     && m.local_only()
                     && (cluster_enabled || m.home_node == "single-node")),
             "remote_agents requires one mailbox with separate loopback addresses"
+        );
+        ensure!(
+            self.callers
+                .keys()
+                .all(|service| service == CALLABLE_SERVICE),
+            "remote_agents callers may only name the {CALLABLE_SERVICE} service"
         );
         let mut channels = HashSet::new();
         for binding in &self.bindings {
@@ -147,5 +164,25 @@ mod tests {
         config.validate(true).unwrap();
         config.bindings[1].channel_id = 1;
         assert!(config.validate(true).is_err());
+    }
+
+    #[test]
+    fn external_calls_are_refused_unless_an_agent_is_listed_for_dot() {
+        let mailbox = serde_json::json!({
+            "home_node": "home", "register": "127.0.0.1:43101", "replies": "127.0.0.1:43102"
+        });
+        let parse = |value| serde_json::from_value::<RemoteAgentsConfig>(value).unwrap();
+        assert!(!parse(serde_json::json!({"mailbox": mailbox})).may_call("asker", "dot"));
+        let listed = parse(serde_json::json!({"mailbox": mailbox, "callers": {"dot": ["asker"]}}));
+        listed.validate(true).unwrap();
+        assert!(listed.may_call("asker", "dot"));
+        assert!(!listed.may_call("stranger", "dot"));
+        assert!(!listed.may_call("asker", "grokbot"));
+        for refused in [
+            serde_json::json!({"mailbox": mailbox, "callers": {"grokbot": ["asker"]}}),
+            serde_json::json!({"callers": {"dot": ["asker"]}}),
+        ] {
+            assert!(parse(refused).validate(true).is_err());
+        }
     }
 }

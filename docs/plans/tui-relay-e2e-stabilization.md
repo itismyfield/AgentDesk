@@ -1,4 +1,5 @@
 # TUI Relay 안정화 — 이중 트랙 계획 (rev2)
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stale_resume.rs -->
 
 > 목적: Claude TUI / Codex TUI direct relay의 긴꼬리 버그를 통제. **Rust 단위/통합 트랙**으로 내부 로직(classifier/dedupe/chunking/offset/rehydrate)을 잠그고, **Python E2E smoke 트랙**으로 실제 Discord+tmux+restart 한 바퀴 관통만 검증.
 > 통과 기준: 두 트랙 각각의 grade 조건 모두 충족.

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::discord_mock::{BOT_ID, HistoryQuery};
 use super::stop_command_catch_up_e2e::{
-    assert_no_unhandled, hold_a_turn, queued_ids, recent_snowflake_base, stop_the_turn_with,
+    assert_no_unhandled, queued_ids, recent_snowflake_base, stop_the_turn_with,
 };
 use super::{PROVIDER_KEY, RelayE2eHarness};
 use crate::services::discord::catch_up::consumed_commands::test_gate::{self, Stage};
@@ -90,7 +90,7 @@ async fn a_command_consumed_after_classification_is_refused_at_the_commit() {
             } else {
                 harness.seed_channel_history(&history);
             }
-            let (_turn, token) = hold_a_turn(&harness, active).await;
+            let token = harness.hold_turn(active).await;
             if let Phase::Two = phase {
                 leave_the_scan_to_phase2(&harness, active, answered, missed);
                 harness.hold_next_history();

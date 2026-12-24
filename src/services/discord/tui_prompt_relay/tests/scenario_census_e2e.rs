@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use serde_yaml::Value;
 
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::session_backend::{StreamLineState, process_stream_line};
+use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 
 const SCENARIO_SUBDIR: &str = "tests/e2e/tui_relay/scenarios";
 const RUNNABLE_CLASS: &str = "fixture";
@@ -147,7 +147,7 @@ fn replay_claude(frames: &[Value]) -> String {
     for frame in frames {
         let line = to_json(frame).to_string();
         assert!(
-            process_stream_line(&line, &sender, &mut state),
+            process_claude_transcript_line(&line, &sender, &mut state),
             "production Claude parser closed the channel on {line}"
         );
     }

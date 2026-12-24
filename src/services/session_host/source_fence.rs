@@ -40,15 +40,6 @@ impl<'a> TmuxSourceAuthority<'a> {
     pub fn revision(&self) -> Option<u64> {
         crate::services::cluster::stream_relay::source_read_proof::revision(self.1)
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pin(
-        &self,
-    ) -> Option<crate::services::cluster::stream_relay::source_read_proof::SourcePin> {
-        crate::services::cluster::stream_relay::source_read_proof::SourcePin::capture(
-            self.1.to_owned(),
-        )
-    }
 }
 
 pub fn invalidate_session_temp_source(stem: &str) {

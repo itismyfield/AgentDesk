@@ -80,7 +80,6 @@ fn cancelled_turn() -> (
             stop: None,
             intent: state.user_stop.load(Ordering::SeqCst),
             escapes,
-            exit: seal_exit(&token, false, false),
             owns_mailbox: current
                 .cancel_token
                 .is_some_and(|current| Arc::ptr_eq(&current, &token)),
@@ -130,7 +129,6 @@ fn a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg() {
         stop: None,
         intent: true,
         escapes: 1,
-        exit: ExitDecision::Hold,
         owns_mailbox: true,
     };
     assert_eq!(live, expected);

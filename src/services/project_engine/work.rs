@@ -157,6 +157,10 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     let direct = |old: &&Run| old.worked() && (run.kind != Kind::Skip || old.agent().is_some());
     let mut worked = past(case, run).filter(direct);
     let judged = worked.clone().count();
+    let earlier = worked.clone().map(
+        |old| json!({"attempt": case.round(old), "outcome": old.outcome, "failures": old.failures}),
+    );
+    let earlier: Vec<_> = earlier.collect();
     let previous = worked.next_back().map(|old| {
         json!({
             "run_id": old.id, "attempt": case.round(old), "outcome": old.outcome,
@@ -173,7 +177,7 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
         },
         "instance": {"key": run.instance_key, "element": run.input.element},
         "inputs": inputs(case, run, api),
-        "feedback": feedback(case, run), "previous": previous,
+        "feedback": feedback(case, run), "previous": previous, "earlier": earlier,
     })
 }
 

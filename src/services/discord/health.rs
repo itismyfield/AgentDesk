@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -12,8 +13,6 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
-#[cfg(test)]
-pub(crate) use adk_engine::services::discord::health::relay_state;
 pub(crate) use adk_engine::services::discord::health::{health_port, state};
 
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
@@ -39,6 +38,7 @@ pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASON
 pub(in crate::services::discord) mod reachability;
 mod recovery;
 mod redaction;
+mod reply_bots;
 pub(crate) mod role_expected;
 pub(crate) mod runtime_registry;
 pub(in crate::services::discord) mod stale_sweep;
@@ -48,12 +48,10 @@ mod session_enrichment;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod thread_turn;
 pub(crate) mod waiting_inputs;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
-#[cfg(test)]
-pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
-mod thread_turn;
 pub(crate) use thread_turn::ThreadTurnRuntime;
 mod relay_snapshot;
 pub(in crate::services) mod turn_deliver;
@@ -87,17 +85,15 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
-    HerdrReadyClaude, InjectPane, claim_kinded, end_turn, inject_hook, queue_texts,
-    register_inject_runtime, register_inject_runtime_for_provider, start_without_gateway,
+    BusyChannel, HerdrReadyChannel, InjectPane, claim_kinded, end_turn, hold_busy_channel,
+    inject_hook, queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
+    start_without_gateway,
 };
 pub use turn_deliver::{HumanInputRequest, deliver_human_input};
 pub(crate) use turn_deliver::{InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input};
 pub(crate) use turn_deliver::{deliver_with_reply, preflight_human_input};
 #[cfg(test)]
-pub(crate) use turn_deliver::{
-    inflight_rows_for_tests, register_bot_auth_for_tests, seed_external_turn_row_for_tests,
-    set_human_input_auth_for_tests,
-};
+pub(crate) use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 // #5147: re-exported as a module (not as loose constants) so a consumer reads
 // `self_watchdog::TCP_TIMEOUT` — a name that says which timeout — rather than a
 // bare `TCP_TIMEOUT` at the health root.
@@ -215,22 +211,17 @@ pub struct HealthRegistry {
     registrations: AtomicU64,
     started_at: Instant,
     /// Wall-clock (Unix seconds) at which this dcserver process booted.
-    /// `started_at` is a monotonic `Instant` and cannot be compared against
-    /// the Unix timestamps parsed from inflight `updated_at` strings, so the
-    /// stall watchdog uses this field to grant a post-restart grace window:
-    /// an inflight row that went stale *before* the restart must not be
-    /// force-cleaned until the watcher has had a full staleness window after
-    /// boot to re-sync (#3041).
     started_at_unix: i64,
     /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,
     /// HTTP clients and identity caches keyed by stable utility-bot role.
     utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
+    reply_bots: std::sync::OnceLock<std::collections::BTreeMap<String, Arc<UtilityBotClient>>>,
 }
 
 struct UtilityBotRuntime {
     role: UtilityBotRole,
-    client: tokio::sync::Mutex<Arc<UtilityBotClient>>,
+    client: std::sync::Mutex<Arc<UtilityBotClient>>,
 }
 
 #[derive(Default)]
@@ -239,12 +230,50 @@ struct UtilityBotClient {
     user_id: tokio::sync::OnceCell<u64>,
 }
 
-impl UtilityBotRuntime {
-    async fn install(&self, http: Arc<serenity::Http>) {
-        *self.client.lock().await = Arc::new(UtilityBotClient {
+impl UtilityBotClient {
+    fn with_http(http: Arc<serenity::Http>) -> Arc<Self> {
+        Arc::new(Self {
             http: Some(http),
             ..Default::default()
-        });
+        })
+    }
+
+    fn for_token(clients: &mut HashMap<String, Arc<Self>>, token: String) -> Arc<Self> {
+        clients
+            .entry(format!("Bot {token}"))
+            .or_insert_with_key(|token| {
+                let http = adk_runtime::services::discord_http::build_serenity_http(token);
+                Self::with_http(Arc::new(http))
+            })
+            .clone()
+    }
+
+    async fn resolve_id(&self) -> UtilityBotUserIdResolution {
+        match self
+            .user_id
+            .get_or_try_init(|| async {
+                let http = self
+                    .http
+                    .as_ref()
+                    .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
+                http.get_current_user()
+                    .await
+                    .map(|user| user.id.get())
+                    .map_err(|_| UtilityBotUserIdResolution::Unavailable)
+            })
+            .await
+        {
+            Ok(id) => UtilityBotUserIdResolution::Resolved(*id),
+            Err(reason) => reason,
+        }
+    }
+}
+
+impl UtilityBotRuntime {
+    fn client(&self) -> std::sync::MutexGuard<'_, Arc<UtilityBotClient>> {
+        self.client
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn new(role: UtilityBotRole) -> Self {
@@ -278,17 +307,10 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 }
 
 impl HealthRegistry {
-    #[cfg(test)]
-    pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
-        self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
-    }
     pub fn new() -> Self {
         runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
-        // Recorded Herdr turn starts reach their durable rows through this writer.
-        super::inflight::install_turn_start_sink();
-        super::terminal_delivery_custody::install_runtime_reads();
         Self {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
@@ -296,6 +318,7 @@ impl HealthRegistry {
             started_at_unix: chrono::Utc::now().timestamp(),
             discord_http: tokio::sync::Mutex::new(Vec::new()),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
+            reply_bots: Default::default(),
         }
     }
 
@@ -314,7 +337,7 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> Option<Arc<serenity::Http>> {
-        self.utility_bot(role).client.lock().await.http.clone()
+        self.utility_bot(role).client().http.clone()
     }
 
     /// Test-only: installs a utility-bot client pointed at a mock Discord.
@@ -324,19 +347,13 @@ impl HealthRegistry {
         role: UtilityBotRole,
         http: Arc<serenity::Http>,
     ) {
-        self.utility_bot(role).install(http).await;
+        *self.utility_bot(role).client() = UtilityBotClient::with_http(http);
     }
 
     /// Test-only: resolves a utility bot to `id` for its current token without a Discord lookup.
     #[cfg(test)]
     pub(crate) async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        self.utility_bot(role)
-            .client
-            .lock()
-            .await
-            .user_id
-            .set(id)
-            .unwrap();
+        self.utility_bot(role).client().user_id.set(id).unwrap();
     }
 
     /// Snapshot the announce-role HTTP client. This role is where `Manage
@@ -436,19 +453,6 @@ impl HealthRegistry {
         self.registrations.load(Ordering::Acquire)
     }
 
-    #[cfg(all(test, unix))]
-    pub(in crate::services::discord) async fn shared_for_provider(
-        &self,
-        provider: &ProviderKind,
-    ) -> Option<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-    }
-
     pub(crate) async fn shared_for_provider_on_channel(
         &self,
         provider: &ProviderKind,
@@ -464,7 +468,7 @@ impl HealthRegistry {
         &self,
         channels: &[u64],
         deadline: tokio::time::Instant,
-    ) -> std::collections::HashMap<u64, Result<(), &'static str>> {
+    ) -> HashMap<u64, Result<(), &'static str>> {
         use tokio::time::{Instant, timeout_at};
         let expired = Err("ACP readiness deadline exceeded");
         let timed_out = || channels.iter().map(|&channel| (channel, expired)).collect();
@@ -540,15 +544,13 @@ impl HealthRegistry {
 
     /// Call once at startup before the axum server begins accepting requests.
     pub async fn init_bot_tokens(&self) {
+        let mut clients = HashMap::new();
         for runtime in &self.utility_bots {
             let bot_name = runtime.role.alias();
             let Some(token) = crate::credential::read_utility_bot_token(runtime.role) else {
                 continue;
             };
-            let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
-                &format!("Bot {token}"),
-            ));
-            runtime.install(http).await;
+            *runtime.client() = UtilityBotClient::for_token(&mut clients, token);
             let ts = chrono::Local::now().format("%H:%M:%S");
             let emoji = runtime.role.log_emoji();
             tracing::info!("  [{ts}] {emoji} {bot_name} bot loaded for /api/discord/send routing");
@@ -563,24 +565,8 @@ impl HealthRegistry {
         &self,
         role: UtilityBotRole,
     ) -> UtilityBotUserIdResolution {
-        let client = self.utility_bot(role).client.lock().await.clone();
-        match client
-            .user_id
-            .get_or_try_init(|| async {
-                let http = client
-                    .http
-                    .as_ref()
-                    .ok_or(UtilityBotUserIdResolution::Unconfigured)?;
-                http.get_current_user()
-                    .await
-                    .map(|user| user.id.get())
-                    .map_err(|_| UtilityBotUserIdResolution::Unavailable)
-            })
-            .await
-        {
-            Ok(id) => UtilityBotUserIdResolution::Resolved(*id),
-            Err(reason) => reason,
-        }
+        let client = self.utility_bot(role).client().clone();
+        client.resolve_id().await
     }
 }
 

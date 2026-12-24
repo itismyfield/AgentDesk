@@ -19,7 +19,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
     admit_and_finish_queued,
-    start_exact_retry,
     queued_head_inject_covers: super::queued_head_inject_covers,
     watch_queued_parent: |shared, http, provider, source| {
         super::intake_dispatch::boot_custody::watch_source((shared, http), provider, source, None, true);
@@ -27,10 +26,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     queued_head_ready: InjectOrigin::queued_head_ready,
     inject_queued_head,
     owned_original: super::input_payload::owned_original,
-    #[cfg(unix)]
-    capture_dormant_partial: |shared, row, output| {
-        Box::pin(crate::services::discord::tui_prompt_relay::capture_dormant_partial(shared, row, output))
-    },
     #[cfg(unix)]
     attach_restarted_herdr_source: |pool, row, channel, reader| {
         Box::pin(crate::services::discord::tui_prompt_relay::herdr_source::attach_restarted_herdr_source(
@@ -126,15 +121,6 @@ fn admit_and_finish_queued<'a>(
         sources,
         Box::pin(run),
     ))
-}
-
-fn start_exact_retry<'a>(
-    http: &'a Arc<poise::serenity_prelude::http::Http>,
-    shared: &'a Arc<SharedData>,
-    channel_id: ChannelId,
-    retry: crate::services::discord::replay_policy::ExactRetry,
-) -> PortFuture<'a, crate::services::discord::replay_policy::ExactHandoff> {
-    Box::pin(super::start_exact_retry(http, shared, channel_id, retry))
 }
 
 #[cfg(unix)]

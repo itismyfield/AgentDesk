@@ -23,24 +23,6 @@ enum_labels!(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RecoveryContextDetails {
-    pub source: String,
-    pub message_count: usize,
-    pub max_chars: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecoveryDetails {
-    pub reason: String,
-    pub recovery_action: String,
-    pub previous_session_key: Option<String>,
-    pub recovered_session_key: Option<String>,
-    pub recovery: Option<RecoveryContextDetails>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ContextCompactionDetails {
     pub before_pct: u64,
     pub after_pct: Option<u64>,
@@ -165,7 +147,6 @@ pub fn provider_session_fingerprint(provider_session_id: &str) -> String {
 pub enum TurnEvent {
     SessionFresh(SessionStrategyDetails),
     SessionResumed(SessionStrategyDetails),
-    SessionResumeFailedWithRecovery(RecoveryDetails),
     ContextCompacted(ContextCompactionDetails),
 }
 
@@ -180,11 +161,6 @@ impl TurnEvent {
         severity: TurnEventSeverity::Info,
         notify_user: false,
     };
-    pub const SESSION_RESUME_FAILED_WITH_RECOVERY_META: TurnEventMeta = TurnEventMeta {
-        kind: "session_resume_failed_with_recovery",
-        severity: TurnEventSeverity::Warn,
-        notify_user: true,
-    };
     pub const CONTEXT_COMPACTED_META: TurnEventMeta = TurnEventMeta {
         kind: "context_compacted",
         severity: TurnEventSeverity::Info,
@@ -195,18 +171,12 @@ impl TurnEvent {
         match self {
             Self::SessionFresh(_) => Self::SESSION_FRESH_META,
             Self::SessionResumed(_) => Self::SESSION_RESUMED_META,
-            Self::SessionResumeFailedWithRecovery(_) => {
-                Self::SESSION_RESUME_FAILED_WITH_RECOVERY_META
-            }
             Self::ContextCompacted(_) => Self::CONTEXT_COMPACTED_META,
         }
     }
 
     pub(crate) fn details_json(&self) -> Value {
         match self {
-            Self::SessionResumeFailedWithRecovery(details) => {
-                serde_json::to_value(details).unwrap_or_else(|_| json!({}))
-            }
             Self::ContextCompacted(details) => json!({
                 "before_pct": details.before_pct,
                 "after_pct": details.after_pct,
@@ -222,7 +192,6 @@ impl TurnEvent {
         match self {
             Self::SessionFresh(_) => None,
             Self::SessionResumed(_) => None,
-            Self::SessionResumeFailedWithRecovery(_) => Some("lifecycle.session_resume_failed"),
             Self::ContextCompacted(_) => Some("lifecycle.context_compacted"),
         }
     }
@@ -231,23 +200,6 @@ impl TurnEvent {
         match self {
             Self::SessionFresh(_) => None,
             Self::SessionResumed(_) => None,
-            Self::SessionResumeFailedWithRecovery(details) => {
-                let reason = non_empty_or(&details.reason, "공급자 응답 요약이 없습니다.");
-                let recovery = match non_empty_or(&details.recovery_action, "복구 정보가 없습니다.")
-                {
-                    "fresh_session_with_discord_history_context" => {
-                        "최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."
-                    }
-                    "fresh_session_without_recovery_context" => {
-                        "최근 Discord 대화를 복구하지 못했습니다."
-                    }
-                    action => action,
-                };
-                let notice = format!(
-                    "♻️ 이전 대화를 이어가지 못했습니다. {recovery} 이전 맥락이 빠졌다면 보충해 주세요. 사유는 다음과 같습니다. {reason}"
-                );
-                Some(notice.split_whitespace().collect::<Vec<_>>().join(" "))
-            }
             Self::ContextCompacted(details) => {
                 let after = details
                     .after_pct
@@ -343,12 +295,6 @@ pub struct TurnLifecyclePersistedEvent {
     pub notification_enqueued: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct LatestSessionLifecycleEvent {
-    pub kind: String,
-    pub details_json: Value,
-}
-
 pub async fn emit_turn_lifecycle(
     pool: &PgPool,
     event: TurnLifecycleEmit,
@@ -420,44 +366,6 @@ pub async fn emit_turn_lifecycle(
             .map_err(|error| anyhow!("decode turn lifecycle severity: {error}"))?,
         notify_user: meta.notify_user,
         notification_enqueued,
-    }))
-}
-
-pub async fn load_latest_session_lifecycle_event(
-    pool: &PgPool,
-    channel_id: &str,
-    turn_id: &str,
-) -> Result<Option<LatestSessionLifecycleEvent>> {
-    let row = sqlx::query(
-        "SELECT kind, details_json
-         FROM turn_lifecycle_events
-         WHERE channel_id = $1
-           AND turn_id = $2
-           AND kind IN (
-               'session_fresh',
-               'session_resumed',
-               'session_resume_failed_with_recovery'
-           )
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1",
-    )
-    .bind(channel_id)
-    .bind(turn_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| anyhow!("load latest session lifecycle event: {error}"))?;
-
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    Ok(Some(LatestSessionLifecycleEvent {
-        kind: row
-            .try_get::<String, _>("kind")
-            .map_err(|error| anyhow!("decode session lifecycle kind: {error}"))?,
-        details_json: row
-            .try_get::<Value, _>("details_json")
-            .map_err(|error| anyhow!("decode session lifecycle details_json: {error}"))?,
     }))
 }
 
@@ -538,22 +446,7 @@ mod tests {
     fn turn_event_metadata_is_compile_time_constant_backed() {
         assert!(!TurnEvent::SESSION_FRESH_META.notify_user);
         assert!(!TurnEvent::SESSION_RESUMED_META.notify_user);
-        assert!(TurnEvent::SESSION_RESUME_FAILED_WITH_RECOVERY_META.notify_user);
         assert!(TurnEvent::CONTEXT_COMPACTED_META.notify_user);
-
-        let recovery = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-            reason: "missing session transcript".to_string(),
-            recovery_action: "fresh_session".to_string(),
-            previous_session_key: Some("old-session".to_string()),
-            recovered_session_key: Some("new-session".to_string()),
-            recovery: None,
-        });
-        assert_eq!(
-            recovery.meta(),
-            TurnEvent::SESSION_RESUME_FAILED_WITH_RECOVERY_META
-        );
-        assert_eq!(recovery.meta().severity, TurnEventSeverity::Warn);
-        assert!(recovery.details_json()["recovery"].is_null());
     }
 
     #[test]
@@ -602,39 +495,6 @@ mod tests {
             resumed_details["fingerprint"],
             provider_session_fingerprint("provider-session-123")
         );
-
-        let recovery = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-            reason: "provider rejected\nresume token".to_string(),
-            recovery_action: "fresh_session_with_discord_history_context".to_string(),
-            previous_session_key: None,
-            recovered_session_key: Some("agentdesk-new".to_string()),
-            recovery: Some(RecoveryContextDetails {
-                source: "discord_recent_messages".to_string(),
-                message_count: 10,
-                max_chars: 300,
-            }),
-        });
-        assert_eq!(
-            recovery.notification_reason_code(),
-            Some("lifecycle.session_resume_failed")
-        );
-        let notice = recovery.notification_content().expect("resume notice");
-        assert_eq!(notice.lines().count(), 1, "{notice:?}");
-        assert!(notice.contains("최근 Discord 대화를 새 세션에 이어 붙일 예정입니다."));
-        assert!(notice.contains("provider rejected resume token"));
-
-        let unavailable = TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-            reason: "failed to fetch Discord history".to_string(),
-            recovery_action: "fresh_session_without_recovery_context".to_string(),
-            previous_session_key: None,
-            recovered_session_key: None,
-            recovery: None,
-        });
-        let notice = unavailable.notification_content().expect("resume notice");
-        assert_eq!(notice.lines().count(), 1, "{notice:?}");
-        assert!(notice.contains("최근 Discord 대화를 복구하지 못했습니다."));
-        assert!(notice.contains("이전 맥락이 빠졌다면 보충해 주세요."));
-        assert!(notice.contains("failed to fetch Discord history"));
 
         let compacted = TurnEvent::ContextCompacted(ContextCompactionDetails {
             before_pct: 91,
@@ -702,18 +562,12 @@ mod tests {
                 TurnLifecycleEmit::new(
                     "discord:42:420",
                     "42",
-                    TurnEvent::SessionResumeFailedWithRecovery(RecoveryDetails {
-                        reason: "session transcript missing".to_string(),
-                        recovery_action: "start fresh session".to_string(),
-                        previous_session_key: Some("agentdesk-old".to_string()),
-                        recovered_session_key: Some("agentdesk-new".to_string()),
-                        recovery: Some(RecoveryContextDetails {
-                            source: "discord_recent_messages".to_string(),
-                            message_count: 7,
-                            max_chars: 300,
-                        }),
+                    TurnEvent::ContextCompacted(ContextCompactionDetails {
+                        before_pct: 91,
+                        after_pct: Some(37),
+                        preserved_sections: vec!["Goal".to_string(), "Next".to_string()],
                     }),
-                    "resume failed; started fresh session",
+                    "context compacted",
                 )
                 .session_key("agentdesk-new")
                 .dispatch_id("dispatch-123"),
@@ -721,8 +575,8 @@ mod tests {
             .await?
             .expect("event should persist");
 
-            assert_eq!(persisted.kind, "session_resume_failed_with_recovery");
-            assert_eq!(persisted.severity, "warn");
+            assert_eq!(persisted.kind, "context_compacted");
+            assert_eq!(persisted.severity, "info");
             assert!(persisted.notify_user);
             assert_eq!(persisted.notification_enqueued, Some(true));
 
@@ -745,23 +599,13 @@ mod tests {
                 row.try_get::<Option<String>, _>("dispatch_id")?,
                 Some("dispatch-123".to_string())
             );
-            assert_eq!(
-                row.try_get::<String, _>("kind")?,
-                "session_resume_failed_with_recovery"
-            );
-            assert_eq!(row.try_get::<String, _>("severity")?, "warn");
-            assert_eq!(
-                row.try_get::<String, _>("summary")?,
-                "resume failed; started fresh session"
-            );
+            assert_eq!(row.try_get::<String, _>("kind")?, "context_compacted");
+            assert_eq!(row.try_get::<String, _>("severity")?, "info");
+            assert_eq!(row.try_get::<String, _>("summary")?, "context compacted");
             let details = row.try_get::<Value, _>("details_json")?;
-            assert_eq!(details["reason"], "session transcript missing");
-            assert_eq!(details["recoveryAction"], "start fresh session");
-            assert_eq!(details["previousSessionKey"], "agentdesk-old");
-            assert_eq!(details["recoveredSessionKey"], "agentdesk-new");
-            assert_eq!(details["recovery"]["source"], "discord_recent_messages");
-            assert_eq!(details["recovery"]["messageCount"], 7);
-            assert_eq!(details["recovery"]["maxChars"], 300);
+            assert_eq!(details["before_pct"], 91);
+            assert_eq!(details["after_pct"], 37);
+            assert_eq!(details["preserved_sections"], json!(["Goal", "Next"]));
 
             let outbox = sqlx::query(
                 "SELECT target, content, bot, source, reason_code, session_key
@@ -778,16 +622,14 @@ mod tests {
             );
             assert_eq!(
                 outbox.try_get::<Option<String>, _>("reason_code")?,
-                Some("lifecycle.session_resume_failed".to_string())
+                Some("lifecycle.context_compacted".to_string())
             );
             assert_eq!(
                 outbox.try_get::<Option<String>, _>("session_key")?,
                 Some("channel:42".to_string())
             );
             let content = outbox.try_get::<String, _>("content")?;
-            assert!(content.contains("♻️ 이전 대화를 이어가지 못했습니다."));
-            assert!(content.contains("사유는 다음과 같습니다. session transcript missing"));
-            assert!(content.contains("start fresh session"));
+            assert!(content.contains("이전 91% → 이후 37%"));
 
             pool.close().await;
             pg_db.drop().await;

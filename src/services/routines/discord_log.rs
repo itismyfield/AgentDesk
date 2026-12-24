@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow};
+use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -19,11 +20,36 @@ pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
-use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
+use thread_owner::{routine_thread_route, thread_owner_bot};
 
-#[cfg(test)]
-const RUN_LOG_SECTION_ORDER: [&str; 4] = ["started", "js_inputs", "js_action", "outcome"];
+type LogResult = std::result::Result<bool, String>;
+
+enum LogDedupe {
+    Standard,
+    AlertTtl(i64),
+    Persistent,
+}
+
+struct RoutineLogSubject<'a> {
+    store: Option<&'a RoutineStore>,
+    routine_id: &'a str,
+    routine_name: &'a str,
+    agent_id: Option<&'a str>,
+    thread_id: Option<&'a str>,
+}
+
+impl<'a> RoutineLogSubject<'a> {
+    fn new(store: &'a RoutineStore, routine: &'a RoutineRecord) -> Self {
+        Self {
+            store: Some(store),
+            routine_id: &routine.id,
+            routine_name: &routine.name,
+            agent_id: routine.agent_id.as_deref(),
+            thread_id: routine.discord_thread_id.as_deref(),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct RoutineDiscordLogger {
@@ -54,42 +80,28 @@ impl RoutineDiscordLogger {
         routine_id: &str,
         event: RoutineLifecycleEvent,
     ) -> RoutineDiscordLogStatus {
-        match store.get_routine(routine_id).await {
-            Ok(Some(routine)) => {
-                self.log_routine_event_with_store(store, &routine, event)
-                    .await
-            }
-            Ok(None) => RoutineDiscordLogStatus::failed(format!(
-                "routine {routine_id} not found while logging {}",
-                event.reason_code()
-            )),
-            Err(error) => RoutineDiscordLogStatus::failed(format!(
-                "failed to load routine {routine_id} for discord log: {error}"
-            )),
-        }
+        self.post_routine_event(store, routine_id, event)
+            .await
+            .into()
     }
 
-    pub async fn log_routine_event_with_store(
+    async fn post_routine_event(
         &self,
         store: &RoutineStore,
-        routine: &RoutineRecord,
+        routine_id: &str,
         event: RoutineLifecycleEvent,
-    ) -> RoutineDiscordLogStatus {
-        match self.routine_attention_in_thread(store, routine).await {
-            Ok(true) => {}
-            Ok(false) => return RoutineDiscordLogStatus::skipped(),
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
+    ) -> LogResult {
+        let reason_code = event.reason_code();
+        let routine = load_logged_routine(store, routine_id, reason_code).await?;
+        if !self.routine_attention_in_thread(store, &routine).await? {
+            return Ok(false);
         }
         self.log_to_routine_target(
-            Some(store),
-            &routine.id,
-            &routine.name,
-            routine.agent_id.as_deref(),
-            routine.discord_thread_id.as_deref(),
-            event.reason_code(),
-            &format!("routine:{}:{}", routine.id, event.reason_code()),
-            &routine_lifecycle_message(routine, event),
-            None,
+            RoutineLogSubject::new(store, &routine),
+            reason_code,
+            &format!("routine:{routine_id}:{reason_code}"),
+            &routine_lifecycle_message(&routine, event),
+            LogDedupe::Standard,
         )
         .await
     }
@@ -99,30 +111,10 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         outcome: &RoutineRunOutcome,
     ) -> RoutineDiscordLogStatus {
-        let routine = match store.get_routine(&outcome.routine_id).await {
-            Ok(value) => value,
-            Err(error) => {
-                let status = RoutineDiscordLogStatus::failed(format!(
-                    "failed to load routine {} for discord log: {error}",
-                    outcome.routine_id
-                ));
-                self.persist_run_log_status(store, &outcome.run_id, &status)
-                    .await;
-                return status;
-            }
-        };
-        let Some(routine) = routine else {
-            let status = RoutineDiscordLogStatus::failed(format!(
-                "routine {} not found while logging run {}",
-                outcome.routine_id, outcome.run_id
-            ));
-            self.persist_run_log_status(store, &outcome.run_id, &status)
-                .await;
-            return status;
-        };
-
-        let status = self.log_public_run_outcome(store, &routine, outcome).await;
-        if status.status != "skipped" {
+        let posted = self.log_public_run_outcome(store, outcome).await;
+        let skipped = posted == Ok(false);
+        let status = RoutineDiscordLogStatus::from(posted);
+        if !skipped {
             self.persist_run_log_status(store, &outcome.run_id, &status)
                 .await;
         }
@@ -134,40 +126,22 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         recovered: &RecoveredRoutineRun,
     ) -> RoutineDiscordLogStatus {
-        let in_thread = store.run_execution_mode(&recovered.run_id).await;
-        let in_thread = in_thread.map(|mode| run_attention_in_routine_thread(mode.as_deref()));
-        if !matches!(in_thread, Ok(true)) {
-            let status = match in_thread {
-                Err(error) => RoutineDiscordLogStatus::failed(error),
-                Ok(_) => RoutineDiscordLogStatus::skipped(),
-            };
-            self.persist_run_log_status(store, &recovered.run_id, &status)
-                .await;
-            return status;
+        let status: RoutineDiscordLogStatus = self.post_recovery(store, recovered).await.into();
+        self.persist_run_log_status(store, &recovered.run_id, &status)
+            .await;
+        status
+    }
+
+    async fn post_recovery(
+        &self,
+        store: &RoutineStore,
+        recovered: &RecoveredRoutineRun,
+    ) -> LogResult {
+        if !run_attention_in_thread(store, &recovered.run_id).await? {
+            return Ok(false);
         }
-        let message = recovery_message(recovered);
-        let status = if recovered
-            .discord_thread_id
-            .as_deref()
-            .and_then(channel_target_from_id)
-            .is_some()
-        {
-            self.log_to_routine_target(
-                Some(store),
-                &recovered.routine_id,
-                &recovered.name,
-                recovered.agent_id.as_deref(),
-                recovered.discord_thread_id.as_deref(),
-                "routine_recovery_resumed",
-                &format!(
-                    "routine:{}:run:{}:recovery",
-                    recovered.routine_id, recovered.run_id
-                ),
-                &message,
-                None,
-            )
-            .await
-        } else {
+        let thread_id = recovered.discord_thread_id.as_deref();
+        if thread_id.and_then(parse_channel_id).is_none() {
             // #5993: no operator fallback target; the interrupted run row and
             // this line are the record for a routine without a log thread.
             tracing::info!(
@@ -176,11 +150,25 @@ impl RoutineDiscordLogger {
                 run_id = %recovered.run_id,
                 "routine recovery has no discord thread; logging instead of posting"
             );
-            RoutineDiscordLogStatus::skipped()
-        };
-        self.persist_run_log_status(store, &recovered.run_id, &status)
-            .await;
-        status
+            return Ok(false);
+        }
+        self.log_to_routine_target(
+            RoutineLogSubject {
+                store: Some(store),
+                routine_id: &recovered.routine_id,
+                routine_name: &recovered.name,
+                agent_id: recovered.agent_id.as_deref(),
+                thread_id,
+            },
+            "routine_recovery_resumed",
+            &format!(
+                "routine:{}:run:{}:recovery",
+                recovered.routine_id, recovered.run_id
+            ),
+            &recovery_message(recovered),
+            LogDedupe::Standard,
+        )
+        .await
     }
 
     /// Alert the operator that `routine` has been stuck in `paused` for
@@ -198,162 +186,116 @@ impl RoutineDiscordLogger {
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
     ) -> RoutineDiscordLogStatus {
-        match self.routine_attention_in_thread(store, routine).await {
-            Ok(true) => {}
-            Ok(false) => return RoutineDiscordLogStatus::skipped(),
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        }
-
-        if routine
-            .discord_thread_id
-            .as_deref()
-            .and_then(channel_target_from_id)
-            .is_some()
-        {
-            return self
-                .log_actionable_to_routine_target_with_ttl(
-                    store,
-                    routine,
-                    paused_for_secs,
-                    dedupe_ttl_secs,
-                )
-                .await;
-        }
-
-        // No thread: never silently swallow the stall.
-        tracing::warn!(
-            routine_id = %routine.id,
-            routine = %routine.name,
-            paused_for_secs,
-            "routine paused stall has no discord thread; logging instead of alerting"
-        );
-        RoutineDiscordLogStatus::skipped()
+        self.post_stale_paused(store, routine, paused_for_secs, dedupe_ttl_secs)
+            .await
+            .into()
     }
 
-    async fn log_actionable_to_routine_target_with_ttl(
+    async fn post_stale_paused(
         &self,
         store: &RoutineStore,
         routine: &RoutineRecord,
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
-    ) -> RoutineDiscordLogStatus {
-        let message = stale_paused_message(routine, paused_for_secs);
-        let session_key = stale_paused_session_key(&routine.id);
+    ) -> LogResult {
+        if !self.routine_attention_in_thread(store, routine).await? {
+            return Ok(false);
+        }
+        let subject = RoutineLogSubject::new(store, routine);
+        if subject.thread_id.and_then(parse_channel_id).is_none() {
+            tracing::warn!(
+                routine_id = %routine.id,
+                routine = %routine.name,
+                paused_for_secs,
+                "routine paused stall has no discord thread; logging instead of alerting"
+            );
+            return Ok(false);
+        }
         self.log_to_routine_target(
-            Some(store),
-            &routine.id,
-            &routine.name,
-            routine.agent_id.as_deref(),
-            routine.discord_thread_id.as_deref(),
+            subject,
             STALE_PAUSED_REASON_CODE,
-            &session_key,
-            &message,
-            Some(dedupe_ttl_secs),
+            &stale_paused_session_key(&routine.id),
+            &stale_paused_message(routine, paused_for_secs),
+            LogDedupe::AlertTtl(dedupe_ttl_secs),
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn log_to_routine_target(
         &self,
-        store: Option<&RoutineStore>,
-        routine_id: &str,
-        routine_name: &str,
-        agent_id: Option<&str>,
-        discord_thread_id: Option<&str>,
+        subject: RoutineLogSubject<'_>,
         reason_code: &str,
         session_key: &str,
         content: &str,
-        alert_ttl: Option<i64>,
-    ) -> RoutineDiscordLogStatus {
-        let target = match self
-            .resolve_routine_log_target(
-                store,
-                routine_id,
-                routine_name,
-                agent_id,
-                discord_thread_id,
-            )
-            .await
-        {
-            Ok(Some(target)) => target,
-            Ok(None) => return RoutineDiscordLogStatus::skipped(),
-            Err(error) => return RoutineDiscordLogStatus::failed(error),
-        };
-
+        dedupe: LogDedupe,
+    ) -> LogResult {
         use crate::services::message_outbox::{
-            OutboxMessage, enqueue_outbox_pg, enqueue_outbox_pg_with_ttl,
+            OutboxMessage, enqueue_outbox_pg,
+            enqueue_outbox_pg_returning_id_with_persistent_dedupe, enqueue_outbox_pg_with_ttl,
+        };
+        let Some(target) = self.resolve_routine_log_target(&subject).await? else {
+            return Ok(false);
         };
         let message = OutboxMessage {
             target: &target.target,
             content,
-            bot: if alert_ttl.is_some() {
-                crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
-            } else {
-                &target.bot
+            bot: match dedupe {
+                LogDedupe::AlertTtl(_) => crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
+                LogDedupe::Standard | LogDedupe::Persistent => &target.bot,
             },
             source: "routine-runtime",
             reason_code: Some(reason_code),
             session_key: Some(session_key),
         };
-        let result = match alert_ttl {
-            Some(ttl) => enqueue_outbox_pg_with_ttl(&self.pool, message, ttl).await,
-            None => enqueue_outbox_pg(&self.pool, message).await,
-        };
-        match result {
-            Ok(_) => RoutineDiscordLogStatus::ok(),
-            Err(error) => RoutineDiscordLogStatus::failed(format!(
-                "failed to enqueue routine discord log: {error}"
-            )),
+        match dedupe {
+            LogDedupe::Standard => enqueue_outbox_pg(&self.pool, message).await.map(|_| ()),
+            LogDedupe::AlertTtl(ttl) => enqueue_outbox_pg_with_ttl(&self.pool, message, ttl)
+                .await
+                .map(|_| ()),
+            LogDedupe::Persistent => {
+                enqueue_outbox_pg_returning_id_with_persistent_dedupe(&self.pool, message)
+                    .await
+                    .map(|_| ())
+            }
         }
+        .map_err(|error| format!("failed to enqueue routine discord log: {error}"))?;
+        Ok(true)
     }
 
     async fn resolve_routine_log_target(
         &self,
-        store: Option<&RoutineStore>,
-        routine_id: &str,
-        routine_name: &str,
-        agent_id: Option<&str>,
-        discord_thread_id: Option<&str>,
+        subject: &RoutineLogSubject<'_>,
     ) -> Result<Option<RoutineLogTarget>, String> {
-        if let Some(target) = discord_thread_id.and_then(channel_target_from_id) {
-            let bot = match normalized_agent_id(agent_id) {
-                Some(agent_id) => match self.routine_thread_bot(routine_id, agent_id).await {
-                    Ok(bot) => bot,
-                    Err(error) => {
+        let agent_id = subject
+            .agent_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(thread_id) = subject.thread_id.and_then(parse_channel_id) {
+            let bot = match agent_id {
+                Some(agent_id) => self
+                    .routine_thread_bot(subject.routine_id, agent_id)
+                    .await
+                    .inspect_err(|error| {
                         tracing::warn!(
                             "routine thread log bot resolution failed for {agent_id}: {error}"
-                        );
-                        return Err(error);
-                    }
-                },
+                        )
+                    })?,
                 None => UtilityBotRole::Notify.alias().to_string(),
             };
-            return Ok(Some(RoutineLogTarget { target, bot }));
+            return Ok(Some(RoutineLogTarget::new(thread_id, bot)));
         }
-
-        let Some(agent_id) = normalized_agent_id(agent_id) else {
+        let Some(agent_id) = agent_id else {
             return Ok(None);
         };
-
-        if let (Some(store), Some(bot_http)) = (store, self.bot_http.as_deref()) {
+        if let (Some(store), Some(bot_http)) = (subject.store, self.bot_http.as_deref()) {
             match self
-                .resolve_or_create_log_thread(
-                    store,
-                    bot_http,
-                    routine_id,
-                    routine_name,
-                    agent_id,
-                    discord_thread_id,
-                )
+                .resolve_or_create_log_thread(store, bot_http, subject, agent_id)
                 .await
             {
-                Ok((target, bot)) => {
-                    return Ok(Some(RoutineLogTarget { target, bot }));
-                }
+                Ok(target) => return Ok(Some(target)),
                 Err(error) => {
                     tracing::warn!(
-                        routine_id,
+                        routine_id = subject.routine_id,
                         agent_id,
                         error = %error,
                         "routine discord thread setup failed; falling back to agent primary channel"
@@ -361,7 +303,6 @@ impl RoutineDiscordLogger {
                 }
             }
         }
-
         self.resolve_primary_log_target(agent_id).await.map(Some)
     }
 
@@ -373,97 +314,68 @@ impl RoutineDiscordLogger {
         let primary_channel = bindings
             .primary_channel()
             .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
-        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
-            .or_else(|| primary_channel.parse::<u64>().ok())
-            .ok_or_else(|| {
-                format!(
-                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-                )
-            })?;
+        let channel_id = log_channel_id(agent_id, &primary_channel)?;
         let provider = bindings.resolved_primary_provider_kind();
         if provider.is_none() {
             tracing::warn!(
                 "agent {agent_id} has no primary provider for routine log; trying fallback bots"
             );
         }
-        let candidates = routine_log_bot_candidates(
-            provider.as_ref().map(|provider| provider.as_str()),
-            Some(agent_id),
-        );
+        let provider = provider.as_ref().map(|provider| provider.as_str());
+        let candidates = routine_log_bot_candidates(provider, Some(agent_id));
         let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates)
             .await
             .inspect_err(|error| {
                 tracing::warn!("routine log bot resolution failed for {agent_id}: {error}")
             })?;
-        Ok(RoutineLogTarget {
-            target: format!("channel:{channel_id}"),
-            bot,
-        })
+        Ok(RoutineLogTarget::new(channel_id, bot))
     }
 
     async fn resolve_or_create_log_thread(
         &self,
         store: &RoutineStore,
         bot_http: &dyn RoutineBotHttpPort,
-        routine_id: &str,
-        routine_name: &str,
+        subject: &RoutineLogSubject<'_>,
         agent_id: &str,
-        existing_discord_thread_id: Option<&str>,
-    ) -> Result<(String, String)> {
-        let (choice, route, channels) = self.routine_thread_route(routine_id, agent_id).await?;
+    ) -> Result<RoutineLogTarget> {
+        let routine_id = subject.routine_id;
+        let (choice, route, channels) =
+            routine_thread_route(&self.pool, routine_id, agent_id).await?;
         let provider = &route.provider;
-        if let Some(thread_id) = existing_discord_thread_id.and_then(parse_channel_id) {
-            let bot = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id)
-                .await
-                .map_err(|unread| anyhow!(unread.message))?;
-            return Ok((format!("channel:{}", thread_id.get()), bot));
-        }
-
-        if let Some(saved_thread_id) = store
+        let saved_thread_id = store
             .get_routine(routine_id)
             .await
             .map_err(|error| anyhow!("load routine {routine_id} before routine log: {error}"))?
-            .and_then(|routine| routine.discord_thread_id)
-        {
-            if let Some(thread_id) = parse_channel_id(&saved_thread_id) {
-                let owner = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id);
-                match owner.await.map_err(|unread| unread.message) {
-                    Ok(bot) => return Ok((format!("channel:{}", thread_id.get()), bot)),
-                    Err(error) => {
-                        tracing::warn!(
-                            routine_id,
-                            thread_id = saved_thread_id,
-                            error = %error,
-                            "saved routine discord thread is not reusable; creating replacement"
-                        );
-                    }
+            .and_then(|routine| routine.discord_thread_id);
+        if let Some(thread_id) = saved_thread_id.as_deref().and_then(parse_channel_id) {
+            match thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id).await {
+                Ok(bot) => return Ok(RoutineLogTarget::new(thread_id, bot)),
+                Err(unread) => {
+                    tracing::warn!(
+                        routine_id,
+                        thread_id = %thread_id,
+                        error = %unread.message,
+                        "saved routine discord thread is not reusable; creating replacement"
+                    );
                 }
             }
         }
 
-        let primary_channel = &route.channel;
-        let parent_channel_id = crate::config::resolve_channel_alias(primary_channel)
-            .or_else(|| primary_channel.parse::<u64>().ok())
-            .ok_or_else(|| {
-                anyhow!(
-                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-                )
-            })?;
-        let title = routine_thread_title(routine_name, agent_id);
+        let parent_channel_id =
+            log_channel_id(agent_id, &route.channel).map_err(anyhow::Error::msg)?;
         let (thread_id, bot) = create_routine_thread(
             bot_http,
             provider.as_str(),
             agent_id,
-            poise::serenity_prelude::ChannelId::new(parent_channel_id),
-            &title,
+            parent_channel_id,
+            &routine_thread_title(subject.routine_name, agent_id),
         )
         .await?;
-        let thread_id_string = thread_id.get().to_string();
         store
-            .update_choice_discord_thread_id(routine_id, &thread_id_string, agent_id, &choice)
+            .update_choice_discord_thread_id(routine_id, &thread_id.to_string(), agent_id, &choice)
             .await
             .map_err(|error| anyhow!("persist routine discord_thread_id failed: {error}"))?;
-        Ok((format!("channel:{thread_id_string}"), bot))
+        Ok(RoutineLogTarget::new(thread_id, bot))
     }
 
     async fn persist_run_log_status(
@@ -485,25 +397,23 @@ impl RoutineDiscordLogger {
     }
 }
 
+impl From<LogResult> for RoutineDiscordLogStatus {
+    fn from(posted: LogResult) -> Self {
+        let status = match posted {
+            Ok(true) => "ok",
+            Ok(false) => "skipped",
+            Err(error) => return Self::failed(error),
+        };
+        Self {
+            status: status.to_string(),
+            warning_code: None,
+            warning: None,
+        }
+    }
+}
+
 impl RoutineDiscordLogStatus {
-    fn ok() -> Self {
-        Self {
-            status: "ok".to_string(),
-            warning_code: None,
-            warning: None,
-        }
-    }
-
-    fn skipped() -> Self {
-        Self {
-            status: "skipped".to_string(),
-            warning_code: None,
-            warning: None,
-        }
-    }
-
-    pub(super) fn failed(error: impl ToString) -> Self {
-        let warning = error.to_string();
+    fn failed(warning: String) -> Self {
         let warning_code = classify_warning(&warning);
         tracing::warn!(warning, warning_code, "routine discord log failed");
         Self {
@@ -519,21 +429,53 @@ struct RoutineLogTarget {
     bot: String,
 }
 
-fn parse_channel_id(value: &str) -> Option<poise::serenity_prelude::ChannelId> {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(poise::serenity_prelude::ChannelId::new)
+impl RoutineLogTarget {
+    fn new(channel_id: ChannelId, bot: String) -> Self {
+        Self {
+            target: format!("channel:{channel_id}"),
+            bot,
+        }
+    }
+}
+
+async fn load_logged_routine(
+    store: &RoutineStore,
+    routine_id: &str,
+    logging: &str,
+) -> Result<RoutineRecord, String> {
+    store
+        .get_routine(routine_id)
+        .await
+        .map_err(|error| format!("failed to load routine {routine_id} for discord log: {error}"))?
+        .ok_or_else(|| format!("routine {routine_id} not found while logging {logging}"))
+}
+
+async fn run_attention_in_thread(store: &RoutineStore, run_id: &str) -> LogResult {
+    let mode = store.run_execution_mode(run_id).await;
+    mode.map(|mode| run_attention_in_routine_thread(mode.as_deref()))
+        .map_err(|error| error.to_string())
+}
+
+fn parse_channel_id(value: &str) -> Option<ChannelId> {
+    let id = value.trim().parse::<u64>().ok()?;
+    (id != 0).then(|| ChannelId::new(id))
+}
+
+fn log_channel_id(agent_id: &str, channel: &str) -> Result<ChannelId, String> {
+    crate::config::channel_snowflake(channel)
+        .map(ChannelId::new)
+        .ok_or_else(|| {
+            format!("agent {agent_id} primary channel is invalid for routine log: {channel}")
+        })
 }
 
 async fn create_routine_thread(
     bot_http: &dyn RoutineBotHttpPort,
     provider_name: &str,
     agent_id: &str,
-    parent_channel_id: poise::serenity_prelude::ChannelId,
+    parent_channel_id: ChannelId,
     title: &str,
-) -> Result<(poise::serenity_prelude::ChannelId, String)> {
+) -> Result<(ChannelId, String)> {
     let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id).await?;
     let thread = parent_channel_id
         .create_thread(
@@ -628,12 +570,7 @@ impl RoutineLifecycleEvent {
     }
 
     fn label(self) -> &'static str {
-        match self {
-            Self::Attached => "attached",
-            Self::Paused => "paused",
-            Self::Resumed => "resumed",
-            Self::Detached => "detached",
-        }
+        self.reason_code().trim_start_matches("routine_")
     }
 }
 
@@ -685,18 +622,6 @@ fn routine_log_bot_candidates(provider_bot: Option<&str>, agent_id: Option<&str>
         candidates.push(bot.to_string());
     }
     candidates
-}
-
-fn normalized_agent_id(agent_id: Option<&str>) -> Option<&str> {
-    agent_id.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn channel_target_from_id(value: &str) -> Option<String> {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(|channel_id| format!("channel:{channel_id}"))
 }
 
 fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEvent) -> String {
@@ -777,31 +702,7 @@ mod tests {
     use super::super::store::ClaimedRoutineRun;
     use super::*;
     use chrono::Utc;
-    use serde_json::{Value, json};
-
-    fn render_run_log_sections(sections: &Value) -> String {
-        let Some(object) = sections.as_object() else {
-            return String::new();
-        };
-        let mut parts = Vec::new();
-        for key in RUN_LOG_SECTION_ORDER {
-            if let Some(section) = object.get(key).and_then(Value::as_str) {
-                parts.push(section.to_string());
-            }
-        }
-        let mut extra_keys: Vec<_> = object
-            .keys()
-            .filter(|key| !RUN_LOG_SECTION_ORDER.contains(&key.as_str()))
-            .cloned()
-            .collect();
-        extra_keys.sort();
-        for key in extra_keys {
-            if let Some(section) = object.get(&key).and_then(Value::as_str) {
-                parts.push(section.to_string());
-            }
-        }
-        parts.join("\n\n")
-    }
+    use serde_json::json;
 
     #[test]
     fn compact_caps_long_values() {
@@ -1249,36 +1150,6 @@ mod tests {
     }
 
     #[test]
-    fn render_run_log_sections_keeps_stable_order_and_sanitizes_code_fences() {
-        let sections = json!({
-            "outcome": "[2026] 루틴 실행 결과\n[기본]\nstatus: \"succeeded\"",
-            "started": "[2026] 루틴 실행 시작\n[기본]\nroutine: demo",
-            "js_action": "[2026] 루틴 JS 처리 결과\n[프롬프트]\nagent: ```danger```",
-            "js_inputs": "[2026] 루틴 JS 처리 준비\n[기본]\nobservations: 2"
-        });
-
-        let body = render_run_log_sections(&sections);
-
-        assert!(body.find("루틴 실행 시작").unwrap() < body.find("루틴 JS 처리 준비").unwrap());
-        assert!(body.find("루틴 JS 처리 준비").unwrap() < body.find("루틴 JS 처리 결과").unwrap());
-        assert!(body.find("루틴 JS 처리 결과").unwrap() < body.find("루틴 실행 결과").unwrap());
-
-        let message = routine_log_block_message("루틴 실행 로그", vec![("기록", vec![body])]);
-        assert!(message.contains("] 루틴 실행 로그\n```text\n"));
-        assert!(message.ends_with("\n```"));
-        assert_eq!(message.matches("```").count(), 2);
-        assert!(message.contains("agent: '''danger'''"));
-    }
-
-    #[test]
-    fn missing_agent_is_skipped_without_warning() {
-        let status = RoutineDiscordLogStatus::skipped();
-        assert_eq!(status.status, "skipped");
-        assert_eq!(status.warning_code, None);
-        assert_eq!(status.warning, None);
-    }
-
-    #[test]
     fn routine_log_bot_candidates_dedupes_and_keeps_notify_fallback() {
         assert_eq!(
             routine_log_bot_candidates(Some("codex"), Some("maker")),
@@ -1394,7 +1265,13 @@ mod tests {
         crate::logging::test_capture::pin_callsite_interest();
 
         let target = logger
-            .resolve_routine_log_target(None, "routine-1", "Routine", Some("log-agent"), None)
+            .resolve_routine_log_target(&RoutineLogSubject {
+                store: None,
+                routine_id: "routine-1",
+                routine_name: "Routine",
+                agent_id: Some("log-agent"),
+                thread_id: None,
+            })
             .with_subscriber(
                 tracing_subscriber::registry().with(AgentBindingSelects(selects.clone())),
             )

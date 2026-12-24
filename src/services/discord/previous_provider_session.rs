@@ -26,38 +26,6 @@ pub struct Selection<'a> {
     pub logical: Option<&'a str>,
 }
 
-pub(super) async fn reset_shared_for_retry(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    key: Option<&str>,
-    fallback: Option<&str>,
-) -> Option<String> {
-    let (stale, cwd) = {
-        let data = shared.core.lock().await;
-        let session = data.sessions.get(&channel);
-        (
-            session.and_then(|s| s.session_id.clone()),
-            session.and_then(|s| s.current_path.clone()),
-        )
-    };
-    let selection = Selection {
-        key,
-        session_id: stale.as_deref().or(fallback),
-        cwd: cwd.as_deref().map(Path::new),
-        ..Default::default()
-    };
-    record_resume_failure(shared, provider, channel, selection).await;
-    let mut data = shared.core.lock().await;
-    if let Some(session) = data.sessions.get_mut(&channel)
-        && session.session_id == stale
-    {
-        session.clear_provider_session();
-        shared.archive_replaced_session(provider, channel, (selection.session_id, None), None);
-    }
-    stale
-}
-
 pub async fn record_resume_failure(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -533,7 +501,7 @@ pub async fn expire_before_resume(
     {
         use crate::services::turn_host::TurnHost;
         let (vacated, row) = match &host {
-            TurnHost::NonTerminal | TurnHost::StreamJson => (turn.require_expired().await, None),
+            TurnHost::NonTerminal => (turn.require_expired().await, None),
             TurnHost::Herdr(plan) => (
                 turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
@@ -570,11 +538,8 @@ pub async fn expire_before_resume(
     }
     #[cfg(not(unix))]
     {
-        if !matches!(
-            host,
-            crate::services::turn_host::TurnHost::NonTerminal
-                | crate::services::turn_host::TurnHost::StreamJson
-        ) || !turn.still_expired().await
+        if !matches!(host, crate::services::turn_host::TurnHost::NonTerminal)
+            || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }
@@ -653,9 +618,6 @@ impl ExpiryTurn {
     }
 
     async fn quiet(&self) -> bool {
-        if !super::host_teardown_gate::expiry_inflight_empty(&self.provider, self.channel) {
-            return false;
-        }
         let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
             return self.current.is_none() && self.queued.is_none();
         };
@@ -1008,17 +970,12 @@ impl StoredExpiry {
         provider: ProviderKind,
         channel: ChannelId,
     ) -> bool {
-        let Ok(target) = crate::services::claude::herdr_turn::gate(record) else {
-            return false;
-        };
         let (logical, nonce) = (
             record.owner.logical_key.clone(),
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce), &|| {
-                target.foreground_idle(true)
-            })
+            recorded_idle(&provider, &self, (&logical, channel.get(), &nonce))
         })
         .await
         .unwrap_or(false)
@@ -1030,7 +987,6 @@ fn recorded_idle(
     provider: &ProviderKind,
     expiry: &StoredExpiry,
     (logical, channel, nonce): (&str, u64, &str),
-    foreground: &dyn Fn() -> Option<bool>,
 ) -> bool {
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
@@ -1058,9 +1014,6 @@ fn recorded_idle(
         old.as_ref()
             .is_some_and(|old| probe.names_source(&pin, old))
     }) {
-        return false;
-    }
-    if foreground() != Some(true) {
         return false;
     }
     let idle = match provider {

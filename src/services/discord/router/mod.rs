@@ -22,6 +22,8 @@ pub(in crate::services::discord) use intake_dispatch::abort_transient_watch_for_
 pub(in crate::services::discord) use intake_dispatch::boot_probe;
 use intake_dispatch::prepare_admitted_live_attachments;
 pub(super) use intake_dispatch::prepare_catch_up_uploads;
+#[cfg(test)]
+pub(in crate::services::discord) use intake_dispatch::replay_admission;
 pub(crate) use intake_dispatch::{
     IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, SourceDisposition,
     admit_queued_intake, admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake,
@@ -40,7 +42,7 @@ pub(super) use message_handler::{
     IntakeDeps, hosted_tui_promote_readiness_blocked, start_headless_turn,
     start_reserved_headless_turn, start_reserved_headless_turn_with_owner,
 };
-pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core, start_exact_retry};
+pub(crate) use message_handler::{IntakeRequest, execute_intake_turn_core};
 pub(in crate::services::discord) use ports::ROUTER_PORTS;
 pub(in crate::services::discord) use transition_wake::SessionTransitionCompletion;
 #[cfg(unix)]

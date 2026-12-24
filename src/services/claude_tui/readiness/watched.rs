@@ -1,7 +1,7 @@
 //! A wait's first look at its source, and what the end of its budget makes of it.
 use super::evidence::{self, Stamp};
 use super::source::Source;
-use super::{clear, ledger, observe};
+use super::{clear, dialog_open, ledger, observe};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,8 +22,8 @@ pub enum WaitCause {
     Running,
     Fenced,
     Pending,
-    Compact,
     OwnTurn,
+    Dialog,
 }
 
 /// One re-evaluation window, and how many a single wait may open.
@@ -94,6 +94,9 @@ impl Watched {
     }
 
     pub(crate) fn expired(&mut self) -> Expiry {
+        if dialog_open(&self.session) {
+            return Expiry::Waits(WaitCause::Dialog);
+        }
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
             // publish a source: retained with its resend ask instead of held for good.
@@ -191,11 +194,5 @@ impl Watched {
 /// What of ours is still open on a source. No entry after a look's own observation is nothing.
 pub(super) fn open_cause(entry: Option<&super::Entry>) -> Option<WaitCause> {
     let entry = entry?;
-    if entry.pending.is_some() {
-        Some(WaitCause::Pending)
-    } else if entry.compact_ticket.is_some() || entry.compact_done.is_some() {
-        Some(WaitCause::Compact)
-    } else {
-        None
-    }
+    entry.pending.is_some().then_some(WaitCause::Pending)
 }

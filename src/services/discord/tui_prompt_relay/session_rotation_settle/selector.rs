@@ -19,16 +19,6 @@ enum CacheStep {
     Kept,
 }
 
-/// Whether the channel selector followed the rotation on this pass.
-pub(super) enum Followed {
-    /// The cache and the stored selector follow the pane, or a user choice keeps them.
-    Done,
-    /// The channel row is missing, not this pane's, or could not be written.
-    Retry,
-    /// A turn holds the channel's session transition; nothing changed.
-    Busy,
-}
-
 /// Moves a cache still naming a session the pane left onto the new one.
 async fn follow_cached_selector(
     shared: &Arc<SharedData>,
@@ -90,46 +80,38 @@ async fn follow_channel_selector(
     runtime: &Arc<SharedData>,
     channel_id: ChannelId,
     rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
-    admitted: Option<&str>,
-) -> Followed {
+    admitted: &str,
+) -> bool {
     let Ok(_transition) = runtime
         .session_transition_locks
         .lock(channel_id)
         .try_lock_owned()
     else {
-        return Followed::Busy;
+        return false;
     };
-    let pool = runtime.pg_pool.as_ref();
-    let row = match pool {
-        Some(pool) => channel_row(pool, runtime, channel_id).await,
-        None => Ok(None),
+    let Some(pool) = runtime.pg_pool.as_ref() else {
+        return false;
     };
-    if let Some(nonce) = admitted {
-        let tmux = rotation.tmux_session_name.as_str();
-        let owned = matches!(&row, Ok(Some((_, HostedRecord::Known(execution))))
-            if execution.execution_nonce == nonce && execution.owner.logical_key == tmux);
-        if !owned {
-            return Followed::Retry;
-        }
+    let Ok(Some((row, HostedRecord::Known(execution)))) =
+        channel_row(pool, runtime, channel_id).await
+    else {
+        return false;
+    };
+    if execution.execution_nonce != admitted
+        || execution.owner.logical_key != rotation.tmux_session_name
+    {
+        return false;
     }
     if matches!(
         follow_cached_selector(runtime, channel_id, rotation).await,
         CacheStep::Kept
     ) {
-        return Followed::Done;
+        return true;
     }
-    let Some(pool) = pool else {
-        return Followed::Done;
-    };
     let new = rotation.new_session_id.as_str();
     let moved = crate::db::dispatched_sessions::rotation_selector::move_provider_selector_pg;
-    let stored = match row {
-        Ok(Some((row, _))) => moved(pool, row, &rotation.left_session_ids, new).await,
-        Ok(None) => Err("the channel has no sessions row".to_string()),
-        Err(error) => Err(error),
-    };
-    let Err(error) = stored else {
-        return Followed::Done;
+    let Err(error) = moved(pool, row, &rotation.left_session_ids, new).await else {
+        return true;
     };
     tracing::warn!(
         provider = "claude",
@@ -139,7 +121,7 @@ async fn follow_channel_selector(
         error,
         "stored provider selector did not move to the rotated Claude session; retrying"
     );
-    Followed::Retry
+    false
 }
 
 /// The bot runtime that owns `channel_id`: the idle loop runs on one bot's runtime, while the
@@ -156,18 +138,6 @@ async fn channel_runtime(
         }
         None => Some(shared.clone()),
     }
-}
-
-/// Follows the rotation on the settle pass's channel, on the bot runtime that owns it.
-pub(super) async fn follow_rotation_selector(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    rotation: &crate::services::tui_prompt_dedupe::ClaudeSessionRotation,
-) -> Followed {
-    let Some(runtime) = channel_runtime(shared, channel_id).await else {
-        return Followed::Retry;
-    };
-    follow_channel_selector(&runtime, channel_id, rotation, None).await
 }
 
 /// A Herdr pane without a watcher keeps its rotation; only its channel's selector follows, on the
@@ -189,8 +159,7 @@ pub(super) async fn follow_herdr_rotation_selector(
     let Some(runtime) = channel_runtime(shared, channel_id).await else {
         return;
     };
-    let followed = follow_channel_selector(&runtime, channel_id, rotation, Some(&nonce)).await;
-    if matches!(followed, Followed::Done) {
+    if follow_channel_selector(&runtime, channel_id, rotation, &nonce).await {
         let mark = crate::services::tui_prompt_dedupe::mark_claude_rotation_selector_followed;
         mark(tmux, &rotation.new_session_id);
     }

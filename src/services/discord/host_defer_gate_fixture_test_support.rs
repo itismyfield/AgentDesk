@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, pending, wire};
 use crate::services::discord::host_key_derivation::test_support::seed_row;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
-use crate::services::discord::{DiscordSession, SharedData, inflight};
+use crate::services::discord::{DiscordSession, SharedData};
 use crate::services::provider::ProviderKind;
 
 /// What the stored rows say about one session, as a host-checked caller reads them.
@@ -37,7 +37,7 @@ impl Case {
             Self::Stored(stored) => seed(pool, key, tmux_name, channel_id, stored).await,
             Self::Conflict => {
                 let foreign = wire(&pending(&owner("1"), "n9"));
-                inflight::seed_session_row_keyed(pool, key, channel_id, Some(foreign)).await;
+                crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(pool, key, channel_id, Some(foreign)).await;
             }
         }
     }

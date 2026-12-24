@@ -274,7 +274,7 @@ _post_deploy_smoke_check_wedges() {
 
 # <<< END wedge-check region (#5244)
 
-# Wait before snapshots or injection while recovery restores inflight identity (#5462).
+# Wait before snapshots or injection while startup recovery is still running (#5462).
 # Racing recovery can clear relay ownership; non-arrival is a coverage gap, not a finding.
 _post_deploy_smoke_wait_for_startup_recovery() {
     local budget="$POST_DEPLOY_SMOKE_RECOVERY_GATE_S"

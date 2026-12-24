@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
-pub const READABLE_VERSIONS: [u32; 6] = [1, 2, 3, 4, 5, 6];
+pub const READABLE_VERSIONS: [u32; 7] = [1, 2, 3, 4, 5, 6, 7];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -86,6 +86,8 @@ pub(crate) struct Recorded {
     pub usage: Option<crate::domain::token_usage::TurnTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_spans: Vec<crate::services::agy_acp::protocol::RecordedToolSpan>,
 }
 
 pub(crate) struct PlanStamp<'a> {
@@ -241,7 +243,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=6) && self.receipts.is_empty()
+                matches!(self.version, 2..=7) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -301,7 +303,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        matches!(self.version, 4..=6)
+        matches!(self.version, 4..=7)
             && (self.ended != Some(Stage::Cleared)
                 || (self.version >= 5
                     && self.attempt.is_none()
@@ -346,7 +348,10 @@ impl State {
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, plan.version, &self.recorded) {
             (1 | 2, 3, None) => plan.legacy_fingerprint,
-            (3, 3, Some(source)) | (4 | 5, 5, Some(source)) | (6, 6, Some(source))
+            (3, 3, Some(source))
+            | (4 | 5, 5, Some(source))
+            | (6, 6, Some(source))
+            | (7, 7, Some(source))
                 if source == plan.recorded =>
             {
                 plan.fingerprint
@@ -607,7 +612,7 @@ impl<'a> Journal<'a> {
         {
             return Ok(false);
         }
-        if !matches!(state.version, 5 | 6) || !state.valid_live() {
+        if !matches!(state.version, 5..=7) || !state.valid_live() {
             return Err(damage("invalid recorded journal for clear"));
         }
         if state.is_terminal() || (only_unsealed && state.sealed()) {
@@ -842,6 +847,22 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
         states.push(state);
     }
     Ok(states)
+}
+
+#[cfg(unix)]
+pub fn running_input(
+    root: &Path,
+    channel: u64,
+    origin: &str,
+) -> Result<Option<NonZeroU64>, StoreError> {
+    Ok(survey(root, channel)?
+        .iter()
+        .filter(|state| !state.is_terminal())
+        .find(|state| {
+            let mut inputs = state.live.iter().flat_map(|live| &live.inputs);
+            inputs.any(|input| input == origin)
+        })
+        .map(|state| state.lease().key.id))
 }
 
 impl TurnLease {

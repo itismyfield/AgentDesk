@@ -503,10 +503,6 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         // Nothing settled the captured turn: it still holds the channel.
         let active = test_turn::active(&shared, channel).await;
         assert!(active.is_some_and(|active| Arc::ptr_eq(&active, &token)));
-        assert_eq!(
-            test_turn::inflight(channel),
-            Some((51, Some("turn-a".into())))
-        );
 
         pool.close().await;
         db.drop().await;

@@ -49,6 +49,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 has_reply_boundary: false,
                 dm_hint: None,
                 turn_kind: TurnKind::Foreground,
+                prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
                 preserve_on_cancel: true,
             };
             assert_eq!(

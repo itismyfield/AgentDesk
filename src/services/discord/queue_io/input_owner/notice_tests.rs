@@ -5,7 +5,6 @@ use super::super::effect::{Completion, Leaf, PreparedPayload};
 use super::super::pump::submit_front;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::{Arc, Mutex};
@@ -148,19 +147,16 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
         restored_opaque, opaque_unsent,
         "adoption preserves the receipt"
     );
-    std::fs::write(dir.path().join("blocker"), "a file, not a directory").unwrap();
-    let broken = Registry::at(dir.path().join("blocker").join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "notice".into()),
-        broken,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 10_000),
     );
     assert_eq!(
         recovered.await,
         Ok(0),
-        "recovery preserves acknowledged notices despite the failed projection"
+        "recovery preserves acknowledged notices"
     );
     assert_eq!(posts(&pool).await, posted, "a restart posts nothing twice");
     pool.close().await;
@@ -192,12 +188,10 @@ async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
 
     let restarted = ChannelMailboxRegistry::default();
     let handle = restarted.handle(ChannelId::new(CHANNEL));
-    let history = Registry::at(dir.path().join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "expired".into()),
-        history,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 40_000),
     );
     assert_eq!(recovered.await, Ok(1));
@@ -258,12 +252,10 @@ async fn a_refusal_notice_enqueued_before_a_crash_is_reused_after_restart_pg() {
 
     let restarted = ChannelMailboxRegistry::default();
     let handle = restarted.handle(ChannelId::new(CHANNEL));
-    let history = Registry::at(dir.path().join("history.json"));
-    let recovered = super::super::recovery::recover(
+    let recovered = super::super::recovery::recover_owner(
         &handle,
         (file, "held".into()),
-        history,
-        Some(&pool),
+        Some((&pool, None)),
         ("claude", CHANNEL, 12_000),
     );
     assert_eq!(recovered.await, Ok(1));
@@ -318,6 +310,7 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
         })
     });
     Arc::new(Drive {
+        shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel: CHANNEL,
@@ -370,13 +363,11 @@ async fn expired_unattempted_input_leaves_boot_idle_and_the_next_input_delivers_
     let restart = ChannelMailboxRegistry::default();
     let handle = restart.handle(channel);
     let dir = tempfile::tempdir().unwrap();
-    let history = Registry::at(dir.path().join("history.json"));
     assert_eq!(
-        super::super::recovery::recover(
+        super::super::recovery::recover_owner(
             &handle,
             queue,
-            history,
-            Some(&pool),
+            Some((&pool, None)),
             ("claude", CHANNEL, 602_000)
         )
         .await,
@@ -627,13 +618,11 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     let mut last = None;
     for (boot, now) in [(0, 10_000_u64), (1, 10_000 + 86_400_000)] {
         let (registry, handle) = adopt().await;
-        let history = Registry::at(dir.path().join("history.json"));
         let queue = (file.clone(), "requeue".into());
-        let recovered = super::super::recovery::recover(
+        let recovered = super::super::recovery::recover_owner(
             &handle,
             queue,
-            history,
-            Some(&pool),
+            Some((&pool, None)),
             ("claude", CHANNEL, now),
         );
         assert_eq!(recovered.await, Ok(0), "boot {boot}: nothing owed");

@@ -54,7 +54,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 
 | Vector                                    | Retention                                   | Action                                                      | Maintenance Job                   | Cadence  |
 |-------------------------------------------|---------------------------------------------|-------------------------------------------------------------|-----------------------------------|----------|
-| `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`; 50 GB escape hatch                  | `storage.target_sweep`            | Monthly  |
+| `target/` (Cargo build outputs)           | 30 days since last access                   | `cargo sweep --time 30`                                      | `storage.target_sweep`            | Monthly  |
 | `~/.adk/release/worktrees/<id>/`          | While a live host pane or the channel's latest resumable session (30 days) uses it | `git worktree remove --force` + `rm -rf` on orphans           | `storage.worktree_orphan_sweep`   | Hourly   |
 | `artifacts/` files and PG `artifacts` rows of project runs | 14 days after the last upload, and only while no run or item input of a project that is not archived names the hash | Delete the row, then files without a row | `storage.project_files` | Daily |
 | `project-runs/*.log` (lock and stderr of a project tool call) | 14 days after the last call | Delete files older than the window | `storage.project_files` | Daily |
@@ -80,6 +80,7 @@ Each row is a (vector × action × job) tuple. If a vector is not in this table,
 | PG `turns`                                | 90 days                                     | Copy to `turns_archive` table, then `DELETE` (on `finished_at`) | `storage.db_retention`            | Weekly   |
 | PG `intake_outbox` (terminal statuses)    | `done` 7 days; `unknown`/`failed_pre_accept`/`failed_post_accept` 30 days; held custody (`routing_state='held'`) and replay-only receipt rows never count | Count candidates only (`intake_outbox:candidates=N`, per-status `status_candidates`; a COUNT ended by its 30 s `statement_timeout` or an operator cancel reports `candidates_cancelled`); no `DELETE` yet | `storage.db_retention` | Weekly |
 | PG `prompt_manifest_layers`               | 30 days                                     | `UPDATE full_content = NULL, is_truncated = TRUE` (preserves hashes) | `storage.prompt_manifest_retention`| Daily    |
+| PG `prompt_manifests` | Older than 90 days (on `created_at`) | Delete up to 1,000 oldest unlocked manifests per sweep only if every layer's `full_content` was already NULL. Layers are removed by cascade. Manifests first trimmed this sweep stay until a later sweep. | `storage.prompt_manifest_retention` | Daily |
 | PG `kanban_cards`                         | **Forever**                                 | None — intentional permanent history                         | —                                 | —        |
 | `dcserver.stdout.log`                         | 100 MB × 10 files by default            | Internal dcserver tracing writer rotates before append. Launchd stdout/stderr receive startup and error output only, with no periodic heartbeat. | Built into `logging.rs` startup    | Continuous |
 
@@ -90,12 +91,9 @@ one run record per host; every other job runs on the leader. Prompt-manifest
 retention lives in `src/db/prompt_manifests/retention.rs` (status API in
 `src/server/routes/prompt_manifest_retention.rs`).
 
-Config knobs (all live in `Config::default_runtime()` per job):
+The windows of the sweep jobs are constants in their job modules (`SWEEP_TIME_DAYS`,
+`MAX_AGE`, `MIN_AGE`). One retention window is configurable:
 
-- `target_sweep.sweep_time_days` — default 30.
-- `target_sweep.disk_threshold_bytes` — default 50 GB.
-- `hang_dump_cleanup.max_age` — default 14 days.
-- `worktree_orphan_sweep.dry_run` — default false in production, true in tests.
 - `prompt_manifest_retention.full_content_days` — default 30 days.
 
 ---
@@ -322,8 +320,7 @@ Expected on a fresh DB. If persisting beyond a week:
   `"storage.db_retention skipped (postgres pool unavailable)"` when the pool is
   `None`.
 - To inspect candidate rows, run the job's `WHERE` predicates as read-only
-  `SELECT COUNT(*)` queries; no dry-run trigger is exposed at runtime
-  (`db_retention_job(&pool, true)` is only reachable from tests).
+  `SELECT COUNT(*)` queries; the job has no dry-run mode.
 
 ### 6.4 Host disk keeps growing despite all jobs running green
 

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -38,8 +38,8 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
     }
     crate::domain::message_split::split_with_source_ranges(text)
         .into_iter()
+        .filter(|(payload, _)| !payload.trim().is_empty())
         .enumerate()
-        .filter(|(_, (payload, _))| !payload.trim().is_empty())
         .map(|(index, (payload, _))| RenderedActivity {
             ordinal,
             piece: SPEECH_PIECE + index,
@@ -265,11 +265,9 @@ impl<'a> LiveReplay<'a> {
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        execution: Uuid,
-        transcript: Option<&TranscriptSource>,
+        recorded: (Uuid, &[String], Option<&TranscriptSource>),
     ) {
-        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
-            .unwrap();
+        Self::reserve_recorded(root, gate, epoch, lease, recorded, None).unwrap();
     }
 
     pub(super) fn reserve_recorded(
@@ -327,7 +325,8 @@ impl<'a> LiveReplay<'a> {
         terminal: Option<&(u64, RecordedTerminal)>,
     ) -> Result<Vec<ThoughtPiece>, Error> {
         let channel = self.lease.key.destination.get();
-        self.record(visible_cards(root, channel, output, terminal))
+        let posted = self.posted_speech();
+        self.record(visible_cards(root, channel, output, terminal, &posted))
     }
 
     pub(super) fn record(&mut self, cards: Vec<VisibleCard>) -> Result<Vec<ThoughtPiece>, Error> {
@@ -354,6 +353,7 @@ impl<'a> LiveReplay<'a> {
             .expect("open live journal");
         CardChanges {
             hidden_through: live.hidden_through,
+            posted: self.posted_speech(),
             seen: live
                 .cards
                 .iter()
@@ -365,6 +365,14 @@ impl<'a> LiveReplay<'a> {
                 })
                 .collect(),
         }
+    }
+
+    fn posted_speech(&self) -> BTreeSet<usize> {
+        let speech = self
+            .cards()
+            .iter()
+            .filter(|card| card.piece >= SPEECH_PIECE);
+        speech.map(|card| card.body_offset).collect()
     }
 
     fn cards(&self) -> &[Card] {
@@ -528,21 +536,16 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let split = self
-            .cards()
-            .iter()
-            .rev()
-            .find(|card| card.piece >= SPEECH_PIECE)
-            .map(|card| card.body_offset)
-            .filter(|offset| full.is_char_boundary(*offset))
-            .unwrap_or(0);
+        let mut boundaries = self.posted_speech();
+        boundaries.retain(|offset| full.is_char_boundary(*offset));
+        let split = boundaries.last().copied().unwrap_or(0);
         let mut body = String::new();
         let (mut start, mut posted, mut stripped) = (0, 0, false);
-        let boundaries = prompt.output.activity.iter().map(|(offset, _)| *offset);
-        for end in boundaries
-            .filter(|end| !dialect.streams() || *end == split)
-            .chain([full.len()])
-        {
+        boundaries.insert(full.len());
+        if !dialect.streams() {
+            boundaries.extend(prompt.output.activity.iter().map(|(offset, _)| *offset));
+        }
+        for end in boundaries {
             if end > start {
                 let (part, removed) =
                     render_speech(&prompt.output, &prompt.output.reply_text(start, end));
@@ -565,7 +568,19 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if (dialect.streams() || stripped && !prompt.followup) && body.trim().is_empty() {
+        let cancelled = *stop == StopReason::Cancelled;
+        if body.trim().is_empty()
+            && (dialect.streams()
+                || cancelled
+                || !prompt.followup
+                    && (stripped
+                        || *stop == StopReason::EndTurn
+                            && prompt
+                                .output
+                                .activity
+                                .iter()
+                                .any(|(_, item)| matches!(item, Activity::Tool(_)))))
+        {
             posted = 0;
             body = "NO_REPLY".into();
         }
@@ -604,8 +619,8 @@ impl<'a> LiveReplay<'a> {
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            _ if dialect.streams() => {
-                let footer = if *stop != StopReason::Cancelled {
+            _ if dialect.streams() || cancelled => {
+                let footer = if !cancelled {
                     failed_footer(dialect)
                 } else if self.lease.key.is_autonomous(self.execution) {
                     format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")
@@ -640,8 +655,7 @@ impl<'a> LiveReplay<'a> {
                 with_notice(footer, done)
             },
             steered,
-            prompt.output.token_usage(),
-            prompt.output.model.as_ref().map(|model| model.id.clone()),
+            Some(&prompt.output),
         )
     }
 
@@ -664,14 +678,7 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(
-            0,
-            Terminal::Failed,
-            FAILED_FOOTER.into(),
-            Vec::new(),
-            None,
-            None,
-        )
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
     }
 
     fn save_seal(
@@ -680,8 +687,7 @@ impl<'a> LiveReplay<'a> {
         terminal: Terminal,
         footer: String,
         steered: Vec<u64>,
-        usage: Option<crate::db::turns::TurnTokenUsage>,
-        model: Option<String>,
+        output: Option<&TurnOutput>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -692,10 +698,31 @@ impl<'a> LiveReplay<'a> {
             },
             self.origin,
             Some(footer),
-            usage,
+            output.and_then(TurnOutput::token_usage),
         )
-        .map_err(damage)?
-        .with_model(model);
+        .and_then(|plan| {
+            let spans = self
+                .journal
+                .state()
+                .live
+                .as_ref()
+                .and_then(|live| live.transcript.as_ref())
+                .zip(output)
+                .filter(|_| plan.outcome() == crate::db::turns::TerminalOutcome::Completed)
+                .map(|(source, out)| {
+                    out.recorded_tool_spans(
+                        super::transcript_start(source).map(|start| start.timestamp_millis()),
+                    )
+                })
+                .unwrap_or_default();
+            plan.with_metadata(
+                output
+                    .and_then(|o| o.model.as_ref())
+                    .map(|model| model.id.clone()),
+                spans,
+            )
+        })
+        .map_err(damage)?;
         self.gate
             .admit(|now| (now == self.epoch).then(|| self.journal.seal(plan.stamp())))
             .flatten()
@@ -1040,10 +1067,15 @@ fn publication(existing: bool, hidden: Option<usize>, ordinal: usize, show: bool
 
 pub(super) struct CardChanges {
     hidden_through: Option<usize>,
+    posted: BTreeSet<usize>,
     seen: HashMap<(usize, usize), Option<String>>,
 }
 
 impl CardChanges {
+    pub(super) fn posted(&self) -> &BTreeSet<usize> {
+        &self.posted
+    }
+
     pub(super) fn retain(&mut self, card: &mut VisibleCard) -> bool {
         let activity = &card.activity;
         let key = (activity.ordinal, activity.piece);
@@ -1067,6 +1099,9 @@ impl CardChanges {
                     return false;
                 }
                 previous.clone_from(&activity.payload);
+                if activity.piece >= SPEECH_PIECE {
+                    self.posted.insert(activity.body_offset);
+                }
                 card.show = true;
                 true
             }
@@ -1085,6 +1120,7 @@ pub(super) fn visible_cards(
     channel: u64,
     output: &TurnOutput,
     terminal: Option<&(u64, RecordedTerminal)>,
+    posted: &BTreeSet<usize>,
 ) -> Vec<VisibleCard> {
     let finished = matches!(
         terminal,
@@ -1095,7 +1131,7 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, |ordinal, end, text| {
+    let cards = output.render_with_speech(finished, posted, |ordinal, end, text| {
         speech_cards(ordinal, end, &render_speech(output, text).0)
     });
     if cards.is_empty() {

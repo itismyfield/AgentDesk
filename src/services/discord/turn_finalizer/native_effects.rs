@@ -1,33 +1,19 @@
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-};
-
 use poise::serenity_prelude::MessageId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Instrument;
 
 use super::cleanup::schedule_input_reaction;
-use super::native_control::capture_effect_row;
+use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::native_completion::{
     CompletionPayload, classifier_refusal, post_terminal_idle,
 };
 use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::db::turns::TerminalOutcome;
-use crate::domain::human_input::native_source::Execution;
-use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::{
-    adk_session::build_namespaced_session_key,
-    inflight::{self, InflightEpisodePin, InflightTurnState, PersistedHostLocator},
-    receipt_settle,
-    runtime_store::durable_publish::{FlushStatus, flush_chain_before_publish},
-    safety_refusal_card,
-    turn_view_reconciler::TurnViewTarget,
+    receipt_settle, safety_refusal_card, turn_view_reconciler::TurnViewTarget,
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
@@ -38,16 +24,6 @@ use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
 };
-
-fn release_session_key(
-    token_hash: &str,
-    provider: &ProviderKind,
-    row: Option<&InflightTurnState>,
-    session: Option<&str>,
-) -> Option<String> {
-    row.and_then(|row| row.session_key.clone())
-        .or_else(|| session.map(|name| build_namespaced_session_key(token_hash, provider, name)))
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn port_for_tests(
@@ -72,7 +48,6 @@ pub fn capture_evidence(
     owner: &Attempt,
     attempt: &AttemptId,
     evidence: &Evidence,
-    row: Option<InflightTurnState>,
     classifier: Option<[u64; 2]>,
     transcript_version: Option<crate::db::session_transcripts::NativeTranscriptRevision>,
     active: bool,
@@ -103,7 +78,7 @@ pub fn capture_evidence(
 
     if matches!(
         evidence.disposition,
-        LegacyDisposition::Executed | LegacyDisposition::Cancelled
+        LegacyDisposition::Executed | LegacyDisposition::Failed | LegacyDisposition::Cancelled
     ) {
         let bound = owner
             .phase
@@ -176,6 +151,7 @@ pub fn capture_evidence(
     } else {
         match evidence.disposition {
             LegacyDisposition::Executed => Disposition::Executed,
+            LegacyDisposition::Failed => Disposition::Failed,
             LegacyDisposition::Cancelled => Disposition::Cancelled,
             LegacyDisposition::WithdrawnNotExecuted => Disposition::Withdrawn,
             LegacyDisposition::TransferredUnverified => Disposition::Transferred,
@@ -184,31 +160,17 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some())
-    .then(|| CompletionPayload::capture_digest(evidence))
-    .flatten();
+    let transcript_digest = (disposition.ran() && attribution.owning_episode.is_some())
+        .then(|| CompletionPayload::capture_digest(evidence))
+        .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
         transcript_version,
         classifier_view: None,
     };
-    let confirmed_at = row
-        .as_ref()
-        .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
-        .unwrap_or_else(chrono::Utc::now);
-    let mut origins = row
-        .as_ref()
-        .and_then(|row| {
-            row.provider_kind().map(|provider| {
-                receipt_settle::receipt_origins(row, &provider, terminal_outcome(disposition))
-            })
-        })
-        .unwrap_or_default();
-    if row.is_none()
-        && let Some(episode) = &attribution.owning_episode
-    {
+    let mut origins: Vec<String> = Vec::new();
+    if let Some(episode) = &attribution.owning_episode {
         origins = serde_json::from_value(
             episode
                 .extra
@@ -217,7 +179,7 @@ pub fn capture_evidence(
                 .clone(),
         )
         .map_err(|e| e.to_string())?;
-        if disposition == Disposition::Executed {
+        if disposition.ran() {
             let ids: Vec<_> = attribution
                 .original_group()
                 .1
@@ -247,12 +209,9 @@ pub fn capture_evidence(
         command,
         EffectCapture {
             joined: Vec::new(),
-            row: row
-                .map(capture_effect_row)
-                .transpose()
-                .map_err(|error| error.to_string())?,
+            row: None,
             origins,
-            confirmed_at,
+            confirmed_at: chrono::Utc::now(),
             reason,
             proof: Some(serde_json::to_value(proof).map_err(|error| error.to_string())?),
         },
@@ -312,7 +271,9 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     match disposition {
         Disposition::Executed | Disposition::ClosedEpisode => TerminalOutcome::Completed,
         Disposition::Withdrawn | Disposition::Cancelled => TerminalOutcome::Cancelled,
-        Disposition::Transferred | Disposition::OperatorReleased => TerminalOutcome::Failed,
+        Disposition::Transferred | Disposition::OperatorReleased | Disposition::Failed => {
+            TerminalOutcome::Failed
+        }
         Disposition::Abstained => TerminalOutcome::Empty,
     }
 }
@@ -328,9 +289,7 @@ impl crate::services::discord::shared_state::ChannelOwners {
                 drive: |shared, owner, id| {
                     Box::pin(async move { NativeEffectPorts::new(shared).drive(owner, id).await })
                 },
-                cancel: |owner, id, row| {
-                    Box::pin(super::native_control::cancel_owned(owner, id, row))
-                },
+                cancel: |owner, id| Box::pin(super::native_control::cancel_owned(owner, id)),
             },
         )
     }
@@ -372,9 +331,7 @@ impl<'a> NativeEffectPorts<'a> {
             .as_ref()
             .ok_or("native effect original missing")?
             .original_group();
-        let confirmation = self
-            .run(store.runtime_base(), &claim, None, &original, false)
-            .await?;
+        let confirmation = self.run(&claim, None, &original, false).await?;
         let wake = (step == EffectStep::QueueEligible).then(|| {
             (
                 claim.channel(),
@@ -405,7 +362,7 @@ impl<'a> NativeEffectPorts<'a> {
     ) -> Result<bool, String> {
         let _driver = channel.drive.lock().await;
         loop {
-            let (claim, base, original, channel_id) = {
+            let (claim, original, channel_id) = {
                 let mut owner = channel.lock().await;
                 let Some(input) = owner.settlement().attempt(id) else {
                     return Ok(false);
@@ -452,12 +409,7 @@ impl<'a> NativeEffectPorts<'a> {
                     .await
                     .map_err(|error| format!("{error:?}"))?
                     .ok_or("committed native effect claim missing")?;
-                (
-                    claim,
-                    owner.runtime_base().to_path_buf(),
-                    original,
-                    channel_id,
-                )
+                (claim, original, channel_id)
             };
             let result = if ended
                 && matches!(
@@ -466,28 +418,13 @@ impl<'a> NativeEffectPorts<'a> {
                 ) {
                 EffectConfirmation::Done
             } else {
-                self.run(&base, &claim, Some(channel), &original, ended)
-                    .await?
+                self.run(&claim, Some(channel), &original, ended).await?
             };
             if matches!(
                 claim.step(),
                 EffectStep::ObserveAck | EffectStep::ReleaseLease
             ) {
                 self.settle_original(channel_id, original, false).await?;
-            }
-            if claim.step() == EffectStep::ReleaseLease
-                && let EffectReason::OperatorReleased {
-                    hold_bound_notice: Some(id),
-                } = &claim.capture().reason
-            {
-                let (token, id) = (self.shared.token_hash.clone(), *id);
-                tokio::task::spawn_blocking(move || {
-                    crate::services::discord::queue_io::retained_notice::confirm_native_hold_bound(
-                        &token, id,
-                    )
-                })
-                .await
-                .map_err(|error| error.to_string())??;
             }
             let can_receive = matches!(
                 claim.step(),
@@ -514,7 +451,7 @@ impl<'a> NativeEffectPorts<'a> {
                     && matches!(input.phase.control(), Some(Control::Cancelled { .. }))
                 {
                     let key = TurnKey::new(ChannelId::new(channel_id), message, generation);
-                    schedule_input_reaction(self.shared, key, false, "native_cancelled_release");
+                    schedule_input_reaction(self.shared, key, "native_cancelled_release");
                 }
                 !ended && can_receive && state.has_pending_reactions()
             };
@@ -574,7 +511,6 @@ impl<'a> NativeEffectPorts<'a> {
 
     async fn run(
         &self,
-        base: &std::path::Path,
         claim: &EffectClaim,
         owner: Option<&ChannelOwner>,
         original: &OriginalGroup,
@@ -597,27 +533,13 @@ impl<'a> NativeEffectPorts<'a> {
                 );
                 return Ok(Confirm::Done);
             }
-            Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
+            Step::Projection => return Ok(Confirm::ProjectionRetired),
+            Step::TerminalReceipt | Step::ReleaseLease => {}
         }
-        let native = claim.capture().row.is_none();
-        let row = if native {
-            completion_context(self.shared, claim)?
-        } else {
-            claim_row(claim)?
-        };
-        let projection = || {
-            let exact = serde_json::to_vec(&(
-                claim.attempt(),
-                &claim.target().execution_nonce,
-                &row.updated_at,
-                row.save_generation,
-            ))
-            .map_err(|error| error.to_string())?;
-            Ok::<_, String>(blake3::hash(&exact))
-        };
         match claim.step() {
             Step::TerminalReceipt => {
-                let transcript = (claim.outcome().disposition == Disposition::Executed)
+                let turn = ExecutionContext::of_claim(&self.shared.provider, claim)?;
+                let transcript = (claim.outcome().disposition.ran())
                     .then(|| claim_proof(claim))
                     .transpose()?;
                 let pool = self
@@ -627,7 +549,7 @@ impl<'a> NativeEffectPorts<'a> {
                     .ok_or("native receipt storage unavailable")?;
                 receipt_settle::commit_native_receipt(
                     pool,
-                    &row,
+                    &turn,
                     &claim.capture().origins,
                     claim.capture().confirmed_at,
                     terminal_outcome(claim.outcome().disposition),
@@ -652,7 +574,7 @@ impl<'a> NativeEffectPorts<'a> {
                     transcript
                         .persist_exact(
                             self.shared,
-                            &row,
+                            &turn,
                             owner.map(|value| (value, claim.attempt())),
                             transcript_version.as_ref(),
                             &session,
@@ -662,56 +584,11 @@ impl<'a> NativeEffectPorts<'a> {
                 } else {
                     Default::default()
                 };
-                if native || claim.outcome().disposition != Disposition::OperatorReleased {
-                    post_terminal_idle(self.shared, &row, usage).await;
-                }
+                post_terminal_idle(self.shared, &turn, usage).await;
                 Ok(Confirm::Done)
             }
-            Step::Projection if native || ended => Ok(EffectConfirmation::ProjectionRetired),
-            Step::Projection => {
-                let effect = Some(projection()?);
-                let shared = Arc::clone(self.shared);
-                let base = base.to_path_buf();
-                tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))
-                    .await
-                    .map_err(|error| error.to_string())?
-            }
-            Step::ReleaseLease if native || ended => {
-                super::native_control::release_lease(self.shared, claim, &row, original, ended)
-                    .await
-            }
             Step::ReleaseLease => {
-                let effect = projection()?;
-                let base = base.to_path_buf();
-                let row = tokio::task::spawn_blocking(move || {
-                    discard_projection(&base, &row, effect)?;
-                    Ok::<_, String>(row)
-                })
-                .await
-                .map_err(|error| error.to_string())??;
-                let confirmation =
-                    super::native_control::release_lease(self.shared, claim, &row, original, ended)
-                        .await?;
-                if claim.outcome().disposition == Disposition::OperatorReleased
-                    && let Some(pool) = &self.shared.pg_pool
-                    && let Some(session) = release_session_key(
-                        &self.shared.token_hash,
-                        &self.shared.provider,
-                        Some(&row),
-                        row.tmux_session_name.as_deref(),
-                    )
-                {
-                    let episode = claim.episode().ok_or("native release without a primary")?;
-                    crate::db::dispatched_sessions::idle_released_turn_pg(
-                        pool,
-                        &session,
-                        self.shared.provider.as_str(),
-                        &episode.turn_nonce,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
-                }
-                Ok(confirmation)
+                super::native_control::release_lease(self.shared, claim, original, ended).await
             }
             _ => Err("unsupported native effect".into()),
         }
@@ -815,261 +692,6 @@ fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
     Ok(proof)
 }
 
-fn claim_row(claim: &EffectClaim) -> Result<InflightTurnState, String> {
-    let row = claim
-        .capture()
-        .row
-        .as_ref()
-        .ok_or("native primary row missing")?;
-    let row: InflightTurnState =
-        serde_json::from_value(row.clone()).map_err(|error| error.to_string())?;
-    let episode = claim.episode().ok_or("native primary episode missing")?;
-    if claim.channel() != row.channel_id
-        || episode.user_message_id != row.user_msg_id
-        || episode.generation != row.born_generation
-        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
-        || claim
-            .target()
-            .execution()
-            .is_none_or(|execution| row.native_execution() != Some(execution))
-    {
-        return Err("native primary row changed".into());
-    }
-    Ok(row)
-}
-
-fn projection_path(
-    base: &Path,
-    row: &InflightTurnState,
-) -> Result<(ProviderKind, PathBuf), String> {
-    let provider = row
-        .provider_kind()
-        .ok_or("native projection provider missing")?;
-    let path = inflight::inflight_state_path(
-        &base.join("runtime/discord_inflight"),
-        &provider,
-        row.channel_id,
-    );
-    Ok((provider, path))
-}
-
-fn lock_projection(path: &Path) -> Result<impl Drop, String> {
-    if !path
-        .parent()
-        .is_some_and(|parent| parent.canonicalize().as_deref().ok() == Some(parent))
-    {
-        return Err("unverified_directory".into());
-    }
-    inflight::lock_inflight_state_path(path)
-}
-
-fn retirement_path(path: &Path, effect: blake3::Hash) -> PathBuf {
-    path.with_extension(format!("json.{}.retiring", effect.to_hex()))
-}
-
-fn read(path: &Path) -> io::Result<(InflightTurnState, File)> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "projection is not a regular file",
-        ));
-    }
-    let mut raw = String::new();
-    file.read_to_string(&mut raw)?;
-    if inflight::raw_before_start_receipt(&raw) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "start_receipt"));
-    }
-    let row = inflight::parse_inflight_state_content(&raw)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok((row.native_projection(), file))
-}
-
-fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
-    if row.rebind_origin
-        || row.channel_id == 0
-        || row.effective_finalizer_turn_id() == 0
-        || row.born_generation == 0
-        || row.save_generation == 0
-        || row.updated_at.is_empty()
-        || row.runtime_kind_unknown_on_disk
-        || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
-        || row
-            .turn_nonce
-            .as_ref()
-            .is_none_or(|nonce| nonce.trim().is_empty())
-        || row.native_execution().is_none()
-    {
-        return None;
-    }
-    Some((
-        row.born_generation,
-        inflight::parse_started_at_unix(&row.started_at)?,
-        row.user_msg_id,
-        row.save_generation,
-    ))
-}
-
-fn same_projection(expected: &InflightTurnState, current: &InflightTurnState) -> bool {
-    !current.runtime_kind_unknown_on_disk
-        && current.provider == expected.provider
-        && current.channel_id == expected.channel_id
-        && current.user_msg_id == expected.user_msg_id
-        && current.effective_finalizer_turn_id() == expected.effective_finalizer_turn_id()
-        && current.born_generation == expected.born_generation
-        && current.turn_nonce == expected.turn_nonce
-        && current.same_native_execution(expected)
-        && current.session_key == expected.session_key
-        && current.hosted_record_id == expected.hosted_record_id
-        && current.host_locator == expected.host_locator
-        && current.native_stop_user_pin == expected.native_stop_user_pin
-        && current.session_id == expected.session_id
-        && current.output_path == expected.output_path
-        && current.started_at == expected.started_at
-        && current.turn_start_offset == expected.turn_start_offset
-        && current.pending_circuit_evidence.is_empty()
-}
-
-fn flush(base: &Path, path: &Path) -> Result<(), String> {
-    match flush_chain_before_publish(base, path) {
-        FlushStatus::Flushed => Ok(()),
-        status => Err(format!("native projection parent durability: {status:?}")),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn stage_projection_for_tests(
-    shared: &Arc<SharedData>,
-    base: &Path,
-    expected: &InflightTurnState,
-    effect: blake3::Hash,
-) -> Result<EffectConfirmation, String> {
-    stage_projection(shared, base, expected, Some(effect))
-}
-
-fn stage_projection(
-    shared: &Arc<SharedData>,
-    base: &Path,
-    expected: &InflightTurnState,
-    effect: Option<blake3::Hash>,
-) -> Result<EffectConfirmation, String> {
-    let (provider, path) = projection_path(base, expected)?;
-    let path = path.as_path();
-    if effect.is_none() && !path.try_exists().map_err(|error| error.to_string())? {
-        return Ok(EffectConfirmation::ProjectionRetired);
-    }
-    let mut anchor = None;
-    {
-        let _lock = lock_projection(path)?;
-        let retired = effect.map(|id| retirement_path(path, id));
-        let ((row, file), staged) = match read(path) {
-            Ok(row) => (row, false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let Some(retired) = &retired else {
-                    return Ok(EffectConfirmation::ProjectionRetired);
-                };
-                (read(retired).map_err(|error| error.to_string())?, true)
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-        if retired.is_none() {
-            if !InflightEpisodePin::from_state(expected)
-                .is_same_episode_as(&InflightEpisodePin::from_state(&row))
-                || !inflight::InflightTurnIdentity::from_state(expected).matches_state(&row)
-                || row.session_key != expected.session_key
-                || row.effective_finalizer_turn_id() != expected.effective_finalizer_turn_id()
-                || ((expected.tmux_execution_nonce.is_some()
-                    || row.hosted_execution_nonce.is_some()
-                    || row.tmux_execution_nonce.is_some())
-                    && !row.same_native_execution(expected))
-            {
-                return Ok(EffectConfirmation::ProjectionRetired);
-            }
-            if row.rebind_origin
-                || row.runtime_kind_unknown_on_disk
-                || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
-                || !row.pending_circuit_evidence.is_empty()
-            {
-                return Err("protected native projection".into());
-            }
-        } else {
-            let (Some(prior), Some(current)) = (ordered(expected), ordered(&row)) else {
-                return Err("unverified_identity".into());
-            };
-            if row.provider != expected.provider || row.channel_id != expected.channel_id {
-                return Err("unverified_identity".into());
-            }
-            if row.turn_nonce != expected.turn_nonce {
-                if staged || current <= prior {
-                    return Err("unproven_successor".into());
-                }
-                file.sync_all().map_err(|error| error.to_string())?;
-                flush(base, path)?;
-                return Ok(EffectConfirmation::ProjectionSuperseded);
-            }
-        }
-        if row.restart_mode.is_some()
-            && !row.drain_before(crate::services::discord::runtime_store::process_generation())
-        {
-            return Err("planned_restart".into());
-        }
-        if retired.is_some() && !same_projection(expected, &row) {
-            return Err("native_runtime_changed".into());
-        }
-        file.sync_all().map_err(|error| error.to_string())?;
-        if !staged {
-            if let Some(retired) = &retired
-                && !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound)
-            {
-                return Err("native projection retirement name already exists".into());
-            }
-            if !shared.stage_native_placeholder(&provider, &row, &mut anchor) {
-                return Err("native placeholder retirement deferred".into());
-            }
-            inflight::log_inflight_remove(
-                &provider,
-                row.channel_id,
-                row.user_msg_id,
-                "native_projection_retirement",
-                path,
-            );
-            match retired {
-                Some(retired) => inflight::rename_locked_row(path, &retired),
-                None => inflight::unlink_locked_row(path),
-            }
-            .map_err(|error| error.to_string())?;
-        }
-        flush(base, path)?;
-        inflight::row_removed::removed(path, Some(InflightEpisodePin::from_state(&row)));
-    }
-    if let Some(id) = anchor {
-        shared.retry_native_placeholder(expected.channel_id, id);
-    }
-    Ok(EffectConfirmation::ProjectionRetired)
-}
-
-fn discard_projection(
-    base: &Path,
-    expected: &InflightTurnState,
-    effect: blake3::Hash,
-) -> Result<(), String> {
-    let (_, path) = projection_path(base, expected)?;
-    let _lock = lock_projection(&path)?;
-    let retired = retirement_path(&path, effect);
-    match read(&retired) {
-        Ok((row, _)) if same_projection(expected, &row) => {
-            inflight::unlink_locked_row(&retired).map_err(|error| error.to_string())?;
-        }
-        Ok(_) => return Err("retired projection does not match its committed effect".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    flush(base, &path)
-}
-
 impl crate::services::discord::shared_state::ChannelOwners {
     pub async fn import_delivery(
         &self,
@@ -1148,124 +770,6 @@ pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwn
                 "native reaction acknowledgement failed"
             );
             return;
-        }
-    }
-}
-
-pub fn execution_context(row: &InflightTurnState) -> serde_json::Value {
-    serde_json::json!({
-        "session_key": row.session_key,
-        "channel_name": row.channel_name,
-        "logical_channel_id": row.logical_channel_id,
-        "thread_id": row.thread_id,
-        "thread_title": row.thread_title,
-        "worktree_path": row.worktree_path,
-        "followup_reply_context": row.followup_reply_context,
-        "started_at": row.started_at,
-        "turn_start_offset": row.turn_start_offset,
-        "user_text": row.user_text,
-        "input_origin_ids": row.input_origin_ids,
-        "dispatch_id": row.dispatch_id,
-        "routine_presentation": row.routine_presentation,
-        "replay_receipt_id": row.replay_receipt_id,
-        "replay_hold_reasons": row.replay_hold_reasons,
-        "tmux_session_name": row.tmux_session_name,
-        "request_owner_user_id": row.request_owner_user_id
-    })
-}
-
-fn completion_context(
-    shared: &SharedData,
-    claim: &EffectClaim,
-) -> Result<InflightTurnState, String> {
-    fn field<T: serde::de::DeserializeOwned>(context: &Value, name: &str) -> Result<T, String> {
-        serde_json::from_value(context[name].clone()).map_err(|error| format!("{name}: {error}"))
-    }
-    let episode = claim.episode().ok_or("missing native episode")?;
-    let context = &episode
-        .extra
-        .get("execution")
-        .ok_or("missing native context")?;
-    let mut row = InflightTurnState::new(
-        shared.provider.clone(),
-        claim.channel(),
-        field(context, "channel_name")?,
-        field(context, "request_owner_user_id")?,
-        episode.user_message_id,
-        0,
-        field(context, "user_text")?,
-        None,
-        field(context, "tmux_session_name")?,
-        None,
-        None,
-        0,
-    );
-    row.born_generation = episode.generation;
-    row.turn_nonce = Some(episode.turn_nonce.clone());
-    match claim
-        .target()
-        .execution()
-        .ok_or("native execution missing")?
-    {
-        Execution::Herdr(nonce) => row.hosted_execution_nonce = Some(nonce.into()),
-        Execution::Tmux { owner, nonce } => {
-            row.tmux_session_name = Some(owner.into());
-            row.tmux_execution_nonce = Some(nonce.into());
-        }
-    }
-    row.session_key = field(context, "session_key")?;
-    row.logical_channel_id = field(context, "logical_channel_id")?;
-    row.thread_id = field(context, "thread_id")?;
-    row.thread_title = field(context, "thread_title")?;
-    row.worktree_path = field(context, "worktree_path")?;
-    row.followup_reply_context = field(context, "followup_reply_context")?;
-    row.started_at = field(context, "started_at")?;
-    row.turn_start_offset = field(context, "turn_start_offset")?;
-    row.input_origin_ids = field(context, "input_origin_ids")?;
-    row.dispatch_id = field(context, "dispatch_id")?;
-    row.routine_presentation = field(context, "routine_presentation")?;
-    row.replay_receipt_id = field(context, "replay_receipt_id")?;
-    row.replay_hold_reasons = field(context, "replay_hold_reasons")?;
-    Ok(row)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_held_abort_advances_only_its_own_ledger_turn() {
-        let mut expected = InflightTurnState::new(
-            ProviderKind::Codex,
-            20,
-            None,
-            7,
-            21,
-            22,
-            "prompt".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        expected.turn_nonce = Some("own-turn".into());
-        expected.hosted_execution_nonce = Some("own-execution".into());
-        expected.born_generation = 4;
-        assert_eq!(
-            expected.native_execution(),
-            Some(Execution::Herdr("own-execution"))
-        );
-        assert!(same_projection(&expected, &expected));
-
-        let mut candidates = std::array::from_fn::<_, 5, _>(|_| expected.clone());
-        candidates[0].turn_nonce = Some("other-turn".into());
-        candidates[1].user_msg_id += 1;
-        candidates[2].turn_nonce = None;
-        candidates[3].born_generation += 1;
-        candidates[4].hosted_execution_nonce = Some("other-execution".into());
-        for candidate in candidates {
-            assert!(!same_projection(&expected, &candidate));
         }
     }
 }

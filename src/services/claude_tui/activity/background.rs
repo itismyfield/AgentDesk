@@ -14,7 +14,6 @@ pub enum Background {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Child {
-    pub tool_id: String,
     pub tool_name: String,
     pub agent_id: Option<String>,
     task_id: Option<String>,
@@ -115,7 +114,6 @@ impl Children {
                 }
                 self.slots.entry(key).or_insert_with(|| Slot {
                     child: Child {
-                        tool_id: id.into(),
                         tool_name: block["name"].as_str().unwrap_or("Background").into(),
                         agent_id: None,
                         task_id: None,
@@ -455,7 +453,6 @@ mod tests {
                 (turn.clone(), id.into()),
                 Slot {
                     child: Child {
-                        tool_id: id.into(),
                         tool_name: "Agent".into(),
                         agent_id: Some(id.into()),
                         task_id: None,
@@ -490,9 +487,10 @@ mod tests {
         assert_eq!(
             children
                 .slots
-                .values()
-                .find(|s| s.child.tool_id == "a")
+                .iter()
+                .find(|((_, tool), _)| tool == "a")
                 .unwrap()
+                .1
                 .child
                 .finished,
             Some(true)
@@ -500,9 +498,10 @@ mod tests {
         assert!(
             children
                 .slots
-                .values()
-                .find(|s| s.child.tool_id == "b")
+                .iter()
+                .find(|((_, tool), _)| tool == "b")
                 .unwrap()
+                .1
                 .child
                 .finished
                 .is_none()

@@ -1,6 +1,9 @@
 # Herdr restart restore classification
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_admitted_restart.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/process_driver_start.rs src/services/discord/placeholder_live_events/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/session_panel.rs src/services/discord/turn_bridge/panel_lifecycle.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop.rs -->
 
 Refs #8280
 
@@ -13,9 +16,9 @@ The Discord intake and headless starts record a successful selector read as `sel
 | Claude boot and relay refresh | `src/services/discord/tui_prompt_relay/rehydration.rs` | Runs the local Herdr restart pass for Claude. |
 | Codex boot and relay refresh | `src/services/discord/tui_prompt_relay/rehydration.rs` | Runs the same pass for Codex under its existing enablement check. |
 | Restart row reconciliation | `src/services/discord/recovery_engine/herdr_reader.rs:169`, `:404`, `:459` | Uses the row's endpoint and transition lease. Logs a successful source publication. Missing, withheld and Pending results follow their existing recovery paths. |
-| First Discord message and worker retry | `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:7`, `:137`; `src/services/discord/router/message_handler/intake_turn.rs:165`, `:973` | Resolves the selector and later passes the selected host to lifecycle emission. |
+| First Discord message and worker retry | `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:7`; `src/services/discord/router/message_handler/intake_turn.rs:165`, `:973` | Resolves the selector and later passes the selected host to lifecycle emission. |
 | Owner admission and drain | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:94`; `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:949`, `:1041`; `src/services/discord/queue_io/input_owner/drive.rs:108` | Uses the existing busy or idle path. An owner-driven headless start uses the headless emission path below. |
-| Headless turn | `src/services/discord/router/message_handler/headless_turn.rs:666`, `:993`; `src/services/discord/inflight/process_driver_start.rs:17` | Passes the same type of host result. Tmux keeps `db_provider_session_restored` as the lifecycle reason and process-only headless banner suppression still applies. |
+| Headless turn | `src/services/discord/router/message_handler/headless_turn.rs:666`; `src/services/discord/inflight/process_driver_start.rs:17` | Passes the same type of host result. Tmux keeps `db_provider_session_restored` as the lifecycle reason and process-only headless banner suppression still applies. |
 | Watcher boot reattachment | `src/services/discord/runtime_bootstrap/queued_recovery.rs:227`; `src/services/discord/recovery_engine/restore_inflight.rs:82`, `:335`, `:1022`; `src/services/discord/recovery_engine/runtime.rs:370` | Restores the in-flight owner and watcher for prior work. |
 | Watcher startup | [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs#L17), `:512`, `:628`; [T3 이전 watch host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/watch_host.rs#L30) | Reads the hosted execution or uses the admitted local source when deciding watcher authority. |
 | Herdr row enumeration and lookup | `src/db/dispatched_sessions/hosted_execution.rs:244`, `:313`, `:337`; `src/services/turn_host.rs:143`; `src/services/discord/tui_prompt_relay/herdr_source.rs:61`, `:79` | Node-local lists feed boot. Session-key and canonical lookups feed the turn and attach. The host reconcile verifies the exact execution in `src/services/discord/recovery_engine/host_reconcile.rs:43`. |
@@ -41,7 +44,7 @@ The three projections share a selector flag, execution evidence and a restore-ev
 | `OwnerClaim`, `ParityNativeClaim`, `ParityHeadlessClaim` | `src/services/discord/queue_io/input_owner/drive.rs:36`; `src/services/discord/recovery_engine/runtime.rs:189`; `src/services/discord/router/message_handler.rs:113` arbitrate the front and active-turn claim. |
 | `SubmitExisting`, `SubmitResumed`, `OwnerSubmit`, `ParityInputRule`, `ParitySubmit` | `src/services/discord/queue_io/input_owner/effect.rs:99`; `src/services/claude/herdr_turn/first_input.rs:124`; `src/services/codex/herdr_turn/first_input.rs:37` retain the existing gated writes. |
 | `OwnerCatchUp`, `OwnerReceipt`, `ParityObserveReceipt`, `RedriveFront`, `AttachDone`, `ParityPublishReply` | `src/services/discord/queue_io/input_owner/recovery.rs:8`; `src/services/discord/queue_io/input_owner/drive.rs:117`; `src/services/discord/recovery_engine/herdr_admitted_restart.rs:69` anchor redrive, settlement and terminal publication. `OwnerRepeatUnknown` and `ParityResendUnknown` are historical counterexample transitions at this boundary. |
-| `ParitySaveComposerHold`, `ParityReadoptIdentity`, `ParityIdentityDeadline`, `ParityComposerDeadline`, `ParityUserControl` | `src/services/discord/queue_io/input_owner/held_watch/readiness.rs:13`; `src/services/discord/queue_io/input_owner/recovery.rs:51`; `src/services/discord/turn_presence/supervisor.rs:387` anchor the existing hold, due-time and identity observations. |
+| `ParitySaveComposerHold`, `ParityReadoptIdentity`, `ParityIdentityDeadline`, `ParityComposerDeadline`, `ParityUserControl` | `src/services/discord/queue_io/input_owner/held_watch/readiness.rs:13`; [`settle_due` when this report was written](https://github.com/itismyfield/AgentDesk/blob/0cfb9c04681461c9389fbf603308fa0b4487fe06/src/services/discord/queue_io/input_owner/recovery.rs#L51); `src/services/discord/turn_presence/supervisor.rs:387` anchor the existing hold, due-time and identity observations. |
 
 ## Verification
 

@@ -57,7 +57,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
         );
         assert_eq!(next, HerdrDelivery::NotSent(HerdrNotSent::Duplicate));
         assert_eq!(case.escapes(), 1);
-        assert!(!StopTarget::for_token(&case.token).reaches_legacy_host());
+        assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
         assert!(fx.take_calls().is_empty());
     });
@@ -100,7 +100,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
 
 fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {
     use crate::services::discord::turn_stop::judged_stop::begin_user_stop;
-    let stop = begin_user_stop(&case.shared, &case.provider, case.channel, true, reason);
+    let stop = begin_user_stop(&case.shared, &case.provider, case.channel, reason);
     match runtime.block_on(stop) {
         CommandStop::Herdr(stop) => stop,
         CommandStop::HostRefused => panic!("host refused"),
@@ -409,7 +409,6 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                     &case.shared,
                     &case.provider,
                     case.channel,
-                    true,
                     "!stop",
                 ),
             );

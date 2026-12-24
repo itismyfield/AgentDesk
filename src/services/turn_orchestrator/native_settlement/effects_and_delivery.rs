@@ -73,10 +73,15 @@ impl EffectCapture {
             (Some(episode), None)
                 if episode.user_message_id == attribution.key.identity.primary
                     && attribution.key.attempt.target.execution().is_some()
-                    && episode.extra.get("execution").is_some_and(|ctx| {
-                        ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
-                            && ctx["input_origin_ids"].is_array()
-                    }) => {}
+                    && match episode.extra.get("execution") {
+                        Some(ctx) => {
+                            ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
+                                && ctx["input_origin_ids"].is_array()
+                        }
+                        None => {
+                            outcome.disposition == Disposition::Cancelled && self.origins.is_empty()
+                        }
+                    } => {}
             (None, None) if self.origins.is_empty() => {}
             _ => return Err(Refusal::EffectMismatch),
         }
@@ -399,7 +404,7 @@ impl ChannelSettlement {
                     debt.capture = None;
                 }
                 if matches!(claim.step, TerminalReceipt | ObserveAck)
-                    && claim.outcome.disposition == Disposition::Executed
+                    && claim.outcome.disposition.ran()
                 {
                     let primary = match claim.step {
                         TerminalReceipt => Some(
@@ -490,7 +495,7 @@ impl ChannelSettlement {
                 && evidence["ticket"]["key"] == serde_json::to_value(&live.key).ok()?
                 && matches!(
                     outcome.disposition,
-                    Disposition::Executed | Disposition::Cancelled
+                    Disposition::Executed | Disposition::Failed | Disposition::Cancelled
                 )
                 && source.offset <= start
                 && start < end
@@ -499,7 +504,7 @@ impl ChannelSettlement {
         });
         let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
         let primary = attr.owning_episode.is_some();
-        let executed = outcome.disposition == Disposition::Executed;
+        let executed = outcome.disposition.ran();
         if (!capture.joined.is_empty() && (!primary || !executed))
             || (covered_by_owner && (primary || !executed))
         {

@@ -1,31 +1,90 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::{Error, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::db::campaigns::stale::OPEN_ISSUES_REFRESHED_AT_KEY;
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, Item, ItemInput, Priority};
-use crate::db::projects::{self, Project, ProjectStatus, Workspaces, pipelines};
+use crate::db::projects::{Project, Workspaces, pipelines, runs};
 use crate::domain::pipeline::{Criterion, ItemStatus, Stage};
 use crate::github::GitHubAdapter;
+use crate::utils::github_links::pull_request;
 
 const ACTOR: &str = "github-sync";
 const CLOSED: &str = "GitHub 이슈가 닫혔습니다.";
 const REOPENED: &str = "GitHub 이슈가 다시 열렸습니다.";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const WITH_REOPENING: TimeDelta = TimeDelta::seconds(60);
-const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { subIssues(first: 100) { nodes {
+const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { title state
+  subIssues(first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes {
     number title body state repository { nameWithOwner } labels(first: 50) { nodes { name } }
-    comments(last: 20) { nodes { createdAt body authorAssociation author { __typename login } } }
+    assignees(first: 10) { nodes { login } }
+    closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { url state } }
+    mentions: timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 20) { nodes {
+      ... on CrossReferencedEvent { source { ... on PullRequest { url state } } } } }
+    comments(last: 20) { ...ReworkComments }
     timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: 1) { nodes { __typename
       ... on ClosedEvent { createdAt closer { __typename } } ... on ReopenedEvent { createdAt } } }
   } } } } }";
+const EARLIER_COMMENTS: &str =
+    "query($owner: String!, $name: String!, $number: Int!, $before: String!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    comments(last: 20, before: $before) { ...ReworkComments }
+  } } }";
+const COMMENT_FIELDS: &str = "fragment ReworkComments on IssueCommentConnection {
+  pageInfo { hasPreviousPage startCursor }
+  nodes { createdAt body authorAssociation author { __typename login } }
+}";
+const ELSEWHERE: &str = "issue_in_other_project";
+const LEAVE: &str = "WITH gone AS (
+    SELECT i.uid, i.id, i.pipeline_revision_id IS NOT NULL
+           OR EXISTS (SELECT 1 FROM stage_runs r WHERE r.item_uid = i.uid)
+           OR EXISTS (SELECT 1 FROM project_item_deps d WHERE i.uid IN (d.item_uid, d.depends_on_uid))
+           AS kept
+    FROM project_items i
+    WHERE i.project_id = $1 AND i.sub_issue AND NOT EXISTS (
+        SELECT 1 FROM jsonb_to_recordset($2) AS c(repo TEXT, number BIGINT)
+        WHERE c.repo = i.repo AND c.number = i.issue_number)
+    FOR UPDATE),
+  kept AS (
+    UPDATE project_items i SET sub_issue = false
+    FROM gone WHERE i.uid = gone.uid AND gone.kept),
+  removed AS (DELETE FROM project_items i USING gone WHERE i.uid = gone.uid AND NOT gone.kept)
+  INSERT INTO project_events (project_id, item_uid, kind, actor, payload)
+  SELECT $1, uid, 'sub_issue_left', $3, jsonb_build_object('id', id, 'removed', NOT kept) FROM gone";
+const OBSERVE: &str = "WITH child AS (
+    SELECT * FROM jsonb_to_recordset($2) AS c(repo TEXT, number BIGINT, title TEXT, state TEXT,
+        labels TEXT[], assignees TEXT[], pr_url TEXT, pr_number BIGINT, pr_state TEXT)),
+  seen AS (
+    SELECT i.uid, COALESCE(c.title, o.title, i.issue_title) AS title,
+           COALESCE(c.state, CASE WHEN o.issue_number IS NOT NULL THEN 'open'
+                WHEN k.key IS NOT NULL AND i.issue_state = 'open' THEN 'closed'
+                ELSE i.issue_state END) AS state,
+           COALESCE(c.labels, o.labels, i.labels) AS labels,
+           COALESCE(c.assignees, i.assignees) AS assignees,
+           CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_url ELSE c.pr_url END AS pr_url,
+           CASE WHEN c.number IS NULL OR i.pr_from_stage THEN i.pr_number ELSE c.pr_number END AS pr_number,
+           CASE WHEN c.number IS NOT NULL AND NOT i.pr_from_stage THEN c.pr_state
+                WHEN $4::jsonb ? i.pr_url THEN $4 ->> i.pr_url ELSE i.pr_state END AS pr_state
+    FROM project_items i LEFT JOIN child c ON c.repo = i.repo AND c.number = i.issue_number
+    LEFT JOIN kv_meta k ON k.key = $3 || i.repo
+    LEFT JOIN github_open_issues o ON k.key IS NOT NULL AND o.repo_id = i.repo AND o.issue_number = i.issue_number
+    WHERE i.project_id = $1 AND i.eval IS NULL)
+  UPDATE project_items i
+  SET (issue_title, issue_state, labels, assignees, pr_url, pr_number, pr_state, revision) =
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_number, s.pr_state, i.revision + 1)
+  FROM seen s WHERE i.uid = s.uid AND
+      (i.issue_title, i.issue_state, i.labels, i.assignees, i.pr_url, i.pr_state)
+      IS DISTINCT FROM
+      (s.title, s.state, s.labels, s.assignees, s.pr_url, s.pr_state)";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -40,6 +99,20 @@ struct Nodes<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Page<T, Info = Value> {
+    page_info: Info,
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Previous {
+    has_previous_page: bool,
+    start_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Child {
     number: i64,
     title: String,
@@ -47,7 +120,10 @@ struct Child {
     state: String,
     repository: Value,
     labels: Nodes<Value>,
-    comments: Nodes<Event>,
+    assignees: Nodes<Value>,
+    closed_by_pull_requests_references: Nodes<Value>,
+    mentions: Nodes<Value>,
+    comments: Page<Event, Previous>,
     timeline_items: Nodes<Event>,
 }
 
@@ -99,6 +175,40 @@ impl Child {
             })
     }
 
+    fn repo(&self) -> String {
+        let repo = self.repository["nameWithOwner"].as_str();
+        repo.unwrap_or_default().to_lowercase()
+    }
+
+    fn observed(&self) -> Value {
+        let repo = self.repo();
+        let sorted = |nodes: &Nodes<Value>, field: &str| {
+            let names = nodes.nodes.iter().filter_map(|by| by[field].as_str());
+            BTreeSet::from_iter(names.map(str::to_owned))
+        };
+        let best = |nodes: Vec<&Value>| {
+            let ours = nodes.into_iter().filter_map(|by| {
+                let (url, number) = pull_request(by["url"].as_str()?, &repo)?;
+                let state = by["state"].as_str()?.to_lowercase();
+                let place = ["open", "merged", "closed"]
+                    .iter()
+                    .position(|by| *by == state)?;
+                Some((place, -number, url, state))
+            });
+            ours.min()
+        };
+        let closing = self.closed_by_pull_requests_references.nodes.iter();
+        let mentions = self.mentions.nodes.iter().map(|by| &by["source"]);
+        let pull = best(closing.collect()).or_else(|| best(mentions.collect()));
+        json!({
+            "repo": repo, "number": self.number, "title": self.title,
+            "state": self.state.to_lowercase(), "labels": sorted(&self.labels, "name"),
+            "assignees": sorted(&self.assignees, "login"),
+            "pr_url": pull.as_ref().map(|by| &by.2), "pr_number": pull.as_ref().map(|by| -by.1),
+            "pr_state": pull.as_ref().map(|by| &by.3),
+        })
+    }
+
     fn acceptance(&self) -> Vec<Criterion> {
         let lines = self.body.lines().map(str::trim);
         let listed = lines.skip_while(|line| !line.starts_with("## DoD")).skip(1);
@@ -111,12 +221,56 @@ impl Child {
         rules.collect()
     }
 
+    fn trusted_since(&self, since: DateTime<Utc>) -> Option<&Event> {
+        self.comments
+            .nodes
+            .iter()
+            .rev()
+            .find(|by| by.created_at >= since && by.trusted_author())
+    }
+
+    async fn read_reopening(&mut self, adapter: &dyn GitHubAdapter, query: &str) -> Result<()> {
+        let Some(reopened) = self
+            .changed("ReopenedEvent")
+            .filter(|_| self.state == "OPEN")
+        else {
+            return Ok(());
+        };
+        let since = reopened.created_at - WITH_REOPENING;
+        let mut seen = BTreeSet::new();
+        loop {
+            let page = &self.comments;
+            let before = match page
+                .page_info
+                .start_cursor
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+            {
+                None if page.nodes.is_empty() && !page.page_info.has_previous_page => return Ok(()),
+                None => bail!("sub-issue comment page has no start cursor"),
+                Some(id) if !seen.insert(id.to_owned()) => {
+                    bail!("sub-issue comment page repeats a cursor")
+                }
+                Some(id) => id,
+            };
+            if !page.page_info.has_previous_page
+                || self.trusted_since(since).is_some()
+                || page.nodes.first().is_some_and(|by| by.created_at < since)
+            {
+                return Ok(());
+            }
+            let cursor = Some(("before", before));
+            let mut child = issue(adapter, query, &self.repo(), self.number, cursor).await?;
+            self.comments = serde_json::from_value(child["comments"].take())?;
+        }
+    }
+
     fn changed(&self, kind: &str) -> Option<&Event> {
         self.timeline_items.nodes.iter().find(|by| by.kind == kind)
     }
 }
 
-async fn graphql(
+pub(super) async fn graphql(
     adapter: &dyn GitHubAdapter,
     query: &str,
     fields: &[(&str, String)],
@@ -136,89 +290,179 @@ async fn graphql(
     }
 }
 
-async fn issue(adapter: &dyn GitHubAdapter, query: &str, repo: &str, number: i64) -> Result<Value> {
+async fn issue(
+    adapter: &dyn GitHubAdapter,
+    query: &str,
+    repo: &str,
+    number: i64,
+    cursor: Option<(&str, &str)>,
+) -> Result<Value> {
     let (owner, name) = repo.split_once('/').unwrap_or_default();
-    let fields = [
+    let mut fields = vec![
         ("owner", owner.to_owned()),
         ("name", name.to_owned()),
         ("number", number.to_string()),
     ];
+    fields.extend(cursor.map(|(field, value)| (field, value.to_owned())));
     let mut data = graphql(adapter, query, &fields).await?;
     Ok(data["repository"]["issue"].take())
 }
 
-pub(super) async fn sync_sub_issues(
-    pool: &PgPool,
-    repo: &str,
+async fn read(
     adapter: &dyn GitHubAdapter,
-    workspaces: &Workspaces,
-) -> Result<()> {
-    move_parents(pool, repo, adapter).await?;
-    for project in projects::list(pool).await? {
-        let here = project
-            .repo
-            .as_ref()
-            .is_some_and(|by| by.eq_ignore_ascii_case(repo));
-        let umbrella = project.umbrella_issue.filter(|_| here);
-        let Some(umbrella) = umbrella.filter(|_| project.status != ProjectStatus::Archived) else {
-            continue;
-        };
-        let reading = async {
-            let mut listed = issue(adapter, CHILDREN, repo, umbrella).await?;
-            let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())?;
-            anyhow::Ok(children.nodes)
-        };
-        let children = reading.await.unwrap_or_else(|error| {
-            tracing::warn!(project = %project.id, umbrella, %error, "umbrella issue not read");
-            Vec::new()
-        });
-        for child in children {
-            if let Err(error) = follow(pool, workspaces, &project, &child).await {
-                let (project, issue) = (&project.id, child.number);
-                tracing::warn!(project, issue, %error, "sub-issue not followed");
-            }
+    repo: &str,
+    umbrella: i64,
+) -> Result<(Value, Vec<Child>)> {
+    let mut children = Vec::new();
+    let mut after = None;
+    let query = format!("{CHILDREN} {COMMENT_FIELDS}");
+    let earlier = format!("{EARLIER_COMMENTS} {COMMENT_FIELDS}");
+    loop {
+        let cursor = after.as_deref().map(|value| ("after", value));
+        let mut listed = issue(adapter, &query, repo, umbrella, cursor).await?;
+        let page: Page<Child> = serde_json::from_value(listed["subIssues"].take())?;
+        for mut child in page.nodes {
+            child.read_reopening(adapter, &earlier).await?;
+            children.push(child);
         }
+        let next = page.page_info["endCursor"].as_str().map(str::to_owned);
+        if page.page_info["hasNextPage"] != json!(true) {
+            return Ok((listed, children));
+        }
+        if next.is_none() || next == after {
+            bail!("sub-issue page has no next cursor");
+        }
+        after = next;
     }
-    Ok(())
 }
 
-async fn follow(
+pub(super) struct Umbrella(Value, Vec<Child>);
+
+pub(super) async fn read_project(
+    adapter: &dyn GitHubAdapter,
+    project: &Project,
+) -> Result<Umbrella> {
+    let (umbrella, children) = match (&project.repo, project.umbrella_issue) {
+        (Some(repo), Some(number)) => read(adapter, repo, number).await?,
+        _ => (Value::Null, Vec::new()),
+    };
+    Ok(Umbrella(umbrella, children))
+}
+
+pub(super) async fn save_project(
     pool: &PgPool,
     workspaces: &Workspaces,
     project: &Project,
-    child: &Child,
+    read_at: DateTime<Utc>,
+    (Umbrella(umbrella, children), pulls): (Umbrella, Value),
 ) -> Result<()> {
-    let repo = child.repository["nameWithOwner"].as_str();
-    let items: Vec<Json<Item>> = sqlx::query_scalar(
-        "SELECT to_jsonb(i) FROM project_items i
-         WHERE LOWER(repo) = LOWER($1) AND issue_number = $2 AND eval IS NULL ORDER BY uid",
+    let mut tx = pool.begin().await?;
+    let current: Option<Json<Project>> = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM projects p WHERE id = $1 AND COALESCE(github_synced_at < $2, true)
+         AND (repo, umbrella_issue) IS NOT DISTINCT FROM ($3, $4)
+         AND status <> 'archived' AND control <> 'stopping' FOR UPDATE",
     )
-    .bind(repo)
-    .bind(child.number)
-    .fetch_all(pool)
+    .bind(&project.id)
+    .bind(read_at)
+    .bind(&project.repo)
+    .bind(project.umbrella_issue)
+    .fetch_optional(&mut *tx)
     .await?;
-    let (open, own) = (child.state == "OPEN", format!("issue-{}", child.number));
+    let Some(Json(project)) = current else {
+        return Ok(());
+    };
+    let mut refused = None;
+    for child in &children {
+        if !follow(&mut tx, workspaces, &project, child).await? {
+            refused = Some(ELSEWHERE);
+        }
+    }
+    let state = umbrella["state"].as_str().map(str::to_lowercase);
+    sqlx::query(
+        "UPDATE projects SET umbrella_title = $2, umbrella_state = $3, github_synced_at = $4, github_error = $5
+         WHERE id = $1",
+    )
+    .bind(&project.id)
+    .bind(umbrella["title"].as_str())
+    .bind(state)
+    .bind(read_at)
+    .bind(refused)
+    .execute(&mut *tx)
+    .await?;
+    let observed: Vec<_> = children.iter().map(Child::observed).collect();
+    if project.umbrella_issue.is_some() {
+        sqlx::query(LEAVE)
+            .bind(&project.id)
+            .bind(Json(&observed))
+            .bind(ACTOR)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(OBSERVE)
+        .bind(&project.id)
+        .bind(Json(&observed))
+        .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
+        .bind(pulls)
+        .execute(&mut *tx)
+        .await?;
+    runs::refresh_board_stages(&mut tx, workspaces, &project, ACTOR).await?;
+    Ok(tx.commit().await?)
+}
+
+async fn follow(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    child: &Child,
+) -> Result<bool> {
+    let repo = child.repo();
+    let items: Vec<(Json<Item>, bool)> = sqlx::query_as(
+        "SELECT to_jsonb(i), i.sub_issue FROM project_items i
+         WHERE repo = $1 AND issue_number = $2 AND eval IS NULL ORDER BY uid",
+    )
+    .bind(&repo)
+    .bind(child.number)
+    .fetch_all(&mut *conn)
+    .await?;
+    let open = child.state == "OPEN";
     if items.is_empty() && open {
         let input = ItemInput {
-            id: own,
+            id: format!("issue-{}", child.number),
             title: child.title.clone(),
             body: child.body.clone(),
             acceptance: child.acceptance(),
-            repo: repo.map(str::to_owned),
+            repo: Some(repo),
             issue_number: Some(child.number),
             closes_issue: true,
             priority: child.priority(),
             ..ItemInput::default()
         };
-        items::create(pool, &project.id, input, ACTOR).await?;
-        return Ok(());
+        return match items::add(conn, project, input, ACTOR, true).await {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error
+                    .context
+                    .get("reason")
+                    .is_some_and(|reason| reason == ELSEWHERE) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        };
     }
-    for Json(item) in items {
+    let elsewhere = |(by, _): &(Json<Item>, bool)| {
+        by.closes_issue && by.project_id != project.id && by.pending_parent.is_none()
+    };
+    let ours = !items.iter().any(elsewhere);
+    for (Json(item), own) in items {
+        if item.project_id != project.id {
+            continue;
+        }
         let at = (&*item.project_id, &*item.id);
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
         let action = match item.status {
             ItemStatus::Done if open && item.closes_issue => {
-                restart(pool, workspaces, &item, child, item.id == own).await?;
+                restart(conn, workspaces, &item, child, own).await?;
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
@@ -226,19 +470,19 @@ async fn follow(
                 Action::Reopen { reason }
             }
             ItemStatus::Done | ItemStatus::Cancelled => continue,
-            _ if !open && by_person(pool, &item, child).await? => {
+            _ if !open && by_person(conn, &item, child).await? => {
                 let reason = CLOSED.to_owned();
                 Action::Cancel { reason }
             }
-            _ if item.id == own => {
-                adopt(pool, workspaces, &item, child).await?;
+            _ if own => {
+                adopt(conn, workspaces, &item, child).await?;
                 continue;
             }
             _ => continue,
         };
-        control::act(pool, workspaces, at, &action, ACTOR).await?;
+        control::act(&mut *conn, workspaces, at, &action, ACTOR).await?;
     }
-    Ok(())
+    Ok(ours)
 }
 
 fn changes(item: &Item, child: &Child) -> Map<String, Value> {
@@ -259,16 +503,21 @@ fn changes(item: &Item, child: &Child) -> Map<String, Value> {
     changes
 }
 
-async fn adopt(pool: &PgPool, workspaces: &Workspaces, item: &Item, child: &Child) -> Result<()> {
+async fn adopt(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    item: &Item,
+    child: &Child,
+) -> Result<()> {
     let changes = changes(item, child);
     if !changes.is_empty() {
         let at = (&*item.project_id, &*item.id);
-        control::patch(pool, workspaces, at, item.revision, changes, ACTOR).await?;
+        control::patch(&mut *conn, workspaces, at, item.revision, changes, ACTOR).await?;
     }
     Ok(())
 }
 
-async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
+async fn by_person(conn: &mut PgConnection, item: &Item, child: &Child) -> Result<bool> {
     let closed = child
         .changed("ClosedEvent")
         .filter(|by| by.closer.is_none());
@@ -280,11 +529,11 @@ async fn by_person(pool: &PgPool, item: &Item, child: &Child) -> Result<bool> {
              AND state <> 'settled' AND executor->>'type' = 'tool')",
     );
     let quiet = quiet.bind(item.uid).bind(closed.created_at);
-    Ok(quiet.fetch_one(pool).await?)
+    Ok(quiet.fetch_one(&mut *conn).await?)
 }
 
 async fn restart(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     workspaces: &Workspaces,
     item: &Item,
     child: &Child,
@@ -300,7 +549,7 @@ async fn restart(
     .bind(item.pipeline_revision_id)
     .bind(reopened.created_at)
     .bind(item.uid)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     let definition = pipelines::parse(&definition)?;
     let judge = definition
@@ -311,10 +560,7 @@ async fn restart(
     let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
         return Ok(());
     };
-    let said =
-        child.comments.nodes.iter().rev().find(|by| {
-            by.created_at >= reopened.created_at - WITH_REOPENING && by.trusted_author()
-        });
+    let said = child.trusted_since(reopened.created_at - WITH_REOPENING);
     let redo = Action::Redo {
         stage: stage.to_owned(),
         key: String::new(),
@@ -325,30 +571,39 @@ async fn restart(
     };
     let at = (&*item.project_id, &*item.id);
     if own {
-        adopt(pool, workspaces, item, child).await?;
+        adopt(conn, workspaces, item, child).await?;
     }
-    control::repin(pool, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+    control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     Ok(())
 }
 
-async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> Result<()> {
-    let moved: Vec<(Uuid, Value, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT i.uid, i.pending_parent, p.repo, p.umbrella_issue
+type Moved = (Uuid, String, Value, Option<String>, Option<i64>);
+
+pub(super) async fn move_parents(
+    pool: &PgPool,
+    adapter: &dyn GitHubAdapter,
+    project: &str,
+    muted: &[String],
+) -> Result<()> {
+    let moved: Vec<Moved> = sqlx::query_as(
+        "SELECT i.uid, i.repo, i.pending_parent, p.repo, p.umbrella_issue
          FROM project_items i JOIN projects p ON p.id = i.project_id
-         WHERE i.pending_parent IS NOT NULL AND LOWER(i.repo) = LOWER($1)",
+         WHERE i.pending_parent IS NOT NULL AND i.repo IS NOT NULL AND i.repo <> ALL($2)
+           AND p.id = $1",
     )
-    .bind(repo)
+    .bind(project)
+    .bind(muted)
     .fetch_all(pool)
     .await?;
-    for (uid, pending, home, umbrella) in moved {
+    for (uid, repo, pending, home, umbrella) in moved {
         let number = pending["issue"].as_i64().unwrap_or_default();
         let moving = async {
-            let child = issue(adapter, PARENT, repo, number).await?;
+            let child = issue(adapter, PARENT, &repo, number, None).await?;
             let now = &child["parent"];
             let (change, parent) = match home.zip(umbrella) {
                 Some((home, umbrella)) => (
                     ADOPT,
-                    issue(adapter, PARENT, &home, umbrella).await?["id"].take(),
+                    issue(adapter, PARENT, &home, umbrella, None).await?["id"].take(),
                 ),
                 None => (RELEASE, now["id"].clone()),
             };

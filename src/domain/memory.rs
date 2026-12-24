@@ -25,11 +25,6 @@ enum_labels!(
 pub struct ResolvedMemorySettings {
     pub memory_group: Option<String>,
     pub backend: MemoryBackendKind,
-    /// True only when the resolved `backend` is `File` because memento was the
-    /// requested/configured backend but is degraded (unreachable). Lets the
-    /// guidance layer distinguish a deliberate file backend from a transparent
-    /// memento fallback, which have different write policies. Always false for a
-    /// deliberately configured file backend and for an active memento backend.
     pub memento_fallback: bool,
     pub recall_timeout_ms: u64,
     pub capture_timeout_ms: u64,

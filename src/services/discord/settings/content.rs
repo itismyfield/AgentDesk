@@ -439,22 +439,16 @@ pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
 }
 
 pub(in crate::services::discord) fn render_secretary_delegation(
+    config: &crate::config::Config,
+    scope: crate::config::SecretaryScope,
     channel_id: ChannelId,
     current_role_id: Option<&str>,
-) -> Option<Option<Rendered>> {
-    let config = crate::config::snapshot()?;
-    if !config
-        .discord
-        .secretary_channels
-        .iter()
-        .any(|id| id.trim().parse::<u64>().ok() == Some(channel_id.get()))
-    {
-        return None;
-    }
-    let mut peers = agentdesk_config::peer_agents_from_config(&config);
+) -> Option<Rendered> {
+    let mut peers = agentdesk_config::peer_agents_from_config(config);
     peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);
     let values = Bindings::default()
         .value("agent.id", current_role_id.map(str::to_owned))
+        .value("channel.id", Some(channel_id.get().to_string()))
         .flag("has_peers", !peers.is_empty())
         .rows(
             "peers",
@@ -468,7 +462,11 @@ pub(in crate::services::discord) fn render_secretary_delegation(
                 ]
             }),
         );
-    Some(render_section(PromptSection::SecretaryDelegation, &values))
+    let mut section = render_section(PromptSection::SecretaryDelegation, &values)?;
+    if scope == crate::config::SecretaryScope::Agent {
+        section.visibility = crate::db::prompt_manifests::PromptContentVisibility::UserDerived;
+    }
+    Some(section)
 }
 
 struct PeerDirectoryVm {

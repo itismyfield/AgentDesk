@@ -59,7 +59,7 @@ pub(in crate::services::discord::queue_io) async fn commit_in_custody<T: Send + 
     done.await
 }
 
-tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
+tokio::task_local! { static NOTICE_CLAIMED: bool; }
 #[cfg(any(test, feature = "test-support"))]
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
@@ -73,10 +73,6 @@ fn adopts() -> bool {
         return enabled;
     }
     true
-}
-
-pub async fn existing_retry<F: std::future::Future>(future: F) -> F::Output {
-    EXISTING_RETRY.scope(true, future).await
 }
 
 /// Admits originals inside `future` with their queue notice already claimed when `claimed`:
@@ -514,9 +510,6 @@ pub async fn intake(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     source: IntakeSource,
 ) -> Option<Intake> {
-    if EXISTING_RETRY.try_with(|value| *value).unwrap_or(false) {
-        return None;
-    }
     let bot = request.turn_kind.is_background_trigger()
         || shared
             .settings
@@ -651,7 +644,7 @@ pub fn original(
     let generations: Vec<_> = intervention.source_message_queued_generations().into_iter().map(|source| json!({
         "message_id":source.message_id.get(), "queued_generation":source.queued_generation,
         "enqueued_at_epoch_us":source.enqueued_at_epoch_us,"preserve_on_cancel":source.preserve_on_cancel,
-        "route":source.route,"origin":source.origin,"origin_id":source.origin_id,
+        "route":source.route,"origin":source.origin,"origin_id":source.origin_id,"verified_human":source.verified_human,
     })).collect();
     let segments: Vec<_> = intervention
         .source_text_segments()

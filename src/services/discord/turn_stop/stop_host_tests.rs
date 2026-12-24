@@ -3,25 +3,21 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::domain::lifecycle::InflightRestartMode;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::discord::turn_stop::stop_active_turn;
 use crate::services::discord::turn_stop::stop_host::tests::*;
-use crate::services::provider::ProviderKind;
+use crate::services::discord::turn_stop::{stop_active_turn, stop_active_turn_with_outcome};
 use crate::services::provider::cancel_token_cleanup::executor::{
     TmuxCleanupIntent, pid_kill_dispatches_for_test, take_requested_intents_for_test,
     tmux_kill_dispatches_for_test, with_executor_dispatch_seam,
 };
+use crate::services::provider::{CancelToken, ProviderKind};
 
 #[test]
 fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
     let fx = Fixture::new();
-    let drain = InflightRestartMode::DrainRestart;
     let policies = [
         TmuxCleanupPolicy::PreserveSession,
-        TmuxCleanupPolicy::PreserveSessionAndInflight {
-            restart_mode: drain,
-        },
+        TmuxCleanupPolicy::PreserveSessionForQueue,
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some("test_stop"),
         },
@@ -61,7 +57,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             assert_eq!(fx.take_sigints(), 0, "{case}");
                             assert!(alive.load(Ordering::SeqCst), "{case}");
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
-                            assert_eq!(token.restart_mode(), policy.preserves_inflight(), "{case}");
                             let intents = take_requested_intents_for_test();
                             assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
                             assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
@@ -74,4 +69,26 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
             assert_eq!(tmux_kill_dispatches_for_test(), 0);
         })
     });
+}
+
+#[test]
+fn a_recorded_agy_stop_reports_no_missing_process_target() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let token = Arc::new(CancelToken::new());
+    tracing::subscriber::with_default(subscriber, || {
+        run(stop_active_turn_with_outcome(
+            &ProviderKind::Antigravity,
+            &token,
+            TmuxCleanupPolicy::PreserveSession,
+            "/stop",
+        ))
+    });
+    assert!(token.cancelled.load(Ordering::SeqCst));
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!log.contains("ERROR"), "{log}");
 }

@@ -8,7 +8,7 @@ use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, HookBindingEnvelope, SpawnNonceMarker, observe_spawn_nonce_marker,
 };
-use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
+use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, refreshes_source};
 use crate::services::tui_prompt_dedupe::{
     AdoptSkip, adopt_claude_continuation_moved, claude_rotation_blocks_adoption,
     observe_current_claude_hook, resolve_tmux_session_name,
@@ -277,8 +277,7 @@ pub(crate) fn observe_launch_hook(
         {
             return Err(NotDurableReason::ExecutionChanged);
         }
-        let refresh =
-            nonce.is_some() && matches!(hook.event.as_str(), "user_prompt_submit" | "stop");
+        let refresh = nonce.is_some() && refreshes_source(&hook.event);
         let mut skip = None;
         let reclaimed = observe_current_claude_hook(
             authority, session_id, hook, refresh, &mut skip,
@@ -343,8 +342,7 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
             queue: QueueStep::Pop,
         };
     }
-    let refresh = request.execution_nonce.is_some()
-        && matches!(request.hook.event.as_str(), "user_prompt_submit" | "stop");
+    let refresh = request.execution_nonce.is_some() && refreshes_source(&request.hook.event);
     match adopt_claude_continuation_moved(
         command_session_id,
         payload_session_id,

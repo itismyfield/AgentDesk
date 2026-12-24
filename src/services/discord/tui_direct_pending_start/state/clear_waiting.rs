@@ -70,7 +70,6 @@ pub fn discard_legacy_waiting(
             continue;
         }
         mark_absent(&record.key());
-        super::super::release_prompt_anchor_slot(&record);
         #[cfg(any(test, feature = "test-support"))]
         BEFORE_UNLINK.with(|slot| {
             if let Some(hook) = slot.borrow_mut().take() {
