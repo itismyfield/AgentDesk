@@ -114,10 +114,13 @@ class StopServer(AcpServer):
             self.cancel_frames()
         self.footer_id = str(int(self.stop_id) + 1)
         self.row.update(ended="Footer" if self.failure == "unsettled" else "Complete",
-                        recorded={"terminal": "Failed", "footer": "-# Antigravity 실행 실패"},
+                        recorded={"terminal": {"Done": {"conversation": self.session, "body": "NO_REPLY"}},
+                                  "footer": "-# 중단했습니다"},
                         footer={"message": int(self.footer_id), "bot": int(BOT)})
         if self.failure == "normal_done":
-            self.row["recorded"]["terminal"] = {"Done": {"conversation": self.session, "body": "not cancelled"}}
+            self.row["recorded"]["footer"] = FOOTER
+        if self.failure == "escalated":
+            self.row["recorded"] = {"terminal": "Failed", "footer": "-# Antigravity 실행 실패"}
         self.path.write_text(json.dumps(self.row))
         return self.stop_id
 
@@ -295,7 +298,7 @@ class StopServer(AcpServer):
         if not self.stop_id or not getattr(self, "footer_id", None):
             return []
         row = {"id": self.footer_id, "channel_id": channel, "author": {"id": BOT, "bot": True},
-               "content": "-# Antigravity 실행 실패"}
+               "content": self.row["recorded"]["footer"]}
         if self.failure == "already_stopping":
             return [row, {**row, "id": str(int(row["id"]) + 1), "content": "이미 중지 중이에요.",
                           "message_reference": {"message_id": self.stop_id}}]
