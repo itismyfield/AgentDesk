@@ -1,7 +1,7 @@
 //! Busy input's host boundary; the owner keeps framing, notices and settlement.
 mod herdr;
 pub use herdr::observe as observe_herdr;
-pub(super) use herdr::resolve_prior_hold;
+pub(crate) use herdr::resolve_prior_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr::{Context, Source};
 

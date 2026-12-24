@@ -79,6 +79,40 @@ impl HostedRun for HerdrTarget {
     }
 }
 
+impl HostedPane for HerdrTarget {
+    fn host(&self) -> &'static str {
+        "herdr"
+    }
+
+    fn alive(&self) -> bool {
+        self.execution_alive()
+    }
+
+    fn present(&self) -> bool {
+        HerdrTarget::present(self)
+    }
+
+    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
+        let plan = [
+            TuiInputAction::PasteBuffer(frame.to_owned()),
+            TuiInputAction::Enter,
+        ];
+        match provider {
+            ProviderKind::Codex => host_input::run_codex_herdr(self, &plan, None).run,
+            _ => host_input::run_herdr(self, &plan, None),
+        }
+    }
+
+    fn empty_composer(&self) -> InputRun {
+        host_input::run_herdr(self, &[TuiInputAction::EmptyComposer], None)
+    }
+
+    #[cfg(unix)]
+    fn after_busy(&self, session: &str) {
+        host_input::busy::resolve_prior_hold(session.to_owned(), self.clone());
+    }
+}
+
 impl HostedPane for CoreExecution {
     fn host(&self) -> &'static str {
         self.session().kind.as_str()
