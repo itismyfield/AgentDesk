@@ -42,6 +42,7 @@ struct Pane {
     channel: u64,
     logical: String,
     execution: String,
+    record: HostedExecution,
     target: session_host::HerdrTarget,
     rollout: std::path::PathBuf,
     context: std::path::PathBuf,
@@ -111,6 +112,7 @@ impl Pane {
             channel,
             logical,
             execution,
+            record,
             target,
             rollout,
             context,
@@ -216,13 +218,13 @@ impl Pane {
 
     /// One owner attempt through the V2 pump with this pane's leaf aimed at `target_turn`.
     fn attempt(&self, target_turn: &str) -> (Completion, Value) {
+        self.attempt_on(self.leaf(target_turn))
+    }
+
+    fn attempt_on(&self, leaf: Leaf) -> (Completion, Value) {
         self.with_owner(|runtime, mailbox, prepared| {
-            let completion = runtime.block_on(pump::submit(
-                &mailbox,
-                prepared,
-                Arc::new(|| 10_000),
-                self.leaf(target_turn),
-            ));
+            let completion =
+                runtime.block_on(pump::submit(&mailbox, prepared, Arc::new(|| 10_000), leaf));
             let snapshot = runtime
                 .block_on(mailbox.v2_request(|s| s.as_ref().unwrap().json()))
                 .unwrap();
@@ -258,6 +260,50 @@ fn owner_herdr_busy_codex_pastes_and_enters_once() {
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(pane.ledger_free());
+}
+
+/// A session core takes the input while its program asks a question; an ended session takes none.
+#[test]
+fn a_session_core_takes_a_busy_codex_input_once_also_while_it_asks() {
+    use session_host::{HostKind, registry::CoreExecution, session_core_rig_tests::FakeCore};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let kinds = [HostKind::HerdrCore, HostKind::Rex];
+    for (kind, channel) in kinds.into_iter().zip([7_272_561, 7_272_563]) {
+        for (live, channel) in [(true, channel), (false, channel + 1)] {
+            let (pane, core) = (Pane::start(channel), FakeCore::start(kind));
+            let mut record = pane.record.clone();
+            let _hosts = core.take_over(&mut record, &[]);
+            {
+                let session = &mut core.world().sessions[0];
+                (session.status, session.live) = (Some("blocked"), live);
+            }
+            let session = CoreExecution::of(&record).unwrap();
+            let leaf = BusyCodexHerdr {
+                writer: session.writer(),
+                target: Arc::new(session),
+                input: pane.input(T),
+            };
+            let (completion, snapshot) = pane.attempt_on(leaf.leaf());
+            let (expected, typed) = match live {
+                true => (Completion::Submitted, vec![pane.frame()]),
+                false => {
+                    let gone = NoKey::new(Cause::PaneUnavailable, "PaneUnavailable");
+                    (Completion::NotSent(gone), Vec::new())
+                }
+            };
+            assert_eq!(completion, expected, "{kind:?} live={live}: {snapshot}");
+            assert_eq!(
+                core.world().sessions[0].typed,
+                typed,
+                "{kind:?} live={live}"
+            );
+            assert!(
+                pane.rig.sends().is_empty(),
+                "Herdr took the input of {kind:?}"
+            );
+            assert!(pane.ledger_free(), "{kind:?} live={live}");
+        }
+    }
 }
 
 /// Model turn observations and a person's draft do not veto an owned delivery.

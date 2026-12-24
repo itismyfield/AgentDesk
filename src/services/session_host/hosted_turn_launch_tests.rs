@@ -15,7 +15,7 @@ use tokio::task::block_in_place;
 
 use super::*;
 use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
-use crate::config::{Config, TestEnvVarGuard, TestRuntimeRootGuard};
+use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::db::dispatched_sessions::hosted_execution::bind_published_source_pg;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner};
 use crate::db::session_transcripts::{
@@ -34,7 +34,9 @@ use crate::services::codex::herdr_turn::restart_intent;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
-use crate::services::session_host::session_core_rig_tests::{CoreSession, FakeCore, World};
+use crate::services::session_host::session_core_rig_tests::{
+    CoreSession, FakeCore, World, boot_config,
+};
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
@@ -108,25 +110,13 @@ impl Rig {
             set("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", "1".as_ref()),
         ];
         let cores = CORES.map(|kind| FakeCore::start_in(kind, root.path()));
-        let mut hosts = json!({});
         for core in &cores {
             core.world().pid = Some(std::process::id());
-            let endpoint = json!({"execution_node": NODE, "socket_path": core.socket()});
-            let here = (core.kind() == host).then(|| (configured.clone(), json!("core")));
-            let channels = Value::from_iter(here);
-            hosts[core.kind().as_str()] =
-                json!({"endpoints": {"core": endpoint}, "channels": channels});
         }
-        let binding = json!({"id": configured, "runtime": "tui"});
-        let config: Config = serde_json::from_value(json!({
-            "server": {}, "cluster": {"instance_id": NODE},
-            "agents": [{"id": "hosts", "name": "Hosts",
-                "channels": {provider.as_str(): binding}}],
-            "session_hosts": hosts,
-        }))
-        .unwrap();
+        let [hc, rex] = &cores;
+        let boot = boot_config((NODE, &configured, &provider), host, &[hc, rex]);
         let forced = (
-            force_config_for_test(&config),
+            force_config_for_test(&boot),
             force_for_test(Admission::new(true, None)),
             environment,
         );
@@ -175,6 +165,16 @@ impl Rig {
     pub fn session_key(&self) -> String {
         let (provider, logical) = (self.provider.as_str(), &self.owner.logical_key);
         format!("{provider}/{TOKEN}/{NODE}:{logical}")
+    }
+
+    /// What a session is typed for `PROMPT`; Codex would take the Enter as a choice of its list.
+    fn typed(&self) -> String {
+        let end = if self.provider == ProviderKind::Codex {
+            " "
+        } else {
+            ""
+        };
+        format!("{PROMPT}{end}")
     }
 
     pub fn core(&self, kind: HostKind) -> &FakeCore {
@@ -642,7 +642,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 };
                 assert_eq!((creates(&world), &session.name), (1, &name), "{case}");
                 assert_eq!(session.key, record.execution_nonce);
-                assert_eq!(session.typed, [PROMPT], "{case}");
+                assert_eq!(session.typed, [rig.typed()], "{case}");
                 assert_eq!(session.argv[0], "/bin/sh");
                 assert!(session.argv[2].as_str().unwrap().starts_with("exec "));
                 assert_eq!(session.cwd, rig.home.to_str().unwrap());
@@ -950,6 +950,10 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
         let writer = CoreExecution::of(&record).unwrap().writer();
         let asked = (Lineage::Created, record.execution_nonce, Some(writer));
         assert_eq!(*seen.lock().unwrap(), [asked], "{case}");
-        assert_eq!(rig.core(kind).world().sessions[0].typed, [PROMPT], "{case}");
+        assert_eq!(
+            rig.core(kind).world().sessions[0].typed,
+            [rig.typed()],
+            "{case}"
+        );
     }
 }

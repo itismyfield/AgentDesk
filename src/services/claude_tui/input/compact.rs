@@ -6,8 +6,7 @@ use crate::services::claude_tui::{
     readiness,
 };
 use crate::services::session_host::{
-    HerdrTarget, HostMutation, HostSessionRef, HostStatusObservation, InteractiveSessionHost,
-    Osc7501State,
+    HerdrTarget, HostError, HostMutation, HostStatusObservation, Osc7501State, SubmitAck,
 };
 use std::time::{Duration, Instant};
 
@@ -25,17 +24,18 @@ pub enum Outcome {
 /// Submits the command to a session whose program reports its status, once it is not working. The
 /// channel owner supplies a new observation of the original execution.
 pub fn submit(
-    host: &dyn InteractiveSessionHost,
-    session: HostSessionRef<'_>,
+    observe: impl Fn() -> HostStatusObservation,
+    send: impl FnOnce(&str) -> Result<SubmitAck, HostError>,
     current: &dyn Fn() -> bool,
 ) -> Outcome {
+    let refused = |what: &str| Outcome::Refused(format!("채널의 현재 {what} 확인하지 못했습니다"));
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
     loop {
         if !current() {
-            return replaced();
+            return refused("실행을");
         }
-        match host.observe_status(session) {
-            HostStatusObservation::Exited => return replaced(),
+        match observe() {
+            HostStatusObservation::Exited => return refused("실행을"),
             HostStatusObservation::Silent => break,
             HostStatusObservation::Reported(now)
                 if !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked) =>
@@ -46,11 +46,13 @@ pub fn submit(
             _ => std::thread::sleep(Duration::from_millis(500)),
         }
     }
-    match host.submit_input(session, COMMAND).map(|ack| ack.mutation) {
+    match send(COMMAND).map(|ack| ack.mutation) {
         Ok(HostMutation::Confirmed) => Outcome::Sent,
         Ok(HostMutation::Indeterminate(cause)) => Outcome::Indeterminate(cause),
-        Ok(HostMutation::Refused(why)) => refused(why),
-        Err(error) => refused(error),
+        not_sent => {
+            tracing::warn!(?not_sent, "compact input refused");
+            refused("세션이 입력을 받는지")
+        }
     }
 }
 

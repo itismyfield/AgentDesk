@@ -556,6 +556,23 @@ pub(in crate::services::discord) async fn restart_channel_for_tests(
     restart_channel_probed_for_tests(http, data, channel, identity, quiet).await
 }
 
+/// What `/terminal` says to an authorized sender.
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn switch_terminal_for_tests(
+    data: &Data,
+    channel: serenity::ChannelId,
+    engine: &str,
+    id: &str,
+) -> Result<Vec<String>, Error> {
+    let replies = std::sync::Mutex::new(Vec::new());
+    let say = |text: String| {
+        replies.lock().unwrap().push(text);
+        async { Ok(()) }
+    };
+    switch_terminal(data, channel, engine, (id, "terminal-fixture"), say).await?;
+    Ok(replies.into_inner().unwrap())
+}
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) type SayProbe =
     Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;

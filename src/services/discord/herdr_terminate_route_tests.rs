@@ -21,6 +21,8 @@ use crate::services::discord::herdr_terminate::{
 use crate::services::discord::{ChannelId, SharedData};
 #[path = "herdr_terminate/never_started_tests.rs"]
 mod never_started_tests;
+#[path = "herdr_terminate/session_core_tests.rs"]
+mod session_core_tests;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::herdr_terminate_test_app as app;
 use crate::services::discord::health::HealthRegistry;

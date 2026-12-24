@@ -64,7 +64,8 @@ impl Approved {
                 return Outcome::Refused(super::unsupported_notice(&self.provider));
             };
             if let Some(core) = CoreExecution::of(&self.record) {
-                return compact::submit(core.host(), core.session(), &current);
+                let observe = || core.host().observe_status(core.session());
+                return compact::submit(observe, |command| core.submit(command), &current);
             }
             let Some(pane) = herdr_endpoints().target(&self.record) else {
                 return Outcome::Refused("pane endpoint 미확인".into());

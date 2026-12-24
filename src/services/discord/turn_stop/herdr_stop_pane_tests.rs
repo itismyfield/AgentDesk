@@ -279,6 +279,35 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     });
 }
 
+#[test]
+fn a_cancelled_turn_is_released_only_once_its_core_session_ended() {
+    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    with_pool(|pool, root, runtime| {
+        for (n, kind) in [(955, HostKind::HerdrCore), (956, HostKind::Rex)] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Codex, n));
+            let (core, mut record) = (FakeCore::start(kind), case.record.clone());
+            let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
+            let (shared, provider, channel) = (&case.shared, &case.provider, case.channel);
+            case.token.cancelled.store(true, Ordering::Release);
+            crate::services::discord::increment_global_active(shared, "cancelled core fixture");
+            for live in [true, false] {
+                core.world().sessions[0].live = live;
+                let released = runtime.block_on(async {
+                    let reply = run_slash_stop(shared, provider, channel).await;
+                    reply.finish(shared, provider, channel).await;
+                    shared
+                        .mailbox(channel)
+                        .snapshot()
+                        .await
+                        .cancel_token
+                        .is_none()
+                });
+                assert_eq!(released, !live, "{kind:?}");
+            }
+        }
+    });
+}
+
 fn sent() -> &'static str {
     HerdrStop::Requested(HerdrDelivery::Sent).reply()
 }

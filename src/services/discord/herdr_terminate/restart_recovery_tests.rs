@@ -113,6 +113,45 @@ fn idle_ended_bound_restart_repairs_without_physical_close_pg() {
     );
 }
 
+/// A restart leaves a running session of a core to its close, and retires one that ended by itself.
+#[test]
+fn a_restart_retires_a_core_session_unasked_only_once_it_ended_pg() {
+    use crate::services::session_host::{HostKind, session_core_rig_tests::FakeCore};
+    let name = "a_restart_retires_a_core_session_unasked_only_once_it_ended_pg";
+    let Some((rig, runtime)) = rig(name, true) else {
+        return;
+    };
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        runtime.block_on(async {
+            let _root = TestRuntimeRootGuard::new();
+            let bound = HostedState::Bound;
+            let (db, pool, shared, key, _switches) = seeded(&rig, bound).await;
+            let core = FakeCore::start(kind);
+            let mut record = rig.record_as((&shared.token_hash, &key), bound, "claude");
+            let _hosts = core.take_over_stored(&pool, &mut record, &[]).await;
+            let state = async || herdr::row(&pool, &key).await.unwrap().0;
+
+            let running = recover(&pool, &shared, &key).await;
+            assert!(matches!(running, Ok(None)), "{kind:?}");
+            core.reachable(false);
+            let unread = recover(&pool, &shared, &key).await;
+            let unread = unread.err().expect("an unread end retires nothing");
+            assert_eq!(unread.outcome().0, "indeterminate", "{kind:?}: {unread:?}");
+            core.reachable(true);
+            assert_eq!(state().await, bound, "{kind:?}");
+
+            core.world().sessions[0].live = false;
+            let ended = recover(&pool, &shared, &key).await;
+            assert!(matches!(ended, Ok(Some(_))), "{kind:?}");
+            assert_eq!(state().await, HostedState::Retired, "{kind:?}");
+            assert!(rig.writes().is_empty(), "{:?}", rig.writes());
+            drop(ended);
+            pool.close().await;
+            db.drop().await;
+        });
+    }
+}
+
 #[test]
 fn unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg() {
     let Some((rig, runtime)) = rig(

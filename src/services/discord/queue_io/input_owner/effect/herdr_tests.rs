@@ -6,6 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::queue_io::input_owner::effect::PreparedPayload;
 use crate::services::discord::queue_io::input_owner::pump;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::herdr_admission::{Admission, force_for_test};
 use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
@@ -373,6 +374,83 @@ fn owner_herdr_submits_once_during_permission_and_question() {
         assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
         assert_eq!(sends[1]["keys"], json!(["enter"]));
         assert!(snapshot["head_injection"].is_null());
+    }
+}
+
+/// A session core takes the input while its program asks a question; an ended session takes none.
+#[test]
+fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
+    use crate::services::claude_tui::owner_input::with_scope;
+    use session_host::{
+        HostKind,
+        registry::CoreExecution,
+        session_core_rig_tests::{CoreSession, FakeCore},
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    for (kind, live) in [
+        (HostKind::HerdrCore, true),
+        (HostKind::HerdrCore, false),
+        (HostKind::Rex, true),
+        (HostKind::Rex, false),
+    ] {
+        let (channel, core) = (7_272_571, FakeCore::start(kind));
+        let (logical, nonce) = ("AgentDesk-claude-owner-core", format!("{channel:032x}"));
+        let mut record = bound(&HerdrRig::start(), channel, logical, &nonce);
+        let _hosts = core.take_over(&mut record, &[]);
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("busy.jsonl");
+        std::fs::write(&transcript, BUSY).unwrap();
+        let log = transcript.clone();
+        let entered = move |session: &mut CoreSession| {
+            let row = json!({"type": "queue-operation", "operation": "enqueue",
+                "content": session.typed.last(), "sessionId": "5340",
+                "timestamp": "2026-10-15T00:00:00.000Z"});
+            let mut log = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+            writeln!(log, "{row}").unwrap();
+        };
+        {
+            let mut world = core.world();
+            world.program(|_| {}, entered);
+            let session = &mut world.sessions[0];
+            (session.status, session.live) = (Some("blocked"), live);
+        }
+        let session = CoreExecution::of(&record).unwrap();
+        let writer = session.writer();
+        let input = BusyClaude {
+            probe_guard: None,
+            operation: BusyOperation::on_pane_for_test(Arc::new(session), writer),
+            session: logical.into(),
+            transcript,
+            channel,
+            source: "discord".into(),
+            author: "7".into(),
+            name: "tester".into(),
+            nonce: nonce.clone(),
+            text: PROMPT.into(),
+        };
+        let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
+        let completion = with_scope(
+            "claude".into(),
+            json!({}),
+            channel,
+            Arc::new(|_| Ok(())),
+            Arc::new(|_, _| Ok(())),
+            Arc::new(|_| Ok(())),
+            || input.leaf()(frame.clone()),
+        );
+        let (expected, typed) = match live {
+            true => (Completion::Submitted, vec![frame]),
+            false => {
+                let gone = NoKey::new(Cause::PaneUnavailable, "PaneUnavailable");
+                (Completion::Held(gone), Vec::new())
+            }
+        };
+        assert_eq!(completion, Ok(expected), "{kind:?} live={live}");
+        assert_eq!(
+            core.world().sessions[0].typed,
+            typed,
+            "{kind:?} live={live}"
+        );
     }
 }
 

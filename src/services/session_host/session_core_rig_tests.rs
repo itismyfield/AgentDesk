@@ -13,11 +13,20 @@ use std::thread::{JoinHandle, sleep, spawn};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
 use super::herdr_core::HerdrCoreHost;
-use super::model::HostKind;
+use super::model::{CreateSpec, HostKind, HostSessionRef};
+use super::registry::live_process;
 use super::rex::RexHost;
+use super::session_temp_path;
 use super::traits::InteractiveSessionHost;
+use crate::config::Config;
+use crate::config::session_hosts::{
+    ForcedSessionHosts, boot::core_endpoint, force_config_for_test,
+};
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedLocation};
+use crate::services::provider::ProviderKind;
 
 const TICK: Duration = Duration::from_millis(5);
 const REX: &str = r#"#!/bin/sh
@@ -421,6 +430,28 @@ impl Subscription {
     }
 }
 
+/// The boot config of a node with `cores`, on which `channel` of `provider` runs on `host`.
+pub fn boot_config(
+    (node, channel, provider): (&str, &str, &ProviderKind),
+    host: HostKind,
+    cores: &[&FakeCore],
+) -> Config {
+    let mut hosts = json!({});
+    for core in cores {
+        let endpoint = json!({"execution_node": node, "socket_path": core.socket()});
+        let here = (core.kind == host).then(|| (channel.to_owned(), json!("core")));
+        hosts[core.kind.as_str()] =
+            json!({"endpoints": {"core": endpoint}, "channels": Value::from_iter(here)});
+    }
+    let binding = json!({"id": channel, "runtime": "tui"});
+    serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": node},
+        "agents": [{"id": "hosts", "name": "Hosts", "channels": {provider.as_str(): binding}}],
+        "session_hosts": hosts,
+    }))
+    .unwrap()
+}
+
 pub struct FakeCore {
     kind: HostKind,
     dir: tempfile::TempDir,
@@ -502,6 +533,70 @@ impl FakeCore {
 
     pub fn rex_binary(&self) -> PathBuf {
         self.dir.path().join("rex")
+    }
+
+    /// Moves `record` to a new session of this core, which runs this test's own process, and
+    /// boots this thread with the record's channel on this core and `others` beside it.
+    pub fn take_over(
+        &self,
+        record: &mut HostedExecution,
+        others: &[&FakeCore],
+    ) -> ForcedSessionHosts {
+        let owner = &record.owner;
+        let provider = ProviderKind::from_str(&owner.provider).unwrap();
+        let at = (&*owner.owner_node, &*owner.channel_id, &provider);
+        let config = boot_config(at, self.kind, &[&[self][..], others].concat());
+        let forced = force_config_for_test(&config);
+        self.world().pid = Some(std::process::id());
+        let host = self.host();
+        let created = host.create(&CreateSpec {
+            host_name: "adk-taken",
+            cwd: Path::new("/"),
+            argv: &["/bin/program".to_owned()],
+            env: &[],
+            idempotency_key: &record.execution_nonce,
+            labels: &[],
+        });
+        let handle = created.unwrap().handle;
+        let session = HostSessionRef {
+            kind: self.kind,
+            name: &handle,
+        };
+        let process = live_process(&*host, session).unwrap().unwrap();
+        let expected = record.expected.as_mut().unwrap();
+        (expected.root, expected.provider_process) = (process.clone(), process);
+        let at = core_endpoint(record.owner.channel_id.parse().unwrap()).unwrap();
+        record.location = Some(HostedLocation {
+            host: self.kind.as_str().into(),
+            execution_node: at.execution_node,
+            endpoint_config_key: at.key,
+            socket_addr: self.socket().display().to_string(),
+            named_session: at.herdr_session,
+            pane_id: handle,
+        });
+        forced
+    }
+
+    /// As `take_over`, in the record's stored row and the marker of its logical session.
+    pub async fn take_over_stored(
+        &self,
+        pool: &PgPool,
+        record: &mut HostedExecution,
+        others: &[&FakeCore],
+    ) -> ForcedSessionHosts {
+        let forced = self.take_over(record, others);
+        let stored = sqlx::query(
+            "UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2 AND provider = $3",
+        )
+        .bind(serde_json::to_value(&*record).unwrap())
+        .bind(&record.owner.channel_id)
+        .bind(&record.owner.provider)
+        .execute(pool)
+        .await;
+        assert_eq!(stored.unwrap().rows_affected(), 1);
+        let marker = session_temp_path(&record.owner.logical_key, "host_kind");
+        std::fs::write(marker, self.kind.as_str()).unwrap();
+        forced
     }
 
     pub fn host(&self) -> Arc<dyn InteractiveSessionHost> {

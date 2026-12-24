@@ -444,3 +444,7 @@ impl HerdrExecutionReader for CoreReader {
         (self.read_pane(handle), peer)
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "registry_tests.rs"]
+mod tests;

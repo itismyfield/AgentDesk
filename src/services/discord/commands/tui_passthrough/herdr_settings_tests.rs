@@ -314,6 +314,45 @@ impl SettingsFixture {
     }
 }
 
+/// A session core applies no setting to a running session, so the value waits for the next one; it
+/// takes `/compact` itself, once its program rests.
+#[test]
+fn a_session_core_keeps_effort_for_the_next_session_and_takes_compact_at_rest_pg() {
+    use session_host::{HostKind, session_core_rig_tests::FakeCore};
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        let _settings = SettingsFixture::new(false);
+        let rig = HerdrRig::start();
+        runtime(&rig).block_on(async {
+            let fx = Fixture::new(&rig).await;
+            let (core, mut record) = (FakeCore::start(kind), fx.bound.clone());
+            let pool = fx.shared.pg_pool.as_ref().unwrap();
+            let _hosts = core.take_over_stored(pool, &mut record, &[]).await;
+            {
+                let session = &mut core.world().sessions[0];
+                session.cwd = json!("/work");
+                session.report("working");
+            }
+            let told = fx.command().await;
+            let saved = "effort를 `high`로 저장했습니다. 다음 세션을 시작할 때 적용됩니다.";
+            assert_eq!(told, saved, "{kind:?}");
+
+            let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+            let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
+            let rest = async {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let session = &mut core.world().sessions[0];
+                assert!(session.typed.is_empty(), "{:?}", session.typed);
+                session.report("idle");
+            };
+            let (told, ()) = tokio::join!(compact, rest);
+            assert!(told.contains("에 전달했습니다"), "{kind:?}: {told}");
+            assert_eq!(core.world().sessions[0].typed, ["/compact"], "{kind:?}");
+            assert!(rig.sends().is_empty(), "{:?}", rig.sends());
+            fx.finish().await;
+        });
+    }
+}
+
 #[test]
 fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
     let _settings = SettingsFixture::new(false);

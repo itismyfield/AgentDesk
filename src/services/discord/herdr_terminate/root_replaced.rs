@@ -560,7 +560,10 @@ pub async fn close_expired_bound(
     let pool = shared.pg_pool.as_ref().ok_or(not_closed)?;
     let row_held = async { current(pool, row).await.is_ok() && holds.await };
     if let Some(core) = CoreExecution::of(record) {
-        if !terminate_enabled() {
+        if !CloseAuthority::owns_expired(record) {
+            return Err(not_closed);
+        }
+        if !CloseAuthority::expiry_enabled() {
             return Err("expired_herdr_termination_disabled");
         }
         guard_child_close(pool, row).await.map_err(|_| not_closed)?;

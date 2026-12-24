@@ -26,36 +26,50 @@ impl CloseAuthority {
         }
     }
 
+    /// Whether `record` is this runtime's own Bound TUI execution, as its source and launch
+    /// evidence name it; only such a one may be closed for its age.
     #[cfg(unix)]
-    pub fn for_expired_bound(
+    pub fn owns_expired(
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    ) -> Option<(Self, crate::services::session_host::HerdrTarget)> {
+    ) -> bool {
         use crate::db::dispatched_sessions::hosted_execution::HostedState;
 
         let owner = &record.owner;
         let source = &record.source_ref;
-        let expected = record.expected.as_ref()?;
-        if record.state != HostedState::Bound
-            || record.external().is_some()
-            || !crate::services::turn_host::owns_recorded_runtime(owner)
-            || source.runtime_root != owner.runtime_root
-            || source.channel != owner.channel_id
-            || source.logical_key != owner.logical_key
-            || source.provider != owner.provider
-            || source.execution_nonce != record.execution_nonce
-            || expected.binding_provider != owner.provider
-            || expected.binding_nonce != record.execution_nonce
-        {
+        record.state == HostedState::Bound
+            && record.external().is_none()
+            && crate::services::turn_host::owns_recorded_runtime(owner)
+            && matches!(owner.provider.as_str(), "claude" | "codex")
+            && source.runtime_root == owner.runtime_root
+            && source.channel == owner.channel_id
+            && source.logical_key == owner.logical_key
+            && source.provider == owner.provider
+            && source.execution_nonce == record.execution_nonce
+            && record.expected.as_ref().is_some_and(|expected| {
+                expected.binding_provider == owner.provider
+                    && expected.binding_nonce == record.execution_nonce
+            })
+    }
+
+    /// Whether an expiry may close sessions now: no operator turned terminations off and nothing
+    /// holds this node's input.
+    #[cfg(unix)]
+    pub fn expiry_enabled() -> bool {
+        let config = crate::config_live_reload::current();
+        expiry_switch_permits(config.and_then(|config| config.runtime.herdr_terminate_enabled))
+            && crate::services::herdr_admission::check().is_ok()
+    }
+
+    #[cfg(unix)]
+    pub fn for_expired_bound(
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> Option<(Self, crate::services::session_host::HerdrTarget)> {
+        if !Self::owns_expired(record) {
             return None;
         }
-        let codex = match owner.provider.as_str() {
-            "claude" => false,
-            "codex" => true,
-            _ => return None,
-        };
         let target = crate::services::session_host::herdr_endpoints().target(record)?;
         let proof = herdr_terminate::ExpiredBound {
-            codex,
+            codex: record.owner.provider == "codex",
             target: target.clone(),
         };
         Some((Self::Expired(proof), target))
@@ -82,11 +96,8 @@ impl CloseAuthority {
                 } else {
                     ProviderKind::Claude
                 };
-                expiry_switch_permits(
-                    crate::config_live_reload::current()
-                        .and_then(|config| config.runtime.herdr_terminate_enabled),
-                ) && crate::services::turn_host::herdr_turn_switched_on_for(&provider)
-                    && crate::services::herdr_admission::check().is_ok()
+                Self::expiry_enabled()
+                    && crate::services::turn_host::herdr_turn_switched_on_for(&provider)
             }
         }
     }
