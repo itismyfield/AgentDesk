@@ -251,13 +251,14 @@ impl Chart {
 fn y_ticks(low: f64, high: f64, ticks: i32) -> (f64, f64, impl Iterator<Item = (f64, String)>) {
     let high = if high == low { 1. } else { high };
     let raw = (high - low) / f64::from(ticks);
+    let factor = 1. - 8. * f64::EPSILON;
     let decade = 10.0_f64.powf(raw.log10().floor()).max(f64::from_bits(1));
     let step = [decade, 2. * decade, 5. * decade]
         .into_iter()
-        .find(|&step| step >= raw * (1. - 1e-9))
+        .find(|&step| step >= raw * factor)
         .unwrap_or(10. * decade);
-    let first = (low / step + 1e-9).floor() as i32;
-    let last = (high / step - 1e-9).ceil() as i32;
+    let first = (low / step * factor).floor() as i32;
+    let last = (high / step * factor).ceil() as i32;
     let value = move |i| f64::from(i) * step;
     (
         value(first),
