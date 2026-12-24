@@ -47,6 +47,17 @@ impl Fixture {
         self.register_from(nonce, body, primary, 0)
     }
     fn register_from(&self, nonce: &str, body: &str, primary: bool, offset: u64) -> Ticket {
+        let message_id = 8000000000000814811_u64 + u64::from(primary);
+        self.register_message(nonce, body, primary, offset, message_id)
+    }
+    fn register_message(
+        &self,
+        nonce: &str,
+        body: &str,
+        primary: bool,
+        offset: u64,
+        message_id: u64,
+    ) -> Ticket {
         let provider = if self.binding.provider == ShadowProvider::Codex {
             "codex"
         } else {
@@ -61,7 +72,6 @@ impl Fixture {
             offset,
             binding_watermark: None,
         };
-        let message_id = 8000000000000814811_u64 + u64::from(primary);
         let key = json!({"identity":{"primary":message_id,"sources":[{"message_id":message_id,"queued_generation":1}]},
             "attempt":{"nonce":nonce,"provider":provider,"target":source.target,
                 "source":{"kind":"existing","session_id":"parent","transcript":source.transcript,"file":source.file,"offset":offset}}});
@@ -536,7 +546,7 @@ fn native_9054_fifo_terminal_boundary() {
 fn codex_consumption_needs_the_matching_named_close_after_restart() {
     let mut f = Fixture::new();
     f.binding.provider = ShadowProvider::Codex;
-    let a = f.register("a", "nonce-a same");
+    let a = f.register_message("a", "nonce-a same", false, 0, 1_585_470_000_000_000_005);
     let b = f.register_as("b", "nonce-b same", true);
     let event =
         |kind: &str, turn: &str| json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}});
@@ -578,8 +588,10 @@ fn codex_consumption_needs_the_matching_named_close_after_restart() {
     assert_eq!(result.len(), 2);
     assert_eq!(result[0].ticket, a);
     assert_eq!(result[0].disposition, Disposition::Executed);
+    assert_eq!(result[0].transcript_end, Some(result[0].range.1));
     assert_eq!(result[1].ticket, b);
     assert_eq!(result[1].disposition, Disposition::Cancelled);
+    assert_eq!(result[1].transcript_end, None);
 }
 
 fn keyed_refusal(prompt: &str) -> Value {

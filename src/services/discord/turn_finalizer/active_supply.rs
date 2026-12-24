@@ -581,11 +581,12 @@ impl Port {
                     {
                         return Err("native run membership not committed".into());
                     }
-                } else if proof
-                    .ticket
-                    .owning_episode
-                    .as_ref()
-                    .is_some_and(|episode| episode.extra.contains_key("execution"))
+                } else if other.transcript_end.is_none()
+                    && proof
+                        .ticket
+                        .owning_episode
+                        .as_ref()
+                        .is_some_and(|episode| episode.extra.contains_key("execution"))
                 {
                     let verified = source_evidence(&observed, &current, position, &source.target)?;
                     joined.push((peer, verified));
@@ -593,13 +594,19 @@ impl Port {
             }
         }
         let row = capture_row(&self.shared.provider, self.channel, &proof.ticket)?;
-        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
+        let transcript_message = proof
+            .ticket
+            .owning_episode
+            .as_ref()
+            .map(|e| e.user_message_id)
+            .or_else(|| proof.transcript_end.and(proof.ticket.key.primary()));
+        let transcript_version = if let Some(message) = transcript_message {
             let pool = self
                 .shared
                 .pg_pool
                 .as_ref()
                 .ok_or("native completion storage unavailable")?;
-            let id = crate::db::turns::discord_turn_id(self.channel, episode.user_message_id);
+            let id = crate::db::turns::discord_turn_id(self.channel, message);
             let revision = crate::db::session_transcripts::capture_native_transcript_revision(
                 pool,
                 &id,
