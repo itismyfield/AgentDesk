@@ -11,7 +11,6 @@ OUTBOX_CANDIDATE = re.compile(r"_outbox", re.IGNORECASE)
 INSERT = re.compile(r"INSERT\s+INTO\s+message_outbox\b", re.IGNORECASE)
 CANONICAL = {
     Path("src/db/message_outbox/notice.rs"),
-    Path("src/db/replay_disposition/hold_notice/outbox.rs"),
     Path("src/services/message_outbox.rs"),
 }
 

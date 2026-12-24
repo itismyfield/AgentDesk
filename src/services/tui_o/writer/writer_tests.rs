@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -263,8 +262,6 @@ mod tool_result_tests;
 
 #[path = "boundary_pending_health_tests.rs"]
 mod boundary_pending_health_tests;
-#[path = "codex_launch_cause_tests.rs"]
-mod codex_launch_cause;
 
 #[path = "turn_summary_replay_tests.rs"]
 mod turn_summary_replay;

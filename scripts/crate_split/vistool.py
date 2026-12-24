@@ -104,7 +104,7 @@ def group_key(path):
 
 
 def group_of(module, keys=()):
-    """Group key for a module path tuple: `config`, `services::tui_o`, `discord::inflight`, `discord::(mod.rs)`.
+    """Group key for a module path tuple: `config`, `services::tui_o`, `discord::gateway`, `discord::(mod.rs)`.
     A deeper key in `keys` wins over that group: the longest one that prefixes the module by whole segments."""
     m = tuple(x for x in module if x != "crate")
     base = 1 if m[:1] != ("services",) else 3 if m[1:2] == ("discord",) else 2

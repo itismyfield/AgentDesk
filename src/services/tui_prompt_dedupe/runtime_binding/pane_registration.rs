@@ -7,8 +7,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use std::collections::HashSet;
 
-mod codex_launch_cause;
-
 /// Purges expired entries and drops the restore scope of a binding that just expired.
 pub(super) fn purge_expired_under_authority(
     state: &mut TuiPromptDedupeState,
@@ -57,36 +55,6 @@ pub fn register_launched_claude_pane(
 ) -> bool {
     register_claude_pane_with_cause(tmux, channel, binding, Record::Stat, context_path)
         .is_some_and(Persisted::published)
-}
-
-pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
-    authority: &TmuxSourceAuthority<'_>,
-    provider: &str,
-    channel_id: u64,
-    binding: TuiRuntimeBinding,
-) -> bool {
-    let cause = if binding.runtime_kind == RuntimeHandoffKind::CodexTui {
-        let Some(cause) = codex_launch_cause::cause(authority, channel_id, &binding) else {
-            return false;
-        };
-        cause
-    } else {
-        CauseSource::Observed
-    };
-    if binding.runtime_kind == RuntimeHandoffKind::CodexTui
-        && super::codex_cursor::migrate_raw_native_marker(authority, &binding).is_err()
-    {
-        return false;
-    }
-    register_rehydrated_under_source_authority(
-        authority,
-        provider,
-        channel_id,
-        binding,
-        Record::Stat,
-        cause,
-    )
-    .is_some_and(Persisted::published)
 }
 
 /// A restore names how the pane's binding is logged; see `Record`. `None` when nothing was published;

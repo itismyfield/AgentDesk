@@ -132,7 +132,7 @@ impl Owner {
         }
         let (number, member) = (self.claim_number, std::slice::from_ref(&front.1));
         let kind = StartFailureKind::Opaque;
-        match self.start_failed(front, number, member, None, kind, detail) {
+        match self.start_failed(front, number, member, kind, detail) {
             Ok(Some(retained)) => Ok(retained),
             failed => {
                 self.revoke_front();

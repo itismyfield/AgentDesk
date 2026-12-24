@@ -156,9 +156,6 @@ impl<H: HostIo> HostIo for Late<H> {
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.host.intake_busy(channel)
     }
-    fn relaying(&self, channel: u64) -> bool {
-        self.host.relaying(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.host.adopted(channel, provider);
     }
@@ -448,8 +445,6 @@ async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
     ready()
 }
 
-/// Through the real gateway writer, a new Discord turn holds the mailbox and a Row as the next
-/// transcript binds: O takes it, posts its answer once over REST, and Legacy sends none.
 #[cfg(unix)]
 #[test]
 fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg() {
@@ -465,7 +460,6 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
 async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::CancelToken;
-    use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
     use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
     use crate::services::tui_o::writer::host;
@@ -538,7 +532,6 @@ async fn busy_takeover() {
     let claim = crate::services::discord::mailbox_try_start_turn;
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
-    test_host::save_claude_row(channel);
     assert!(io.intake_busy(channel).await);
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
@@ -555,7 +548,7 @@ async fn busy_takeover() {
     };
     assert!(
         within(60, || read_init().is_some()).await,
-        "busy and a Row do not stop the takeover"
+        "a busy mailbox does not stop the takeover"
     );
     let store = OStore::existing(&root).unwrap();
     assert_eq!(init_sources(&store, channel), [(taken, 0)]);
@@ -600,22 +593,11 @@ async fn busy_takeover() {
     assert!(!confirmed(), "the held response has no posting receipt yet");
     rest.release_posts.send_replace(true);
     assert!(within(60, confirmed).await, "O records the posting receipt");
-    // Legacy's own body send for the same answer goes through the one gate every body takes.
-    let sends = AtomicUsize::new(0);
-    let legacy_send = || async {
-        sends.fetch_add(1, Ordering::SeqCst);
-        ChannelId::new(channel)
-            .say(&*rest.http, reply)
-            .await
-            .is_ok()
-    };
-    let body = Some(BodyClaim::new(channel, Some(ClaudeTui)));
-    let sent = claim_then_send(body, legacy_send).await;
-    assert!(
-        matches!(sent, Ok(BodySend::OwnedByO)),
-        "O owns the answer's body: {sent:?}"
+    assert_eq!(
+        crate::services::tui_o::cutover::o_owns_tui_output_for_channel(channel, Some(ClaudeTui)),
+        Ok(true),
+        "O owns the answer's body"
     );
-    assert_eq!(sends.load(Ordering::SeqCst), 0, "Legacy's send never runs");
     for handle in handles.drain(..) {
         crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(20))
             .await

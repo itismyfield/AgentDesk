@@ -1,9 +1,5 @@
 //! #3813 Phase 1a — intake-side latency spans (observation-only).
 //!
-//! Measures the coarse segments of the Discord intake path — turn claimed →
-//! placeholder posted → prompt prep done → provider input written — using
-//! monotonic [`std::time::Instant`] deltas.
-//!
 //! This module is PURELY OBSERVATIONAL (design §Phase 1a invariants):
 //!   * durations use monotonic `Instant` only — never wall-clock `SystemTime`,
 //!     so measurements are immune to NTP steps / clock skew;
@@ -14,15 +10,6 @@
 //!     plus one observability event;
 //!   * missing marks (early return / cancel / error before a milestone) render
 //!     as `-`, so a partial span stays legible.
-//!
-//! These spans intentionally measure FINER sub-intervals of the intake work the
-//! existing `[prompt-prep]` `duration_ms` log already times as one number: that
-//! log covers the whole prep window (`intake_turn.rs:1152 → :1865`), whereas the
-//! `claim` / `placeholder` / `prep` marks captured here land INSIDE that window,
-//! so the two instruments OVERLAP on the time axis BY DESIGN. Read them
-//! independently — do NOT add `[prompt-prep] duration_ms` and these segments
-//! together (double counting). Only the trailing `prep → input` segment reaches
-//! past the prep window, out to the provider-input handoff.
 
 use std::time::Instant;
 
@@ -36,11 +23,8 @@ use std::time::Instant;
 pub(super) struct IntakeLatencySpans {
     /// Turn claimed (this message won the mailbox claim). Always present.
     accepted_at: Instant,
-    /// Intake placeholder POST returned a live message id.
-    placeholder_at: Option<Instant>,
     /// Prompt prep complete (paired with the existing `[prompt-prep]` point).
     prep_done_at: Option<Instant>,
-    /// Provider input handed off to the turn bridge (`spawn_turn_bridge`).
     input_written_at: Option<Instant>,
 }
 
@@ -52,15 +36,9 @@ impl IntakeLatencySpans {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Claim);
         Self {
             accepted_at: Instant::now(),
-            placeholder_at: None,
             prep_done_at: None,
             input_written_at: None,
         }
-    }
-
-    /// Mark the moment the intake placeholder POST returned a live id.
-    pub(super) fn mark_placeholder_posted(&mut self) {
-        self.placeholder_at = Some(Instant::now());
     }
 
     /// Mark prompt-prep completion (the existing `:1859` measurement point).
@@ -69,24 +47,14 @@ impl IntakeLatencySpans {
         self.prep_done_at = Some(Instant::now());
     }
 
-    /// Mark the provider-input handoff (right before `spawn_turn_bridge`).
     pub(super) fn mark_input_written(&mut self) {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Handoff);
         self.input_written_at = Some(Instant::now());
     }
 
-    /// Segment: accept → placeholder (ms). `None` until the placeholder mark.
-    fn accept_to_placeholder_ms(&self) -> Option<u128> {
-        self.placeholder_at
+    fn accept_to_prep_ms(&self) -> Option<u128> {
+        self.prep_done_at
             .map(|end| end.saturating_duration_since(self.accepted_at).as_millis())
-    }
-
-    /// Segment: placeholder → prep (ms). Needs both marks.
-    fn placeholder_to_prep_ms(&self) -> Option<u128> {
-        match (self.placeholder_at, self.prep_done_at) {
-            (Some(start), Some(end)) => Some(end.saturating_duration_since(start).as_millis()),
-            _ => None,
-        }
     }
 
     /// Segment: prep → input (ms). Needs both marks.
@@ -115,8 +83,7 @@ impl IntakeLatencySpans {
         tracing::info!(
             "  [{ts}] [latency] channel={channel_id} provider={provider_label} outcome={outcome} {}",
             format_spans(
-                self.accept_to_placeholder_ms(),
-                self.placeholder_to_prep_ms(),
+                self.accept_to_prep_ms(),
                 self.prep_to_input_ms(),
                 self.accept_to_input_ms(),
             )
@@ -125,8 +92,6 @@ impl IntakeLatencySpans {
             provider_label,
             channel_id,
             outcome,
-            self.accept_to_placeholder_ms().map(saturating_u64),
-            self.placeholder_to_prep_ms().map(saturating_u64),
             self.prep_to_input_ms().map(saturating_u64),
             self.accept_to_input_ms().map(saturating_u64),
         );
@@ -139,11 +104,8 @@ fn saturating_u64(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-/// Render the `accept→placeholder=… →prep=… →input=… total=…` body. Pure and
-/// side-effect-free; missing segments render as `-`.
 fn format_spans(
-    accept_to_placeholder_ms: Option<u128>,
-    placeholder_to_prep_ms: Option<u128>,
+    accept_to_prep_ms: Option<u128>,
     prep_to_input_ms: Option<u128>,
     accept_to_input_ms: Option<u128>,
 ) -> String {
@@ -151,9 +113,8 @@ fn format_spans(
         value.map_or_else(|| "-".to_string(), |value| value.to_string())
     }
     format!(
-        "accept→placeholder={}ms →prep={}ms →input={}ms total={}ms",
-        ms(accept_to_placeholder_ms),
-        ms(placeholder_to_prep_ms),
+        "accept→prep={}ms →input={}ms total={}ms",
+        ms(accept_to_prep_ms),
         ms(prep_to_input_ms),
         ms(accept_to_input_ms),
     )

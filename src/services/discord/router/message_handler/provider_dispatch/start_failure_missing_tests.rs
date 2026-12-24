@@ -80,7 +80,6 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
             .commit(
                 Kind::Opaque,
                 "new execution unavailable".into(),
-                Ok(None),
                 Some(shared.clone()),
                 channel,
                 None
@@ -123,7 +122,6 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
             .commit(
                 Kind::Opaque,
                 "repeated failure".into(),
-                Ok(None),
                 Some(shared.clone()),
                 channel,
                 None
@@ -157,7 +155,6 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
             .commit(
                 Kind::Opaque,
                 "repeated again".into(),
-                Ok(None),
                 Some(shared),
                 channel,
                 None

@@ -1,5 +1,4 @@
 use super::super::*;
-use adk_discord::services::discord::restore_context::RESTORE_END;
 
 pub(in crate::services::discord) mod retry_prompt_context;
 
@@ -53,17 +52,6 @@ pub(super) fn dispatch_profile_label(dispatch_profile: DispatchProfile) -> &'sta
         DispatchProfile::Full => "full",
         DispatchProfile::Lite => "lite",
         DispatchProfile::ReviewLite => "review_lite",
-    }
-}
-
-pub(super) fn format_session_retry_context(raw_context: &str) -> Option<String> {
-    let raw_context = raw_context.trim();
-    if raw_context.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\n{raw_context}\n\n{RESTORE_END}"
-        ))
     }
 }
 

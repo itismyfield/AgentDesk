@@ -174,7 +174,7 @@ pub async fn try_busy(
                 }
         )
     {
-        super::super::followup::preparation_notice::enqueue(
+        super::preparation_notice::enqueue(
             deps.shared,
             provider,
             channel,

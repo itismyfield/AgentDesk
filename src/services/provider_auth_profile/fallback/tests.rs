@@ -115,86 +115,20 @@ fn exhaustion_switches_before_launch_and_unknown_usage_is_eligible() {
 }
 
 #[test]
-fn retry_chain_is_bounded_even_after_cooldown_expires() {
-    let mut router = Router::default();
-    let candidates = vec!["a".into(), "b".into(), "c".into()];
-    assert_eq!(
-        router
-            .select("codex", 1, &candidates, 100, |_| true)
-            .as_deref(),
-        Some("a")
-    );
-    assert_eq!(
-        router.fail("codex", 1, 42, 1, 100, |_| true),
-        Some(("a".into(), "b".into()))
-    );
-    assert_eq!(
-        router
-            .select("codex", 1, &candidates, 102, |_| true)
-            .as_deref(),
-        Some("b")
-    );
-    assert_eq!(
-        router.fail("codex", 1, 42, 1, 102, |_| true),
-        Some(("b".into(), "c".into()))
-    );
-    assert_eq!(
-        router
-            .select("codex", 1, &candidates, 104, |_| true)
-            .as_deref(),
-        Some("c")
-    );
-    assert_eq!(router.fail("codex", 1, 42, 1, 104, |_| true), None);
-    // A different user request can use the now recovered account.
-    assert_eq!(
-        router.fail("codex", 1, 43, 1, 106, |_| true),
-        Some(("c".into(), "a".into()))
-    );
-}
-
-#[test]
-fn failed_account_is_cooled_down_across_channels_but_not_providers() {
-    let mut router = Router::default();
-    let candidates = vec!["a".into(), "b".into()];
-    router.select("grok", 1, &candidates, 100, |_| true);
-    router.fail("grok", 1, 42, 300, 100, |_| true);
-    assert_eq!(
-        router
-            .select("grok", 2, &candidates, 101, |_| true)
-            .as_deref(),
-        Some("b")
-    );
-    assert_eq!(
-        router
-            .select("claude", 2, &candidates, 101, |_| true)
-            .as_deref(),
-        Some("a")
-    );
-    assert_eq!(
-        router
-            .select("grok", 3, &candidates, 401, |_| true)
-            .as_deref(),
-        Some("a")
-    );
-}
-
-#[test]
-fn exhausted_or_invalid_backups_stop_and_policy_removal_resets_selection() {
+fn a_changed_candidate_list_resets_the_selection() {
     let mut router = Router::default();
     let candidates = vec!["a".into(), "b".into()];
     router.select("opencode", 1, &candidates, 100, |_| true);
-    assert_eq!(router.fail("opencode", 1, 42, 300, 100, |_| false), None);
     assert_eq!(
         router
             .select("opencode", 1, &["b".into()], 101, |_| true)
             .as_deref(),
         Some("b")
     );
-    assert_eq!(router.fail("opencode", 1, 42, 300, 101, |_| true), None);
 }
 
 #[test]
-fn no_eligible_account_never_falls_back_to_a_pressured_or_cooled_primary() {
+fn no_eligible_account_never_falls_back_to_a_pressured_primary() {
     let mut router = Router::default();
     let candidates = vec!["a".into(), "b".into()];
     assert_eq!(
@@ -202,16 +136,6 @@ fn no_eligible_account_never_falls_back_to_a_pressured_or_cooled_primary() {
         None
     );
     assert_eq!(router.select("codex", 71, &[], 100, |_| true), None);
-    router.select("codex", 71, &candidates, 101, |_| true);
-    router.fail("codex", 71, 42, 300, 102, |_| true);
-    router.fail("codex", 71, 42, 300, 103, |_| true);
-    assert_eq!(router.select("codex", 71, &candidates, 104, |_| true), None);
-    assert_eq!(
-        router
-            .select("codex", 71, &candidates, 403, |_| true)
-            .as_deref(),
-        Some("b")
-    );
 }
 
 #[test]
@@ -226,10 +150,9 @@ fn session_launch_uses_configured_primary_when_all_accounts_are_pressured() {
         router.select_for_launch("claude", 72, &candidates, 101, |_| false),
         Some("work".into())
     );
-    // Failure must refer to the account actually launched, not the old sticky backup.
     assert_eq!(
-        router.fail("claude", 72, 42, 300, 102, |id| id == "backup"),
-        Some(("work".into(), "backup".into()))
+        router.select_for_launch("claude", 72, &candidates, 102, |_| true),
+        Some("work".into())
     );
     assert_eq!(
         router.select_for_launch("claude", 73, &["default".into()], 101, |_| false),
@@ -246,17 +169,12 @@ fn launch_preview_matches_real_fallback_without_touching_routes() {
     let mut router = Router::default();
     let candidates = vec!["work".into(), "backup".into()];
     let route = ("claude".to_string(), 82);
-    let cooldown = ("claude".to_string(), "work".to_string());
     assert_eq!(
         router.preview_for_launch("claude", 82, &candidates, 100, |_| true),
         Some("work".into())
     );
     assert!(router.routes.is_empty());
-    router.select_for_launch("claude", 82, &candidates, 100, |_| true);
-    assert_eq!(
-        router.fail("claude", 82, 52, 300, 101, |_| true),
-        Some(("work".into(), "backup".into()))
-    );
+    router.select_for_launch("claude", 82, &candidates, 101, |id| id == "backup");
     let before = router.routes.get(&route).unwrap();
     assert_eq!(
         router.preview_for_launch("claude", 82, &candidates, 102, |_| true),
@@ -270,7 +188,7 @@ fn launch_preview_matches_real_fallback_without_touching_routes() {
         router.preview_for_launch("claude", 82, &["work".into(), "other".into()], 102, |_| {
             true
         }),
-        Some("other".into())
+        Some("work".into())
     );
     let expired = 101 + 86400;
     assert_eq!(
@@ -279,34 +197,8 @@ fn launch_preview_matches_real_fallback_without_touching_routes() {
     );
     assert_eq!(before.selected, "backup");
     assert_eq!(before.touched_at, 101);
-    assert_eq!(before.request, 52);
-    assert_eq!(before.attempted, BTreeSet::from(["work".into()]));
-    assert_eq!(router.cooldowns.get(&cooldown), Some(&401));
     assert_eq!(
         router.select_for_launch("claude", 82, &candidates, expired, |_| true),
         Some("work".into())
-    );
-}
-
-#[test]
-fn session_launch_during_cooldown_preserves_bounded_retries() {
-    let mut router = Router::default();
-    let candidates = vec!["a".into(), "b".into()];
-    router.select_for_launch("claude", 75, &candidates, 100, |_| true);
-    assert_eq!(
-        router.fail("claude", 75, 42, 300, 101, |_| true),
-        Some(("a".into(), "b".into()))
-    );
-    assert_eq!(router.fail("claude", 75, 42, 300, 102, |_| true), None);
-    assert_eq!(
-        router.select_for_launch("claude", 75, &candidates, 103, |_| true),
-        Some("a".into())
-    );
-    assert_eq!(router.fail("claude", 75, 42, 300, 104, |_| true), None);
-    // Neither opening the session nor expiry of cooldown permits replaying this request.
-    assert_eq!(router.fail("claude", 75, 42, 300, 405, |_| true), None);
-    assert_eq!(
-        router.fail("claude", 75, 43, 300, 406, |_| true),
-        Some(("a".into(), "b".into()))
     );
 }

@@ -49,7 +49,6 @@ impl Fire {
             ssh_direct_observation_generation:
                 crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
             hook_prompt_id,
-            row_prompt_id: None,
             native_turn_id: None,
             steer_echo: false,
         };

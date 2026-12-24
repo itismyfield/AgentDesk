@@ -62,11 +62,13 @@ PY
 fi
 readonly CRATE_NAME
 
-readonly TERMINAL_HANDOFF="src/services/discord/session_relay_sink/terminal_handoff.rs"
-readonly SESSION_RELAY_SINK="src/services/discord/session_relay_sink.rs"
+readonly DELIVERY_LEASE="src/services/discord/health/relay_state/lease.rs"
+readonly POST_OUTCOME="src/services/tui_o/writer/deliver/prepared.rs"
+readonly TURN_CLAIM="src/services/discord/turn_finalizer/episode.rs"
 readonly -a MUTATION_FILES=(
-  "$TERMINAL_HANDOFF"
-  "$SESSION_RELAY_SINK"
+  "$DELIVERY_LEASE"
+  "$POST_OUTCOME"
+  "$TURN_CLAIM"
 )
 declare -a ORIGINAL_COPIES=()
 declare -a ORIGINAL_HASHES=()
@@ -397,28 +399,32 @@ validate_shards() {
 }
 
 register_mutation \
-  M10 "$TERMINAL_HANDOFF" \
-  'delivery_frontier::SinkDeliveryProofResult::Persisted => Self::Delivered,' \
-  'delivery_frontier::SinkDeliveryProofResult::Persisted => Self::NotDelivered,' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'
+  lease-held "$DELIVERY_LEASE" \
+  'if lease.is_some_and(|(_, deadline)| now < deadline) {' \
+  'if lease.is_some_and(|(_, deadline)| now >= deadline) {' \
+  'services::discord::health::relay_state::lease::tests::a_held_lease_admits_no_one_until_its_holder_releases_it' \
+  adk-engine
 
 register_mutation \
-  M6 "$TERMINAL_HANDOFF" \
-  'terminal_not_delivered || fenced_terminal_without_delivery' \
-  'terminal_not_delivered' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::fenced_terminal_without_parser_delivery_is_terminal_not_delivered'
+  late-release "$DELIVERY_LEASE" \
+  'if lease.is_some_and(|(held, _)| held == token) {' \
+  'if lease.is_some_and(|(held, _)| held != token) {' \
+  'services::discord::health::relay_state::lease::tests::an_expired_lease_is_free_and_its_late_release_keeps_the_successor' \
+  adk-engine
 
 register_mutation \
-  M8 "$TERMINAL_HANDOFF" \
-  $'terminal_not_delivered = true;\n                }\n                Err(error) => return Err(error),' \
-  $'terminal_not_delivered = true;\n                }\n                Err(_error) => { terminal_not_delivered = true; }' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_propagates_injected_transport_error'
+  uncertain-post "$POST_OUTCOME" \
+  $'return self\n                    .settle_open_at(settled_coord.map(|coord| (serial, coord)), false)\n                    .await\n                    .map_or_else(|step| step, |()| Step::Done);' \
+  $'LedgerEntry::NotFound { serial }' \
+  'services::tui_o::writer::tests::actor::local_retry_survives_actor_restart_and_keeps_following_work_behind_it' \
+  adk-runtime
 
 register_mutation \
-  anchor-drop "$SESSION_RELAY_SINK" \
-  $'formatting::watcher_completion_footer_anchor(\n                        last_chunk_anchor.as_ref(),\n                        msg_id,\n                        &relay_text,\n                    )' \
-  $'formatting::watcher_completion_footer_anchor(\n                        None,\n                        msg_id,\n                        &relay_text,\n                    )' \
-  'services::discord::session_relay_sink::delivery_orchestration_tests::relay_deliver_preserves_tail_anchor_and_observes_persisted_proof'
+  foreign-claim "$TURN_CLAIM" \
+  'if key.user_msg_id == 0 || (active.is_some() && !key.matches_episode_nonce(observed_nonce)) {' \
+  'if key.user_msg_id == 0 {' \
+  'services::discord::turn_finalizer::episode::tests::episode_claim_types_and_logs_identity_mismatch' \
+  adk-discord
 
 validate_shards
 printf 'MUTATION_SHARD index=%d total=%d count=%d ids=%s\n' \

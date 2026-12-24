@@ -19,47 +19,6 @@ async fn delete_kv_pg(pool: &PgPool, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn list_inflights() -> Vec<Value> {
-    let mut results = Vec::new();
-    let Some(root) = crate::config::runtime_root() else {
-        return results;
-    };
-    let inflight_dir = root.join("runtime/discord_inflight");
-    for provider in crate::services::provider::supported_provider_ids() {
-        let Ok(entries) = std::fs::read_dir(inflight_dir.join(provider)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && let Ok(content) = std::fs::read_to_string(&path)
-                && let Ok(data) = serde_json::from_str::<Value>(&content)
-            {
-                let text = |key: &str| data[key].as_str().unwrap_or("");
-                let field = |key: &str, default| data.get(key).cloned().unwrap_or(default);
-                results.push(json!({
-                    "channel_id": path.file_stem().and_then(|s| s.to_str()).unwrap_or(""),
-                    "provider": provider,
-                    "started_at": text("started_at"),
-                    "updated_at": text("updated_at"),
-                    "channel_name": text("channel_name"),
-                    "tmux_session_name": text("tmux_session_name"),
-                    "session_id": data["session_id"],
-                    "request_owner_user_id": field("request_owner_user_id", json!(0)),
-                    "user_msg_id": field("user_msg_id", json!(0)),
-                    "any_tool_used": field("any_tool_used", json!(false)),
-                    "has_post_tool_text": field("has_post_tool_text", json!(false)),
-                    "rebind_origin": field("rebind_origin", json!(false)),
-                    "turn_source": data["turn_source"],
-                    "session_key": text("session_key"),
-                    "dispatch_id": text("dispatch_id"),
-                }));
-            }
-        }
-    }
-    results
-}
-
 fn session_fields(row: &PgRow) -> Value {
     let text = |name: &str| row.try_get::<Option<String>, _>(name).ok().flatten();
     json!({
@@ -73,10 +32,6 @@ fn session_fields(row: &PgRow) -> Value {
 impl PolicyMaintenanceIo for PolicyPg<'_> {
     async fn observe(&mut self, _key: &str) -> Result<Value, String> {
         Ok(json!({ "state": "unknown", "reason": "no_terminal_host_witness" }))
-    }
-
-    fn inflights(&mut self) -> Result<Vec<Value>, String> {
-        Ok(list_inflights())
     }
 
     async fn delete_counter(&mut self, key: &str) -> Result<(), String> {

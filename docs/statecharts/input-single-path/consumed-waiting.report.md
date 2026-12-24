@@ -1,5 +1,6 @@
 # Consumed waiting row after a refused re-adoption (#7807)
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/router/message_handler/foreign_row.rs -->
 
 Model contract: coordinator impl-7 (`resume-impl-7.md`), based on merged lane head
 `0f27c5335a602ed315dc8287a2b5828cb7302d0d`, main base

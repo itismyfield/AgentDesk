@@ -6,9 +6,9 @@ fn apply_bound_notice_edit_result(
     user_msg_id: MessageId,
     existing: MessageId,
     result: Result<(), super::super::super::super::gateway::ClassifiedOutboundEditError>,
-) -> Result<(), Option<MessageId>> {
+) -> bool {
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => true,
         Err(
             super::super::super::super::gateway::ClassifiedOutboundEditError::ConfirmedMissing(
                 error,
@@ -27,7 +27,7 @@ fn apply_bound_notice_edit_result(
                 user_msg_id.get(),
                 existing.get(),
             );
-            Err(None)
+            false
         }
         Err(super::super::super::super::gateway::ClassifiedOutboundEditError::Other(error)) => {
             tracing::warn!(
@@ -37,30 +37,29 @@ fn apply_bound_notice_edit_result(
                 error = %error,
                 "busy follow-up notice edit outcome is ambiguous; preserving binding and retry budget"
             );
-            Err(Some(existing))
+            false
         }
     }
 }
 
-/// Reuse the retry input's bound busy notice rather than posting a card per attempt.
-/// A confirmed-missing or released notice falls through to a replacement card, which the next
-/// bind adopts with the same retry budget.
-pub(super) async fn reuse_bound_busy_notice(
+pub(super) async fn refresh_bound_busy_notice(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     user_msg_id: MessageId,
     queued_placeholder_handoff: Option<MessageId>,
-) -> Option<MessageId> {
-    let binding = crate::services::discord::busy_followup_retry_store::load(
+) {
+    let Some(binding) = crate::services::discord::busy_followup_retry_store::load(
         provider,
         channel_id.get(),
         user_msg_id.get(),
     )
-    .filter(|binding| binding.notice_bound)?;
+    .filter(|binding| binding.notice_bound) else {
+        return;
+    };
     let existing = MessageId::new(binding.notice_message_id);
-    match apply_bound_notice_edit_result(
+    if !apply_bound_notice_edit_result(
         provider,
         channel_id,
         user_msg_id,
@@ -73,8 +72,7 @@ pub(super) async fn reuse_bound_busy_notice(
         )
         .await,
     ) {
-        Ok(()) => {}
-        Err(existing) => return existing,
+        return;
     }
 
     // The dispatch hand-off already consumed this message's queued-placeholder
@@ -106,7 +104,6 @@ pub(super) async fn reuse_bound_busy_notice(
             "busy follow-up retry reused its bound notice card; routed the queued card through the #5035 gate"
         );
     }
-    Some(existing)
 }
 
 #[cfg(test)]
@@ -149,16 +146,13 @@ mod tests {
             "503 unavailable",
             "network timeout",
         ] {
-            assert_eq!(
-                apply_bound_notice_edit_result(
-                    &provider,
-                    channel_id,
-                    user_msg_id,
-                    notice,
-                    Err(ClassifiedOutboundEditError::Other(reason.to_string())),
-                ),
-                Err(Some(notice))
-            );
+            assert!(!apply_bound_notice_edit_result(
+                &provider,
+                channel_id,
+                user_msg_id,
+                notice,
+                Err(ClassifiedOutboundEditError::Other(reason.to_string())),
+            ));
             let preserved = crate::services::discord::busy_followup_retry_store::load(
                 &provider,
                 channel_id.get(),
@@ -175,14 +169,13 @@ mod tests {
             let card = MessageId::new(notice.get() + u64::from(round));
             let missing = ClassifiedOutboundEditError::ConfirmedMissing("404 (10008)".to_string());
             let previous = MessageId::new(card.get() - 1);
-            let result = apply_bound_notice_edit_result(
+            assert!(!apply_bound_notice_edit_result(
                 &provider,
                 channel_id,
                 user_msg_id,
                 previous,
                 Err(missing),
-            );
-            assert_eq!(result, Err(None));
+            ));
             let rebound = store::bind_notice_if_absent(
                 &provider,
                 channel_id.get(),

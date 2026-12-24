@@ -1,9 +1,7 @@
 use super::*;
-use crate::services::discord::inflight::{load_inflight_state_read_only, save_inflight_state};
 use crate::services::tui_prompt_dedupe as dedupe;
 
 const SESSION: &str = "AgentDesk-codex-5755-idempotency";
-const CHANNEL: u64 = 5755;
 
 fn fixture(test: impl FnOnce(&Path)) {
     let temp = tempfile::tempdir().unwrap();
@@ -27,7 +25,7 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
 }
 
 #[test]
-fn codex_bootstrap_rereading_the_same_source_preserves_the_existing_episode() {
+fn codex_bootstrap_rereading_the_same_source_gives_the_same_binding() {
     fixture(|root| {
         let path = rollout(root, "native-first");
         let read = || {
@@ -38,34 +36,7 @@ fn codex_bootstrap_rereading_the_same_source_preserves_the_existing_episode() {
             )
         };
         let first = read().unwrap();
-        let mut row = InflightTurnState::new(
-            ProviderKind::Codex,
-            CHANNEL,
-            None,
-            123,
-            456,
-            789,
-            "working".into(),
-            first.session_id.clone(),
-            Some(SESSION.into()),
-            Some(first.output_path.clone()),
-            None,
-            first.last_offset,
-        );
-        row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-        row.turn_nonce = Some("existing-episode".into());
-        row.full_response = "partial answer".into();
-        save_inflight_state(&row).unwrap();
-        let existing = || {
-            serde_json::to_value(
-                load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).unwrap(),
-            )
-            .unwrap()
-        };
-        let before = existing();
-        let second = read().unwrap();
-        assert_eq!(second, first);
-        assert_eq!(existing(), before);
+        assert_eq!(read().unwrap(), first);
     });
 }
 
@@ -83,25 +54,10 @@ fn codex_bootstrap_with_parked_custody_refuses_a_conflicting_file() {
         );
         let other = root.join("other.jsonl");
         std::fs::copy(&path, &other).unwrap();
-        let row = crate::services::discord::inflight::InflightTurnState::new(
-            ProviderKind::Codex,
-            CHANNEL,
-            None,
-            123,
-            456,
-            789,
-            "origin".into(),
-            Some("source-conflict".into()),
-            Some(SESSION.into()),
-            Some(other.display().to_string()),
-            None,
-            0,
-        );
-        save_inflight_state(&row).unwrap();
         assert!(
             codex_tui_rehydrated_binding_from_rollout_path(
                 SESSION,
-                &path,
+                &other,
                 Some("source-conflict".into()),
             )
             .is_none(),

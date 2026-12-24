@@ -1,5 +1,3 @@
-//! Bridge admission and the row pass re-read a Herdr Codex turn under the tail's acceptance.
-
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -10,8 +8,6 @@ use super::{
 use crate::services::agent_protocol::{
     CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id,
 };
-#[cfg(unix)]
-use crate::services::claude::herdr_turn::EndedTurn;
 use crate::services::provider::CancelToken;
 
 /// A turn's first provider terminal as the live tail accepts it.
@@ -21,12 +17,6 @@ pub struct ReplayedTerminal {
     pub(super) end: u64,
     pub(crate) result: String,
     pub(super) error: Option<CodexTurnError>,
-}
-
-impl ReplayedTerminal {
-    pub fn into_parts(self) -> (NativeTerminalKind, u64, Option<CodexTurnError>) {
-        (self.kind, self.end, self.error)
-    }
 }
 
 impl super::RolloutRecordDecoder {
@@ -104,7 +94,7 @@ impl super::RolloutRecordDecoder {
         len: u64,
         actor: &Arc<CancelToken>,
     ) -> Option<ReplayedTerminal> {
-        let mut state = replay(file, (start, len), Some(actor), false)?;
+        let mut state = replay(file, (start, len), actor)?;
         let kind = herdr_terminal_kind(&state)?;
         if kind == NativeTerminalKind::Completed && state.terminal_error.is_none() {
             promote_own_task_complete_fallback_text(&mut state);
@@ -116,56 +106,22 @@ impl super::RolloutRecordDecoder {
             error: state.terminal_error,
         })
     }
-
-    /// The same replay read for what ended the turn. `None` when the file cannot be read.
-    #[cfg(unix)]
-    pub fn replay_ended_herdr_turn(
-        file: &mut std::fs::File,
-        start: u64,
-        len: u64,
-        actor: &Arc<CancelToken>,
-    ) -> Option<EndedTurn> {
-        Some(ended(&replay(file, (start, len), Some(actor), false)?))
-    }
-
-    /// A row's read after its token is gone: it stops at the turn's first terminal, so a later
-    /// turn's records never decide it. `None` when the file cannot be read.
-    #[cfg(unix)]
-    pub fn replay_restored_herdr_turn(
-        file: &mut std::fs::File,
-        start: u64,
-        len: u64,
-    ) -> Option<EndedTurn> {
-        Some(ended(&replay(file, (start, len), None, true)?))
-    }
-}
-
-#[cfg(unix)]
-fn ended(state: &RolloutParseState) -> EndedTurn {
-    match herdr_terminal_kind(state) {
-        Some(_) => EndedTurn::Terminal,
-        None if state.mixed_turn => EndedTurn::Mixed,
-        None => EndedTurn::NoTerminal,
-    }
 }
 
 fn replay(
     file: &mut std::fs::File,
     (start, len): (u64, u64),
-    actor: Option<&Arc<CancelToken>>,
-    stop_at_terminal: bool,
+    actor: &Arc<CancelToken>,
 ) -> Option<RolloutParseState> {
     let want = len.checked_sub(start)?;
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut reader = BufReader::new(file.take(want));
     let (tx, rx) = std::sync::mpsc::channel();
     let sender = super::super::RelaySuppressionSender::new(&tx, None);
-    let accept = RecordAcceptance::new(actor);
-    let stopped =
-        |state: &RolloutParseState| stop_at_terminal && herdr_terminal_kind(state).is_some();
+    let accept = RecordAcceptance::new(Some(actor));
     let mut state = RolloutParseState::default();
     let (mut line, mut through) = (Vec::new(), 0);
-    while accept.accept_next_record(&state) != NextRecord::StopBefore && !stopped(&state) {
+    while accept.accept_next_record(&state) != NextRecord::StopBefore {
         line.clear();
         let read = reader.read_until(b'\n', &mut line).ok()?;
         if read == 0 {

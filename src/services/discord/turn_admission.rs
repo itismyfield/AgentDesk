@@ -12,15 +12,6 @@ fn hidden_monitor_auto_turn_origin_marker() -> &'static str {
     MARKER.get_or_init(|| encode_origin_marker(MONITOR_AUTO_TURN_ORIGIN_LITERAL))
 }
 
-pub fn prepend_monitor_auto_turn_origin(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("{}{}", hidden_monitor_auto_turn_origin_marker(), trimmed)
-    }
-}
-
 pub fn strip_monitor_auto_turn_origin<'a>(text: &'a str) -> (Cow<'a, str>, bool) {
     if let Some(rest) = text.strip_prefix(hidden_monitor_auto_turn_origin_marker()) {
         return (Cow::Borrowed(rest), true);
@@ -115,7 +106,7 @@ mod allowed_turn_sender_tests {
     fn announce_authored_operational_alert_does_not_trigger() {
         let body = "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000\nwatchdog alert";
         let marked = prepend_operational_alert_origin(body);
-        let monitor = super::prepend_monitor_auto_turn_origin(body);
+        let monitor = format!("{}{body}", super::hidden_monitor_auto_turn_origin_marker());
         assert_ne!(marked, monitor);
         for (text, literal) in [
             (&marked, "[origin=operational_alert]"),

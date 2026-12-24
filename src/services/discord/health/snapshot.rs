@@ -39,12 +39,6 @@ pub use status::HealthStatus;
 
 /// #964 / #1133: per-channel watcher + relay state surfaced via
 /// `GET /api/channels/:id/watcher-state`.
-///
-/// #1133 enriched the read-only response with operational diagnostics:
-/// inflight timing/IDs (PII-free), `tmux_session_alive` (PID check),
-/// `has_pending_queue`, and `mailbox_active_user_msg_id`. All new fields
-/// are scalar (no message text, no user IDs, no transcripts) so the
-/// response remains safe for non-privileged operator dashboards.
 #[derive(Clone, Serialize)]
 pub struct WatcherStateSnapshot {
     pub provider: String,
@@ -224,19 +218,6 @@ fn authoritative_tmux_session(
 impl HealthRegistry {
     /// #964 / #1133: Snapshot per-channel watcher/relay state for
     /// observability.
-    ///
-    /// Scans every registered provider and returns the first entry that
-    /// knows about this `channel_id`. When no watcher, no relay-coord, no
-    /// inflight state, and no mailbox active-turn / queue entry exist,
-    /// returns `None` so the handler can emit 404. #1133 widens the
-    /// "knows about" criteria to include the mailbox so that a channel
-    /// with a queued intervention (but no live tmux yet) still surfaces.
-    ///
-    /// All new #1133 fields are derived from the same in-memory snapshot
-    /// or a single inflight-JSON read (no extra IO per provider). The
-    /// `tmux_session_alive` probe shells out to `tmux has-session`; the
-    /// call is wrapped in `spawn_blocking` so it never stalls the axum
-    /// runtime even if tmux is wedged.
     pub async fn snapshot_watcher_state(&self, channel_id: u64) -> Option<WatcherStateSnapshot> {
         self.snapshot_watcher_state_filtered(channel_id, None).await
     }
@@ -336,11 +317,6 @@ async fn watcher_state_snapshot_for_shared(
         .cancel_token
         .as_ref()
         .and_then(|token| token.tmux_session_name());
-    // Use one authority for both the probe target and the published identity.
-    // The cancel token is the earliest turn-owned tmux proof and can exist
-    // before inflight/watcher enrichment. Keeping only the probe fallback would
-    // publish `tmux_alive=None` with `tmux_session=None` on a transient probe
-    // error, allowing aged orphan cleanup to bypass AgentDesk-name protection.
     let authoritative_tmux_session = authoritative_tmux_session(
         session.tmux_session.as_deref(),
         mailbox_cancel_tmux_session.as_deref(),
@@ -352,7 +328,6 @@ async fn watcher_state_snapshot_for_shared(
             session.coord_observation,
             super::super::relay_health::CoordFrontierObservation::Absent
         )
-        && !session.bridge_active
         && !mailbox_engaged
         && !has_thread_proof
     {
@@ -365,7 +340,7 @@ async fn watcher_state_snapshot_for_shared(
     let (relay_thread_proof, _) = health_observation::relay_thread_proof_for_channel(
         &shared,
         channel,
-        mailbox_has_cancel_token || session.bridge_active || session.attached,
+        mailbox_has_cancel_token || session.attached,
         None,
     )
     .await;
@@ -931,109 +906,6 @@ mod tests {
             });
     }
 
-    /// #5736 r2: a health poll OBSERVES the in-flight row, it does not rewrite it.
-    ///
-    /// `SessionEnrichment::load` reached `inflight::load_inflight_state`, whose
-    /// finalizer backfill takes a timeout-less file lock and PERSISTS the row it
-    /// read. Hoisting the polarity pass put that write behind an UNAUTHENTICATED
-    /// `GET /api/health`: every poll gave a legacy row a fresh `updated_at`, and
-    /// `inflight::rebind_reap` reads `updated_at` as evidence the row is still
-    /// advancing — so merely looking at a stalled turn made it look alive.
-    ///
-    /// Byte equality covers `updated_at`, the save generation and
-    /// `finalizer_turn_id` at once. Both builds are checked: the detail path is
-    /// a diagnostic too and carried the same write.
-    #[cfg(unix)]
-    #[test]
-    fn a_health_poll_leaves_a_legacy_inflight_row_byte_identical() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-        let _source_guard = set_relay_verdict_source_for_tests(RelayVerdictSource::Composite);
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime")
-            .block_on(async {
-                let provider = ProviderKind::Codex;
-                let channel =
-                    ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-                let state = crate::services::discord::inflight::InflightTurnState::new(
-                    provider.clone(),
-                    channel.get(),
-                    None,
-                    5_736_000_000_000_001,
-                    5_736_000_000_000_002,
-                    5_736_000_000_000_003,
-                    "#5736 legacy inflight row fixture".to_string(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                crate::services::discord::inflight::save_inflight_state(&state)
-                    .expect("persist inflight fixture");
-                let root = crate::services::discord::inflight::inflight_runtime_root()
-                    .expect("inflight runtime root");
-                let path = crate::services::discord::inflight::inflight_state_path(
-                    &root,
-                    &provider,
-                    channel.get(),
-                );
-
-                // Clear the finalizer id the writer resolved. That is exactly the
-                // shape `parse_inflight_state_content_with_finalizer_backfill`
-                // reports as needing a rewrite, and `user_msg_id` being non-zero
-                // is what guarantees the resolved id differs from the stored 0.
-                let saved: serde_json::Value =
-                    serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
-                        .expect("fixture row is JSON");
-                assert_ne!(
-                    saved["user_msg_id"],
-                    serde_json::json!(0),
-                    "the fixture must resolve a non-zero finalizer id"
-                );
-                assert_ne!(
-                    saved["finalizer_turn_id"],
-                    serde_json::json!(0),
-                    "the writer must have stamped a finalizer id to strip"
-                );
-                let mut legacy_row = saved;
-                legacy_row["finalizer_turn_id"] = serde_json::json!(0);
-                let legacy =
-                    serde_json::to_string_pretty(&legacy_row).expect("serialize legacy row");
-                std::fs::write(&path, &legacy).expect("write legacy row");
-
-                let registry = HealthRegistry::new();
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                registry
-                    .register(provider.as_str().to_string(), shared.clone())
-                    .await;
-                shared.mailboxes.handle(channel);
-
-                let public = build_public_health_snapshot(&registry).await;
-                assert_eq!(
-                    std::fs::read_to_string(&path).expect("re-read row after public poll"),
-                    legacy,
-                    "an unauthenticated health poll must not rewrite the row it observed"
-                );
-                assert!(
-                    public.mailboxes.is_empty(),
-                    "the public build still publishes no mailbox payload"
-                );
-
-                let _detail = build_health_snapshot(&registry).await;
-                assert_eq!(
-                    std::fs::read_to_string(&path).expect("re-read row after detail poll"),
-                    legacy,
-                    "the detail poll is a diagnostic too and must not rewrite the row either"
-                );
-            });
-    }
-
     #[cfg(unix)]
     const POLARITY_PROVIDER: &str = "claude";
     #[cfg(unix)]
@@ -1164,9 +1036,6 @@ mod tests {
         }
     }
 
-    /// #4408 phase-2 (I1) case 3 (neither): with no inflight row and no runtime
-    /// binding both fields are `None`, so `skip_serializing_if` omits them from
-    /// the `watcher-state` JSON and the watchdog reads B as absent (fail-closed).
     #[test]
     fn bound_selector_absent_when_no_source_and_omitted_from_json() {
         #[derive(serde::Serialize)]
@@ -1299,63 +1168,5 @@ mod tests {
             crate::services::discord::ChannelMailboxRegistry::global_handle(channel).is_none(),
             "health snapshot construction must remain peek-only for absent channels"
         );
-    }
-
-    #[test]
-    fn health_detail_marks_same_episode_guarded_finish_occupancy_residual() {
-        let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-        let _env_guard = EnvGuard;
-
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("health detail test runtime")
-            .block_on(async {
-                let registry = HealthRegistry::new();
-                let shared = crate::services::discord::make_shared_data_for_tests();
-                registry
-                    .register(ProviderKind::Claude.as_str().to_string(), shared.clone())
-                    .await;
-                let channel =
-                    ChannelId::new(NEXT_ABSENT_MAILBOX_CHANNEL.fetch_add(1, Ordering::Relaxed));
-                let active_user_msg_id = 5_068_301;
-                let token = Arc::new(CancelToken::new());
-                let nonce = token.turn_nonce().expect("fresh token nonce").to_string();
-                assert!(
-                    crate::services::discord::mailbox_try_start_turn(
-                        &shared,
-                        channel,
-                        token,
-                        UserId::new(7),
-                        MessageId::new(active_user_msg_id),
-                    )
-                    .await
-                );
-                shared.turn_finalizer.guarded_finish_residues().insert(
-                    channel,
-                    crate::services::discord::turn_finalizer::GuardedFinishResidue {
-                        turn_key: crate::services::discord::turn_finalizer::TurnKey::new(
-                            channel, 5_068_300, 0,
-                        ),
-                        active_user_msg_id,
-                        provider: ProviderKind::Claude,
-                        terminal_turn_nonce: Some(nonce.clone()),
-                        active_turn_nonce: Some(nonce),
-                        observed_before: std::time::Instant::now(),
-                        allow_completion_cleanup: true,
-                        terminal_was_cancel: false,
-                    },
-                );
-
-                let json = serde_json::to_value(build_health_snapshot(&registry).await)
-                    .expect("serialize residual mailbox health");
-                assert_eq!(json["mailboxes"][0]["agent_turn_status"], "residual");
-                assert_eq!(
-                    json["mailboxes"][0]["active_user_message_id"],
-                    active_user_msg_id
-                );
-            });
     }
 }

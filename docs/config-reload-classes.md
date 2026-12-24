@@ -113,16 +113,11 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
-| `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
-| `runtime.publication_permit_mode` | live | `src/services/discord/delivery_lease_cell/source_epoch_observer.rs` marker_if_enabled (current()) |
 | `runtime.relay_verdict_source` | live | `src/services/discord/health/reachability/composite.rs` relay_verdict_source (current()) |
 | `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_spawned_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_batch_limit` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
-| `runtime.context_compact_percent` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent |
 | `runtime.context_compact_percent_codex` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_codex |
-| `runtime.context_compact_percent_claude` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_claude |
-| `runtime.context_compact_lower_bound_tokens` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_lower_bound_tokens |
 | `runtime.context_compact_window_claude` | live | `src/services/claude_tui/session.rs` write_launch_script (validated snapshot per launch) |
 | `runtime.rate_limit_warning_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitWarningPct |
 | `runtime.rate_limit_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitDangerPct |

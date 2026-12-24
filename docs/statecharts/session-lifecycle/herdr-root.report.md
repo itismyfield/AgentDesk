@@ -3,6 +3,8 @@
 
 기준 코드는 `d5088398284093a5411de84355809b4ee01b0e9a`이다. 기존 `HerdrSession.tla`와 `HerdrSession.cfg`는 바꾸지 않았다. 기존 `RowEnd`가 shell/closed를 바로 Retired로 만드는 추상화와 이번 정책 admission 누락을 섞지 않도록 `HerdrRootRecovery.tla`로 분리했다. 새 모델의 endpoint mode는 UserDefault로 고정한다.
 
+이후 #7651이 진행 중 턴의 행 파일과 이전 세대의 행을 정리하던 전이 `SettleRestartedInflight`를 없앴다. 모델의 `inflight`는 이제 메일박스에 남은 진행 중 턴이고, `quiet`는 메일박스와 Herdr 입장 판정을 읽는다. 아래 표의 좌표는 기준 SHA의 것이다.
+
 ## 검사 결과
 
 | 설정 | 상태 수 | safety | 진행 속성 | 결과 |

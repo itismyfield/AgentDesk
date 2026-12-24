@@ -11,7 +11,6 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_reachability_row_independence import expand_use_tree
 from generate_inventory_docs import (
     _MOD_DECL_RE, _WORKSPACE_LIB_ROOT_RE, _module_file_declarations, is_test_file, scan_balanced,
 )
@@ -36,6 +35,7 @@ STRING_LITERAL = re.compile(r'(?:r#*)?"')
 STRING_TYPE = re.compile(r"(?:&\s*(?:'\w+\s*)?str|String)\b")
 CONSTANT = re.compile(r"\b(?:const|static)\s+(\w+)\s*:\s*")
 IMPORT = re.compile(r"\buse\s+([^;]+);")
+LEAF_ALIAS = re.compile(r"^(?P<path>.*?)\s+as\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)$", re.DOTALL)
 SYNTAX = re.compile(r"\w+|==|=>|::|->|!=|&&|\|\||\S")
 CAPTURE = re.compile(r"(?<!\{)\{(\w+)(?=[:}])")
 BINDING = re.compile(
@@ -43,6 +43,49 @@ BINDING = re.compile(
 )
 PARAM = re.compile(r"\b(\w+)\s*:\s*(?:&\s*(?:'\w+\s*)?(?:mut\s+)?)?(?:\w+\s*::\s*)*(\w*Error|String|str)\b")
 ERROR_CLOSURE = re.compile(r"\(\s*(?:async\s+)?(?:move\s+)?\|\s*(?:mut\s+)?(\w+)\s*(?::\s*([^|]+))?\|")
+
+
+def split_top_level(body):
+    parts, current, depth = [], [], 0
+    for char in body:
+        depth += (char == "{") - (char == "}")
+        if char == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def use_leaf(text, prefix):
+    alias = None
+    if match := LEAF_ALIAS.match(text):
+        text, alias = match["path"].strip(), match["alias"]
+    segments = tuple(part.strip() for part in text.split("::") if part.strip())
+    if segments == ("self",):
+        return prefix, alias or (prefix[-1] if prefix else None)
+    full = prefix + segments
+    if segments and segments[-1] == "*":
+        return full, None
+    return full, alias or (segments[-1] if segments else None)
+
+
+def expand_use_tree(tree, prefix=()):
+    tree = tree.strip()
+    if not tree:
+        return []
+    open_at = tree.find("{")
+    if open_at == -1:
+        return [use_leaf(tree, prefix)]
+    head = tuple(part.strip() for part in tree[:open_at].split("::") if part.strip())
+    depth = 0
+    for close_at in range(open_at, len(tree)):
+        depth += (tree[close_at] == "{") - (tree[close_at] == "}")
+        if depth == 0:
+            return [leaf for part in split_top_level(tree[open_at + 1:close_at])
+                    for leaf in expand_use_tree(part, prefix + head)]
+    return []
 
 
 def prepare(item):

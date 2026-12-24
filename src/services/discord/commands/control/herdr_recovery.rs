@@ -5,7 +5,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::OwnedMutexGuard;
 
-use super::super::super::{SharedData, inflight};
+use super::super::super::SharedData;
 use super::clear_audit::ClearAudit;
 use super::clear_report::ExecutionCleanup;
 use super::{ClearReport, native};
@@ -81,7 +81,7 @@ pub(super) async fn clear(
         pool, provider, channel, &row,
     )
     .await;
-    let (original, excluded) = original_execution(shared, provider, channel).await;
+    let (original, excluded) = original_execution(shared, channel).await;
     let reason = original.err();
     let logical = record.owner.logical_key.as_str();
     discard_waiting(shared, provider, channel, logical, &excluded, report).await;
@@ -207,7 +207,6 @@ async fn commit_conversation_reset(
 
 async fn original_execution(
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
     channel: ChannelId,
 ) -> (Result<(), String>, BTreeSet<MessageId>) {
     let mut excluded = BTreeSet::new();
@@ -228,16 +227,6 @@ async fn original_execution(
             }
             Err(_) => reason = Some("original mailbox unreadable".into()),
         }
-    }
-    match inflight::legacy_channel_state_result(provider, channel.get()) {
-        Ok(Some(row)) => {
-            if row.user_msg_id != 0 {
-                excluded.insert(MessageId::new(row.user_msg_id));
-            }
-            reason = Some("original inflight execution exists".into());
-        }
-        Err(e) => reason = Some(format!("original inflight unreadable: {e}")),
-        Ok(None) => {}
     }
     (reason.map_or(Ok(()), Err), excluded)
 }
@@ -271,33 +260,16 @@ async fn discard_waiting(
             .await;
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            let readable = match inflight::legacy_channel_state_result(provider, channel.get()) {
-                Ok(Some(row)) if row.user_msg_id != 0 => {
-                    excluded.insert(MessageId::new(row.user_msg_id));
-                    true
-                }
-                Ok(None) => true,
-                _ => false,
-            };
-            if !readable {
-                cleared.persistence.count_unknown = true;
-                report.fail(
-                    "legacy_pending_discard",
-                    "original inflight identity unavailable",
-                );
-            }
-            if readable {
-                match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
-                    provider.as_str(),
-                    channel.get(),
-                    logical,
-                    &excluded,
-                ) {
-                    Ok(ids) => cleared.discarded_message_ids.extend(ids),
-                    Err(error) => {
-                        cleared.persistence.count_unknown = true;
-                        report.fail("legacy_pending_discard", &error);
-                    }
+            match super::super::super::tui_direct_pending_start::discard_legacy_waiting(
+                provider.as_str(),
+                channel.get(),
+                logical,
+                &excluded,
+            ) {
+                Ok(ids) => cleared.discarded_message_ids.extend(ids),
+                Err(error) => {
+                    cleared.persistence.count_unknown = true;
+                    report.fail("legacy_pending_discard", &error);
                 }
             }
             super::super::super::catch_up::retry_state::discard_cleared_backlog(

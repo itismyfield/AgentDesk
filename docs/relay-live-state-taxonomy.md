@@ -14,38 +14,43 @@ normative in
 
 | Category | Authority and recovery contract | Current relay state in this category | Code anchors |
 | --- | --- | --- | --- |
-| **Authoritative durable (PostgreSQL)** | Cluster-visible state whose database claim, lease, uniqueness, or CAS decides whether work may proceed. It survives host loss and may be consumed on another node according to its own fencing contract. | PostgreSQL `message_outbox` rows and task-notification card/response state are authoritative for their respective delivery obligations. They do **not** make the node-local turn, transcript cursor, or inflight file cluster-authoritative. | `src/services/message_outbox.rs:enqueue_outbox_pg_returning_id`; `src/services/discord/task_notification_delivery/store/card_claim.rs:claim_card_pg`; `src/services/discord/task_notification_delivery/store/response_fence.rs:claim_response_delivery` |
-| **Host-local durable (lease-bound)** | Files survive a process restart on one host, but are valid only with the owning host's provider session, transcript generation, gateway/runtime ownership, and local file-lock or delivery-lease fences. They must never be read as cross-node authority. | `discord_pending_queue/<provider>/<token>/<channel>.json` is recovery-critical queue state and is hydrated into the local mailbox after restart. `discord_inflight/<provider>/<channel>.json` is the local turn/recovery projection. `discord_delivery_records/<provider>/<channel>.json` stores the generation- and EOF-bounded delivery frontier. None currently carries a cluster `node_id + lease_epoch` ownership stamp. | `src/services/turn_orchestrator/pending_queue_persistence.rs:pending_queue_file_path`; `src/services/turn_orchestrator/pending_queue_persistence.rs:load_pending_queues`; `src/services/discord/inflight/store.rs:inflight_state_path`; `src/services/discord/inflight/model.rs:InflightTurnState`; `src/services/discord/outbound/delivery_record.rs:DeliveryRecord`; `src/services/discord/outbound/delivery_record.rs:current_generation_durable_frontier_at` |
-| **In-memory projection** | Reconstructible, process-local coordination state. It may accelerate or serialize a live owner, but process loss discards it and another node must not infer ownership from its absence. Durable evidence must be consulted where an invariant requires it. | `GLOBAL_CHANNEL_MAILBOXES` and `ChannelMailboxRegistry` expose actor handles; `TmuxRelayCoord` carries the in-memory confirmed-end watermark and shared terminal `DeliveryLeaseCell`; `PanelCacheInvalidations` carries epoch-guarded forced-rerender requests. | `src/services/turn_orchestrator.rs:GLOBAL_CHANNEL_MAILBOXES`; `src/services/turn_orchestrator.rs:ChannelMailboxRegistry`; `src/services/discord/mod.rs:TmuxRelayCoord`; `src/services/discord/mod.rs:DeliveryLeaseCell`; `src/services/discord/placeholder_live_events/panel_cache_invalidation.rs:PanelCacheInvalidations` |
-| **Transient** | Data exists only while a frame, parse, transport, or awaited operation is in flight. It is neither a recovery record nor an ownership claim. Loss is recovered only by replay from an already-authoritative source or is an accepted limitation. | `StreamFrame` is the queued provider-output envelope. `SessionRelayParser` owns partial `buffer`/`full_response` only until it hands a completed `SessionRelayDelivery` to transport. Local delivery guards and HTTP futures are likewise ephemeral. | `src/services/cluster/stream_relay.rs:StreamFrame`; `src/services/discord/session_relay_sink/turn_parser.rs:SessionRelayParser`; `src/services/discord/session_relay_sink.rs:SessionRelayDelivery`; `src/services/discord/session_relay_sink.rs:SinkDeliveryLeaseGuard` |
+| **Authoritative durable (PostgreSQL)** | Cluster-visible state whose database claim, lease, uniqueness, or CAS decides whether work may proceed. It survives host loss and may be consumed on another node according to its own fencing contract. | `message_outbox` rows and task-notification card state are authoritative for their delivery obligations. A session's `hosted_execution` record names the execution of its channel, and the turn receipts say what was answered. None of them makes a node-local queue, ledger or transcript position cluster-authoritative. | `src/services/message_outbox.rs:enqueue_outbox_pg_returning_id`; `src/services/discord/task_notification_delivery/store/card_claim.rs:claim_card_pg`; `src/db/dispatched_sessions/hosted_execution.rs:load_hosted_execution_pg` |
+| **Host-local durable (lease-bound)** | Files survive a process restart on one host, but are valid only with the owning host's provider session, transcript generation, gateway/runtime ownership, and local file-lock or delivery-lease fences. They must never be read as cross-node authority. | `discord_pending_queue/<provider>/<token>/<channel>.json` is recovery-critical queue state and is hydrated into the local mailbox after restart. A channel's input owner and native settlement keep the input that was already handed to a provider. The writer's ledger under `o_store` keeps each piece it posts. `discord_delivery_records/<provider>/<channel>.json` is only read: nothing writes a delivery frontier any more. | `src/services/turn_orchestrator/pending_queue_persistence.rs:pending_queue_file_path`; `src/services/turn_orchestrator/pending_queue_persistence.rs:load_pending_queues`; `src/services/turn_orchestrator/native_settlement/boot.rs:activate_with`; `src/services/tui_o/store/ledger.rs:LedgerEntry`; `src/services/discord/outbound/delivery_record.rs:DeliveryRecord` |
+| **In-memory projection** | Reconstructible, process-local coordination state. It may accelerate or serialize a live owner, but process loss discards it and another node must not infer ownership from its absence. Durable evidence must be consulted where an invariant requires it. | `ChannelMailboxRegistry` exposes the actor handle of each channel; `DeliveryLeaseCell` holds the one delivery lease of a channel. | `src/services/turn_orchestrator.rs:ChannelMailboxRegistry`; `src/services/discord/health/relay_state/lease.rs:DeliveryLeaseCell` |
+| **Transient** | Data exists only while a read, parse, transport, or awaited operation is in flight. It is neither a recovery record nor an ownership claim. Loss is recovered only by replay from an already-authoritative source or is an accepted limitation. | A transcript row between its read and its ledger entry, and an HTTP request in flight. The ledger entry written before the request is what survives. | `src/services/tui_o/shadow/mod.rs`; `src/services/tui_o/writer/deliver/prepared.rs:record_outcome` |
 
 ### Required reading of the table
 
-- `pending_queue` and `inflight` are **host-local durable**, not PostgreSQL
-  authority. Restart hydration does not imply cross-node adoption.
+- `pending_queue`, the input owner's file and the writer's ledger are **host-local
+  durable**, not PostgreSQL authority. Restart hydration does not imply cross-node
+  adoption.
 - The mailbox registry is an **in-memory projection** even when its queue contents
   have a host-local durable mirror.
-- A relay range or parser buffer is **transient** until a confirmed delivery
-  advances the appropriate durable or in-memory committed frontier.
+- A piece of an answer is **transient** until the writer's ledger names it.
 - PostgreSQL authority is scoped to the row's domain. For example, a claimed
   task-notification card does not confer ownership of the provider tmux session.
 
 ## Compatibility with current relay invariants
 
-| Contract | Taxonomy consequence | Status |
-| --- | --- | --- |
-| I9 — every session-bound terminal POST holds the shared delivery lease (#4277, PR #4847) | `DeliveryLeaseCell` is an in-memory single-winner coordination projection. Winning it authorizes only the matching local `(channel, turn, byte range)` terminal attempt; it does not create cross-node ownership or promote `inflight` to cluster authority. | **Landed.** |
-| I10 — idle cursor confirmed-commit-only (#4536, PR #4852) | Idle/catch-up ranges stay transient and retryable while deferred or merely enqueued. The local cursor may consume only an intentional classified drop or a range covered by a generation-scoped confirmed commit; durable frontier persistence precedes the in-memory watermark. | **Landed.** |
-| Durable-frontier reanchor CAS (#4841, PR #4843) | The host-local delivery frontier may be lowered after same-path compaction only while holding its record lock and while wrapper generation plus the expected observed frontier still match. A concurrent commit wins and makes the reanchor a no-op. | **Landed.** Anchor: `src/services/discord/outbound/delivery_record.rs:reanchor_current_generation_frontier`. |
-| Panel cache invalidation epoch (#4340, PR #4830) | Forced panel rerender state is an in-memory projection keyed by `(channel, message)` and epoch. A successful edit clears only the epoch it observed, so a newer invalidation cannot be erased by an older completion. Durable panel identity/generation remains in the host-local inflight row. | **Landed.** Anchors: `src/services/discord/placeholder_live_events/panel_cache_invalidation.rs:PanelCacheInvalidations::clear_if_epoch`; `src/services/discord/inflight/model.rs:InflightTurnState::status_panel_generation`. |
+| Contract | Taxonomy consequence |
+| --- | --- |
+| I23 — one delivery lease per channel | `DeliveryLeaseCell` is an in-memory single-winner coordination projection. Winning it authorizes only the next local request for that channel; it does not create cross-node ownership. |
+| I24 — the writer records a post before it sends it | The ledger is host-local durable. After a restart it, and not the lease, says whether a piece still has to be posted. |
+| I25 — a channel's answers have one publisher | The publisher is the writer of the node that owns the channel's output. |
+| I26 — the receipt of a turn is stored before its slot is released | The receipt is PostgreSQL state, so another node may read it. |
 
-These contracts are deliberately composable: the terminal lease prevents two
-local posters, the confirmed-commit rule prevents enqueue-time cursor loss, the
-frontier CAS prevents compaction repair from overwriting a concurrent commit,
-and the panel epoch prevents a stale UI completion from clearing newer rerender
-work. None is a substitute for a node-ownership lease.
+These contracts are composable: the lease prevents two local requests at once, the
+ledger prevents a second post after a restart, and the receipt prevents a second run
+of the same input. None is a substitute for a node-ownership lease.
+
+The rows for the old relay (I9, I10, the durable-frontier CAS and the panel cache
+epoch) ended with it in #7651.
 
 ## #4414 owner-decision gates
+
+> **G2 is closed (#7651).** `discord_inflight`, its model `InflightTurnState` and every
+> reader were deleted; no cache or fallback was kept. The other gates stand as they
+> were written before that, so names of the old relay in them are historical.
 
 Issue #4414 proposes demoting owned turn state to a transcript-derived view. Its
 stated lifecycle is design, then user/owner approval, then staged implementation.

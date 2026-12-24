@@ -6,21 +6,16 @@ use crate::domain::provider::ProviderKind;
 use crate::services::api_friction::{ApiFrictionExtraction, extract_api_friction_reports};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::adk_session::build_namespaced_session_key;
-use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::discord::session_locator::channel_key;
 use crate::services::discord::settings::resolve_role_binding;
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_o::{
@@ -46,80 +41,6 @@ use super::native_terminal::{stamp as capture_stamp, still_holds};
 #[path = "writer_completion.rs"]
 mod writer_completion;
 pub use writer_completion::post_terminal_idle;
-
-/// Records an executed primary's completion once its result is durable and before its row CAS.
-/// A missing or replaced row, or an unreadable run, ends the step without records.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn record(
-    shared: &Arc<SharedData>,
-    settlement: &Settlement,
-    evidence: &Evidence,
-    key: TurnKey,
-    captured: Option<&InflightTurnState>,
-    _actor: Option<&CancelToken>,
-) {
-    let (Some(source), Some(episode), Some(captured)) = (
-        evidence.ticket.source.as_ref(),
-        evidence.ticket.owning_episode.as_ref(),
-        captured,
-    ) else {
-        return;
-    };
-    if !evidence.disposition.ran() {
-        return;
-    }
-    let Some(saved) = &settlement.outcome else {
-        return;
-    };
-    if settlement.ticket != evidence.ticket
-        || settlement.cleanup_complete
-        || saved.disposition != evidence.disposition
-    {
-        return;
-    }
-    let row = match crate::services::discord::inflight::load_inflight_state_read_only_result(
-        &ProviderKind::Claude,
-        key.channel_id.get(),
-    ) {
-        Ok(Some(row)) => row,
-        _ => return,
-    };
-    // Only the live row of this exact turn; a stale capture never revives a cleared one.
-    if !native_row_matches(&row, key, source)
-        || row.started_at != captured.started_at
-        || row.turn_start_offset != captured.turn_start_offset
-        || row.user_msg_id == 0
-    {
-        return;
-    }
-    if row.channel_id != evidence.ticket.channel_id
-        || row.user_msg_id != episode.user_message_id
-        || row.born_generation != episode.generation
-        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
-        || saved.range != Some([evidence.range.0, evidence.range.1])
-    {
-        return;
-    }
-    let (Some(pool), Ok(payload)) = (
-        shared.pg_pool.as_ref(),
-        CompletionPayload::capture(evidence),
-    ) else {
-        return;
-    };
-    let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
-    let Ok(revision) = crate::db::session_transcripts::capture_native_transcript_revision(
-        pool,
-        &turn_id,
-        &row.channel_id.to_string(),
-    )
-    .await
-    else {
-        return;
-    };
-    let _ = payload
-        .persist_exact(shared, &row, None, Some(&revision), &source.session_id)
-        .await;
-}
 
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
     owner: &Attempt,
@@ -300,7 +221,6 @@ fn read_run(
             cache_read_tokens: state.accum_cache_read_tokens,
             output_tokens: state.accum_output_tokens,
         },
-        verified: true,
     })
 }
 
@@ -413,17 +333,15 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
         .map_err(|error| error.to_string())
 }
 
-/// The run's own session becomes the channel's stored and cached provider selector, as a bridge
-/// turn end leaves it; a channel cleared since the turn began stays empty.
 async fn record_selector(
     shared: &Arc<SharedData>,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     session: &str,
     generation: Option<u64>,
     started: chrono::DateTime<chrono::Utc>,
 ) -> bool {
     // A pane that already left this session keeps the one it runs now.
-    let rotated = row
+    let rotated = turn
         .tmux_session_name
         .as_deref()
         .filter(|_| shared.provider == ProviderKind::Claude)
@@ -431,7 +349,7 @@ async fn record_selector(
         .filter(|rotation| rotation.left_session_ids.iter().any(|left| left == session))
         .map(|rotation| rotation.new_session_id);
     let session = rotated.as_deref().unwrap_or(session);
-    let channel = ChannelId::new(row.channel_id);
+    let channel = ChannelId::new(turn.channel_id);
     let current = |live: &crate::services::discord::DiscordSession| {
         !live.cleared && generation.is_none_or(|expected| live.selector_generation == expected)
     };
@@ -445,9 +363,9 @@ async fn record_selector(
     {
         return false;
     }
-    if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
+    if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), turn.session_key.as_deref()) {
         let store = crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
-        match store(pool, key, session, &row.channel_id.to_string(), started)
+        match store(pool, key, session, &turn.channel_id.to_string(), started)
             .instrument(crate::logging::pg_census::path(
                 "native_completion.selector",
             ))
@@ -456,7 +374,7 @@ async fn record_selector(
             Ok(true) => {}
             Ok(false) => return false,
             Err(error) => {
-                tracing::warn!(channel_id = row.channel_id, %error, "native selector not stored")
+                tracing::warn!(channel_id = turn.channel_id, %error, "native selector not stored")
             }
         }
     }
@@ -468,7 +386,7 @@ async fn record_selector(
 }
 
 fn transcript_entry<'a>(
-    row: &'a InflightTurnState,
+    turn: &'a ExecutionContext,
     body: &'a str,
     events: &'a [SessionTranscriptEvent],
     turn_id: &'a str,
@@ -477,19 +395,19 @@ fn transcript_entry<'a>(
 ) -> PersistSessionTranscript<'a> {
     PersistSessionTranscript {
         turn_id,
-        session_key: row.session_key.as_deref(),
+        session_key: turn.session_key.as_deref(),
         channel_id: Some(channel_text),
         agent_id,
-        provider: Some(&row.provider),
-        dispatch_id: row.dispatch_id.as_deref(),
-        user_message: &row.user_text,
+        provider: Some(turn.provider.as_str()),
+        dispatch_id: None,
+        user_message: &turn.user_text,
         assistant_message: body,
         events,
         duration_ms: crate::services::discord::metrics::recovered_turn_duration_ms(Some(
-            row.started_at.as_str(),
+            turn.started_at.as_str(),
         )),
         turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
-            Some(MessageId::new(row.user_msg_id)),
+            Some(MessageId::new(turn.user_msg_id)),
         ),
     }
 }
@@ -502,8 +420,6 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
     record_ids: Vec<String>,
-    #[serde(skip)]
-    verified: bool,
     #[serde(skip)]
     pub(in crate::services::discord::turn_finalizer) usage: TurnTokenUsage,
 }
@@ -584,7 +500,7 @@ impl CompletionPayload {
     pub(in crate::services::discord::turn_finalizer) async fn persist_exact(
         &self,
         shared: &Arc<SharedData>,
-        row: &InflightTurnState,
+        turn: &ExecutionContext,
         owner: Option<(&ChannelOwner, &AttemptId)>,
         expected: Option<&crate::db::session_transcripts::NativeTranscriptRevision>,
         session_id: &str,
@@ -592,25 +508,23 @@ impl CompletionPayload {
         use crate::db::session_transcripts::{
             NativeTranscriptWrite, persist_native_completion_cas_db,
         };
-        let channel = ChannelId::new(row.channel_id);
-        let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
-        let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
-            shared, channel, &turn_id, row,
-        )
-        .instrument(crate::logging::pg_census::path("native_completion.scope"))
-        .await;
-        let channel_text = row.channel_id.to_string();
-        let binding = resolve_role_binding(channel, row.channel_name.as_deref());
+        let channel = ChannelId::new(turn.channel_id);
+        let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
+        let (foreign, routine) = completion_scope(shared, turn, &turn_id)
+            .instrument(crate::logging::pg_census::path("native_completion.scope"))
+            .await;
+        let channel_text = turn.channel_id.to_string();
+        let binding = resolve_role_binding(channel, turn.channel_name.as_deref());
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
         } else {
             &friction.cleaned_response
         };
-        if !body.trim().is_empty() && (routine || !isolated) {
+        if !body.trim().is_empty() && (routine || !foreign) {
             let expected = expected.ok_or("native transcript revision not captured")?;
             let entry = transcript_entry(
-                row,
+                turn,
                 body,
                 &self.events,
                 &turn_id,
@@ -621,7 +535,7 @@ impl CompletionPayload {
                 shared.pg_pool.as_ref(),
                 entry,
                 &self.record_ids,
-                !row.routine_presentation.isolated_run(),
+                true,
                 expected,
             )
             .instrument(crate::logging::pg_census::path(
@@ -634,30 +548,6 @@ impl CompletionPayload {
                 return Err("native completion transcript revision changed".into());
             }
         }
-        if owner.is_none() {
-            let projection =
-                crate::services::discord::inflight::load_inflight_state_read_only_result(
-                    &shared.provider,
-                    row.channel_id,
-                )?;
-            if !projection.is_some_and(|current| {
-                current.user_msg_id == row.user_msg_id
-                    && current.born_generation == row.born_generation
-                    && current.turn_nonce == row.turn_nonce
-                    && current.same_native_execution(row)
-                    && current.save_generation == row.save_generation
-                    && current.updated_at == row.updated_at
-            }) {
-                return Ok(());
-            }
-            o_pending::mark_done(
-                shared,
-                row,
-                MessageId::new(row.user_msg_id),
-                "native_input_turn_done",
-            )
-            .await;
-        }
         let actor = match shared.mailbox_peek(channel) {
             Some(mailbox) => {
                 let current = mailbox
@@ -665,21 +555,21 @@ impl CompletionPayload {
                     .await
                     .map_err(|error| format!("{error:?}"))?;
                 current.cancel_token.filter(|token| {
-                    current.active_user_message_id == Some(MessageId::new(row.user_msg_id))
-                        && current.active_turn_nonce == row.turn_nonce
-                        && token.turn_nonce() == row.turn_nonce.as_deref()
+                    current.active_user_message_id == Some(MessageId::new(turn.user_msg_id))
+                        && current.active_turn_nonce == turn.turn_nonce
+                        && token.turn_nonce() == turn.turn_nonce.as_deref()
                 })
             }
             None => None,
         };
         complete_metadata(
             shared,
-            row,
+            turn,
             session_id,
             self,
             friction,
             actor.as_deref(),
-            isolated,
+            foreign,
             owner,
         )
         .await;
@@ -687,39 +577,54 @@ impl CompletionPayload {
     }
 }
 
+async fn completion_scope(
+    shared: &Arc<SharedData>,
+    turn: &ExecutionContext,
+    turn_id: &str,
+) -> (bool, bool) {
+    use crate::services::discord::adk_session::build_adk_session_key;
+    use crate::services::discord::session_locator::owns_completion_key;
+    let key = turn.session_key.as_deref();
+    let provider = &shared.provider;
+    let owned = match (key, &shared.pg_pool) {
+        (Some(key), Some(pool)) => {
+            owns_completion_key(pool, &shared.token_hash, provider, turn.channel_id, key).await
+        }
+        _ => Ok(None),
+    };
+    let foreign = match owned {
+        Ok(None) => {
+            let channel = ChannelId::new(turn.channel_id);
+            let canonical = build_adk_session_key(shared, channel, provider, None).await;
+            key.is_some_and(|key| canonical.as_deref() != Some(key))
+        }
+        Ok(Some(owned)) => !owned,
+        Err(_) => true,
+    };
+    let routine = foreign
+        && crate::db::session_transcripts::routine_attempt_owns_turn_pg(
+            shared.pg_pool.as_ref(),
+            turn_id,
+            &turn.channel_id.to_string(),
+        )
+        .await;
+    (foreign, routine)
+}
+
 async fn complete_metadata(
     shared: &Arc<SharedData>,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     session: &str,
     payload: &CompletionPayload,
     friction: ApiFrictionExtraction,
     actor: Option<&CancelToken>,
-    isolated: bool,
+    foreign: bool,
     exact: Option<(&ChannelOwner, &AttemptId)>,
 ) {
-    let pool = shared.pg_pool.as_ref();
-    let answered = !payload.verified || !payload.body.trim().is_empty();
-    let isolated_run = row.routine_presentation.isolated_run();
-    let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
-    let owns_channel = !isolated && !isolated_run;
-    let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
-    let ordinary = if dispatch.is_none() {
-        owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none()
-    } else {
-        match actor {
-            Some(actor) => {
-                !crate::services::discord::turn_bridge::should_suppress_headless_delivery_for_cancel(
-                    Some(actor),
-                ) && crate::services::discord::replay_policy::ordinary_outcome(pool, actor, row)
-                    .await
-            }
-            None => unprotected,
-        }
-    };
-    if !ordinary || !owns_channel {
+    if foreign {
         return;
     }
-    let started = *MessageId::new(row.user_msg_id).created_at();
+    let started = *MessageId::new(turn.user_msg_id).created_at();
     let store = match exact {
         Some((owner, attempt)) => {
             let store = owner.lock().await;
@@ -736,12 +641,12 @@ async fn complete_metadata(
         }
         None => None,
     };
-    let current = record_selector(shared, row, session, None, started).await;
+    let current = record_selector(shared, turn, session, None, started).await;
     drop(store);
     if current {
         writer_completion::record_metadata(
             shared,
-            row,
+            turn,
             Some(session),
             payload.usage,
             friction,
@@ -754,7 +659,7 @@ async fn complete_metadata(
 
 pub async fn finish_unowned(
     shared: &Arc<SharedData>,
-    row: &InflightTurnState,
+    turn: &ExecutionContext,
     selector: Option<&str>,
     generation: Option<u64>,
     started: chrono::DateTime<chrono::Utc>,
@@ -762,13 +667,13 @@ pub async fn finish_unowned(
     body: &str,
 ) {
     if let Some(session) = selector
-        && !record_selector(shared, row, session, generation, started).await
+        && !record_selector(shared, turn, session, generation, started).await
     {
         return;
     }
     writer_completion::record_metadata(
         shared,
-        row,
+        turn,
         selector,
         usage,
         extract_api_friction_reports(body),

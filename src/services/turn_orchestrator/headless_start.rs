@@ -70,10 +70,6 @@ impl HeadlessTurnStartStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// Every error from the reserved headless-start API is a pre-spawn outcome:
-/// neither the provider process nor its turn bridge has been spawned. Once the
-/// API returns `Started`, callers must treat any later persistence failure as
-/// ambiguous/fail-closed rather than retrying the external turn.
 pub enum HeadlessTurnStartError {
     Conflict(String),
     Internal(String),

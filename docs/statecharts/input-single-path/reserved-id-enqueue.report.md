@@ -1,4 +1,5 @@
 # Reserved id enqueue and owner return
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs -->
 
 Model base and review base: `0b9af5833990e6ee41d3428fa2d37ba5289c22e9`, including
 #8077 `08d5ac88be45e5e1af7d46696c69b2ee02def1b6`. Native execution evidence is

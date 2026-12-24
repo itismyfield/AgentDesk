@@ -1,37 +1,9 @@
 use super::*;
+use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
-use crate::services::discord::{inflight, make_shared_data_for_tests};
 use crate::services::turn_orchestrator as queues;
 use std::fs;
 use std::path::Path;
-
-fn row(channel: u64) -> inflight::InflightTurnState {
-    inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel,
-        None,
-        7,
-        11,
-        12,
-        "original request".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    )
-}
-
-fn write_row(state: &inflight::InflightTurnState) -> std::path::PathBuf {
-    let path = inflight::inflight_state_path(
-        &inflight::inflight_runtime_root().unwrap(),
-        &ProviderKind::Claude,
-        state.channel_id,
-    );
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, serde_json::to_vec_pretty(state).unwrap()).unwrap();
-    path
-}
 
 fn fingerprint(path: &Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     fs::read(path)
@@ -82,11 +54,7 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
         .join(format!("{}.json", other.get()));
     fs::create_dir_all(placeholder.parent().unwrap()).unwrap();
     fs::write(&placeholder, "malformed foreign placeholder").unwrap();
-    let legacy = write_row(&row(other.get()));
-    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("finalizer_turn_id");
-    fs::write(&legacy, serde_json::to_vec(&json).unwrap()).unwrap();
-    let before = [&tmp, &placeholder, &legacy].map(|path| fingerprint(path));
+    let before = [&tmp, &placeholder].map(|path| fingerprint(path));
     let (queued, role) =
         queues::test_support::load_channel_pending_queue_checked(provider, token, target).unwrap();
     assert_eq!(queued.len(), 1);
@@ -104,9 +72,9 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
         .is_empty()
     );
     assert_eq!(
-        [&tmp, &placeholder, &legacy].map(|path| fingerprint(path)),
+        [&tmp, &placeholder].map(|path| fingerprint(path)),
         before,
-        "scope must precede foreign cleanup and old-format backfill"
+        "scope must precede foreign cleanup"
     );
     assert!(
         shared.mailboxes.snapshot_all().await.is_empty(),

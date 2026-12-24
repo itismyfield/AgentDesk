@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
 <!-- doc-path-refs: removed src/dispatch/dispatch_context.rs src/services/auto_queue/runtime.rs src/services/dispatches/discord_delivery/orchestration.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/synthetic_start/admission_fence.rs src/services/discord/turn_bridge/recovery_text.rs -->
 # #8118 S2 설계 w2 — Herdr 부모 채널 아래 스레드 세션의 배치·활성화
 
 - 본문은 WebGPT pro 설계 w1(`design-s2-1`, VERDICT: DESIGN_READY)이고, 이 문서에 옮겨 실었다. 그 위에 독립 설계 리뷰 `review-design-s2-1`(WebGPT xh, P0 0 · P1 8, VERDICT: ISSUES)을 반영해 w2로 고쳤다.
@@ -589,7 +590,7 @@ E1~E31 — 판정·입력·생성
 | E18 | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude.rs#L2602) | 바꿈, 호출만. E17과 같은 생성 gate |
 | E19 | Codex 생성 경계 6곳 | 바꿈, 호출 정합. provider 명시. 신규 Codex child 정책은 S4 |
 | E20 | [T3 이전 codex absence](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/codex_absence.rs#L31) | 남김/S4. 분류와 생성 허가를 혼합하지 않음 |
-| E21 | headless_turn/admission.rs:48–51, headless_turn.rs:993 | 바꿈. checked 관계 선행, Standing 범위 유지 |
+| E21 | headless_turn/admission.rs:48–51, headless_turn.rs | 바꿈. checked 관계 선행, Standing 범위 유지 |
 | E22 | input_owner/claude_handoff.rs | 바꿈 필수. ChildFresh journal 신규 개시 제외 |
 | E23 | 같은 파일 :64,290,530 | 남김. 기존 root handoff와 left_herdr 복구 |
 | E24 | intake_turn/owned_busy.rs:119,285,357 | 남김. Bound의 기존 owner busy 입력 |

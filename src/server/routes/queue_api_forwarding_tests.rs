@@ -718,7 +718,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     await_within(
         async {
             loop {
-                match begin_user_stop(&restarted, &provider, channel, true, "!stop").await {
+                match begin_user_stop(&restarted, &provider, channel, "!stop").await {
                     CommandStop::Observed(true) => break,
                     CommandStop::Observed(false) => tokio::task::yield_now().await,
                     _ => panic!("the original recorded turn was not reached"),

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::{LazyLock, Mutex};
 
 pub(super) fn worker_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));

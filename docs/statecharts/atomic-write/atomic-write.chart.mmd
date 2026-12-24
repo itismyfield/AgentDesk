@@ -3,15 +3,14 @@ stateDiagram-v2
     CreateDir --> CreateTemp
     CreateTemp --> Write
     Write --> FileSync
-    FileSync --> Observe: complete file synced (Unix and Windows)
-    Observe --> Rename: upper inflight diagnostic if applicable
+    FileSync --> Rename: complete file synced (Unix and Windows)
     Rename --> Published: rename succeeds
     Published --> [*]: Ok; parent sync not requested
     CreateDir --> NotPublished: io error
     CreateTemp --> NotPublished: io error
     Write --> NotPublished: io error
     FileSync --> NotPublished: io error
-    Rename --> NotPublished: io error; diagnostic already emitted
+    Rename --> NotPublished: io error
     NotPublished --> [*]: upper ENOSPC record if errno 28; Err(stage, io error)
     note right of Published
       Separate S07 parent sync capability:
