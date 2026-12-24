@@ -98,6 +98,20 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_361..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()));
+        let conversation = rig.conversation();
+        moved(&rig, "rex").await;
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        assert_eq!(rig.conversation(), conversation, "{provider:?}");
+        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_cannot_work_is_refused_before_anything_changes() {
     let channel = 7_583_311;
     let rig = Rig::start(HostKind::Rex, ProviderKind::Codex, channel).await;

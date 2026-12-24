@@ -133,7 +133,9 @@ impl World {
             conversation: "native".into(),
             events: Vec::new(),
         };
-        if let Some(start) = &mut self.on_create {
+        if let Some(start) = &mut self.on_create
+            && !spec.is_null()
+        {
             start(&mut session);
         }
         self.sessions.push(session);
@@ -271,7 +273,7 @@ impl World {
         match *method {
             "session.create" => {
                 let options = &input["initial_windows"][0]["layout"]["block"]["options"];
-                if options["login"] != false {
+                if !options.is_null() && options["login"] != false {
                     return Err((1, "bad_request"));
                 }
                 let key = &input["idempotency_key"];
@@ -289,6 +291,9 @@ impl World {
             }
             "session.view" => {
                 let index = session(field("session_id"))?;
+                if self.sessions[index].argv.is_null() {
+                    return Ok(json!({"windows": []}));
+                }
                 let layout = json!({"block": {"block_id": format!("block:{index}")}});
                 Ok(json!({"windows": [{"window_id": "window:0", "layout": layout}]}))
             }

@@ -1,13 +1,16 @@
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::super::herdr_core::HerdrCoreHost;
 use super::super::model::{
     CreateError, CreateSpec, CreatedSession, HostError, HostKey, HostKind, HostLiveness,
     HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation, HostSessionRef,
     HostStatusObservation, InterruptOutcome, Osc7501State, TerminateOutcome,
 };
 use super::super::registry::session_core_rig_tests::FakeCore;
+use super::super::rex::RexHost;
 use super::super::traits::{HostOscEventStream, InteractiveSessionHost};
 use super::{
     FIRST_STATUS_WAIT, FirstInput, FirstInputWaits, FirstSubmitOutcome, OscConnection,
@@ -208,6 +211,31 @@ fn the_event_stream_fails_only_after_its_last_retry() {
     assert!(why.contains("attempt 4"), "{why}");
 }
 
+#[test]
+fn a_core_that_answers_nothing_does_not_hold_its_reader_past_the_deadline() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (socket, rex) = (dir.path().join("core.sock"), dir.path().join("rex"));
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::fs::write(&rex, "#!/bin/sh\nexec sleep 3\n").unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let hosts: [Box<dyn InteractiveSessionHost>; 2] = [
+        Box::new(HerdrCoreHost::new(socket.clone())),
+        Box::new(RexHost::new(rex, socket)),
+    ];
+    for host in hosts {
+        let session = HostSessionRef {
+            kind: host.kind(),
+            name: "session:0|block:0",
+        };
+        let mut stream = host.subscribe_osc_events(session).unwrap();
+        let asked = Instant::now();
+        let read = stream.next_event(asked + Duration::from_millis(200));
+        assert_eq!(read, Err(HostError::Timeout), "{:?}", host.kind());
+        assert!(asked.elapsed() < Duration::from_millis(1_500), "{read:?}");
+    }
+}
+
 fn waits(ready: u64, start: u64) -> FirstInputWaits {
     FirstInputWaits {
         ready: Duration::from_millis(ready),
@@ -290,6 +318,27 @@ fn contract_first_input_15s_timeout_unstarted_not_delivered() {
             matches!(outcome, FirstSubmitOutcome::UnconfirmedNotDelivered(_)),
             "an idle report is not a turn: {outcome:?}"
         );
+    });
+}
+
+#[test]
+fn a_cancel_after_the_first_input_is_not_a_started_turn() {
+    each(|core| {
+        let (host, created) = open(core);
+        let session = at(&*host, &created);
+        let cancelled = Cell::new(false);
+        let first = FirstInput {
+            host: &*host,
+            session,
+            cancelled: &|| cancelled.get(),
+            recorded: &|| false,
+        };
+        let outcome = first.submit_within(waits(200, 700), || {
+            let sent = host.submit_input(session, "x");
+            cancelled.set(true);
+            sent
+        });
+        assert_ne!(outcome, FirstSubmitOutcome::Started);
     });
 }
 

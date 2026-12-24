@@ -3,12 +3,16 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
 
 fn each(check: impl Fn(&FakeCore, &CoreExecution)) {
+    each_record(|core, record| check(core, &CoreExecution::of(record).unwrap()));
+}
+
+fn each_record(check: impl Fn(&FakeCore, &HostedExecution)) {
     for (kind, channel) in [(HostKind::HerdrCore, "7583401"), (HostKind::Rex, "7583402")] {
         let core = FakeCore::start(kind);
         let owner = test_support::owner(channel);
         let mut record = test_support::record(&owner, "registry-test", HostedState::Bound);
         let _hosts = core.take_over(&mut record, &[]);
-        check(&core, &CoreExecution::of(&record).unwrap());
+        check(&core, &record);
     }
 }
 
@@ -55,5 +59,32 @@ fn a_close_ends_nothing_but_the_recorded_process() {
             "{pressed:?}"
         );
         assert!(running.close().is_ok() && !live(), "{:?}", core.kind());
+    });
+}
+
+#[test]
+fn a_core_that_answers_again_shows_its_session_running() {
+    each_record(|core, record| {
+        let read = end_reader(record).unwrap();
+        core.reachable(false);
+        assert!(matches!(read().reading, PaneReading::Unreadable(_)));
+        core.reachable(true);
+        let proof = read();
+        assert!(
+            matches!(proof.reading, PaneReading::Present { .. }) && !proof.ended,
+            "{:?}",
+            core.kind()
+        );
+    });
+}
+
+#[test]
+fn a_session_core_is_never_asked_for_its_screen() {
+    each_record(|_, record| {
+        let captured = capture_execution(record, 10);
+        assert!(matches!(
+            captured,
+            Some((_, Err(HostError::Unsupported(..))))
+        ));
     });
 }

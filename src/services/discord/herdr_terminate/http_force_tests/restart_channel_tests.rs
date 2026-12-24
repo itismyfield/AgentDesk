@@ -284,14 +284,18 @@ fn terminal_ends_the_old_session_then_queues_the_greeting_and_tells_what_became_
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
-        install_owner(&node).await;
-        node.start(51, "terminal-turn", None).await;
         let row = (&*node.shared.token_hash, &*node.key);
         let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
         let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
         let live = || hc.world().sessions[0].live;
         let data = data(&node);
         let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
+
+        ask("rex", "900812810").await.unwrap();
+        let kept = "no greeting could be queued to carry the conversation over";
+        assert!(live() && switching(CHANNEL).is_none(), "{kept}");
+        install_owner(&node).await;
+        node.start(51, "terminal-turn", None).await;
 
         let told = ask("hc", "900812811").await.unwrap();
         assert_eq!(

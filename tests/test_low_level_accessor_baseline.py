@@ -162,7 +162,7 @@ class LowLevelAccessorBaselineTest(unittest.TestCase):
         self.initialize()
         self.assertEqual(self.baseline_bytes(), before)
 
-    def test_history_admits_the_first_corpus_of_a_rule_and_no_growth_after_it(self):
+    def test_a_new_rule_admits_the_sites_its_base_had_and_no_growth(self):
         self.write("src/consumer.rs", "fn old(host: HostKind) { herdr_endpoint(channel); host.is_hosted(); }\n")
         rows = self.check.scan(self.repo)
         write = self.generator.write_baselines
@@ -170,7 +170,7 @@ class LowLevelAccessorBaselineTest(unittest.TestCase):
                 repo, rows, [rule for rule in self.check.RULES if rule != "is_hosted"])):
             base, _ = self.git_baseline()
         self.assertFalse(self.generator.baseline_growth(self.repo, rows, base_ref=base))
-        for rule, grows in (("herdr_endpoint", True), ("is_hosted", False)):
+        for rule, grows in (("herdr_endpoint", True), ("is_hosted", True)):
             with self.subTest(rule=rule):
                 more = [{**row, "count": row["count"] + (row["rule"] == rule)} for row in rows]
                 self.assertEqual(bool(self.generator.baseline_growth(self.repo, more, base_ref=base)), grows)

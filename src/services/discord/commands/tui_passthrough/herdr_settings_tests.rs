@@ -312,7 +312,7 @@ impl SettingsFixture {
 }
 
 #[test]
-fn a_session_core_keeps_effort_for_the_next_session_and_takes_compact_at_rest_pg() {
+fn a_session_core_takes_effort_and_compact_at_rest_pg() {
     use session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let _settings = SettingsFixture::new(false);
@@ -327,11 +327,23 @@ fn a_session_core_keeps_effort_for_the_next_session_and_takes_compact_at_rest_pg
             {
                 let session = &mut core.world().sessions[0];
                 session.cwd = json!("/work");
+                session.report("idle");
+            }
+            let path = fx.record.clone();
+            core.world().on_input = Some(Box::new(move |_| {
+                let taken = json!({"session_id": native(), "written_at": now(),
+                    "effort": {"level": "high"}});
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, taken.to_string()).unwrap();
+            }));
+            let told = fx.command().await;
+            assert_eq!(told, "effort를 `high`로 적용했습니다.", "{kind:?}");
+            {
+                let session = &mut core.world().sessions[0];
+                assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
+                assert_eq!(std::mem::take(&mut session.keys), ["ctrl+s", "enter"]);
                 session.report("working");
             }
-            let told = fx.command().await;
-            let saved = "effort를 `high`로 저장했습니다. 다음 세션을 시작할 때 적용됩니다.";
-            assert_eq!(told, saved, "{kind:?}");
 
             let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
             let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
