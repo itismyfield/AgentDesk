@@ -5,7 +5,6 @@ use super::super::intake_worker_capabilities::{
 };
 use crate::config::{ClusterRole, Config};
 
-/// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
 fn process_started_at() -> chrono::DateTime<chrono::Utc> {
     let started_at_ms = crate::services::process_boot::initialize().started_at_ms;
     chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)

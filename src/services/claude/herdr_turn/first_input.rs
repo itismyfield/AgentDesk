@@ -356,7 +356,6 @@ pub(super) fn write(
         TuiInputAction::PasteBuffer(prompt.to_owned()),
         TuiInputAction::Enter,
     ];
-    let person = crate::services::claude_tui::owner_input::person();
     let (kept, failed) = (std::cell::Cell::new(false), std::cell::RefCell::new(None));
     let seen = std::cell::RefCell::new(None);
     let input = (logical, cancel);
@@ -380,9 +379,6 @@ pub(super) fn write(
                 crate::services::claude_tui::host_input::InputRefusal::Unknown,
             );
         }
-        if let Err(error) = hold_resolve::clear_leftover(&attached.nonce, &ports) {
-            tracing::warn!(logical, %error, "herdr turn: leftover frame not cleared");
-        }
         if let Err(error) = hold_record::write(&record) {
             *failed.borrow_mut() = Some(error);
             return InputRun::Refused(
@@ -400,7 +396,7 @@ pub(super) fn write(
             } else {
                 composer::run_ready
             };
-            submit(person, logical, path, &attached.target, &plan, cancel)
+            submit(logical, path, &attached.target, &plan, cancel)
         });
         record_outcome(record.clone(), &run);
         run
@@ -423,46 +419,23 @@ pub(super) fn write(
             crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Applied)
         }
         stopped @ (InputRun::Refused(_) | InputRun::Cancelled { confirmed: 0 }) => {
-            let pane = attached.target.clone();
-            let watched_session = logical.to_owned();
-            let clearing = attached.awaiting_clear;
-            let bound = attached.bound;
+            use crate::services::claude_tui::host_input::InputRefusal;
+            let session = logical.to_owned();
+            let (clearing, bound) = (attached.awaiting_clear, attached.bound);
             let epoch = attached.nonce.clone();
             let path = attached.transcript.clone();
             crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(
                 move || {
-                    held_input_screen(
-                        person,
-                        &watched_session,
-                        &pane,
-                        clearing,
-                        bound,
-                        &epoch,
-                        &path,
-                    )
+                    let clearing = clearing.then_some(epoch.as_str());
+                    composer::retry_screen(&session, &path, clearing, bound)
                 },
             ));
-            use crate::services::claude_tui::host_input::InputRefusal;
             let unproven = match stopped {
                 InputRun::Refused(InputRefusal::Unproven(end)) => Some(end),
                 _ => None,
             };
-            let modal = matches!(
-                stopped,
-                InputRun::Refused(InputRefusal::Waits(
-                    crate::services::claude_tui::readiness::WaitCause::Modal
-                ))
-            );
-            let mut detail = format!("Claude composer held before first key: {stopped:?}");
-            if modal && let Some(evidence) = composer::take_modal_detail() {
-                detail.push(' ');
-                detail.push_str(&evidence);
-            }
-            let mut held = before_payload(logical, &detail, unproven);
-            if let SubmissionError::Held(hold) = &mut held {
-                hold.modal = modal;
-            }
-            return Err(held);
+            let detail = format!("Claude composer held before first key: {stopped:?}");
+            return Err(before_payload(logical, &detail, unproven));
         }
         stopped => return Err(SubmissionError::Guarded(stopped)),
     }
@@ -509,7 +482,6 @@ pub(crate) fn input_record(
         execution_nonce: nonce.into(),
         hold_id: uuid::Uuid::new_v4().simple().to_string(),
         frame_sha256: hold_record::sha256_hex(prompt.as_bytes()),
-        screen_exact: hold_record::screen_exact(prompt),
         transcript: source
             .map(|(path, _)| path.display().to_string())
             .unwrap_or_default(),
@@ -525,7 +497,6 @@ pub(crate) fn input_record(
         unclear_passes: 0,
         notice_intent_at: None,
         notice_enqueued_at: None,
-        residue: Vec::new(),
     }
 }
 
@@ -561,7 +532,6 @@ pub(crate) fn before_payload(
         reason: "herdr_composer_not_ready",
         phase: crate::services::claude_tui::input::EffectPhase::BeforePayload,
         detail: detail.into(),
-        modal: false,
         unproven,
     })
 }
@@ -825,37 +795,6 @@ pub(super) fn observe_cold_for_tests(
         submitted,
         sender,
         None::<fn(&str, &serde_json::Value)>,
-    )
-}
-
-pub(crate) fn held_input_screen(
-    person: bool,
-    session: &str,
-    pane: &HerdrTarget,
-    clearing: bool,
-    bound: bool,
-    epoch: &str,
-    path: &Path,
-) -> crate::services::claude_tui::busy_inject::Screen {
-    let _ = crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock(
-        session,
-        || {
-            use crate::services::claude::herdr_stop_restored as restored;
-            restored::clear_settled(path, pane);
-            let ports = hold_resolve::LivePorts {
-                target: pane,
-                notice: None,
-            };
-            let _ = hold_resolve::clear_leftover(epoch, &ports);
-        },
-    );
-    composer::retry_screen(
-        person,
-        session,
-        path,
-        clearing.then_some(epoch),
-        bound,
-        || pane.capture_ansi(-80),
     )
 }
 

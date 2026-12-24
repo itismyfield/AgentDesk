@@ -6,12 +6,7 @@ pub(crate) fn plan_text(plan: &[TuiInputAction]) -> String {
             TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text) => {
                 Some(text.as_str())
             }
-            TuiInputAction::Enter
-            | TuiInputAction::Escape
-            | TuiInputAction::CtrlU
-            | TuiInputAction::Backspace(_)
-            | TuiInputAction::Left
-            | TuiInputAction::Right => None,
+            _ => None,
         })
         .collect()
 }

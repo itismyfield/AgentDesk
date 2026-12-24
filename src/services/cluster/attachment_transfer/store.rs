@@ -1,5 +1,3 @@
-//! Bounded PostgreSQL storage. Publish references only after `put` commits.
-//! Expired/missing references are errors, never an empty attachment set.
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 

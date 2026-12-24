@@ -19,18 +19,8 @@ const PROMPT: &str = "owner herdr question";
 const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 
-/// The busy Claude screen with an empty composer, as Herdr reads the pane.
 fn busy_screen() -> Value {
-    draft_screen("")
-}
-
-/// The busy Claude screen with `draft` typed in its composer.
-fn draft_screen(draft: &str) -> Value {
-    let border = "─".repeat(60);
-    let text = format!(
-        "⏺ Working on it.\n\n✻ Thinking… (12s · esc to interrupt)\n\n{border}\n❯\u{00a0}{draft}\n{border}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
-    );
-    read(&text)
+    read("⏺ Working on it.\n\n✻ Thinking… (12s · esc to interrupt)")
 }
 
 fn read(text: &str) -> Value {
@@ -306,7 +296,7 @@ fn owner_herdr_enter_without_receipt_stays_unknown_without_resending() {
         "{snapshot}"
     );
     assert_eq!(rig.sends().len(), 2, "{:?}", rig.sends());
-    assert_eq!(reads_after_first_key(&rig), 0);
+    assert_eq!(pane_reads(&rig), 0);
     assert_eq!(alerts(&nonce), 1);
     assert_eq!(snapshot["head_injection"]["phase"], "unknown", "{snapshot}");
     assert_eq!(snapshot["head_injection"]["original"]["text"], PROMPT);
@@ -340,22 +330,15 @@ fn owner_herdr_foreign_pane_gets_no_content() {
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
 }
 
-/// Pane reads that reached the server after its first write.
-fn reads_after_first_key(rig: &HerdrRig) -> usize {
+fn pane_reads(rig: &HerdrRig) -> usize {
     let requests = rig.requests();
-    let method = |r: &Value| r["method"].as_str().unwrap_or_default().to_string();
-    let first = requests
-        .iter()
-        .position(|r| method(r).starts_with("pane.send"));
-    first.map_or(0, |at| {
-        (requests[at..].iter())
-            .filter(|r| method(r) == "pane.read")
-            .count()
-    })
+    let reads = requests.iter().filter(|r| r["method"] == "pane.read");
+    reads.count()
 }
 
 #[test]
 fn owner_herdr_submits_once_during_permission_and_question() {
+    use crate::services::discord::queue_io::input_owner::held_watch;
     for (channel, panel) in [
         (
             7_272_536,
@@ -373,6 +356,8 @@ fn owner_herdr_submits_once_during_permission_and_question() {
         let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
         assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
         assert_eq!(sends[1]["keys"], json!(["enter"]));
+        assert_eq!(pane_reads(&rig), 0);
+        assert!(!held_watch::has_watch(channel));
         assert!(snapshot["head_injection"].is_null());
     }
 }
@@ -451,37 +436,6 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
             "{kind:?} live={live}"
         );
     }
-}
-
-#[test]
-fn owner_herdr_pastes_directly_after_a_visible_draft() {
-    let (rig, completion, snapshot, nonce) =
-        attempt(7_272_534, true, None, draft_screen("half typed"));
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
-    let sends = rig.sends();
-    assert_eq!(sends.len(), 2, "{sends:?}");
-    let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
-    assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
-    assert_eq!(sends[1]["keys"], json!(["enter"]));
-    assert_eq!(reads_after_first_key(&rig), 0);
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-}
-
-/// A failed pane read is no veto while the transcript proves the busy turn: one paste and one
-/// Enter go without a stash, and no watch is left to hold the front.
-#[test]
-fn owner_herdr_failed_pane_read_still_submits_once() {
-    use crate::services::discord::queue_io::input_owner::held_watch;
-    let channel = 7_272_535;
-    let (rig, completion, snapshot, nonce) = attempt(channel, true, None, json!({"type": "ok"}));
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
-    let sends = rig.sends();
-    assert_eq!(sends.len(), 2, "{sends:?}");
-    let frame = busy_inject::frame("discord", "7", "tester", &nonce, PROMPT);
-    assert_eq!(sends[0]["text"], format!("\u{1b}[200~{frame}\u{1b}[201~"));
-    assert_eq!(sends[1]["keys"], json!(["enter"]));
-    assert!(!held_watch::has_watch(channel));
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
 }
 
 #[path = "herdr_safety_tests.rs"]

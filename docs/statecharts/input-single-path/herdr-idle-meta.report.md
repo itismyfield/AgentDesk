@@ -234,10 +234,10 @@ stateDiagram-v2
 | `CheckAdmits` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:435` `hand_busy` → `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:38` `running` → `src/services/discord/queue_io/input_owner/claude_handoff.rs` `observe_busy` → `src/services/claude_tui/host_input/busy/herdr.rs:332` `observe`. 유휴·source 없음이면 `turn_completion_pending`을 반환한다. |
 | `HeldWatch` | `src/services/discord/queue_io/input_owner/held_watch.rs:112` `watch_observed`의 Keep/Wake를 모델링한다. Monitor lease의 직접 보류는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:57`의 `hold_start`로 표현한다. |
 | `OwnerRetry` | `src/services/discord/queue_io/input_owner/drive.rs:145` `wake`가 owner를 재호출한다. |
-| `IdlePaste` | `src/services/claude/herdr_turn/composer.rs:137` `run_ready`가 `when_idle`과 Herdr 키 전달을 호출한다. |
-| `BusyFrame` | `src/services/claude_tui/host_input/busy/herdr.rs:41` `submit` → `prepare` → `send`가 영수증 프레임을 전달한다. |
-| `RevalidateIdle` | `src/services/claude/herdr_turn/composer.rs:220` `when_idle`이 키 전에 예약을 확인한다. |
-| `RevalidateBusy` | `src/services/claude_tui/host_input/busy.rs:299` `admits` → `src/services/claude_tui/host_input/busy/herdr.rs:389` `source_matches_before_key`가 현재 파일·source와 writer를 재확인한다. |
+| `IdlePaste` | `src/services/claude/herdr_turn/composer.rs` `run_ready`가 `when_idle`과 Herdr 키 전달을 호출한다. |
+| `BusyFrame` | `src/services/claude_tui/host_input/busy/herdr.rs` `submit` → `prepare` → `send`가 영수증 프레임을 전달한다. |
+| `RevalidateIdle` | `src/services/claude/herdr_turn/composer.rs` `when_idle`이 예약하고 `submit_reserved`가 키 전에 예약을 확인한다. |
+| `RevalidateBusy` | `src/services/claude_tui/host_input/busy.rs` `admits` → `src/services/claude_tui/host_input/busy/herdr.rs` `source_matches_before_key`가 현재 파일·source와 writer를 재확인한다. |
 | `Done` | `src/services/discord/queue_io/input_owner/drive.rs:443` `run_pass`가 상태가 반영된 뒤 현재 front의 처리를 끝낸다. |
 
 `observe_busy`의 다른 caller는 `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:143`의 early 재관측, `:313`의 legacy 진단, `:359`의 late 재관측, `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:255`의 시작 보류 재관측이다. 기존 host 선택과 nonce 검증은 `src/services/discord/queue_io/input_owner/claude_handoff.rs`, 현재 source 바인딩 확인은 `src/services/claude_tui/host_input/busy/herdr.rs`의 `Context::current_source`, native writer의 terminal·영수증 정산은 `src/services/tui_o/writer/rotation/owe.rs:714`에서 진입한다.

@@ -44,7 +44,7 @@ use crate::services::agent_protocol::{
 };
 use crate::services::claude::session_handoff;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
-use crate::services::claude_tui::host_input::{HerdrTrust, HostedPane, InputRun};
+use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
@@ -239,11 +239,6 @@ pub(crate) trait Seat: HostedPane + Sized + 'static {
     fn of(record: &HostedExecution) -> Result<Self, String>;
     fn confirmed(&self) -> bool;
     fn gone(&self) -> bool;
-    fn answer_trust(
-        &self,
-        trust: &mut HerdrTrust,
-        cancel: Option<&CancelToken>,
-    ) -> Result<(), String>;
     fn write(
         input: (&str, Option<&CancelToken>),
         to: (Attached<Self>, bool),
@@ -264,14 +259,6 @@ impl Seat for HerdrTarget {
 
     fn gone(&self) -> bool {
         self.provider_absent() == Ok(true) && !self.execution_alive()
-    }
-
-    fn answer_trust(
-        &self,
-        trust: &mut HerdrTrust,
-        cancel: Option<&CancelToken>,
-    ) -> Result<(), String> {
-        trust.poll(self, cancel)
     }
 
     fn write(
@@ -685,7 +672,6 @@ fn session_started<T: Seat>(
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
     let mut execution = None;
-    let mut trust = HerdrTrust::default();
     let timed_out = |detail: &str| {
         let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
             nonce: nonce.to_owned(),
@@ -694,7 +680,12 @@ fn session_started<T: Seat>(
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let missing = || format!("herdr turn: no SessionStart of {session_id}");
+        let missing = || {
+            format!(
+                "herdr turn: Claude sent no SessionStart in {}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry.",
+                turn.working_dir
+            )
+        };
         if cancel_requested(turn.cancel.as_deref()) {
             return Err(missing());
         }
@@ -718,16 +709,12 @@ fn session_started<T: Seat>(
             execution =
                 load_execution_for_nonce(runtime, turn.pool, &turn.owner, nonce, |_| true).ok();
         }
-        let Some(record) = &execution else { continue };
-        if ports.provider_exited(&|| T::of(record).is_ok_and(|seat| seat.gone())) {
+        if let Some(record) = &execution
+            && ports.provider_exited(&|| T::of(record).is_ok_and(|seat| seat.gone()))
+        {
             return Err(timed_out(&format!(
                 "herdr turn: provider exited before SessionStart of {session_id}"
             )));
-        }
-        if !trust.finished()
-            && let Ok(seat) = T::of(record)
-        {
-            seat.answer_trust(&mut trust, turn.cancel.as_deref())?;
         }
     }
 }
@@ -1003,17 +990,12 @@ pub fn herdr_terminal_frame(
     Some(read.frame(transcript, logical, token))
 }
 
-/// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
-/// interrupt marker.
-fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
-}
-
 pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> bool {
     let read = std::fs::File::open(transcript).and_then(|mut file| {
         file.seek(SeekFrom::Start(before))?;
         for line in BufReader::new(file).split(b'\n') {
-            if is_turn_prompt(&String::from_utf8_lossy(&line?)) {
+            let row = serde_json::from_str(&String::from_utf8_lossy(&line?));
+            if row.is_ok_and(|row| ClaudeRecord::new(&row).human_prompt()) {
                 return Ok(true);
             }
         }

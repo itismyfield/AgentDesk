@@ -74,10 +74,7 @@ pub(super) fn record(
     source: Option<(&Path, u64)>,
 ) -> Result<Own, String> {
     let text = submitted_text(prompt);
-    let record = HoldRecord {
-        screen_exact: false,
-        ..input_record("codex", logical, nonce, &text, source, chrono::Utc::now())
-    };
+    let record = input_record("codex", logical, nonce, &text, source, chrono::Utc::now());
     hold_record::write(&record).inspect_err(|_| {
         if owner_input::active() {
             owner_input::vetoed("hold_unavailable");
@@ -111,7 +108,7 @@ pub(super) fn admit_next(
         _ => in_rollout(held),
     };
     let submitted = matches!(hold_record::read(nonce)?,
-        Some(Held::V2(held)) if held.outcome_at.is_some());
+        Some(Held::V2(held)) if held.submitted());
     let settles = submitted
         && (row.state == HostedState::Bound || !hook_logged(turn.channel_id, logical, nonce)?);
     let notice = ports

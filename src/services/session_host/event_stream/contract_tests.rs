@@ -322,7 +322,7 @@ fn contract_interrupt_and_terminate_liveness() {
             Ok(InterruptOutcome::SentUnverified),
             "a blocked program that ignored the key did not stop"
         );
-        let keys = [HostKey::Down, HostKey::Escape, HostKey::Enter];
+        let keys = [HostKey::CtrlS, HostKey::Escape, HostKey::Enter];
         assert_eq!(host.send_keys(session, &keys), Ok(HostMutation::Confirmed));
         let escape = if host.kind() == HostKind::Rex {
             "escape"
@@ -331,7 +331,7 @@ fn contract_interrupt_and_terminate_liveness() {
         };
         assert_eq!(
             core.world().sessions[0].keys,
-            [escape, "down", escape, "enter"]
+            [escape, "ctrl+s", escape, "enter"]
         );
         assert!(matches!(
             host.observe_status(session),

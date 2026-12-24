@@ -13,14 +13,11 @@ Fixed == Policy = "Fixed" /\ Mutant # "StampOnceKeeps"
 ContentIdle == turn \in {"idle", "unrecorded"} /\ ~marker
 \* A turn the transcript shows, or a pending/continuation/compact fence the ledger holds.
 Open == turn \in {"running", "fenced"}
-\* The screen shows a turn the transcript may not show yet.
-PaneBusy == turn \in {"unrecorded", "running"}
-\* Current evidence, or (Herdr) the restart proof over an idle screen.
+\* Current evidence, or (Herdr) the restart proof of the transcript's own end.
 Deliverable == turn = "idle" /\ ~marker /\ (proof \/ restorable)
 \* What `Watched::unproven` reads apart from the Stamp.
 Settleable == ~Deliverable /\ ContentIdle
 SettleableM == IF Mutant = "IgnoreRunning" THEN ~Deliverable ELSE Settleable
-PaneBusyM == Mutant # "IgnoreScreen" /\ PaneBusy
 Exhausted == Mutant # "NoRoundCap" /\ round + 1 >= Rounds
 
 Init == /\ phase = "restarted" /\ turn = StartTurn /\ proof = FALSE
@@ -41,16 +38,15 @@ Deliver == /\ phase \in {"waiting", "requiet"}
            /\ (Mutant = "DeliverSkipsEvidence" \/ Deliverable)
            /\ phase' = "done" /\ keys' = keys + 1
            /\ UNCHANGED <<Env, moved, round, retains, notices, bad>>
-Retain(origin) ==
+Retain ==
     /\ phase' = "retained" /\ retains' = retains + 1
     /\ bad' = bad \cup (IF Open THEN {"open"} ELSE {})
-                  \cup (IF origin = "moved" /\ PaneBusy THEN {"busy"} ELSE {})
-                  \cup (IF origin = "unmoved" /\ turn = "unrecorded" THEN {"gap"} ELSE {})
+                  \cup (IF turn = "unrecorded" THEN {"unrecorded"} ELSE {})
     /\ UNCHANGED <<Env, moved, round, keys, notices>>
 Hold == /\ phase' = "held" /\ UNCHANGED <<Env, Out, moved, round>>
 \* The budget ends without a deliverable proof.
 Timeout == /\ phase = "waiting" /\ ~Deliverable
-           /\ IF Settleable /\ ~moved THEN Retain("unmoved")
+           /\ IF Settleable /\ ~moved THEN Retain
               ELSE IF Fixed /\ moved /\ SettleableM
                    THEN /\ phase' = "requiet" /\ moved' = FALSE /\ round' = 0
                         /\ UNCHANGED <<Env, Out>>
@@ -63,8 +59,8 @@ WindowEnds ==
             THEN IF Mutant = "QuietSendsKey"
                  THEN /\ phase' = "done" /\ keys' = keys + 1
                       /\ UNCHANGED <<Env, moved, round, retains, notices, bad>>
-                 ELSE IF PaneBusyM \/ (Mutant = "ExhaustHolds" /\ moved) THEN Hold
-                 ELSE Retain("moved")
+                 ELSE IF Mutant = "ExhaustHolds" /\ moved THEN Hold
+                 ELSE Retain
        ELSE /\ round' = (IF Mutant = "NoRoundCap" THEN round ELSE round + 1)
             /\ moved' = FALSE /\ UNCHANGED <<phase, Env, Out>>
 \* The held watch wakes the drive only on a proof; nothing wakes it by time.
@@ -81,7 +77,7 @@ MetaMoves == /\ phase \in {"queued", "waiting", "requiet", "held"}
              /\ marker' = (marker \/ MetaKind = "marker")
              /\ restorable' = (restorable /\ MetaKind # "marker")
              /\ UNCHANGED <<phase, turn, proof, personLeft, round, Out>>
-\* A person's Enter whose hook this run lost: only the screen shows the turn at first.
+\* A person's Enter whose hook this run lost: nothing shows the turn until its record is written.
 PersonSubmits == /\ personLeft > 0 /\ turn = "idle" /\ phase \in {"waiting", "requiet", "held"}
                  /\ turn' = "unrecorded" /\ proof' = FALSE /\ restorable' = FALSE
                  /\ personLeft' = personLeft - 1
@@ -110,9 +106,8 @@ TypeOK == /\ phase \in {"restarted", "queued", "waiting", "requiet", "held", "re
 \* withdraws the evidence once the input is done.
 NoKeyWithoutEvidence == keys = 0 \/ Deliverable
 NoSettleOverOpenTurn == "open" \notin bad
-NoRequietSettleOverBusyPane == "busy" \notin bad
-\* Existing gap, not widened: the unmoved branch never reads the screen.
-UnmovedSettleSeesPane == "gap" \notin bad
+\* Known gap: neither end of the wait sees a turn before its record.
+SettleSeesUnrecordedTurn == "unrecorded" \notin bad
 OneEnd == keys + retains <= 1 /\ notices <= retains
 RequietIsBounded == phase = "requiet" /\ Mutant # "NoRoundCap" => round < Rounds
 ScenarioReached == <>(phase = "queued")

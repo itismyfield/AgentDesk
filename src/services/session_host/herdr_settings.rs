@@ -7,7 +7,6 @@ use super::model::{
     HostError, HostKind, HostLiveness, HostSessionRef, LiveSetting, SettingApplied, SettingRequest,
 };
 use super::traits::InteractiveSessionHost;
-use crate::services::claude_tui::busy_inject::modal;
 use crate::services::claude_tui::{
     composer_lock, hook_bundle::statusline, host_input, input, readiness,
 };
@@ -59,7 +58,7 @@ fn effort(
     asked_at: f64,
     level: &'static str,
 ) -> Result<SettingApplied, String> {
-    submit(pane, request.timeout, format!("/effort {level}"), || {
+    submit(pane, request.timeout, &format!("/effort {level}"), || {
         let report = record(request.provider_session, asked_at)?;
         let seen = &report["effort"]["level"];
         (seen.as_str() == Some(level))
@@ -95,7 +94,7 @@ fn fast(
     let sent_at = seconds(SystemTime::now()).map_err(|error| format!("{error:?}"))?;
     let command = format!("/fast {}", if next { "on" } else { "off" });
     ready_pane(pane, request.logical_key)?;
-    submit(pane, request.timeout, command, || {
+    submit(pane, request.timeout, &command, || {
         let seen = read(sent_at)?;
         (seen == next)
             .then_some(())
@@ -119,47 +118,21 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
     }
 }
 
-fn screen(pane: &HerdrTarget) -> Result<String, String> {
-    pane.capture_ansi_checked(-80)
-        .map_err(|why| format!("pane 읽기 실패: {why:?}"))
-}
-
 fn ready_pane(pane: &HerdrTarget, logical: &str) -> Result<(), String> {
-    (readiness::control_composer_clear(&screen(pane)?)
-        && readiness::control_ready(logical, Some(pane.execution_nonce())))
-    .then_some(())
-    .ok_or("pane ready 대기 시간 초과".into())
-}
-
-fn close_after(pane: &HerdrTarget, timeout: Duration, reason: String) -> String {
-    let closed = if screen(pane).is_ok_and(|c| modal(&c)) {
-        host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
-    } else {
-        Ok(())
-    };
-    match closed.and_then(|()| {
-        wait(timeout, || {
-            (!modal(&screen(pane)?))
-                .then_some(())
-                .ok_or("확인 창 닫힘 미확인".into())
-        })
-    }) {
-        Ok(()) => reason,
-        Err(why) => format!("{reason} (확인 창이 남았을 수 있음: {why})"),
-    }
+    readiness::control_ready(logical, Some(pane.execution_nonce()))
+        .then_some(())
+        .ok_or("pane ready 대기 시간 초과".into())
 }
 
 fn submit(
     pane: &HerdrTarget,
     timeout: Duration,
-    command: String,
+    command: &str,
     applied: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    use input::TuiInputAction::{Enter, Literal};
-    host_input::run_herdr(pane, &[Literal(command), Enter], None)
+    host_input::run_herdr(pane, &input::TuiInputAction::command(command), None)
         .into_legacy()
         .and_then(|()| wait(timeout, applied))
-        .map_err(|reason| close_after(pane, timeout, reason))
 }
 
 fn record(session: &str, after: f64) -> Result<Value, String> {

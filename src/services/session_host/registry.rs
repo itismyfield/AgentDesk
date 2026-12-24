@@ -21,8 +21,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedObservation, HostedRecord, ProcessStamp,
 };
 #[cfg(unix)]
-use crate::services::claude::herdr_stop_restored::Composer;
-#[cfg(unix)]
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
 use crate::services::tui_input::writer_lease;
 
@@ -233,17 +231,6 @@ impl CoreExecution {
     pub fn working_dir(&self) -> Option<PathBuf> {
         let cwd = self.host().current_working_dir(self.session());
         cwd.ok().flatten().filter(|_| !self.gone())
-    }
-}
-
-#[cfg(unix)]
-impl Composer for CoreExecution {
-    fn capture(&self) -> Option<String> {
-        self.host().capture_screen(self.session(), 80).ok()
-    }
-
-    fn clear(&self, count: usize) -> bool {
-        self.press(&vec![HostKey::Backspace; count]) == Ok(HostMutation::Confirmed)
     }
 }
 

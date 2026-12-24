@@ -50,7 +50,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         bootstrap: false,
     }));
 
-    for (channel, modal) in [(7_272_651, false), (7_272_652, true)] {
+    for (channel, reserved) in [(7_272_651, false), (7_272_652, true)] {
         let name = format!("owned-cold-{channel}");
         let id = ChannelId::new(channel);
         let mailbox = shared.mailbox(id);
@@ -115,7 +115,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
             settled,
             |turn, _| {
                 let hook = scope::launch_hook().expect("the cold route handed its launch over");
-                if !modal {
+                if !reserved {
                     return Err("opaque launch error before reserve".into());
                 }
                 let target = json!({"host": "herdr", "owner": name, "root": "/fixture",
@@ -128,13 +128,12 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                     let mut input = state.submission.lock().unwrap();
                     assert!(state.prepare_input(&mut input));
                     state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
-                    scope::vetoed("fixture has an open dialog, with no key sent");
-                    let mut hold = PreparationHold::before_for_test(
+                    scope::vetoed("no start signal, with no key sent");
+                    let hold = PreparationHold::before_for_test(
                         &logical,
                         "herdr_composer_not_ready",
-                        "dialog shown".into(),
+                        "no start signal".into(),
                     );
-                    hold.modal = true;
                     Err(SubmissionError::Held(hold))
                 });
                 let result = hook(
@@ -155,8 +154,8 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
         assert_eq!(answer.try_recv().unwrap(), result);
         let error = result.as_ref().unwrap_err();
         assert!(error.proof().surely_unsent());
-        if modal {
-            assert_eq!(Hold::from_refusal(error.proof()), Some(Hold::Dialog));
+        if reserved {
+            assert_eq!(Hold::from_refusal(error.proof()), Some(Hold::ScreenMissing));
             runtime.block_on(held_effects::settle(
                 (&shared, &provider),
                 &mailbox,
@@ -164,7 +163,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                 &front,
                 &result,
             ));
-            assert_eq!(held_effects::spy::seen(channel), (1, 1));
+            assert_eq!(held_effects::spy::seen(channel), (0, 1));
         } else {
             assert_eq!(error.as_str(), "NotSent(\"owner_start_failed\")");
         }

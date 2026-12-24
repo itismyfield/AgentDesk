@@ -2,11 +2,11 @@
 use super::{PromptReadinessKind, TuiInputAction};
 use crate::services::claude_tui::{
     composer_lock,
-    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, MutationGate, run_plan},
+    host_input::{CurrentPane, InputRefusal, InputRun, InputTarget, run_plan},
     readiness,
 };
 use crate::services::session_host::{
-    HerdrTarget, HostError, HostMutation, HostStatusObservation, Osc7501State, SubmitAck,
+    HerdrTarget, HostError, HostMutation, HostStatusObservation, Osc7501State,
 };
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,8 @@ pub enum Outcome {
 
 pub fn submit(
     observe: impl Fn() -> HostStatusObservation,
-    send: impl FnOnce(&str) -> Result<SubmitAck, HostError>,
+    ready: impl Fn() -> bool,
+    send: impl FnOnce(&str) -> Result<HostMutation, HostError>,
     current: &dyn Fn() -> bool,
 ) -> Outcome {
     let refused = |what: &str| Outcome::Refused(format!("채널의 현재 {what} 확인하지 못했습니다"));
@@ -32,19 +33,23 @@ pub fn submit(
         if !current() {
             return refused("실행을");
         }
-        match observe() {
+        let at_rest = match observe() {
             HostStatusObservation::Exited => return refused("실행을"),
-            HostStatusObservation::Silent => break,
-            HostStatusObservation::Reported(now)
-                if !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked) =>
-            {
-                break;
+            HostStatusObservation::Silent => true,
+            HostStatusObservation::Reported(now) => {
+                !matches!(now.state, Osc7501State::Working | Osc7501State::Blocked)
             }
-            _ if Instant::now() >= deadline => return Outcome::TimedOut,
-            _ => std::thread::sleep(Duration::from_millis(500)),
+            HostStatusObservation::Unsupported | HostStatusObservation::Unavailable(_) => false,
+        };
+        if at_rest && ready() {
+            break;
         }
+        if Instant::now() >= deadline {
+            return Outcome::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    match send(COMMAND).map(|ack| ack.mutation) {
+    match send(COMMAND) {
         Ok(HostMutation::Confirmed) => Outcome::Sent,
         Ok(HostMutation::Indeterminate(cause)) => Outcome::Indeterminate(cause),
         not_sent => {
@@ -78,11 +83,7 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
         return replaced();
     }
     let deadline = Instant::now() + PromptReadinessKind::LocalControl.timeout();
-    let ready = || {
-        pane.capture_ansi(-80)
-            .is_some_and(|screen| readiness::control_composer_clear(&screen))
-            && readiness::control_ready(logical, Some(pane.execution_nonce()))
-    };
+    let ready = || readiness::control_ready(logical, Some(pane.execution_nonce()));
     loop {
         if ready()
             && let Some(Some(result)) =
@@ -90,19 +91,14 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
                     if Instant::now() >= deadline || !ready() {
                         return None;
                     }
-                    let gate = ClaudeCompactPane {
-                        inner: CurrentPane { pane, current },
-                        logical,
-                        initial_writes: pane.writes(),
-                    };
-                    let actions = [
-                        TuiInputAction::Literal(COMMAND.into()),
-                        TuiInputAction::Enter,
-                    ];
+                    let current = || current() && ready();
                     Some(outcome(run_plan(
                         &InputTarget::Herdr(pane.clone()),
-                        &gate,
-                        &actions,
+                        &CurrentPane {
+                            pane,
+                            current: &current,
+                        },
+                        &TuiInputAction::command(COMMAND),
                         None,
                     )))
                 })
@@ -117,39 +113,5 @@ pub fn send(pane: &HerdrTarget, logical: &str, current: &dyn Fn() -> bool) -> Ou
             };
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-struct ClaudeCompactPane<'a> {
-    inner: CurrentPane<'a>,
-    logical: &'a str,
-    initial_writes: u64,
-}
-
-impl MutationGate for ClaudeCompactPane<'_> {
-    fn admit(&self, session: &str) -> Result<(), InputRefusal> {
-        if self.inner.writes() > self.initial_writes
-            && (!self
-                .inner
-                .pane
-                .capture_ansi(-80)
-                .is_some_and(|screen| readiness::control_command_staged(&screen, COMMAND))
-                || !readiness::control_ready(self.logical, Some(self.inner.pane.execution_nonce())))
-        {
-            return Err(InputRefusal::Unknown);
-        }
-        self.inner.admit(session)
-    }
-
-    fn readmit(&self, session: &str, _writes: u64) -> Result<(), InputRefusal> {
-        self.admit(session)
-    }
-
-    fn writes(&self) -> u64 {
-        self.inner.writes()
-    }
-
-    fn discard(&self) {
-        self.inner.discard();
     }
 }

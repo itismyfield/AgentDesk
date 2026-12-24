@@ -2,7 +2,7 @@ mod observation;
 
 use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
+use crate::services::claude_tui::busy_inject::{self, Request, Veto};
 use crate::services::claude_tui::host_input::{HostedPane, InputRun, run_codex_herdr, run_herdr};
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::owner_input;
@@ -29,10 +29,6 @@ impl HostedPane for HerdrTarget {
         HerdrTarget::present(self)
     }
 
-    fn dialog_screen(&self) -> Option<Option<String>> {
-        Some(self.capture_ansi(-80))
-    }
-
     fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
         let plan = [
             TuiInputAction::PasteBuffer(frame.to_owned()),
@@ -42,6 +38,10 @@ impl HostedPane for HerdrTarget {
             ProviderKind::Codex => run_codex_herdr(self, &plan, None).run,
             _ => run_herdr(self, &plan, None),
         }
+    }
+
+    fn empty_composer(&self) -> InputRun {
+        run_herdr(self, &[TuiInputAction::EmptyComposer], None)
     }
 
     fn after_busy(&self, session: &str) {
@@ -66,14 +66,14 @@ fn withdrawn(request: &Request<'_>) -> BusyReport {
 }
 
 impl Adapter {
-    pub(super) fn submit(&self, request: &Request<'_>, person: bool) -> BusyReport {
-        match self.prepare(request, person) {
+    pub(super) fn submit(&self, request: &Request<'_>) -> BusyReport {
+        match self.prepare(request) {
             Ok(prepared) => self.send(request, prepared),
             Err(refusal) => refusal,
         }
     }
 
-    fn prepare(&self, request: &Request<'_>, person: bool) -> Result<Prepared, BusyReport> {
+    fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
         let Some(writer) = self.writer.as_deref() else {
             return Err(BusyReport::refused(BusyRefusal::Other(
                 "owner Herdr input without a writer".into(),
@@ -87,23 +87,6 @@ impl Adapter {
                 Veto::PaneUnavailable,
                 self.observation.as_ref().map(BusyObservation::probe),
             ));
-        }
-        let blocked = move |session: &str, transcript: &std::path::Path, pane: &str| {
-            owner_input::screen_refusal(person, session, transcript, Some(pane)).is_some()
-        };
-        if (self.target.dialog_screen().flatten())
-            .is_some_and(|pane| blocked(request.session, request.transcript, &pane))
-        {
-            let session = request.session.to_owned();
-            let transcript = request.transcript.to_owned();
-            // The watch wakes only once the modal is gone, as the retry re-reads it.
-            let mut ready = self.observation.as_ref().map(BusyObservation::probe);
-            let target = self.target.clone();
-            let probe = move || match target.dialog_screen().flatten() {
-                Some(capture) if blocked(&session, &transcript, &capture) => Screen::Blocked,
-                _ => ready.as_mut().map_or(Screen::Ready, |ready| ready()),
-            };
-            return Err(BusyReport::not_sent(Veto::Modal, Some(Box::new(probe))));
         }
         let Ok(offset) = std::fs::metadata(request.transcript).map(|meta| meta.len()) else {
             return Err(BusyReport::not_sent(

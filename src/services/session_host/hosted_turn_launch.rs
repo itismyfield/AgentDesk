@@ -11,8 +11,8 @@ use super::thread_host::{end_switch, herdr_parent, switching};
 use super::thread_launch::host_of;
 use super::traits::InteractiveSessionHost;
 use super::{
-    CreateError, CreateSpec, HostError, HostKind, HostLiveness, HostMutation, HostSessionRef,
-    HostStatusObservation, Osc7501State, SubmitAck,
+    CreateError, CreateSpec, HostError, HostKey, HostKind, HostLiveness, HostMutation,
+    HostSessionRef, HostStatusObservation, Osc7501State, SubmitAck,
 };
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -22,7 +22,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude::herdr_stop_restored::clear_settled;
 use crate::services::claude::herdr_turn::first_input::{
     Notice, Written, before_payload, run_input,
 };
@@ -32,7 +31,7 @@ use crate::services::claude::herdr_turn::{
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::host_input::{
-    HerdrTrust, HostedPane, InputRefusal, InputRun, PlanRun, StopCause, past_completion,
+    EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, PlanRun, StopCause, past_completion,
 };
 use crate::services::claude_tui::input::{EffectPhase, PreparationHold};
 use crate::services::claude_tui::owner_input::{Lineage, first_key_held};
@@ -438,6 +437,10 @@ impl HostedPane for CoreExecution {
             _ => self.submit(frame),
         })
     }
+
+    fn empty_composer(&self) -> InputRun {
+        taken(self.press(&[HostKey::CtrlU; EMPTY_COMPOSER_KEYS]))
+    }
 }
 
 impl Seat for CoreExecution {
@@ -451,24 +454,6 @@ impl Seat for CoreExecution {
 
     fn gone(&self) -> bool {
         self.gone()
-    }
-
-    fn answer_trust(
-        &self,
-        trust: &mut HerdrTrust,
-        cancel: Option<&CancelToken>,
-    ) -> Result<(), String> {
-        let capture = || self.host().capture_screen(self.session(), 80).ok();
-        trust.poll_with(capture, |key| {
-            if cancel_requested(cancel) {
-                return Err("cancelled during workspace trust".into());
-            }
-            match self.press(&[key]) {
-                Ok(HostMutation::Confirmed) => Ok(true),
-                Ok(HostMutation::Refused(_)) | Err(_) => Ok(false),
-                Ok(HostMutation::Indeterminate(why)) => Err(why),
-            }
-        })
     }
 
     fn write(
@@ -486,7 +471,6 @@ impl Seat for CoreExecution {
             |attached, before, _| {
                 let core = &attached.target;
                 if !first {
-                    clear_settled(&attached.transcript, core);
                     return typed(core.submit(prompt));
                 }
                 let recorded = || prompt_recorded(&attached.transcript, before);
@@ -576,7 +560,11 @@ fn first_prompt(
 }
 
 fn typed(sent: Result<SubmitAck, HostError>) -> InputRun {
-    match sent.map(|ack| ack.mutation) {
+    taken(sent.map(|ack| ack.mutation))
+}
+
+fn taken(sent: Result<HostMutation, HostError>) -> InputRun {
+    match sent {
         Ok(HostMutation::Confirmed) => InputRun::Applied,
         Ok(HostMutation::Indeterminate(why)) => unclear(why),
         refused => {
@@ -600,7 +588,6 @@ fn undelivered(logical: &str, detail: String) -> SubmissionError {
         reason: PreparationHold::COLD_PANE_UNOBSERVED,
         phase: EffectPhase::BeforePayload,
         detail,
-        modal: false,
         unproven: None,
     })
 }
