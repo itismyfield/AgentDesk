@@ -9,7 +9,7 @@ import stat as statmod
 from . import assertions, interrupted_tool_result
 
 INCOMPLETE_NOTICE = "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요."
-EXIT_NOTICE = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
+EXIT_NOTICE = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답이 끝났습니다."
 ALIASES = ("channel", "channel_id")
 MAX_LOG_WINDOW = 8 * 1024 * 1024
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -183,8 +183,7 @@ def exit_delivery(before_rows, before_messages, post_signal_messages, exit_messa
     early_residual = {line: [mid for mid, body in post_signal.items() if body == text]
                       for line, text in residual}
     ambiguous = bool(residual) and (post_signal_messages is None or any(early_residual.values()))
-    failed = bool(restarts) or (bool(endings) or any(len(ids) != 1 for ids in published.values())
-                               if residual else len(endings) != 1)
+    failed = bool(restarts) or len(endings) != 1 or any(len(ids) != 1 for ids in published.values())
     verdict = "FAIL" if failed else "UNEVALUABLE" if ambiguous else "PASS"
     return {"case": case, "verdict": verdict,
             "residual_timing_ambiguous": ambiguous,

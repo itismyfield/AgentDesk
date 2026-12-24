@@ -628,6 +628,169 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
+    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve};
+    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+    use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let dir = root.join("runtime");
+    fs::create_dir_all(&dir).unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 94830001;
+    ended_fixture(&pool, &shared, &rig, channel).await;
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        true,
+    );
+
+    let transcript = dir.join("mid-turn.jsonl");
+    let answer = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
+        "message":{"id":"answer","role":"assistant",
+            "content":[{"type":"text","text":"output before the exit"}]}});
+    fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
+    let meta = fs::metadata(&transcript).unwrap();
+    let source = crate::domain::human_input::native_source::Source {
+        target: effect_target(rig.socket()),
+        provider: "claude".into(),
+        session_id: "native".into(),
+        file: [meta.dev(), meta.ino()],
+        transcript,
+        offset: 0,
+        binding_watermark: None,
+    };
+    let (id, key) = r3_reserve(&shared, channel, "mid-turn", &source, true, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &id, source, 1)
+        .await
+        .unwrap();
+    let owner = r3_channel(&shared, channel).await;
+    let ticket = owner.lock().await.native_ticket(&id).unwrap();
+    let f = Fixture {
+        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
+            dir.join("injected_frames.json"),
+        ),
+        ticket,
+        input: serde_json::Value::Null,
+    };
+    let (turn, _) = b2b_active(&f, &shared).await;
+    b2b_row(&f);
+    r3_keyed(&shared, channel, &id, &key).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+
+    use crate::services::tui_o::{
+        turn_mode::TestConfirmation,
+        writer::{
+            WriterConfig,
+            actor::{Owing, native_input::spawn_native},
+            host::{OwedView, process_readiness},
+        },
+    };
+    use tokio::sync::watch;
+    let _turns = TestConfirmation::new(channel);
+    let readiness = process_readiness();
+    let _claim = readiness.claim_for_test(channel);
+    let owing = Owing::default();
+    readiness.track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    let (stop, stopped) = watch::channel(false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let actor = spawn_native(
+        &WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        capture.writer,
+        ShadowProvider::Claude,
+        capture.bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+        Some(port),
+    )
+    .unwrap();
+
+    let notices = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
+            .bind(format!("channel:{channel}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let logged = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.try_clone().unwrap())
+            .finish(),
+    );
+    retry_channels(&shared).await;
+    assert!(notices().await.is_empty(), "a live provider ends no turn");
+
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    write!(file, "{answer}\n{{\"type\":").unwrap();
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        false,
+    );
+    retry_channels(&shared).await;
+    retry_channels(&shared).await;
+    drop(logged);
+    stop.send_replace(true);
+    actor.await.unwrap();
+
+    let posts = capture.posts.to(channel);
+    let notices = notices().await;
+    let log = fs::read_to_string(log.path()).unwrap();
+    let active = shared.mailbox(turn.channel_id).has_active_turn().await;
+    pool.close().await;
+    db.drop().await;
+    let exits: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("herdr_provider_exit"))
+        .collect();
+    assert_eq!(exits.len(), 1, "{log}");
+    for field in [
+        "herdr_event=\"pane_missing\"",
+        "provider_pid=",
+        "provider_start=",
+    ] {
+        assert!(exits[0].contains(field), "{field}: {}", exits[0]);
+    }
+    assert_eq!(posts, ["output before the exit"]);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
+        assert!(!notices[0].contains(recovery), "{}", notices[0]);
+    }
+    assert_eq!(active, Ok(false), "the exited provider's turn is released");
+}
+
 type PortReply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Default)]
