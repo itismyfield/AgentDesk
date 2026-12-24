@@ -2407,6 +2407,11 @@ async fn check_native_claude_tool_offsets(
                 "agent-a"
             });
         }
+        let notice_span = if parent.is_some() {
+            ""
+        } else {
+            "<tool-use-id>toolu_agent_b</tool-use-id>"
+        };
         records.extend([
             json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
             "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
@@ -2417,11 +2422,11 @@ async fn check_native_claude_tool_offsets(
             json!({"type":"attachment","uuid":"notice-b","sessionId":"native","attachment":{
                 "type":"queued_command","commandMode":"task-notification",
                 "origin":{"kind":"task-notification"},
-                "prompt":"<task-notification><task-id>child-b</task-id>\
-                    <tool-use-id>toolu_agent_b</tool-use-id><status>completed</status>\
+                "prompt":format!("<task-notification><task-id>child-b</task-id>\
+                    {notice_span}<status>completed</status>\
                     <summary>Agent \"second child\" finished</summary><usage>\
                     <subagent_tokens>37800</subagent_tokens><tool_uses>1</tool_uses>\
-                    <duration_ms>2046</duration_ms></usage></task-notification>"}}),
+                    <duration_ms>2046</duration_ms></usage></task-notification>")}}),
             tool(
                 "second",
                 Some("toolu_second"),
