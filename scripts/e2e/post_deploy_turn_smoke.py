@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_quota
 import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
-    SmokeConfigError, _channel_id_from_config, cell_herdr_endpoint, channel_is_herdr, load_channel_id_from_config,
+    SmokeConfigError, cell_herdr_endpoint, channel_is_herdr, load_channel_id_from_config,
 )
 from tui_relay import mailbox_evidence, preflight_evidence  # noqa: E402
 
@@ -492,20 +492,10 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
         log("skipped: reset only supports dedicated Herdr smoke cells")
         return
     # The smoke resolver binds these fixed E2E agent IDs, never a caller-selected agent.
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if _channel_id_from_config(config, cell, config_path) != str(channel_id):
-        raise ValueError("channel outside configured E2E allowlist")
-    if not channel_id.isdecimal() or int(channel_id) <= 0:
-        raise ValueError("invalid channel in E2E allowlist")
-    log("allowlist accepted: configured E2E cell channel")
-    hosts = config.get("session_hosts", {})
-    herdr = hosts.get("herdr", {}) if isinstance(hosts, dict) else None
-    channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
-    if not isinstance(channels, dict):
-        raise ValueError("Herdr channels mapping unreadable")
-    if not cell_driver.channel_reset.preserve_herdr_session(
-            channel_id=channel_id, configured_channels=[str(key) for key in channels], log=lambda _action: None):
+    endpoint = cell_herdr_endpoint(config_path, cell, channel_id)
+    if endpoint is None:
         raise ValueError("dedicated cell has no Herdr channel binding")
+    log("allowlist accepted: configured E2E cell channel")
     with ExitStack() as held:
         try:
             held.enter_context(cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell))
@@ -515,13 +505,19 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
             raise
         log("cell lease acquired: exclude concurrent E2E drivers through clear ACK")
         held.callback(log, "cell lease releasing: reset finished or refused")
-        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root, log=log)
+        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, endpoint=endpoint,
+                         runtime_root=runtime_root, log=log)
 
 
-def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root: Path | None,
+def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, endpoint: str, runtime_root: Path | None,
                      log: Callable[[str], None]) -> None:
     provider = cell_driver.cell_provider(cell)
     detail = cell_driver._read_health_detail(base_url)
+    herdr = detail.get("herdr")
+    endpoints = herdr.get("endpoints") if isinstance(herdr, dict) else None
+    if (not cell_driver.herdr.hosts_channel(detail, channel_id) or not isinstance(endpoints, dict)
+            or not isinstance(endpoints.get(endpoint), dict)):
+        raise ValueError("dedicated cell has no booted Herdr channel or endpoint binding")
     boxes = detail.get("mailboxes")
     if not isinstance(boxes, list):
         raise ValueError("mailbox evidence unavailable")
@@ -582,8 +578,9 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
         except CellResetBusy as error:
             results[cell] = {"status": "skipped", "channel_id": channel, "reason": str(error)}
         except SmokeConfigError as error:
-            results[cell] = {"status": "failed" if cell == args.cell[0] else "skipped",
-                             "channel_id": channel, "reason": f"E2E allowlist unavailable: {error}"}
+            status = "skipped" if channel is None and cell != args.cell[0] else "failed"
+            reason = f"E2E allowlist unavailable: {error}" if channel is None else str(error)
+            results[cell] = {"status": status, "channel_id": channel, "reason": reason}
         except Exception as error:  # noqa: BLE001 - isolate reset failures to their target cell
             results[cell] = {"status": "failed", "channel_id": channel, "reason": f"{type(error).__name__}: {error}"}
         results[cell]["relay"] = cell == args.cell[0]
