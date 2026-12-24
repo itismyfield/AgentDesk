@@ -1,16 +1,16 @@
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 const MAX_IN_FLIGHT: usize = 10;
 const START_GAP: Duration = Duration::from_millis(25);
 
 static SLOTS: Semaphore = Semaphore::const_new(MAX_IN_FLIGHT);
-static LAST_START: Mutex<Option<Instant>> = Mutex::const_new(None);
+static LAST_START: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Default)]
 struct Requests {
@@ -43,27 +43,27 @@ impl Drop for Counted<'_> {
     }
 }
 
+fn start_or_time_left() -> Option<Duration> {
+    let mut last = LAST_START.lock().unwrap_or_else(PoisonError::into_inner);
+    let left = last.and_then(|at| START_GAP.checked_sub(at.elapsed()));
+    if left.is_none() {
+        *last = Some(Instant::now());
+    }
+    left
+}
+
 pub fn admitted<F: Future>(request: F) -> impl Future<Output = F::Output> {
-    let mut request = Box::pin(request);
+    let request = Box::pin(request);
     async move {
         let requests = REQUESTS.try_with(Arc::clone).unwrap_or_default();
         let queued = Counted::enter(&requests.queued);
         let _slot = SLOTS.acquire().await;
-        let last = LAST_START.lock().await;
-        while let Some(delay) = last.and_then(|at| START_GAP.checked_sub(at.elapsed())) {
-            tokio::time::sleep(delay).await;
+        while let Some(left) = start_or_time_left() {
+            tokio::time::sleep(left).await;
         }
         drop(queued);
         let _running = Counted::enter(&requests.running);
-        let mut start = Some(last);
-        std::future::poll_fn(|cx| {
-            let result = request.as_mut().poll(cx);
-            if let Some(mut last) = start.take() {
-                *last = Some(Instant::now());
-            }
-            result
-        })
-        .await
+        request.await
     }
 }
 
