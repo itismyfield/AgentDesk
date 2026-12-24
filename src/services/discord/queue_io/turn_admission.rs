@@ -1,7 +1,9 @@
 //! One mailbox/token admission boundary shared by chat, headless and routine turns.
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::turn_orchestrator::RecoveryKickoffResult;
 use crate::services::turn_orchestrator::{
-    ClaimObservation, RecoveryKickoffResult, TryStartTurnResult, TurnAdmissionOrder,
+    ClaimObservation, TryStartTurnResult, TurnAdmissionOrder,
 };
 
 pub async fn mailbox_try_start_turn_kinded_with_feedback(
@@ -180,6 +182,7 @@ async fn mailbox_try_start_turn_ordered(
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_recovery_kickoff(
     shared: &SharedData,
     channel_id: ChannelId,

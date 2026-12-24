@@ -79,8 +79,9 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
 }
 
 pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
-    use crate::services::discord::queue_io::mailbox_recovery_kickoff;
-    use crate::services::discord::{mailbox_clear_recovery_marker, serenity};
+    use crate::services::discord::{
+        increment_global_active, mailbox_clear_recovery_marker, serenity,
+    };
     use serenity::{ChannelId, UserId};
 
     if shared.provider != ProviderKind::Antigravity {
@@ -116,10 +117,14 @@ pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
         let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
         let channel = ChannelId::from(key.destination);
         let id = Some(key.id.into());
-        if mailbox_recovery_kickoff(shared, channel, Arc::new(cancel), owner, id)
-            .await
-            .activated_turn()
-        {
+        let kickoff = shared
+            .mailboxes
+            .with_current_mailbox(channel, |mailbox| async move {
+                mailbox.recovery_kickoff(Arc::new(cancel), owner, id).await
+            })
+            .await;
+        if kickoff.activated_turn() {
+            increment_global_active(shared, "agy_restarted_turn");
             mailbox_clear_recovery_marker(shared, channel).await;
         }
     }
