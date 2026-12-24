@@ -1044,11 +1044,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 4096,
             );
         assert_eq!(
-            crate::services::routines::CHECK_NOW
-                .scope(
-                    chrono::Utc::now() + chrono::Duration::hours(1),
-                    restart.expire_screen_waits()
-                )
+            restart
+                .expire_screen_waits(Some(chrono::Utc::now() + chrono::Duration::hours(1)))
                 .await
                 .unwrap(),
             0
@@ -1116,6 +1113,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(due - chrono::Duration::microseconds(1)))
+                .await
+                .unwrap(),
+            0
+        );
         let mut owner = fx.pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM routines WHERE id=$1 FOR UPDATE")
             .bind(&fx.id)
@@ -1124,20 +1128,14 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             .unwrap();
         let skipped = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            crate::services::routines::CHECK_NOW.scope(due, fx.store.expire_screen_waits()),
+            fx.store.expire_screen_waits(Some(due)),
         )
         .await
         .expect("expiry must skip a locked routine")
         .unwrap();
         assert_eq!(skipped, 0);
         owner.rollback().await.unwrap();
-        assert_eq!(
-            crate::services::routines::CHECK_NOW
-                .scope(due, fx.store.expire_screen_waits())
-                .await
-                .unwrap(),
-            1
-        );
+        assert_eq!(fx.store.expire_screen_waits(Some(due)).await.unwrap(), 1);
         let closed = fx.store.list_runs(&fx.id, 1).await.unwrap().pop().unwrap();
         assert_eq!(closed.status, "skipped");
         assert_eq!(closed.result_json.unwrap()["reason"], "screen_expired");
@@ -1167,12 +1165,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!((first.generation, second.generation), (1, 2));
         assert_ne!(first.handoff_ref, second.handoff_ref);
         let (done, cookie) = fx.link(&second).await;
-        assert!(
-            !fx.store
-                .complete_screen(&first, "handoff-agent")
-                .await
-                .unwrap()
-        );
+        assert!(!first.complete(&fx.pool, "handoff-agent").await.unwrap());
         assert!(fx.store.claim_due_runs(1).await.unwrap().is_empty());
         assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
         let outcome = fx.tick().await;

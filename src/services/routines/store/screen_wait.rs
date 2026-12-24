@@ -118,68 +118,6 @@ impl RoutineStore {
         Ok(true)
     }
 
-    pub(crate) async fn screen_link_available(
-        &self,
-        wait: &ScreenWaitRef,
-        agent: &str,
-    ) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.in_flight_run_id=rr.id AND r.id=rr.routine_id
-             WHERE rr.id=$1 AND rr.screen_generation=$2 AND rr.screen_ref=$3 AND rr.run_spec->>'agent_id'=$4
-                 AND rr.screen_state='waiting' AND r.status='paused' AND r.pause_reason='screen'
-                 AND rr.screen_expires_at>clock_timestamp() AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()))"
-        ).bind(&wait.run_id).bind(wait.generation).bind(wait.handoff_ref).bind(agent).fetch_one(self.pool()).await?)
-    }
-
-    pub(crate) async fn bind_screen(
-        &self,
-        wait: &ScreenWaitRef,
-        agent: &str,
-    ) -> Result<Option<(DateTime<Utc>, std::time::Instant)>> {
-        self.advance_screen(wait, agent, false).await
-    }
-
-    pub(crate) async fn complete_screen(&self, wait: &ScreenWaitRef, agent: &str) -> Result<bool> {
-        Ok(self.advance_screen(wait, agent, true).await?.is_some())
-    }
-
-    async fn advance_screen(
-        &self,
-        wait: &ScreenWaitRef,
-        agent: &str,
-        done: bool,
-    ) -> Result<Option<(DateTime<Utc>, std::time::Instant)>> {
-        let mut tx = self.pool.begin().await?;
-        if lock_owner(&mut tx, &wait.run_id, false).await?.is_none() {
-            return Ok(None);
-        }
-        let (before, after) = if done {
-            ("linked", "ready")
-        } else {
-            ("waiting", "linked")
-        };
-        let started = std::time::Instant::now();
-        let change: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-            "WITH t AS MATERIALIZED (SELECT clock_timestamp() AS now)
-             UPDATE routine_runs rr SET screen_state=$6, updated_at=t.now FROM routines r,t
-             WHERE rr.id=$1 AND rr.screen_generation=$2 AND rr.screen_ref=$3 AND rr.run_spec->>'agent_id'=$4
-                 AND r.id=rr.routine_id AND r.in_flight_run_id=rr.id AND r.status='paused' AND r.pause_reason='screen'
-                 AND rr.status='paused' AND rr.screen_state=$5 AND rr.screen_expires_at>t.now
-                 AND (r.expires_at IS NULL OR r.expires_at>t.now)
-             RETURNING rr.screen_expires_at,t.now"
-        ).bind(&wait.run_id).bind(wait.generation).bind(wait.handoff_ref).bind(agent)
-            .bind(before).bind(after).fetch_optional(&mut *tx).await?;
-        if change.is_some() && done {
-            sqlx::query("SELECT pg_notify('adk_routine_due','')")
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        change
-            .map(|(expires, observed)| Ok((expires, started + (expires - observed).to_std()?)))
-            .transpose()
-    }
-
     pub(super) async fn resume_screen(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -233,8 +171,7 @@ impl RoutineStore {
         Ok(Some(claim))
     }
 
-    pub async fn expire_screen_waits(&self) -> Result<u64> {
-        let clock = crate::services::routines::check_window::clock_override();
+    pub async fn expire_screen_waits(&self, clock: Option<DateTime<Utc>>) -> Result<u64> {
         let due: Vec<String> = sqlx::query_scalar(
             "SELECT rr.id FROM routine_runs rr JOIN routines r ON rr.routine_id=r.id AND r.in_flight_run_id=rr.id
              WHERE rr.screen_state IS NOT NULL AND (r.expires_at<=COALESCE($1,clock_timestamp()) OR
@@ -270,5 +207,65 @@ impl RoutineStore {
             expired += 1;
         }
         Ok(expired)
+    }
+}
+
+impl ScreenWaitRef {
+    pub async fn link_available(&self, pool: &PgPool, agent: &str) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM routine_runs rr JOIN routines r ON r.in_flight_run_id=rr.id AND r.id=rr.routine_id
+             WHERE rr.id=$1 AND rr.screen_generation=$2 AND rr.screen_ref=$3 AND rr.run_spec->>'agent_id'=$4
+                 AND rr.screen_state='waiting' AND r.status='paused' AND r.pause_reason='screen'
+                 AND rr.screen_expires_at>clock_timestamp() AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()))"
+        ).bind(&self.run_id).bind(self.generation).bind(self.handoff_ref).bind(agent).fetch_one(pool).await?)
+    }
+
+    pub async fn bind(
+        &self,
+        pool: &PgPool,
+        agent: &str,
+    ) -> Result<Option<(DateTime<Utc>, std::time::Instant)>> {
+        self.advance_screen(pool, agent, false).await
+    }
+
+    pub async fn complete(&self, pool: &PgPool, agent: &str) -> Result<bool> {
+        Ok(self.advance_screen(pool, agent, true).await?.is_some())
+    }
+
+    async fn advance_screen(
+        &self,
+        pool: &PgPool,
+        agent: &str,
+        done: bool,
+    ) -> Result<Option<(DateTime<Utc>, std::time::Instant)>> {
+        let mut tx = pool.begin().await?;
+        if lock_owner(&mut tx, &self.run_id, false).await?.is_none() {
+            return Ok(None);
+        }
+        let (before, after) = if done {
+            ("linked", "ready")
+        } else {
+            ("waiting", "linked")
+        };
+        let started = std::time::Instant::now();
+        let change: Option<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            "WITH t AS MATERIALIZED (SELECT clock_timestamp() AS now)
+             UPDATE routine_runs rr SET screen_state=$6, updated_at=t.now FROM routines r,t
+             WHERE rr.id=$1 AND rr.screen_generation=$2 AND rr.screen_ref=$3 AND rr.run_spec->>'agent_id'=$4
+                 AND r.id=rr.routine_id AND r.in_flight_run_id=rr.id AND r.status='paused' AND r.pause_reason='screen'
+                 AND rr.status='paused' AND rr.screen_state=$5 AND rr.screen_expires_at>t.now
+                 AND (r.expires_at IS NULL OR r.expires_at>t.now)
+             RETURNING rr.screen_expires_at,t.now"
+        ).bind(&self.run_id).bind(self.generation).bind(self.handoff_ref).bind(agent)
+            .bind(before).bind(after).fetch_optional(&mut *tx).await?;
+        if change.is_some() && done {
+            sqlx::query("SELECT pg_notify('adk_routine_due','')")
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        change
+            .map(|(expires, observed)| Ok((expires, started + (expires - observed).to_std()?)))
+            .transpose()
     }
 }

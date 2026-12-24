@@ -23,7 +23,6 @@ use sha2::{Digest, Sha256};
 use super::agents_turn_deliver::deliver_without_origin;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::{HumanInputCaller, is_tailnet_peer};
-use super::routines::routine_store;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::domain::human_input::HumanInputDelivery;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
@@ -209,9 +208,11 @@ async fn create(
             if body.channel_id.is_some() || body.provider.is_some() {
                 return Err(HandoffError::BadRequest);
             }
-            if !routine_store(&state)
-                .map_err(|_| HandoffError::Unavailable)?
-                .screen_link_available(wait, &body.agent_id)
+            if !wait
+                .link_available(
+                    state.pg_pool_ref().ok_or(HandoffError::Unavailable)?,
+                    &body.agent_id,
+                )
                 .await
                 .map_err(|_| HandoffError::Unavailable)?
             {
@@ -248,9 +249,8 @@ async fn create(
         let lifetime = async {
             match session.resume.as_ref().ok_or(HandoffError::Closed)? {
                 ResumeTarget::Routine(wait, agent) => {
-                    let (expires, deadline) = routine_store(&state)
-                        .map_err(|_| HandoffError::Unavailable)?
-                        .bind_screen(wait, agent)
+                    let (expires, deadline) = wait
+                        .bind(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
                         .await
                         .map_err(|_| HandoffError::Unavailable)?
                         .ok_or(HandoffError::Closed)?;
@@ -464,9 +464,8 @@ async fn done(
         let target = session.resume.as_ref().ok_or(HandoffError::Closed)?;
         match target {
             ResumeTarget::Routine(wait, agent) => {
-                let completed = routine_store(&state)
-                    .map_err(|_| HandoffError::Unavailable)?
-                    .complete_screen(wait, agent)
+                let completed = wait
+                    .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
                     .await
                     .map_err(|_| HandoffError::Unavailable)?;
                 if !completed {
