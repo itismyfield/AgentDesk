@@ -1,7 +1,7 @@
 //! Startup and restart-gap recovery from Discord history.
 //! Sweep phases preserve retry origins and unresolved message frontiers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -628,29 +628,49 @@ fn retire_unowned_candidate(
     }
 }
 
-fn boot_inflight_channels(provider: &ProviderKind) -> HashSet<ChannelId> {
-    let dir = inflight::inflight_runtime_root().map(|root| root.join(provider.as_str()));
-    dir.and_then(|dir| fs::read_dir(dir).ok())
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".json")?
-                .parse::<std::num::NonZeroU64>()
-                .ok()
-                .map(ChannelId::from)
-        })
-        .collect()
+async fn boot_inflight_channels<A: CatchUpDiscordApi + ?Sized>(
+    deps: &CatchUpDeps<'_, A>,
+) -> HashSet<ChannelId> {
+    let dir = inflight::inflight_runtime_root().map(|r| r.join(deps.provider.as_str()));
+    #[cfg(unix)]
+    let tui = matches!(deps.provider, ProviderKind::Claude | ProviderKind::Codex)
+        .then(|| Arc::clone(deps.shared));
+    tokio::task::spawn_blocking(move || {
+        let files = dir
+            .and_then(|dir| fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                entry
+                    .file_name()
+                    .to_str()?
+                    .strip_suffix(".json")?
+                    .parse::<std::num::NonZeroU64>()
+                    .ok()
+                    .map(ChannelId::from)
+            });
+        #[cfg(unix)]
+        let files = files.chain(
+            tui.as_ref()
+                .and_then(|s| s.restart.native_channel_owners.get())
+                .into_iter()
+                .flat_map(|owners| owners.active_turn_channels()),
+        );
+        files.collect()
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "boot catch-up priority scan unavailable");
+        HashSet::new()
+    })
 }
 
 async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     deps: &CatchUpDeps<'_, A>,
     candidates: BTreeMap<u64, CatchUpChannelCandidate>,
     inflight: &HashSet<ChannelId>,
-) -> Vec<CatchUpChannelCandidate> {
+) -> VecDeque<CatchUpChannelCandidate> {
     use std::cmp::Reverse;
     if deps.boot.is_none() {
         return candidates.into_values().collect();
@@ -756,7 +776,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     });
     let boot_tenure = super::gateway_tenure::tenure_sequence(shared);
     let inflight = if boot.is_some() {
-        let inflight = boot_inflight_channels(provider);
+        let inflight = boot_inflight_channels(&deps).await;
         for &channel in &inflight {
             if !o_threads::has_foreign_owner(&foreign_channels, channel) {
                 insert_configured_catch_up_candidate(
@@ -816,7 +836,20 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut total_recovered = 0;
     let mut phase2_recovered = 0;
     let mut scanned = false;
-    for candidate in prioritize_candidates(&context.deps, candidates, &inflight).await {
+    let mut pending = prioritize_candidates(&context.deps, candidates, &inflight).await;
+    while !pending.is_empty() {
+        let mut next = 0;
+        if boot.is_some() && should_pace_before_scan(scanned) {
+            catch_up_scan_pace_gap().await;
+            scanned = false;
+            let mut hints = shared.restart.live_history_waiters();
+            next = std::iter::from_fn(|| hints.pop_front())
+                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
+                .unwrap_or(0);
+        }
+        let Some(candidate) = pending.remove(next) else {
+            break;
+        };
         let channel = candidate.channel_id;
         if boot.is_none()
             && shared.restart.channel_recovery.get().is_some()
@@ -835,7 +868,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         ) {
             continue;
         }
-        if should_pace_before_scan(scanned) {
+        if boot.is_none() && should_pace_before_scan(scanned) {
             catch_up_scan_pace_gap().await;
         }
         scanned = true;
