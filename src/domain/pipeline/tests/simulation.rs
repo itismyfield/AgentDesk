@@ -436,6 +436,71 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     );
 }
 
+fn asked_to_approve(flow: &Flow) -> Vec<String> {
+    let asked = flow.at("approve", "").into_iter();
+    asked
+        .map(|run| run.input.ask.clone().unwrap().question)
+        .collect()
+}
+
+#[test]
+fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() {
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new("youtube_video", seed);
+        let status = flow.drive(|flow, id| {
+            let run = flow.run(id);
+            let again = run.at("frame_check", "s03") && flow.case.round(run) > 1;
+            let fails = run.at("frame_review", "s03") || run.at("clip_review", "s02") || again;
+            fails.then(|| flow.bad(id, "default", &[]))
+        });
+        let trace = flow.trace();
+        assert_eq!(status, ItemStatus::Done, "{trace:#?}");
+        assert_eq!((flow.asks("frame"), flow.asks("clip")), (0, 0));
+        let used = |stage: &str, key: &str| {
+            let runs = flow.at(stage, key).into_iter();
+            runs.map(Run::accepted).collect::<Vec<_>>()
+        };
+        assert_eq!(used("frame", "s03"), [true, false, false], "{trace:#?}");
+        assert_eq!(used("clip", "s02"), [false, true], "{trace:#?}");
+        let asked = asked_to_approve(&flow);
+        assert_eq!(asked.len(), 1);
+        for place in ["장면 정지 그림: s03 1회차", "영상 생성: s02 2회차"] {
+            assert!(asked[0].contains(place), "{}", asked[0]);
+        }
+        finished(&flow);
+    }
+}
+
+#[test]
+fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
+    for seed in 0..ORDERS {
+        let mut flow = Flow::new("youtube_video", seed);
+        let mut sent = false;
+        let status = flow.drive(|flow, id| {
+            if nth(flow, id, "approve", 1) {
+                let note = Some("s02 장면을 다시");
+                flow.case.choose(id, "rework", note).unwrap();
+            } else if nth(flow, id, "edit", 2) && !sent {
+                sent = true;
+                flow.case.redo("clip", "s02", "손이 뭉개졌다").unwrap();
+            }
+            let fails = flow.run(id).at("clip_review", "s02") && !sent;
+            fails.then(|| flow.bad(id, "default", &[]))
+        });
+        let trace = flow.trace();
+        assert_eq!(status, ItemStatus::Done, "{trace:#?}");
+        let clips = ["s01", "s02", "s03"].map(|key| flow.works(&format!("clip[{key}]")));
+        assert_eq!(clips, [1, 3, 1], "{trace:#?}");
+        let again = ["compose", "edit", "edit_review", "approve"].map(|stage| flow.works(stage));
+        assert_eq!(again, [2; 4], "{trace:#?}");
+        assert_eq!((flow.works("frame[s02]"), flow.asks("clip")), (1, 0));
+        let asked = asked_to_approve(&flow);
+        let listed = asked.iter().map(|question| question.contains("s02"));
+        assert_eq!(listed.collect::<Vec<_>>(), [true, false]);
+        finished(&flow);
+    }
+}
+
 #[test]
 fn a_voice_longer_than_its_scene_rewrites_that_scene_before_any_clip_of_it() {
     every_order(
