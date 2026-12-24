@@ -4,6 +4,8 @@ use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::db::replay_disposition::write;
 use crate::services::cluster::attachment_transfer::{store, uploads::BundleRef};
 
+pub const ROUTED_INPUT_CHANGED: &str = "routed input source or body changed";
+
 fn invalid(message: impl std::fmt::Display) -> sqlx::Error {
     sqlx::Error::Protocol(message.to_string())
 }
@@ -299,7 +301,7 @@ pub async fn lookup_source(
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text)
         .bind(&input.provider).bind(&input.channel).fetch_optional(pool).await?;
     if stored.as_ref().is_some_and(|row| !row.matches_input) {
-        return Err(invalid("routed input source or body changed"));
+        return Err(invalid(ROUTED_INPUT_CHANGED));
     }
     Ok(stored)
 }

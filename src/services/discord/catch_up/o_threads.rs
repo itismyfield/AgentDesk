@@ -8,7 +8,7 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
-use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
+use crate::services::turn_orchestrator::{ClaimObservation, EnqueueRefusalReason, Intervention};
 
 pub(super) async fn discovery_guilds(
     http: &Arc<serenity::Http>,
@@ -166,11 +166,7 @@ pub(super) fn candidate_allowed(
 }
 
 pub(super) fn has_attachments(message: &Message) -> bool {
-    !message.attachments.is_empty()
-        && (agy_parent(message.channel_id.get()).is_some()
-            || cutover::with_boot_channels(|boot| {
-                boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
-            }))
+    !message.attachments.is_empty() && intake_route::recovers_attachments(message.channel_id.get())
 }
 
 /// Classification needs a nonempty surface for attachment-only human messages.
@@ -222,21 +218,25 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
             && crate::services::cluster::intake_turn::IntakePromptOrigin::from_discord_message(msg)
                 .verified_human(),
     );
-    let enqueue = async move {
-        if has_attachments(msg) {
-            match router::prepare_catch_up_uploads(shared, provider, msg).await {
-                Ok(uploads) => {
-                    intervention.pending_uploads = uploads;
-                    intervention.merge_consecutive = false;
-                }
-                Err(error) => {
-                    return MailboxEnqueueOutcome {
-                        persistence_error: Some(error),
-                        ..Default::default()
-                    };
-                }
+    if has_attachments(msg) {
+        let http = api.discord_http();
+        match router::prepare_catch_up_uploads(http, shared, provider, msg).await {
+            Ok(Some(uploads)) => intervention.pending_uploads = uploads,
+            Ok(None) => {
+                return MailboxEnqueueOutcome {
+                    refusal_reason: Some(EnqueueRefusalReason::ClaimedSinceObservation),
+                    ..Default::default()
+                };
+            }
+            Err(error) => {
+                return MailboxEnqueueOutcome {
+                    persistence_error: Some(error),
+                    ..Default::default()
+                };
             }
         }
+    }
+    let enqueue = async move {
         if intake_route::unread_writer(provider.as_str(), channel_id.get()).is_some() {
             return MailboxEnqueueOutcome {
                 persistence_error: Some("O execution moved to another node".into()),

@@ -199,17 +199,8 @@ pub(crate) async fn admit_queued_intake(
         }
         IntakeAdmission::Local(permit) => Some(permit),
         IntakeAdmission::Forwarded { .. } | IntakeAdmission::SkippedDuplicate => None,
-        IntakeAdmission::Blocked {
-            reason:
-                reason @ (crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::ExternalSessionUnbound),
-        } => {
-            // A queued local-path upload can never become portable through
-            // retry. Notify once and consume it instead of front-requeueing it
-            // forever without user-visible recovery guidance.
-            super::notice::notify_blocked_intake(deps, &submission, &reason, None).await;
+        IntakeAdmission::Blocked { reason, .. } if reason.is_final() => {
+            super::notice::refuse_input(deps.http, &(&submission).into(), &reason).await;
             let _ = super::super::super::mailbox_abandon_pending_dispatch(
                 deps.shared,
                 &submission.provider,
@@ -262,9 +253,13 @@ pub(crate) async fn admit_queued_intake(
                 backstop_reason,
             )
             .await;
-            if writer_boot && crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) {
+            if writer_boot
+                && crate::services::tui_o::writer::host::channel_accepts(channel_id.get())
+            {
                 super::super::super::queue_io::schedule_writer_ready_queue_kick(
-                    deps.shared.clone(), submission.provider.clone(), channel_id,
+                    deps.shared.clone(),
+                    submission.provider.clone(),
+                    channel_id,
                 );
             }
             if let Some(reason) = transient

@@ -83,6 +83,20 @@ pub enum IntakeBlockedReason {
     RoutingDependencyFailed { detail: String },
     RemoteOWriter { owner_instance_id: String },
     ExternalSessionUnbound,
+    RoutedInputChanged,
+}
+
+impl IntakeBlockedReason {
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::NonPortableAttachmentForeignOwner { .. }
+                | Self::NonPortableAttachmentRoutedTarget { .. }
+                | Self::AttachmentUnavailable { .. }
+                | Self::ExternalSessionUnbound
+                | Self::RoutedInputChanged
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

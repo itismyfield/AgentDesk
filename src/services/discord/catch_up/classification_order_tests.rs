@@ -1356,14 +1356,41 @@ async fn active_agy_thread(
     parent: u64,
     thread: ChannelId,
 ) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
+    let (http, server, _) = recording_agy_thread(parent, thread).await;
+    (http, server)
+}
+
+async fn recording_agy_thread(
+    parent: u64,
+    thread: ChannelId,
+) -> (
+    Arc<serenity::Http>,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&posts);
     let created = chrono::Utc::now() - chrono::Duration::hours(2);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,
         "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
             "archive_timestamp":created,"create_timestamp":created}
     }],"members":[],"has_more":false});
-    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
-        if uri.path().ends_with("/threads/active") {
+    let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+        if method == axum::http::Method::POST {
+            let sent: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            recorded
+                .lock()
+                .unwrap()
+                .push(sent["content"].as_str().unwrap_or_default().to_owned());
+            axum::Json(serde_json::json!({
+                "id":"990000000000000777","channel_id":thread.to_string(),"content":"",
+                "author":{"id":CURRENT_BOT_ID.to_string(),"username":"bot","discriminator":"0001","avatar":null},
+                "timestamp":"2026-10-01T00:00:00+00:00","edited_timestamp":null,"tts":false,
+                "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
+                "embeds":[],"pinned":false,"type":0
+            }))
+        } else if uri.path().ends_with("/threads/active") {
             axum::Json(threads)
         } else if uri.path().ends_with(&format!("/channels/{parent}")) {
             axum::Json(serde_json::json!({"id":parent.to_string(),"guild_id":"42","name":"home","type":0}))
@@ -1383,7 +1410,79 @@ async fn active_agy_thread(
             .ratelimiter_disabled(true)
             .build(),
     );
-    (http, server)
+    (http, server, posts)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_attachment_is_refused_once_and_never_swept_again_pg() {
+    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::oversized_attachment_is_refused_once_and_never_swept_again_pg"
+    )) {
+        return;
+    }
+    let root = scoped_runtime_root();
+    let parent = 10_203_007;
+    let thread = ChannelId::new(message_id_with_age(1, Duration::from_secs(2 * 3600)).get());
+    let provider = ProviderKind::Antigravity;
+    write_role_map(root.path(), &provider, ChannelId::new(parent));
+    let _boot = agy_boot(parent, "book");
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agy_oversized",
+        "agy oversized",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    let (http, server, posts) = recording_agy_thread(parent, thread).await;
+    let url = "https://example.invalid/large.bin";
+    let mut large = discord_message(
+        thread,
+        message_id_with_age(2, Duration::from_secs(3600)),
+        HUMAN_ID,
+        false,
+        "read this",
+    );
+    large.attachments.push(
+        serde_json::from_value(serde_json::json!({
+            "id":"99","filename":"large.bin","size":10,"url":url,"proxy_url":url
+        }))
+        .unwrap(),
+    );
+    let next = message_id_with_age(3, Duration::from_secs(3000));
+    let mut fake = TestCatchUpApi::new(vec![
+        large,
+        discord_message(thread, next, HUMAN_ID, false, "next request"),
+    ]);
+    fake.http = Some(http);
+    let pending = HashSet::from([thread]);
+    let downloads = &super::super::router::message_handler::TEST_DOWNLOADS;
+    for _ in 0..3 {
+        downloads.with(|served| {
+            let bytes = vec![0; 8 * 1024 * 1024 + 1];
+            served.borrow_mut().insert(url.to_owned(), bytes);
+        });
+        let deps = CatchUpDeps::new(&fake, &shared, &provider);
+        run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
+    }
+    server.abort();
+    let refusals = posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|text| text.starts_with("⛔") && text.contains("다시 첨부"))
+        .count();
+    assert_eq!(refusals, 1, "the refused author is told once");
+    assert!(
+        downloads
+            .with(|served| served.borrow_mut().remove(url))
+            .is_some(),
+        "a refused attachment is not downloaded again"
+    );
+    assert_eq!(queued_sources(&shared, thread).await, [next]);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

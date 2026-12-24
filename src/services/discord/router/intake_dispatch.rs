@@ -84,14 +84,12 @@ pub(crate) enum IntakeOrigin {
 
 impl IntakeOrigin {
     fn should_notify_blocked(self, reason: &IntakeBlockedReason) -> bool {
-        !matches!(self, Self::QueuedDrain(_))
-            || matches!(
-                reason,
-                IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-                    | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                    | IntakeBlockedReason::AttachmentUnavailable { .. }
-                    | IntakeBlockedReason::ExternalSessionUnbound
-            )
+        reason.is_final()
+            || !matches!(self, Self::QueuedDrain(_))
+                && !matches!(
+                    reason,
+                    IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. }
+                )
     }
 }
 
@@ -161,6 +159,7 @@ pub(crate) enum IntakeAdmission {
     },
     Blocked {
         reason: IntakeBlockedReason,
+        prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     },
 }
 
@@ -325,34 +324,24 @@ async fn finish_admission(
             prepared_uploads, ..
         } => {
             submission.preloaded_uploads.extend(prepared_uploads);
-            let request = &submission.request;
-            let ids = (request.channel_id, request.user_msg_id);
-            if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
-                let site = "open_route_deferred";
-                let (http, shared) = (deps.http, deps.shared);
-                let verdict =
-                    super::enqueue_loss::notify_if_lost(http, shared, ids, &outcome, site);
-                // A pending owner admission is not done: an Err keeps the checkpoint unread.
-                if verdict.await == super::enqueue_loss::EnqueueVerdict::Pending {
-                    return Err(format!("open-route input {} awaits owner admission", ids.1).into());
-                }
-            }
+            hold_in_queue(deps, submission, "open_route_deferred").await?;
         }
         IntakeAdmission::ReplayDeferred(defer) => {
             if defer == replay_admission::ReplayDefer::LookupFailed {
                 let reason = IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
-                        .into(),
+                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다.".into(),
                 };
                 notify_blocked_intake(deps, &submission, &reason, None).await;
             }
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
         }
-        IntakeAdmission::Blocked { ref reason }
-            if submission.origin.should_notify_blocked(reason) =>
-        {
-            notify_blocked_intake(deps, &submission, reason, None).await;
+        IntakeAdmission::Blocked {
+            reason,
+            prepared_uploads,
+        } if submission.origin.should_notify_blocked(&reason) => {
+            submission.preloaded_uploads.extend(prepared_uploads);
+            return Box::pin(settle_blocked(deps, submission, reason)).await;
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
@@ -360,6 +349,56 @@ async fn finish_admission(
         | IntakeAdmission::Blocked { .. } => {}
     }
     Ok(SourceDisposition::Checkpoint)
+}
+
+async fn hold_in_queue(
+    deps: &IntakeDeps<'_>,
+    submission: IntakeSubmission,
+    site: &'static str,
+) -> Result<super::enqueue_loss::EnqueueVerdict, super::super::Error> {
+    use super::enqueue_loss::{EnqueueVerdict, notify_if_lost};
+    let ids = (
+        submission.request.channel_id,
+        submission.request.user_msg_id,
+    );
+    let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await else {
+        return Ok(EnqueueVerdict::Retained);
+    };
+    let verdict = notify_if_lost(deps.http, deps.shared, ids, &outcome, site).await;
+    if verdict == EnqueueVerdict::Pending {
+        return Err(format!("{site} input {} awaits owner admission", ids.1).into());
+    }
+    Ok(verdict)
+}
+
+async fn settle_blocked(
+    deps: &IntakeDeps<'_>,
+    submission: IntakeSubmission,
+    reason: IntakeBlockedReason,
+) -> Result<SourceDisposition, super::super::Error> {
+    let input = notice::BlockedInput::from(&submission);
+    let unprepared = !submission.attachments.is_empty() && submission.preloaded_uploads.is_empty();
+    let recovered_later = deps.shared.pg_pool.is_some()
+        && intake_route::recovers_attachments(submission.request.channel_id.get());
+    if reason.is_final() || (unprepared && !recovered_later) {
+        return Ok(
+            match notice::refuse_input(deps.http, &input, &reason).await {
+                true => SourceDisposition::Checkpoint,
+                false => SourceDisposition::LeaveUnread,
+            },
+        );
+    }
+    if !unprepared
+        && hold_in_queue(deps, submission, "blocked_deferred").await?
+            == super::enqueue_loss::EnqueueVerdict::Lost
+    {
+        return Ok(SourceDisposition::LeaveUnread);
+    }
+    notice::notify_waiting_input(deps.http, &input, &reason, None).await;
+    Ok(match unprepared {
+        true => SourceDisposition::LeaveUnread,
+        false => SourceDisposition::Checkpoint,
+    })
 }
 
 pub(crate) async fn finish_admitted_text_intake(

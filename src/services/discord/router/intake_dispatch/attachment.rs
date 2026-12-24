@@ -26,12 +26,17 @@ pub(super) fn mark_forwarded_recv(
 }
 
 pub(in crate::services::discord) async fn prepare_catch_up_uploads(
+    http: Option<&std::sync::Arc<serenity::Http>>,
     shared: &crate::services::discord::SharedData,
     provider: &crate::services::provider::ProviderKind,
     message: &serenity::Message,
-) -> Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String> {
+) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, String>
+{
     use super::message_handler::{describe_attachments, prepare_portable_attachments};
-    use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
+    use super::notice::{BlockedInput, refuse_input};
+    use crate::services::cluster::attachment_transfer::{
+        AttachmentMessageIdentity, store::ReadError,
+    };
 
     let pool = shared
         .pg_pool
@@ -42,9 +47,26 @@ pub(in crate::services::discord) async fn prepare_catch_up_uploads(
         channel_id: message.channel_id.to_string(),
         user_msg_id: message.id.to_string(),
     };
-    prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
-        .await
-        .map_err(|error| error.to_string())
+    let detail =
+        match prepare_portable_attachments(Some(pool), identity, &describe_attachments(message))
+            .await
+        {
+            Ok(uploads) => return Ok(Some(uploads)),
+            Err(ReadError::Rejected(detail)) => detail,
+            Err(error) => return Err(error.to_string()),
+        };
+    let http = http.ok_or("no Discord client to refuse the recovered attachments")?;
+    let input = BlockedInput {
+        provider: provider.clone(),
+        channel: message.channel_id,
+        message: message.id,
+        sources: Vec::new(),
+    };
+    let reason = super::IntakeBlockedReason::AttachmentUnavailable { detail };
+    match refuse_input(http, &input, &reason).await {
+        true => Ok(None),
+        false => Err("recovered attachment refusal was not delivered".into()),
+    }
 }
 
 async fn record_upload_history(

@@ -229,7 +229,8 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
     assert!(matches!(
         super::admit_text_intake(&deps, &submission).await,
         super::IntakeAdmission::Blocked {
-            reason: crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. }
+            reason: crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. },
+            ..
         }
     ));
     let outbox_count: i64 =

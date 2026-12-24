@@ -4,16 +4,26 @@ use crate::services::cluster::attachment_transfer::{staged, store, uploads::Uplo
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
         store::ReadError::Rejected(detail) => IntakeBlockedReason::AttachmentUnavailable { detail },
+        store::ReadError::Unavailable(detail) => {
+            IntakeBlockedReason::RoutingDependencyFailed { detail }
+        }
         store::ReadError::Storage(error) => {
             IntakeBlockedReason::postgres("attachment storage", error)
         }
     }
 }
 
+fn blocked(reason: IntakeBlockedReason) -> IntakeAdmission {
+    IntakeAdmission::Blocked {
+        reason,
+        prepared_uploads: Vec::new(),
+    }
+}
+
 fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
         IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
-        reason => IntakeAdmission::Blocked { reason },
+        reason => blocked(reason),
     }
 }
 
@@ -124,11 +134,8 @@ pub(super) async fn admit_after_remote_check(
                 };
             }
             Ok(Some(_)) => return IntakeAdmission::ConsumedToHold,
-            // A changed source body is permanent; an unreadable lookup is the replay retry case below.
-            Err(sqlx::Error::Protocol(detail)) => {
-                return IntakeAdmission::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-                };
+            Err(sqlx::Error::Protocol(detail)) if detail == routed::ROUTED_INPUT_CHANGED => {
+                return blocked(IntakeBlockedReason::RoutedInputChanged);
             }
             Err(error) => {
                 if crate::db::retryable_pg_read(&error) {
@@ -212,7 +219,7 @@ pub(super) async fn admit_after_remote_check(
             &decision,
         );
         return match decision {
-            IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
+            IntakeRouterDecision::Blocked { reason } => blocked(reason),
             IntakeRouterDecision::RanLocal { .. } => {
                 IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
             }
@@ -367,6 +374,10 @@ pub(super) async fn admit_after_remote_check(
         IntakeAdmission::DeferredOpenRoute {
             prepared_uploads: uploads,
             ..
+        }
+        | IntakeAdmission::Blocked {
+            prepared_uploads: uploads,
+            ..
         } => *uploads = prepared_uploads,
         IntakeAdmission::Transient(_, uploads) => *uploads = prepared_uploads,
         _ => {}
@@ -434,6 +445,6 @@ pub(super) fn admission_for_decision(
             target_instance_id,
             prepared_uploads: Vec::new(),
         },
-        IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
+        IntakeRouterDecision::Blocked { reason } => blocked(reason),
     }
 }
