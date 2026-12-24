@@ -1,10 +1,3 @@
-//! Provider check + AI prompt generation handlers for the onboarding flow.
-//!
-//! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! are intentionally self-contained — they only use upstream service helpers
-//! (`crate::services::platform`, `crate::services::provider_exec`) and do not
-//! depend on any private helpers from the parent `onboarding` module.
-
 use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +5,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_exec;
 
 const DEFAULT_PROMPT_GENERATION_TIMEOUT_SECS: u64 = 30;
-
-// ── Provider Check ──────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 pub struct CheckProviderBody {
@@ -39,8 +30,6 @@ pub enum OnboardingProviderCheckResponse {
     },
 }
 
-/// POST /api/onboarding/check-provider
-/// Checks if a CLI provider (claude/codex) is installed and authenticated.
 pub async fn check_provider(
     body: CheckProviderBody,
 ) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
@@ -57,9 +46,6 @@ pub async fn check_provider(
         }
     };
 
-    // Resolve binary using the exact same provider-specific resolver as the runtime,
-    // including known-path fallbacks (~/bin, /opt/homebrew/bin, etc.).
-    // This ensures onboarding and actual launch always agree on availability.
     let probe = {
         let provider = cmd.to_string();
         tokio::task::spawn_blocking(move || {
@@ -94,7 +80,6 @@ pub async fn check_provider(
         failure_kind = probe_failure_kind.clone();
     }
 
-    // Check login (heuristic: config directory exists with content)
     let logged_in = dirs::home_dir()
         .map(|home| {
             let config_dir = if cmd == "claude" {
@@ -121,8 +106,6 @@ pub async fn check_provider(
     )
 }
 
-// ── AI Prompt Generation ────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 pub struct GeneratePromptBody {
     pub name: String,
@@ -144,8 +127,6 @@ pub struct OnboardingPromptResponse {
     source: &'static str,
 }
 
-/// POST /api/onboarding/generate-prompt
-/// Generates a system prompt for a custom agent using the local CLI.
 pub async fn generate_prompt(
     body: GeneratePromptBody,
 ) -> (StatusCode, Json<OnboardingPromptResponse>) {
@@ -180,7 +161,6 @@ pub async fn generate_prompt(
         }
     }
 
-    // Fallback to template
     let fallback = format!(
         "당신은 '{name}'입니다. {desc}\n\n\
          ## 역할\n\
