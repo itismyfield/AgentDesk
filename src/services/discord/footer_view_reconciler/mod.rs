@@ -642,6 +642,7 @@ mod tests {
 
     #[tokio::test]
     async fn unfinished_background_refresh_schedules_registered_footer_edit() {
+        use super::super::inflight::InflightTurnState;
         use crate::services::discord::outbound::raw_output::tests as recording;
         if recording::isolated(
             concat!(
@@ -672,42 +673,21 @@ mod tests {
             (
                 4_049_451,
                 "Final answer",
-                Some(
-                    RuntimeHandoffKind::from_label("process_backend")
-                        .expect("stored non-TUI runtime label must be recognized"),
-                ),
+                Some("process_backend"),
                 true,
                 true,
             ),
-            (
-                4_049_452,
-                "",
-                Some(RuntimeHandoffKind::ClaudeTui),
-                true,
-                true,
-            ),
+            (4_049_452, "", Some("claude_tui"), true, true),
             (4_049_453, "Final answer", None, true, true),
-            (
-                4_049_454,
-                "TUI answer",
-                Some(RuntimeHandoffKind::ClaudeTui),
-                true,
-                false,
-            ),
-            (
-                4_049_455,
-                "Successor TUI",
-                Some(RuntimeHandoffKind::ClaudeTui),
-                false,
-                true,
-            ),
+            (4_049_454, "TUI answer", Some("claude_tui"), true, false),
+            (4_049_455, "Successor TUI", Some("claude_tui"), false, true),
         ] {
             let channel = ChannelId::new(case);
             let shared = push_unfinished_subagent(channel);
             let owner = CompletionFooterOwner::new(case + 100, chrono::Utc::now().timestamp());
             let message = MessageId::new(case + 200);
             if let Some(runtime) = runtime {
-                let mut state = super::super::inflight::InflightTurnState::new(
+                let state = InflightTurnState::new(
                     provider.clone(),
                     case,
                     None,
@@ -721,7 +701,13 @@ mod tests {
                     None,
                     0,
                 );
-                state.runtime_kind = Some(runtime);
+                let mut wire = serde_json::to_value(state).unwrap();
+                wire["runtime_kind"] = runtime.into();
+                let state: InflightTurnState = serde_json::from_value(wire).unwrap();
+                assert_eq!(
+                    state.runtime_kind.map(RuntimeHandoffKind::as_str),
+                    Some(runtime)
+                );
                 super::super::inflight::save_inflight_state(&state).unwrap();
             }
             let writer = FooterViewWriter::bridge(&shared);

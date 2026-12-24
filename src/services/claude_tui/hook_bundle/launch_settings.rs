@@ -1,5 +1,5 @@
 //! Hooks and channel launch choices share the single session settings payload.
-use super::{HookBundleConfig, render_claude_hook_settings};
+use super::{HookBundleConfig, hook_relay_command, render_claude_hook_settings, session_state};
 use serde_json::Value;
 use std::path::Path;
 
@@ -22,6 +22,8 @@ pub fn write_claude_launch_settings(
             }
         }
     }
+    settings["env"][session_state::RELAY_ENV] =
+        Value::String(hook_relay_command(config, "SessionState"));
     if let Some(enabled) = code_mode {
         settings["env"]["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] =
             Value::String(if enabled { "1" } else { "0" }.into());
