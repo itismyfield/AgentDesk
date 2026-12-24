@@ -1553,15 +1553,12 @@ mod native_redesign_red {
         async fn stop(shared: Arc<SharedData>) {
             let running = Arc::downgrade(&shared);
             drop(shared);
-            await_within(
-                async {
-                    while running.strong_count() > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                    }
-                },
-                WAIT_CAP,
-            )
-            .await;
+            let ended = async {
+                while running.strong_count() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            await_within(ended, WAIT_CAP).await;
         }
 
         async fn assert_no_catch_up_remove(shared: &Arc<SharedData>, target: TurnViewTarget) {

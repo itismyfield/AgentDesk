@@ -1141,7 +1141,7 @@ mod fake_discord {
                 let next = "next-shutdown8487";
                 let mut test = Scenario::start_for(
                     "codex",
-                    "shutdown-grant8487",
+                    "dialog",
                     json!({
                         "warm-shutdown8487":{"answer":"old-finished8487","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working8487","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
                         "next-shutdown8487":{"answer":"new-finished8487"}

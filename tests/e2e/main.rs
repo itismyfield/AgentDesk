@@ -304,12 +304,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["discord"]["bots"]["provider"]["auth"] =
                     json!({"allowed_bot_ids":[NOTIFY_BOT_ID]});
             }
-            if kind == "codex"
-                && matches!(
-                    name,
-                    "dialog" | "duplicate" | "restart" | "shutdown-grant8487"
-                )
-            {
+            if kind == "codex" && matches!(name, "dialog" | "duplicate" | "restart") {
                 config["discord"]["bots"]["provider_2"]["auth"] =
                     json!({"allowed_tools":["Read","Grep","Glob"]});
             }
