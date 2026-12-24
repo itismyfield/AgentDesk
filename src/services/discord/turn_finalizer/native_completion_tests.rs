@@ -2017,10 +2017,7 @@ async fn check_native_claude_tool_offsets(
     cases: &[(u64, &str, Option<u64>, bool, ClaudeResultBatch)],
 ) {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::tui_o::writer::input_facts::native::Projection;
-    use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
     use ClaudeResultBatch::*;
-    use sha2::{Digest, Sha256};
 
     let fixture = CompletionFixture::new().await;
     let shared = fixture.shared(1);
@@ -2215,87 +2212,8 @@ async fn check_native_claude_tool_offsets(
             .unwrap();
         }
 
-        let binding = SourceBinding {
-            channel_id: channel,
-            provider: ShadowProvider::Claude,
-            source: SourceId {
-                session_id: source.session_id.clone(),
-                path: source.transcript.clone(),
-                dev: source.file[0],
-                ino: source.file[1],
-            },
-        };
-        let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
-        let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
-        let registrations = owner.lock().await.native_evidence_registrations();
-        let analysis = projection.unwrap().analyze(&registrations).unwrap();
-        let [evidence] = analysis.evidence.as_slice() else {
-            panic!("expected one verified run for {host} in {channel}: {analysis:?}");
-        };
-        let (member, end) = evidence.membership_range.unwrap();
-        let revision = crate::db::session_transcripts::capture_native_transcript_revision(
-            &fixture.pool,
-            &turn(&run),
-            &run.channel_id.to_string(),
-        )
-        .await
-        .unwrap();
-        {
-            let mut store = owner.lock().await;
-            let bound = store
-                .settlement()
-                .attempt(&id)
-                .unwrap()
-                .phase
-                .source()
-                .unwrap();
-            let receipt = Receipt {
-                source: bound.source.clone(),
-                generation: bound.generation,
-                kind: ReceiptKind::User,
-                row: member,
-                end,
-            };
-            let hash = hex::encode(Sha256::digest("한국어 원본 입력".as_bytes()));
-            assert!(
-                store
-                    .record_exact_receipt(
-                        &id,
-                        &f.ticket,
-                        receipt,
-                        "own",
-                        &hash,
-                        transcript.len() as u64
-                    )
-                    .await
-                    .unwrap()
-            );
-            let (command, payload) = capture_evidence(
-                store.settlement().attempt(&id).unwrap(),
-                &id,
-                evidence,
-                None,
-                Some(revision),
-                true,
-            )
-            .unwrap();
-            store
-                .publish_effect(id.clone(), command, payload)
-                .await
-                .unwrap();
-        }
-        NativeEffectPorts::new(&shared)
-            .drive(&owner, &id)
-            .await
-            .unwrap();
-
-        let (answer, events): (String, serde_json::Value) = sqlx::query_as(
-            "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
-        )
-        .bind(turn(&run))
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
+        let (answer, events) =
+            saved_claude_tool_events(&fixture, &shared, &run, &f, &owner, &id, &transcript).await;
         let tools = events
             .as_array()
             .unwrap()
@@ -2400,6 +2318,280 @@ async fn check_native_claude_tool_offsets(
         );
         assert_eq!(answer, "own answer");
         assert!(!events.to_string().contains("child-private-argument"));
+    }
+    fixture.close().await;
+}
+
+async fn saved_claude_tool_events(
+    fixture: &CompletionFixture,
+    shared: &Arc<SharedData>,
+    run: &ExecutionContext,
+    f: &Fixture,
+    owner: &super::terminal::EffectOwner,
+    id: &crate::services::turn_orchestrator::native_settlement::AttemptId,
+    transcript: &str,
+) -> (String, serde_json::Value) {
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
+    use sha2::{Digest, Sha256};
+
+    let source = f.ticket.source.as_ref().unwrap();
+    let binding = SourceBinding {
+        channel_id: f.ticket.channel_id,
+        provider: ShadowProvider::Claude,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    };
+    let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
+    let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
+    let registrations = owner.lock().await.native_evidence_registrations();
+    let analysis = projection.unwrap().analyze(&registrations).unwrap();
+    let [evidence] = analysis.evidence.as_slice() else {
+        panic!("expected one verified run: {analysis:?}");
+    };
+    let (member, end) = evidence.membership_range.unwrap();
+    let revision = crate::db::session_transcripts::capture_native_transcript_revision(
+        &fixture.pool,
+        &turn(run),
+        &run.channel_id.to_string(),
+    )
+    .await
+    .unwrap();
+    {
+        let mut store = owner.lock().await;
+        let bound = store
+            .settlement()
+            .attempt(id)
+            .unwrap()
+            .phase
+            .source()
+            .unwrap();
+        let receipt = Receipt {
+            source: bound.source.clone(),
+            generation: bound.generation,
+            kind: ReceiptKind::User,
+            row: member,
+            end,
+        };
+        let hash = hex::encode(Sha256::digest("한국어 원본 입력".as_bytes()));
+        assert!(
+            store
+                .record_exact_receipt(
+                    id,
+                    &f.ticket,
+                    receipt,
+                    "own",
+                    &hash,
+                    transcript.len() as u64
+                )
+                .await
+                .unwrap()
+        );
+        let (command, payload) = capture_evidence(
+            store.settlement().attempt(id).unwrap(),
+            id,
+            evidence,
+            None,
+            Some(revision),
+            true,
+        )
+        .unwrap();
+        store
+            .publish_effect(id.clone(), command, payload)
+            .await
+            .unwrap();
+    }
+    NativeEffectPorts::new(shared)
+        .drive(owner, id)
+        .await
+        .unwrap();
+
+    let (answer, events): (String, serde_json::Value) = sqlx::query_as(
+        "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
+    )
+    .bind(turn(run))
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    (answer, events)
+}
+
+#[tokio::test]
+async fn claude_mixed_async_agent_and_nested_tools_keep_timing() {
+    let fixture = CompletionFixture::new().await;
+    let shared = fixture.shared(1);
+    let (f, id, owner, run) = fixture.primary(&shared, 855614, |_| {}).await;
+    let stamp = |ms: u64| format!("2026-12-05T03:00:{:02}.{:03}Z", ms / 1000, ms % 1000);
+    let call = |span: &str, name: &str| json!({"type":"tool_use","id":span,"name":name,"input":{}});
+    let result = |span: &str| json!({"type":"tool_result","tool_use_id":span,"content":"done"});
+    let row = |kind: &str, uuid: &str, ms, content: serde_json::Value| {
+        json!({"type":kind,"uuid":uuid,"sessionId":"native","apiBlockIndex":0,"timestamp":stamp(ms),
+            "message":{"id":uuid,"role":kind,"model":"claude","content":content}})
+    };
+    let under = |mut item: serde_json::Value, parent: &str| {
+        item["parentToolUseID"] = json!(parent);
+        item
+    };
+    let batch = row(
+        "assistant",
+        "batch",
+        100,
+        json!([
+            call("agent", "Agent"),
+            call("slow", "Bash"),
+            call("fast", "Bash")
+        ]),
+    );
+    let mut launch = row("user", "ack", 120, json!([result("agent")]));
+    launch["agentId"] = json!("child");
+    launch["message"]["content"][0]["toolUseResult"] =
+        json!({"agentId":"child","isAsync":true,"totalDurationMs":1,"totalTokens":1});
+    let mut fast = under(
+        row("user", "fast-out", 2110, json!([result("fast")])),
+        "fast",
+    );
+    fast["sourceToolAssistantUUID"] = json!("batch");
+    let mut nested = under(
+        row("assistant", "inner", 1500, json!([call("scoped", "Read")])),
+        "repl",
+    );
+    nested["message"]["content"][0]["input"] = json!({"file_path":"nested-private"});
+    let mut virtual_call = under(
+        row(
+            "assistant",
+            "virtual",
+            2400,
+            json!([call("virtual", "Bash")]),
+        ),
+        "repl",
+    );
+    virtual_call["isVirtual"] = json!(true);
+    let mut measured = under(
+        row("assistant", "measured", 2400, json!([call("glob", "Glob")])),
+        "repl",
+    );
+    measured["isVirtual"] = json!(true);
+    let mut glob = row("user", "glob-out", 2400, json!([result("glob")]));
+    glob["sourceToolAssistantUUID"] = json!("measured");
+    glob["toolUseResult"] = json!({"durationMs":377,"numFiles":0,"filenames":[],"truncated":false});
+    let mut orphan = row(
+        "assistant",
+        "orphan",
+        2500,
+        json!([call("unlinked", "Bash")]),
+    );
+    orphan["isVirtual"] = json!(true);
+    let mut wrong = under(
+        row("user", "wrong", 5010, json!([result("never")])),
+        "some-other-agent",
+    );
+    wrong["sourceToolAssistantUUID"] = json!("open");
+    wrong["isSidechain"] = json!(true);
+    let mut foreign = under(
+        row("user", "foreign", 6010, json!([result("never")])),
+        "never",
+    );
+    foreign["sourceToolAssistantUUID"] = json!("unrelated");
+    let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
+    let records = [
+        row("user", "own", 0, json!("한국어 원본 입력")),
+        batch.clone(),
+        launch,
+        batch,
+        under(
+            row(
+                "assistant",
+                "child-call",
+                500,
+                json!([call("child-bash", "Bash")]),
+            ),
+            "agent",
+        ),
+        row("user", "repl-out", 4500, json!([result("repl")])),
+        row(
+            "assistant",
+            "repl-start",
+            1300,
+            json!([call("repl", "REPL")]),
+        ),
+        nested,
+        fast,
+        virtual_call,
+        under(
+            row("user", "virtual-out", 2400, json!([result("virtual")])),
+            "repl",
+        ),
+        measured,
+        glob,
+        orphan,
+        row("user", "orphan-out", 2500, json!([result("unlinked")])),
+        under(
+            row("user", "inner-out", 2800, json!([result("scoped")])),
+            "repl",
+        ),
+        row("assistant", "poll", 4800, json!([call("poll", "Poll")])),
+        row("assistant", "open", 5000, json!([call("never", "Bash")])),
+        wrong,
+        foreign,
+        under(
+            row("user", "child-out", 5677, json!([result("child-bash")])),
+            "agent",
+        ),
+        row("user", "poll-out", 5900, json!([result("poll")])),
+        json!({"type":"attachment","uuid":"done","sessionId":"native","attachment":{
+            "type":"queued_command","commandMode":"task-notification","origin":{"kind":"task-notification"},
+            "prompt":"<task-notification><task-id>child</task-id><tool-use-id>agent</tool-use-id><status>completed</status><summary>Agent finished</summary><usage><subagent_tokens>38034</subagent_tokens><duration_ms>7587</duration_ms></usage></task-notification>"}}),
+        row("assistant", "ambig", 7900, json!([call("ambig", "Bash")])),
+        row("user", "ambig-out-a", 8050, json!([result("ambig")])),
+        row("user", "ambig-out-b", 8250, json!([result("ambig")])),
+        row("user", "slow-out", 9110, json!([result("slow")])),
+        row(
+            "assistant",
+            "answer",
+            9200,
+            json!([{"type":"text","text":"own answer"}]),
+        ),
+        close.clone(),
+        row("user", "later", 9300, json!("next prompt")),
+        row("user", "late-out", 9400, json!([result("never")])),
+        close,
+    ];
+    let transcript: String = records.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, &transcript).unwrap();
+    let (body, events) =
+        saved_claude_tool_events(&fixture, &shared, &run, &f, &owner, &id, &transcript).await;
+    assert_eq!(body, "own answer");
+    assert!(!events.to_string().contains("nested-private"));
+    let tools: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "tool_use")
+        .collect();
+    let expected = [
+        ("agent", Some(7587), None, Some(38034)),
+        ("slow", Some(9010), None, None),
+        ("fast", Some(2010), None, None),
+        ("child-bash", Some(5177), Some("agent"), None),
+        ("repl", Some(3200), None, None),
+        ("scoped", Some(1300), Some("repl"), None),
+        ("glob", Some(377), Some("repl"), None),
+        ("virtual", None, Some("repl"), None),
+        ("unlinked", None, None, None),
+        ("poll", Some(1100), None, None),
+        ("ambig", None, None, None),
+        ("never", None, None, None),
+    ];
+    assert_eq!(tools.len(), expected.len(), "{events}");
+    for (span, ms, parent, tokens) in expected {
+        let event = tools.iter().find(|event| event["span_id"] == span).unwrap();
+        assert_eq!(event["exec_ms"], json!(ms), "{span}");
+        assert_eq!(event["parent_span_id"], json!(parent), "{span}");
+        assert_eq!(event["tokens"], json!(tokens), "{span}");
     }
     fixture.close().await;
 }

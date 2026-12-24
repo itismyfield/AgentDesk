@@ -76,32 +76,186 @@ impl AgentCall {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ToolMark {
+    row: Option<String>,
+    index: usize,
+    at: Option<DateTime<Utc>>,
+    name: Option<String>,
+    origin: Option<String>,
+    virtual_row: bool,
+    measured: Option<(&'static str, u64)>,
+    input_hash: Option<blake3::Hash>,
+}
+
 #[derive(Clone, Default)]
-struct ToolTimes(BTreeMap<String, (Option<DateTime<Utc>>, Option<u64>)>);
+struct ToolEdge {
+    mark: Option<ToolMark>,
+    ambiguous: bool,
+}
+
+impl ToolEdge {
+    fn observe(&mut self, mark: ToolMark) {
+        if let Some(old) = &self.mark {
+            self.ambiguous |= mark.row.is_none() || old != &mark;
+        } else {
+            self.mark = Some(mark);
+        }
+    }
+
+    fn unique(&self) -> Option<&ToolMark> {
+        self.mark.as_ref().filter(|_| !self.ambiguous)
+    }
+}
+
+#[derive(Clone, Default)]
+struct SpanTime {
+    start: ToolEdge,
+    finish: ToolEdge,
+}
+
+impl SpanTime {
+    fn observe(&mut self, start: bool, mark: ToolMark) {
+        if start {
+            &mut self.start
+        } else {
+            &mut self.finish
+        }
+        .observe(mark);
+    }
+
+    fn elapsed(&self) -> Option<u64> {
+        let (start, finish) = (self.start.unique()?, self.finish.unique()?);
+        if finish
+            .origin
+            .as_ref()
+            .is_some_and(|id| Some(id) != start.row.as_ref())
+        {
+            return None;
+        }
+        let measured = finish
+            .measured
+            .and_then(|(name, ms)| (start.name.as_deref() == Some(name)).then_some(ms));
+        if start.virtual_row || finish.virtual_row {
+            return measured;
+        }
+        measured.or_else(|| {
+            (finish.at? - start.at?)
+                .to_std()
+                .ok()?
+                .as_millis()
+                .try_into()
+                .ok()
+        })
+    }
+}
+
+fn measured_result(result: &Value) -> Option<(&'static str, u64)> {
+    let ms = result["durationMs"].as_u64()?;
+    if result["filenames"].is_array()
+        && result["numFiles"].is_u64()
+        && result["truncated"].is_boolean()
+    {
+        Some(("Glob", ms))
+    } else if result["bytes"].is_u64()
+        && result["code"].is_u64()
+        && result["url"].is_string()
+        && result["result"].is_string()
+    {
+        Some(("WebFetch", ms))
+    } else {
+        None
+    }
+}
+
+fn tool_marks(record: &Value) -> impl Iterator<Item = (&str, bool, ToolMark)> {
+    let singleton = record["type"] == "user"
+        && blocks(record)
+            .filter(|block| block["type"] == "tool_result")
+            .take(2)
+            .count()
+            == 1;
+    let row = tool_id(&record["uuid"]).filter(|id| id.len() <= MAX_ORIGIN_ID_BYTES);
+    let at = claude_transcript_line_timestamp(record);
+    blocks(record)
+        .enumerate()
+        .filter_map(move |(index, block)| {
+            let (span, start) = match (record["type"].as_str()?, block["type"].as_str()?) {
+                ("assistant", "tool_use") => (tool_id(&block["id"])?, true),
+                ("user", "tool_result") => (tool_id(&block["tool_use_id"])?, false),
+                _ => return None,
+            };
+            let origin = block
+                .get("sourceToolAssistantUUID")
+                .filter(|id| !id.is_null());
+            let shared_origin = if singleton {
+                record
+                    .get("sourceToolAssistantUUID")
+                    .filter(|id| !id.is_null())
+            } else {
+                None
+            };
+            if origin.zip(shared_origin).is_some_and(|(a, b)| a != b) {
+                return None;
+            }
+            let origin = match origin.or(shared_origin) {
+                Some(value) => Some(tool_id(value)?.to_owned()),
+                None => None,
+            };
+            let aggregate = block
+                .get("toolUseResult")
+                .or_else(|| singleton.then(|| record.get("toolUseResult")).flatten());
+            Some((
+                span,
+                start,
+                ToolMark {
+                    row: row.map(str::to_owned),
+                    index,
+                    at,
+                    name: tool_id(&block["name"]).map(str::to_owned),
+                    origin,
+                    virtual_row: record["isVirtual"] == true,
+                    measured: aggregate.and_then(measured_result),
+                    input_hash: if start && row.is_some() {
+                        let mut hash = blake3::Hasher::new();
+                        serde_json::to_writer(&mut hash, &block["input"]).ok()?;
+                        Some(hash.finalize())
+                    } else {
+                        None
+                    },
+                },
+            ))
+        })
+}
+
+#[derive(Clone, Default)]
+struct ToolTimes(BTreeMap<String, SpanTime>);
 
 impl ToolTimes {
     fn observe(&mut self, record: &Value) {
-        for block in blocks(record).filter(|block| block["type"] == "tool_use") {
-            if let Some(span) = tool_id(&block["id"]) {
-                self.0
-                    .entry(span.to_owned())
-                    .and_modify(|times| *times = (None, None))
-                    .or_insert_with(|| (claude_transcript_line_timestamp(record), None));
-            }
+        for (span, start, mark) in tool_marks(record) {
+            self.0
+                .entry(span.to_owned())
+                .or_default()
+                .observe(start, mark);
         }
-        for (span, _) in tool_results(record) {
-            if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
-                *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
-            }
-        }
+    }
+
+    fn code_mode(&self, span: &str) -> bool {
+        self.0
+            .get(span)
+            .and_then(|times| times.start.unique())
+            .is_some_and(|mark| {
+                !mark.virtual_row && matches!(mark.name.as_deref(), Some("REPL" | "Poll"))
+            })
     }
 
     fn apply(&self, events: &mut [SessionTranscriptEvent]) {
         for event in events {
             if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
-                && let Some((_, ran)) = event.span_id.as_ref().and_then(|span| self.0.get(span))
+                && let Some(times) = event.span_id.as_ref().and_then(|span| self.0.get(span))
             {
-                event.exec_ms = *ran;
+                event.exec_ms = times.elapsed();
             }
         }
     }
@@ -116,6 +270,7 @@ struct ClaudeTools {
     other_origins: BTreeMap<String, Option<String>>,
     times: ToolTimes,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
+    inline_times: BTreeMap<(String, Option<String>, String), SpanTime>,
 }
 
 fn session_id(record: &Value) -> Option<&str> {
@@ -164,7 +319,24 @@ fn child_parent(record: &Value) -> Result<Option<&str>, ()> {
 }
 
 impl ClaudeTools {
-    fn observe_call(&mut self, span: &str, record: &Value, agent: bool) {
+    fn observe_call(&mut self, span: &str, record: &Value, agent: bool) -> bool {
+        let row = tool_id(&record["uuid"]);
+        if row.is_some()
+            && self
+                .times
+                .0
+                .get(span)
+                .and_then(|clock| clock.start.unique())
+                .is_some_and(|start| start.row.as_deref() == row)
+            && ((agent
+                && self
+                    .calls
+                    .get(span)
+                    .is_some_and(|call| !call.ambiguous && call.uuid.as_deref() == row))
+                || (!agent && self.other_origins.get(span).and_then(Option::as_deref) == row))
+        {
+            return false;
+        }
         if let Some(existing) = self.calls.get_mut(span) {
             existing.ambiguous = true;
         } else if agent {
@@ -186,6 +358,7 @@ impl ClaudeTools {
             self.other_origins
                 .insert(span.to_owned(), origin.map(str::to_owned));
         }
+        true
     }
 
     fn record_result_span<'a>(&self, record: &'a Value) -> Option<&'a str> {
@@ -221,12 +394,17 @@ impl ClaudeTools {
         owner
     }
 
-    fn observe_results(&mut self, record: &Value) {
+    fn observe_results(
+        &mut self,
+        record: &Value,
+        launch_scope: Option<(Option<&str>, Option<&str>)>,
+    ) -> bool {
         use crate::services::claude_tui::activity::events::{
             agent_id_from_tool_use_result, tool_use_result_is_async_launch,
         };
 
         let shared = self.record_result_span(record);
+        let mut matched = false;
         for (span, block) in tool_results(record) {
             let Some(call) = self.calls.get_mut(span) else {
                 continue;
@@ -248,7 +426,21 @@ impl ClaudeTools {
             } else {
                 continue;
             };
-            if let Some(child) = agent_id_from_tool_use_result(aggregate) {
+            let child = agent_id_from_tool_use_result(aggregate);
+            let launch = tool_use_result_is_async_launch(aggregate);
+            if let Some((parent, agent)) = launch_scope
+                && (!launch
+                    || !call.can_project()
+                    || parent.is_some_and(|id| id != span)
+                    || child.as_deref().is_none_or(|id| {
+                        agent.is_some_and(|owner| owner != id)
+                            || call.child.as_deref().is_some_and(|owner| owner != id)
+                    }))
+            {
+                continue;
+            }
+            matched = true;
+            if let Some(child) = child {
                 call.associate(child);
             }
             let result = &aggregate["toolUseResult"];
@@ -256,10 +448,11 @@ impl ClaudeTools {
                 result["totalDurationMs"].as_u64(),
                 result["totalTokens"].as_u64(),
             );
-            if !tool_use_result_is_async_launch(aggregate) {
+            if !launch {
                 call.record_usage(usage);
             }
         }
+        matched
     }
 
     fn observe_notice(&mut self, record: &Value) {
@@ -298,7 +491,7 @@ impl ClaudeTools {
         retain_input: bool,
     ) -> impl Iterator<Item = SessionTranscriptEvent> + 'a {
         blocks(record).filter_map(move |block| {
-            (block["type"] == "tool_use").then_some(())?;
+            (record["type"] == "assistant" && block["type"] == "tool_use").then_some(())?;
             let span = tool_id(&block["id"])?;
             let name = tool_id(&block["name"])?;
             let content = if retain_input {
@@ -316,10 +509,36 @@ impl ClaudeTools {
                 status: Some("running".into()),
                 span_id: Some(span.to_owned()),
                 parent_span_id: Some(parent.to_owned()),
-                offset_ms: offset_ms(started_at, record),
+                offset_ms: (record["isVirtual"] != true)
+                    .then(|| offset_ms(started_at, record))
+                    .flatten(),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
             })
         })
+    }
+
+    fn observe_mixed_results(&mut self, record: &Value, parent: Option<&str>) {
+        if record["type"] != "user"
+            || record["isSidechain"] == true
+            || session_id(record) != Some(self.session.as_str())
+        {
+            return;
+        }
+        let from_root = self.observe_results(record, Some((parent, child_id(record))));
+        if from_root {
+            self.through = self.through.max(claude_transcript_line_timestamp(record));
+        }
+        for (span, _, mark) in tool_marks(record) {
+            let direct = parent == Some(span) && child_id(record).is_none();
+            if (from_root || direct)
+                && let Some(origin) = mark.origin.as_deref()
+                && self.other_origins.get(span).and_then(Option::as_deref) == Some(origin)
+                && let Some(clock) = self.times.0.get_mut(span)
+            {
+                self.through = self.through.max(mark.at);
+                clock.finish.observe(mark);
+            }
+        }
     }
 
     fn observe_record(&mut self, record: &Value) -> bool {
@@ -340,8 +559,13 @@ impl ClaudeTools {
             || record["isSidechain"] == true
             || child_id(record).is_some()
         {
+            self.observe_mixed_results(record, parent);
             if let Some(parent) = parent
-                && self.calls.get(parent).is_some_and(AgentCall::can_project)
+                && (self.calls.get(parent).is_some_and(AgentCall::can_project)
+                    || (!progress
+                        && record["isSidechain"] != true
+                        && child_id(record).is_none()
+                        && (self.times.code_mode(parent) || record["isVirtual"] == true)))
             {
                 let row = if progress {
                     &record["data"]["message"]
@@ -354,9 +578,23 @@ impl ClaudeTools {
                 let child = ids.next();
                 if session_id(row).is_none_or(|session| session == self.session)
                     && ids.all(|id| Some(id) == child)
-                    && row["type"] == "assistant"
+                    && matches!(row["type"].as_str(), Some("assistant" | "user"))
+                    && child_parent(row).is_ok_and(|id| id.is_none_or(|id| id == parent))
                 {
-                    for event in Self::child_tools(self.started_at, parent, row, !progress) {
+                    for (span, start, mark) in tool_marks(row) {
+                        let key = (parent.to_owned(), child.map(str::to_owned), span.to_owned());
+                        if self.inline_times.len() < MAX_CHILD_TOOLS
+                            || self.inline_times.contains_key(&key)
+                        {
+                            self.inline_times
+                                .entry(key)
+                                .or_default()
+                                .observe(start, mark);
+                        }
+                    }
+                    let retain_input =
+                        !progress && self.calls.get(parent).is_some_and(AgentCall::can_project);
+                    for event in Self::child_tools(self.started_at, parent, row, retain_input) {
                         if self.inline.len() >= MAX_CHILD_TOOLS {
                             break;
                         }
@@ -375,7 +613,7 @@ impl ClaudeTools {
         self.through = self.through.max(claude_transcript_line_timestamp(record));
         self.times.observe(record);
         if record["type"] == "user" {
-            self.observe_results(record);
+            self.observe_results(record, None);
         }
         self.observe_notice(record);
         false
@@ -447,7 +685,7 @@ impl ClaudeTools {
 
     fn attach(mut self, transcript: &Path, events: &mut Vec<SessionTranscriptEvent>) {
         self.times.apply(events);
-        if self.calls.is_empty() {
+        if self.calls.is_empty() && self.inline.is_empty() {
             return;
         }
         let mut remaining = TURN_CHILD_BYTES;
@@ -473,6 +711,7 @@ impl ClaudeTools {
         let occupied: BTreeSet<_> = events.iter().filter_map(|e| e.span_id.as_deref()).collect();
         let mut positions = BTreeMap::<String, usize>::new();
         let mut unique = Vec::<SessionTranscriptEvent>::new();
+        let mut disagree = BTreeSet::new();
         let mut insert = |event: SessionTranscriptEvent| {
             let Some(span) = event
                 .span_id
@@ -483,19 +722,48 @@ impl ClaudeTools {
             };
             if let Some(&index) = positions.get(span) {
                 let old = &mut unique[index];
-                if old.parent_span_id != event.parent_span_id {
+                if old.parent_span_id != event.parent_span_id || old.tool_name != event.tool_name {
                     old.parent_span_id = None;
                 }
-                old.exec_ms = old.exec_ms.or(event.exec_ms);
+                if old.exec_ms.zip(event.exec_ms).is_some_and(|(a, b)| a != b) {
+                    disagree.insert(span.clone());
+                }
+                old.exec_ms = if disagree.contains(span) {
+                    None
+                } else {
+                    old.exec_ms.or(event.exec_ms)
+                };
             } else if unique.len() < MAX_CHILD_TOOLS {
                 positions.insert(span.clone(), unique.len());
                 unique.push(event);
             }
         };
-        for (child, event) in std::mem::take(&mut self.inline) {
-            if let Some(parent) = event.parent_span_id.as_deref()
-                && matches(parent, child.as_deref())
+        for (child, mut event) in std::mem::take(&mut self.inline) {
+            if let (Some(parent), Some(span)) = (&event.parent_span_id, &event.span_id)
+                && (matches(parent, child.as_deref())
+                    || (child.is_none()
+                        && self.times.code_mode(parent)
+                        && !self.calls.contains_key(parent)))
             {
+                if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+                    && let Some(mut times) =
+                        self.inline_times
+                            .remove(&(parent.clone(), child, span.clone()))
+                {
+                    if self.times.code_mode(parent)
+                        && let Some(unscoped) = self
+                            .times
+                            .0
+                            .get(span)
+                            .filter(|root| root.start.mark.is_none())
+                        && let Some(out) = unscoped.finish.unique()
+                        && let Some(origin) = out.origin.as_ref()
+                        && times.start.unique().and_then(|mark| mark.row.as_ref()) == Some(origin)
+                    {
+                        times.finish.observe(out.clone());
+                    }
+                    event.exec_ms = times.elapsed();
+                }
                 insert(event);
             }
         }
@@ -587,6 +855,7 @@ impl WatcherToolState {
             other_origins: BTreeMap::new(),
             times: ToolTimes::default(),
             inline: Vec::new(),
+            inline_times: BTreeMap::new(),
         };
         Self {
             native_run: Some(NativeRun {
@@ -657,9 +926,15 @@ impl WatcherToolState {
     }
 
     pub(super) fn record_tool_use(&mut self, record: &Value, block: &Value) {
+        let name = block.get("name").and_then(Value::as_str).unwrap_or("Tool");
+        if let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.as_mut())
+            && let Some(span) = tool_id(&block["id"])
+            && !tools.observe_call(span, record, matches!(name, "Agent" | "Task"))
+        {
+            return;
+        }
         self.any_tool_used = true;
         self.has_post_tool_text = false;
-        let name = block.get("name").and_then(Value::as_str).unwrap_or("Tool");
         let input = block.get("input").map(Value::to_string).unwrap_or_default();
         let summary = format_tool_input(name, &input);
         let display = if summary.is_empty() {
@@ -685,11 +960,8 @@ impl WatcherToolState {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned);
-            event.offset_ms = run.offset_ms(record);
-            if let Some(tools) = run.claude.as_mut()
-                && let Some(span) = tool_id(&block["id"])
-            {
-                tools.observe_call(span, record, matches!(name, "Agent" | "Task"));
+            if run.claude.is_none() || record["isVirtual"] != true {
+                event.offset_ms = run.offset_ms(record);
             }
         }
         SessionTranscriptEvent::append(&mut self.transcript_events, event);
