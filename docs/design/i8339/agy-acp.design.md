@@ -7,7 +7,7 @@
 <!-- doc-path-refs: proposed src/services/discord/runtime_bootstrap/recorded_recovery.rs src/services/discord/runtime_bootstrap/recorded_recovery_tests.rs src/services/discord/commands/control/recorded_clear_tests.rs src/services/discord/outbound/o_writer_io/agy_tests.rs -->
 <!-- doc-path-refs: external src/v1/error.rs apps/server/ packages/provider-acp/ AcpSessionRuntime.ts AntigravityAcpSupport.ts AntigravityAdapterV2.ts AntigravityProtocol.ts AntigravitySessionFiles.ts AntigravityTurnOutcome.ts AntigravityEditLocation.ts antigravityAuthSupport.ts adapter.ts acp_agent.rs jsonrpc.rs -->
 
-**현행 기준은 2026-12-24 origin/main `09f7ef63d2`이다.** 1절은 착지한 결정과 구현, 4절은 실행 진입점과 입력 출처를 정리한다. 범위는 12-17 사용자 결정 `acp-scope-0600`을 따른다. 두 절과 충돌하는 구현 전 계획과 옛 판의 문구는 대체됐다.
+**현행 기준은 2026-12-24 origin/main `1e18ec06ff`이다.** 1절은 착지한 결정과 구현, 4절은 실행 진입점과 입력 출처를 정리한다. 범위는 12-17 사용자 결정 `acp-scope-0600`을 따른다. 두 절과 충돌하는 구현 전 계획과 옛 판의 문구는 대체됐다.
 
 설계 이력은 #8339 r2c-2(issuecomment-7309561153, 12-01, `15e43e494a`)와 다음 댓글에 남아 있다.
 
@@ -81,7 +81,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 
 ### 4.1 agy 실행 경로와 경계
 
-`origin/main 09f7ef63d2`의 새 대화는 Discord intake와 예약 턴(headless) 두 입구에서 같은 recorded writer로 모인다. headless는 호출 방식이다. ACP 여부는 채널 대화인지 독립 호출인지로 판정한다.
+`origin/main 1e18ec06ff`의 새 대화는 Discord intake와 예약 턴(headless) 두 입구에서 같은 recorded writer로 모인다. headless는 호출 방식이다. ACP 여부는 채널 대화인지 독립 호출인지로 판정한다.
 
 | 경로 | 진입점과 연결 좌표 | 역할 |
 |---|---|---|
