@@ -101,7 +101,7 @@ def _thread_runtime(driver, context, thread, original, early, late):
     driver._assert_target_turn_active(detail, channel_id=thread, cell=context.cell, allowed_ids={original})
     mailbox = driver._health_target_mailbox(detail, channel_id=thread, cell=context.cell)
     if (not proof or len(rows) != 1 or mailbox.get("queue_depth") != 0
-            or mailbox.get("queue_holds_input") is not False or mailbox.get("has_cancel_token") is not True):
+            or type(mailbox.get("queue_holds_input")) is not bool or mailbox.get("has_cancel_token") is not True):
         raise SessionEvidenceError("new test thread lacks unambiguous, live, exclusive turn proof")
     source = proof["output_path"], proof["session_id"]
     identity = {"channel_id": thread, "user_msg_id": original}

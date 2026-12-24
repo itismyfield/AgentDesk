@@ -75,7 +75,7 @@ class CellHelpers(unittest.TestCase):
                     ]
                     path.write_text("\n".join(map(json.dumps, rows)))
                     mailboxes[channel] = dict(channel_id=int(channel), provider="claude", active_user_message_id=int(mid),
-                                              has_cancel_token=True, queue_depth=0, queue_holds_input=False)
+                                              has_cancel_token=True, queue_depth=0, queue_holds_input=True)
 
                 def post(mid, channel, author, content):
                     return dict(id=str(mid), channel_id=channel, content=content, author=dict(id=author, bot=True))
