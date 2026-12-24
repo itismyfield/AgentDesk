@@ -22,12 +22,8 @@ pub mod o_writer_io;
 #[cfg(test)]
 mod outbound_delivery_port_tests;
 pub(crate) mod policy;
-pub mod reaction_control;
-// Read-only projection over `delivery_record`'s evidence, without verdict authority.
-// Unix-gated because its reader, `health::reachability::composite`, is unix-only.
 pub mod raw_output;
-#[cfg(unix)]
-pub mod receipt_index;
+pub mod reaction_control;
 pub mod restart_report_types;
 pub mod send_api;
 pub mod send_gate;

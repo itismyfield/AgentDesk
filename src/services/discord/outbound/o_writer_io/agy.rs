@@ -791,14 +791,6 @@ mod tests {
                 .unwrap();
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
             assert!(
-                !shared
-                    .turn_finalizer
-                    .pending_channels_for_health()
-                    .await
-                    .expect("finalizer running")
-                    .contains(&channel)
-            );
-            assert!(
                 discord::mailbox_try_start_turn(&shared, channel, token_b.clone(), user, msg_b)
                     .await
             );

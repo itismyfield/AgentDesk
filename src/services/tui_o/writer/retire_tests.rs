@@ -218,7 +218,7 @@ fn reader_engine_at(
     (sources, writer, deriver, owed)
 }
 
-async fn reader_tend<A: AlarmSink>(
+pub(super) async fn reader_tend<A: AlarmSink>(
     sources: &mut super::super::super::rotation::Sources<FakeBindings>,
     writer: &mut ChannelWriter<FakePort, Arc<FakeLease>, A>,
     now: std::time::SystemTime,

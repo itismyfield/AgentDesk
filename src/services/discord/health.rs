@@ -34,14 +34,11 @@ pub(in crate::services::discord) mod mailbox;
 mod provider_probe;
 mod provider_reasons;
 pub(crate) use provider_reasons::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
-#[cfg(unix)]
-pub(in crate::services::discord) mod reachability;
 mod recovery;
 mod redaction;
 mod reply_bots;
 pub(crate) mod role_expected;
 pub(crate) mod runtime_registry;
-pub(in crate::services::discord) mod stale_sweep;
 pub(crate) use channel_clear::ChannelClearError;
 mod runtime_resolve;
 mod session_enrichment;
@@ -210,8 +207,6 @@ pub struct HealthRegistry {
     /// to diagnose (#5449). Duplicate-ignored registrations do not advance it.
     registrations: AtomicU64,
     started_at: Instant,
-    /// Wall-clock (Unix seconds) at which this dcserver process booted.
-    started_at_unix: i64,
     /// Discord HTTP clients keyed by provider name (for sending messages via correct bot)
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<serenity::Http>)>>,
     /// HTTP clients and identity caches keyed by stable utility-bot role.
@@ -315,17 +310,10 @@ impl HealthRegistry {
             providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
-            started_at_unix: chrono::Utc::now().timestamp(),
             discord_http: tokio::sync::Mutex::new(Vec::new()),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
             reply_bots: Default::default(),
         }
-    }
-
-    /// Wall-clock Unix seconds at which this dcserver process booted. Used by
-    /// the stall watchdog to anchor its post-restart grace window (#3041).
-    pub(crate) fn started_at_unix(&self) -> i64 {
-        self.started_at_unix
     }
 
     fn utility_bot(&self, role: UtilityBotRole) -> &UtilityBotRuntime {

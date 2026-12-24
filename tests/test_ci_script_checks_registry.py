@@ -43,8 +43,6 @@ SPLIT_INVENTORY = (
     ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
     ('guards', 'State/lint hardening guard'),
     ('guards', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
-    ('guards', 'Reachability change-surface gate (#5071 T4-B1)'),
-    ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'Repo agent contract files must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
