@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
-use std::time::Instant;
 
 pub(super) async fn confirmed(
     shared: &Arc<SharedData>,
@@ -11,20 +10,7 @@ pub(super) async fn confirmed(
 ) {
     let http = shared.serenity_http_or_token_fallback();
     for source in sources {
-        inject_disposition::note_terminal(
-            provider,
-            channel,
-            Some(source.message_id),
-            InjectionOutcome::Observed,
-            Instant::now(),
-        );
-        record_terminal(
-            provider,
-            channel,
-            source.message_id,
-            InjectionOutcome::Observed,
-        )
-        .await;
+        record_observed(provider, channel, source.message_id).await;
         if let Some(http) = &http {
             for emoji in crate::services::discord::queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
                 crate::services::discord::queue_marker::note_removed_queued_generation(

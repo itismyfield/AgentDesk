@@ -4,7 +4,6 @@ use super::*;
 
 std::thread_local! {
     static READS: std::cell::RefCell<HashMap<PathBuf, usize>> = Default::default();
-    static HITS: std::cell::RefCell<HashMap<ChannelId, (usize, usize)>> = Default::default();
 }
 /// A parked writer's path, the sender that reports it reached, and the receiver that frees it.
 type Pause = (
@@ -21,24 +20,10 @@ pub(super) fn note_read(path: &Path) {
     READS.with(|reads| *reads.borrow_mut().entry(path.to_path_buf()).or_default() += 1);
 }
 
-pub(super) fn note_hits(channel: ChannelId, observed: usize, unconfirmed: usize) {
-    HITS.with(|hits| {
-        let entry = &mut *hits.borrow_mut();
-        let slot = entry.entry(channel).or_default();
-        slot.0 += observed;
-        slot.1 += unconfirmed;
-    });
-}
-
 /// Ring reads on this thread for `provider`'s file under the current runtime root.
 pub fn reads(provider: &ProviderKind) -> usize {
     let path = ring_path(provider).expect("runtime root");
     READS.with(|reads| reads.borrow().get(&path).copied().unwrap_or(0))
-}
-
-/// `(observed, unconfirmed)` hits logged on this thread for `channel`.
-pub fn hits(channel: ChannelId) -> (usize, usize) {
-    HITS.with(|hits| hits.borrow().get(&channel).copied().unwrap_or((0, 0)))
 }
 
 pub fn ring_file(provider: &ProviderKind) -> PathBuf {
