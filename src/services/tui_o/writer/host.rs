@@ -34,7 +34,6 @@ pub use missing::MissingEligibility;
 mod recover;
 mod restart;
 type ClearReply = oneshot::Sender<Result<(), String>>;
-mod transition;
 pub use super::actor::native_input::RepostTurn;
 use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
@@ -93,7 +92,6 @@ pub trait HostIo: Send + Sync + 'static {
         None
     }
     fn lease(&self) -> Self::Lease;
-    /// A channel's writer stopped for good; the shared lease turns its verified episodes Unknown.
     fn writer_unavailable(&self, channel: u64) {
         self.lease().writer_unavailable(channel);
     }
@@ -198,7 +196,6 @@ struct Live {
     unsettled: watch::Receiver<Option<usize>>,
     owed: OwedView,
     stopping: watch::Receiver<bool>,
-    submission: Option<actor::codex_submission::Port>,
     clear_blocked: Option<mpsc::Sender<ClearReply>>,
     halted_fresh: bool,
     claude_missing: Option<Arc<missing::ClaudeMissing>>,
@@ -310,7 +307,6 @@ impl Readiness {
             unsettled,
             owed,
             stopping,
-            submission: None,
             clear_blocked: None,
             halted_fresh: false,
             claude_missing: None,
@@ -375,17 +371,6 @@ impl Readiness {
             }
         };
         tokio::time::timeout(limit, answer).await.ok()?
-    }
-
-    pub fn submission(&self, channel: u64) -> Option<actor::codex_submission::Port> {
-        locked(&self.live).get(&channel)?.submission.clone()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn drop_submission_for_tests(&self, channel: u64) {
-        if let Some(live) = locked(&self.live).get_mut(&channel) {
-            live.submission = None;
-        }
     }
 
     /// Hosts `owed` for `channel` as a running actor would publish it, with no actor behind it.
@@ -814,25 +799,19 @@ impl<I: HostIo> Hosted<'_, I> {
         let readers = crate::services::tui_o::channel_policy::boot()
             .filter(|boot| boot.dormant(channel))
             .map(|_| ReaderConfig { dormant: true });
-        let suspension = writer.suspension.clone();
         let native = self.io.native_inputs(channel, self.provider);
-        let spawn = || {
-            actor::native_input::spawn_native(
-                &config,
-                readers,
-                writer,
-                self.provider,
-                bindings,
-                watches,
-                native,
-            )
-        };
-        let (submission, spawned) = self.spawn_submission(suspension, spawn);
-        let actor = spawned?;
+        let actor = actor::native_input::spawn_native(
+            &config,
+            readers,
+            writer,
+            self.provider,
+            bindings,
+            watches,
+            native,
+        )?;
         let watched = (resumed.clone(), unsettled, owed, self.stopping.clone());
         let readiness = &self.claim.readiness;
         readiness.track(channel, Arc::clone(gate), watched);
-        readiness.register_submission(channel, submission);
         let ready = AtomicBool::new(false);
         let on_resumed = || {
             ready.store(true, Ordering::SeqCst);

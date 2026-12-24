@@ -36,6 +36,4 @@ pub(super) struct LoggedRef<'a> {
     pub(super) verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) published_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) codex_ownership: Option<&'a codex::Ownership>,
 }

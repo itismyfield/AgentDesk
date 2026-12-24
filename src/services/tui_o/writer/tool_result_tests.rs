@@ -458,7 +458,6 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
         ino: 1,
     };
     let upload = b"\x89PNG\r\n\x1a\n";
-    use super::super::{owed, rotation::Owe};
     use crate::services::cluster::attachment_transfer::{
         ATTACHMENT_BUNDLE_V1, AttachmentBundleV1, AttachmentEntryV1, AttachmentMessageIdentity,
         attachment_sha256_hex, materialize, staged, uploads::Upload, validate_attachment_bundle_v1,
@@ -530,24 +529,9 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
             writer.store().ledger(),
         );
         deriver.enter_source(&source);
-        let mut verified = owed::OwedLog::new(CHANNEL, provider);
-        for (index, row) in rows.iter().enumerate() {
-            let work = derive_scoped_output(&mut deriver, &source, row);
-            if index == 3 {
-                let (result, other): (Vec<_>, Vec<_>) = work.into_iter().partition(|item| {
-                    matches!(item, Derived::Image(..))
-                        || matches!(item, Derived::Excluded { unit_key, .. } if unit_key.kind == UnitKind::ToolResult)
-                });
-                verified.owe(&source, row, result);
-                owed::deliver_owed(&mut writer, &mut verified, |_| None, |_, _| ()).await;
-                assert!(verified.work.is_empty());
-                for item in other {
-                    assert_eq!(writer.deliver(&item).await, Step::Done);
-                }
-            } else {
-                for item in work {
-                    assert_eq!(writer.deliver(&item).await, Step::Done);
-                }
+        for row in &rows {
+            for item in derive_scoped_output(&mut deriver, &source, row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
             }
         }
         for id in ["copy", "new"] {
@@ -630,9 +614,7 @@ async fn first_image_attempt_crash_keeps_the_second_image_owed() {
         .collect();
     assert_eq!(work.len(), 2);
     assert_eq!(
-        writer
-            .deliver_admitted(&work[0], None, Some(coord.clone()))
-            .await,
+        writer.deliver_at(&work[0], Some(coord.clone())).await,
         Step::Done
     );
     drop(writer);
@@ -656,9 +638,7 @@ async fn first_image_attempt_crash_keeps_the_second_image_owed() {
     let mut writer = harness.writer();
     for item in image_work(&mut writer, &row) {
         assert_eq!(
-            writer
-                .deliver_admitted(&item, None, Some(coord.clone()))
-                .await,
+            writer.deliver_at(&item, Some(coord.clone())).await,
             Step::Done
         );
     }
@@ -727,4 +707,59 @@ fn tool_image_post_open_image_closes_at_boot_without_lookup() {
     assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 0);
     assert_eq!(harness.port.message_reads.load(Ordering::SeqCst), 0);
     assert_eq!(harness.alarms.taken(), []);
+}
+
+#[test]
+fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
+    use super::super::rotation::Owe;
+
+    let harness = Harness::new();
+    let mut store = harness.channel();
+    let mut body = piece("already-posted", "posted");
+    let Derived::Piece(body_work) = &mut body else {
+        panic!("expected a body piece");
+    };
+    body_work.unit_key.provider = ShadowProvider::Codex;
+    let body_key = body_work.unit_key.clone();
+    let image_key = crate::services::tui_o::shadow::UnitKey {
+        kind: crate::services::tui_o::shadow::UnitKind::ToolImage,
+        native_key: "image:open".into(),
+        ..body_key.clone()
+    };
+    for (serial, unit_key, anchor_id) in [(0, body_key, 100), (1, image_key, 1000)] {
+        store
+            .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                serial,
+                unit_key,
+                piece_index: 0,
+                reply_to: Some(None),
+                nonce: None,
+                local_retry: None,
+                notice_origin: None,
+                anchor_id,
+                epoch: 1,
+                payload: "posted".into(),
+            })
+            .unwrap();
+        if serial == 0 {
+            store
+                .append_ledger(LedgerEntry::Posted {
+                    serial,
+                    msg_id: 1000,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                    settled_coord: None,
+                })
+                .unwrap();
+        }
+    }
+    let mut owed = VecDeque::from([body]);
+    let summary = owed.finish_replay(store.ledger());
+    assert!(!summary.deferred);
+    assert_eq!(summary.posted, 1);
+    assert!(
+        owed.is_empty(),
+        "posted body is not replayed after an open image"
+    );
 }
