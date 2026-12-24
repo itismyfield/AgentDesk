@@ -389,7 +389,10 @@ impl TurnOutput {
     ) -> Vec<RenderedActivity> {
         let say = |ordinal: usize, mut start: usize, end: usize| {
             let mut cards = Vec::new();
-            for &cut in posted.range(start + 1..end).chain([&end]) {
+            let cuts = posted
+                .range(start + 1..end)
+                .filter(|&&cut| self.body.is_char_boundary(cut));
+            for &cut in cuts.chain([&end]) {
                 let first = cards.len();
                 let segment = speech(ordinal, cut, &self.reply_text(start, cut));
                 cards.extend(segment.into_iter().map(|mut card| {

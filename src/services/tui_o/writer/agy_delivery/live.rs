@@ -38,8 +38,8 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
     }
     crate::domain::message_split::split_with_source_ranges(text)
         .into_iter()
+        .filter(|(payload, _)| !payload.trim().is_empty())
         .enumerate()
-        .filter(|(_, (payload, _))| !payload.trim().is_empty())
         .map(|(index, (payload, _))| RenderedActivity {
             ordinal,
             piece: SPEECH_PIECE + index,
@@ -538,15 +538,12 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let split = self
-            .posted_speech()
-            .last()
-            .copied()
-            .filter(|offset| full.is_char_boundary(*offset))
-            .unwrap_or(0);
+        let mut boundaries = self.posted_speech();
+        boundaries.retain(|offset| full.is_char_boundary(*offset));
+        let split = boundaries.last().copied().unwrap_or(0);
         let mut body = String::new();
         let (mut start, mut posted, mut stripped) = (0, 0, false);
-        let mut boundaries = BTreeSet::from([split, full.len()]);
+        boundaries.insert(full.len());
         if !dialect.streams() {
             boundaries.extend(prompt.output.activity.iter().map(|(offset, _)| *offset));
         }
