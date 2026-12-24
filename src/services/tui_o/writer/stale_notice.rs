@@ -29,7 +29,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             notice_origin: None,
             reply: None,
         };
-        self.send_piece(&piece, None, None, None, None).await;
+        self.send_piece(&piece, None, None, None).await;
         self.store()
             .ledger()
             .stale_notice(channel, provider)

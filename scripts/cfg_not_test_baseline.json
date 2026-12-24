@@ -40,13 +40,11 @@
   "src/services/tui_o/repost/runner.rs": 2,
   "src/services/tui_o/repost/send.rs": 9,
   "src/services/tui_o/writer/actor.rs": 2,
-  "src/services/tui_o/writer/actor/codex_submission.rs": 3,
   "src/services/tui_o/writer/boot.rs": 1,
   "src/services/tui_o/writer/host/first_init.rs": 1,
   "src/services/tui_o/writer/input_notices.rs": 1,
   "src/services/tui_o/writer/input_notices/admission.rs": 1,
   "src/services/tui_o/writer/mod.rs": 1,
   "src/services/tui_o/writer/rotation.rs": 1,
-  "src/services/tui_prompt_dedupe.rs": 1,
-  "src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission.rs": 1
+  "src/services/tui_prompt_dedupe.rs": 1
 }

@@ -1,7 +1,6 @@
 //! Reader counting after a later execution in the same pane replaced the source's writer.
 
 use super::*;
-use crate::services::session_host;
 use crate::services::tui_o::writer::ReaderConfig;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
@@ -445,122 +444,6 @@ fn pending_claude_rotation_keeps_drained_history_out_but_counts_live_growth() {
         assert_eq!(counts.lock().unwrap().last(), Some(&1));
         assert!(!active(&health).contains(&reason));
     }
-}
-
-/// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,
-/// so the current policy holds every earlier execution's bind.
-#[cfg(unix)]
-#[test]
-fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
-    use crate::services::tui_o::store::rotation::{Rotation, Successor};
-    use crate::services::tui_o::writer::binding::ChannelBindingLog;
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        self as contexts, BindingContext, PreparedIncarnation,
-    };
-    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as p5};
-    use p5::codex::{Claim, ClaimEvidence, Decision};
-    const VERIFIED: u64 = 794_901;
-    struct Clear;
-    impl Drop for Clear {
-        fn drop(&mut self) {
-            p5::forget_channel_for_tests(VERIFIED);
-            p5::set_test_root(None);
-            dedupe::reset_state_for_tests();
-        }
-    }
-    let _shared = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let _lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let (root, _env) = contexts::tests::fixture_after_shared_test_env_lock();
-    dedupe::reset_state_for_tests();
-    p5::set_test_root(Some(root.path()));
-    let _clear = Clear;
-    let pane = format!("reader-count-{}", uuid::Uuid::new_v4().simple());
-    dedupe::register_tmux_channel(&pane, VERIFIED);
-    let sessions = root.path().join("sessions");
-    std::fs::create_dir(&sessions).unwrap();
-    let sessions = sessions.canonicalize().unwrap();
-    let ids: Vec<SourceId> = (0..=MAX_READERS + 1)
-        .map(|n| {
-            let id = format!("019e660d-4859-7522-9cee-{n:012}");
-            let path = sessions.join(format!("rollout-{id}.jsonl"));
-            std::fs::write(&path, b"").unwrap();
-            source_id_for(&id, &path).unwrap()
-        })
-        .collect();
-    let harness = Harness::build_channel(VERIFIED, |_| {
-        let empty = hex::encode(sha2::Sha256::digest(b""));
-        (ids.iter().cloned())
-            .map(|source_id| InitSource {
-                source_id,
-                delivery_start: 0,
-                prefix_hash: empty.clone(),
-            })
-            .collect()
-    });
-    harness.gate.acquired();
-    for source in &ids {
-        let context = BindingContext {
-            schema: 1,
-            provider: "codex".into(),
-            created_at: Utc::now(),
-            execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
-            tmux_session: pane.clone(),
-            channel_id: Some(VERIFIED),
-            owner_runtime_root: session_host::current_tmux_owner_marker(),
-            host: None,
-            expected_native_session_id: None,
-            launch_mode: "fresh".into(),
-            provider_root: Some(sessions.clone()),
-            first_prompt_digest: None,
-            source_policy: Some("verified".into()),
-            resume_start: None,
-        };
-        PreparedIncarnation::create(context.clone()).unwrap();
-        std::fs::write(
-            session_host::session_temp_path(&pane, "spawn_nonce"),
-            &context.execution_nonce,
-        )
-        .unwrap();
-        let claim = Claim {
-            session_id: source.session_id.clone(),
-            path: Some(source.path.clone()),
-            evidence: ClaimEvidence::NativeHook {
-                event: "session_start".into(),
-                source: Some("startup".into()),
-                first_prompt_digest: None,
-            },
-        };
-        let verified = Decision::Verified(source.clone());
-        session_host::with_tmux_source_authority(&pane, |_| {
-            p5::codex::commit_claim(&context, &claim, verified, || Ok(())).unwrap()
-        });
-    }
-    let log = Arc::new(ChannelBindingLog::new(VERIFIED, ShadowProvider::Codex));
-    let delivered = log.binding_events_since(VERIFIED, 0).unwrap();
-    let held = (delivered.iter())
-        .filter(|e| matches!(e.record, BindingRecord::Rejected { .. }))
-        .count();
-    assert_eq!(
-        (delivered.len(), held),
-        (ids.len(), ids.len() - 1),
-        "{delivered:#?}"
-    );
-    let mut rotation = Rotation::default();
-    for (seq, pair) in (2..).zip(ids.windows(2)) {
-        let next = Successor {
-            seq: Some(seq),
-            tmux_session: Some(pane.clone()),
-            ..Successor::from(pair[1].clone())
-        };
-        rotation.successors.insert(source_key(&pair[0]), next);
-    }
-    let mut store = harness.channel();
-    store.write_rotation(&rotation).unwrap();
-    store.set_binding_checkpoint(ids.len() as u64).unwrap();
-    let (_, (_, health, counts), _) = restarted_as(&harness, log, ShadowProvider::Codex, None);
-    assert_eq!(counts.lock().unwrap().last(), Some(&1));
-    let reason = format!("tui_o:too_many_readers:{VERIFIED}");
-    assert!(!active(&health).contains(&reason));
 }
 
 fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &SourceId) {

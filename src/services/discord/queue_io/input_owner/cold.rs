@@ -1,4 +1,7 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
+use super::drive::during_grant;
+use crate::services::claude_tui::owner_input;
+use crate::services::discord::grant_fence::GrantFence;
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle,
@@ -6,13 +9,16 @@ use crate::services::turn_orchestrator::{
     queued_head::v2::BeforeEffect,
     queued_head::v2_types::{AttemptRef, AttemptSource},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) type NativeOwner = Arc<crate::services::discord::native_owners::ChannelOwner>;
 
 #[derive(Clone)]
 pub(super) enum Settler {
-    Native(NativeOwner),
+    Native(NativeOwner, GrantFence),
     #[cfg(any(test, feature = "test-support"))]
     Unowned(std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
 }
@@ -51,7 +57,31 @@ pub(super) struct NativeAttempt {
 pub struct ColdOutcome<O> {
     pub result: Result<O, String>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
+    pub(super) refused_by_shutdown: bool,
     pub(super) settled: Settled,
+}
+
+#[derive(Clone)]
+struct Shutdown {
+    fence: Option<GrantFence>,
+    refused: Arc<AtomicBool>,
+}
+
+impl Shutdown {
+    fn before_key(&self) -> Self {
+        let keyed = owner_input::key_attempted() == Some(true);
+        Self {
+            fence: self.fence.clone().filter(|_| !keyed),
+            refused: self.refused.clone(),
+        }
+    }
+
+    fn admit(&self, start: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        during_grant(self.fence.as_ref(), start).unwrap_or_else(|| {
+            self.refused.store(true, Ordering::Release);
+            Err("runtime_shutting_down".into())
+        })
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -87,7 +117,6 @@ pub(super) async fn observe<O: Send + 'static>(
     settler: Settler,
     reserved: Option<&AttemptRef>,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
-    use crate::services::claude_tui::owner_input;
     use std::sync::Mutex;
     let reserved = reserved.cloned();
     let (key, original, frame, channel) = mailbox
@@ -110,8 +139,8 @@ pub(super) async fn observe<O: Send + 'static>(
         })
         .await
         .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?;
-    let (permit, settled) = match settler {
-        Settler::Native(owner) => {
+    let (permit, settled, fence) = match settler {
+        Settler::Native(owner, shutdown) => {
             let mut store = owner.lock().await;
             let (id, permit) = store
                 .prepare_first_key(mailbox, &key, &original, now)
@@ -133,14 +162,22 @@ pub(super) async fn observe<O: Send + 'static>(
                 ticket.source = Some(source);
             }
             drop(store);
-            (permit, Settled::Native(NativeAttempt { owner, id, ticket }))
+            let settled = Settled::Native(NativeAttempt { owner, id, ticket });
+            (permit, settled, Some(shutdown))
         }
         #[cfg(any(test, feature = "test-support"))]
-        Settler::Unowned(_) => unowned::arm(mailbox, &key, channel, now).await?,
+        Settler::Unowned(_) => {
+            let (permit, settled) = unowned::arm(mailbox, &key, channel, now).await?;
+            (permit, settled, None)
+        }
     };
     let identity = serde_json::to_value(&key)
         .map_err(|e| ColdFailure::BeforeLeaf(BeforeEffect::Other(e.to_string())))?;
     let fallback = identity.clone();
+    let shutdown = Shutdown {
+        fence,
+        refused: Arc::default(),
+    };
     let mailbox = mailbox.clone();
     let timing = crate::logging::intake_timing::carry();
     tokio::task::spawn_blocking(move || {
@@ -149,46 +186,49 @@ pub(super) async fn observe<O: Send + 'static>(
             let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>)));
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
             let native_approval = settled.native().cloned();
-            let approved = std::sync::atomic::AtomicBool::new(false);
+            let approved = AtomicBool::new(false);
+            let fence = shutdown.clone();
             let approve: owner_input::Approve = Arc::new(move || {
                 let (key, clock) = (k.clone(), c.clone());
+                let shutdown = fence.before_key();
                 let channel_owner = native_approval.is_some();
                 tokio::runtime::Handle::current().block_on(async {
+                    let mut unapproved = match &native_approval {
+                        Some(native) if !approved.load(Ordering::Acquire) => {
+                            Some((native.owner.lock().await, &native.id))
+                        }
+                        _ => None,
+                    };
                     m.v2_request(move |s| {
                         let owner = s.as_mut().ok_or("owner missing")?;
-                        if channel_owner {
-                            owner.approve_native_first_key(&key, &*clock)
-                        } else {
-                            owner.approve_first_key(&key, &*clock)
-                        }
+                        shutdown.admit(|| {
+                            if channel_owner {
+                                owner.approve_native_first_key(&key, &*clock)
+                            } else {
+                                owner.approve_first_key(&key, &*clock)
+                            }
+                        })
                     })
                     .await?;
-                    if let Some(native) = &native_approval
-                        && !approved.load(std::sync::atomic::Ordering::Acquire)
-                    {
-                        native
-                            .owner
-                            .lock()
-                            .await
-                            .authorize_first_key(&native.id)
-                            .await
-                            .map_err(|error| {
-                                format!("native first key not durably authorized: {error:?}")
-                            })?;
-                        approved.store(true, std::sync::atomic::Ordering::Release);
+                    if let Some((store, id)) = &mut unapproved {
+                        store.authorize_first_key(id).await.map_err(|error| {
+                            format!("native first key not durably authorized: {error:?}")
+                        })?;
+                        approved.store(true, Ordering::Release);
                     }
                     Ok(())
                 })
             });
             let m = mailbox.clone();
             let k = key.clone();
+            let fence = shutdown.clone();
             let commit: owner_input::Commit = Arc::new(move |_| {
                 let key = k.clone();
                 let now = clock();
+                let shutdown = fence.before_key();
                 tokio::runtime::Handle::current().block_on(m.v2_request(move |s| {
-                    s.as_mut()
-                        .ok_or("owner missing")?
-                        .payload_started(&key, now)
+                    let owner = s.as_mut().ok_or("owner missing")?;
+                    shutdown.admit(|| owner.payload_started(&key, now))
                 }))
             });
             let m = mailbox.clone();
@@ -237,9 +277,9 @@ pub(super) async fn observe<O: Send + 'static>(
                     pin,
                     hold,
                     || {
-                        if let Some(source) = &ticket.source
-                            && let Err(error) = source.validate(&ticket.key)
-                        {
+                        let checked = (ticket.source.as_ref())
+                            .map_or(Ok(()), |source| source.validate(&ticket.key));
+                        if let Err(error) = shutdown.admit(|| checked) {
                             owner_input::vetoed(&error);
                             return Err(error);
                         }
@@ -258,6 +298,7 @@ pub(super) async fn observe<O: Send + 'static>(
             ColdOutcome {
                 result,
                 not_sent,
+                refused_by_shutdown: shutdown.refused.load(Ordering::Acquire),
                 settled,
             },
         )

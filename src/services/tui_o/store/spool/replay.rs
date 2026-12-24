@@ -607,24 +607,4 @@ impl ChannelStore {
                 .map(|()| false),
         }
     }
-
-    pub(in crate::services::tui_o) fn seek_record(
-        &mut self,
-        source: &SourceId,
-        range: &Range<u64>,
-    ) -> Result<Option<CapturedRecord>, StoreError> {
-        self.mutate(|store| {
-            let spool = store
-                .sources
-                .get(&source_key(source))
-                .ok_or_else(|| rejected("source not attached"))?;
-            let Some(seg) = spool.segment_for(range) else {
-                return Ok(None);
-            };
-            Ok(match seg.locate(range)? {
-                Some((_, SpoolFrame::Record(record))) => Some(record),
-                _ => None,
-            })
-        })
-    }
 }
