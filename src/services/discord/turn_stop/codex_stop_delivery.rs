@@ -418,7 +418,7 @@ pub async fn herdr_command_stop(
     channel: poise::serenity_prelude::ChannelId,
     token: &Arc<CancelToken>,
     reason: &str,
-) -> HerdrStop {
+) -> Option<HerdrStop> {
     herdr_command_stop_on_row(shared, provider, channel, token, reason, None).await
 }
 
@@ -429,7 +429,7 @@ pub(super) async fn herdr_command_stop_on_row(
     token: &Arc<CancelToken>,
     reason: &str,
     expected: Option<&AgentHerdrStop>,
-) -> HerdrStop {
+) -> Option<HerdrStop> {
     let eligible =
         herdr_command_eligible(token, provider, channel.get(), &shared.token_hash, reason);
     if let Err(refusal) = eligible {
@@ -447,7 +447,7 @@ pub(super) async fn herdr_command_stop_on_row(
             surface = reason,
             "herdr user stop refused"
         );
-        return HerdrStop::Refused(refusal);
+        return Some(HerdrStop::Refused(refusal));
     }
     use crate::services::discord::native_owners::control::{self, Authority};
     use crate::services::turn_orchestrator::native_settlement::{
@@ -463,11 +463,16 @@ pub(super) async fn herdr_command_stop_on_row(
     .await
     {
         Ok(Authority::Ordinary) => None,
-        Ok(Authority::AlreadyRequested) => return HerdrStop::AlreadyRequested,
+        Ok(Authority::Settled) if !token.cancelled.load(Ordering::Acquire) => {
+            return None;
+        }
+        Ok(Authority::AlreadyRequested | Authority::Settled) => {
+            return Some(HerdrStop::AlreadyRequested);
+        }
         Ok(Authority::Claimed(claim)) => Some(claim),
         Err(detail) => {
             tracing::debug!(channel_id = channel.get(), %detail, "native stop authority held");
-            return HerdrStop::Refused(HerdrNotSent::NotAdmitted);
+            return Some(HerdrStop::Refused(HerdrNotSent::NotAdmitted));
         }
     };
     let mailbox = shared.mailbox(channel);
@@ -531,7 +536,7 @@ pub(super) async fn herdr_command_stop_on_row(
         surface = reason,
         "herdr user stop"
     );
-    stop
+    Some(stop)
 }
 
 async fn late_stop(
