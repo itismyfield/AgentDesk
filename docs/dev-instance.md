@@ -313,6 +313,9 @@ keeper는 자기 Herdr·tmux server 아래 프로세스가 만든 `tmp/cc-socks/
 그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.
+Driver가 만든 시험 스레드는 `outputs/created-thread-<id>`에 기록된다. `down`(종료가 `HOLD`여도)과
+`STOPPED` 밖으로 끝난 `up`은 기록된 스레드 중 Driver 봇이 만들었고 사람 글이 없는 것만 보관 처리한다.
+삭제하지 않으며, 429를 받으면 바로 멈추고 남긴 스레드와 이유를 stderr와 `down` 결과의 `threads`에 적는다.
 root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않은 특수 파일을 거절한다.
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며

@@ -414,6 +414,16 @@ def write_private_text(root: str | Path, relative: str | Path, text: str) -> Non
     _write_private(safe_absolute(root), relative, text.encode())
 
 
+def save_attempt_text(root, relative, content):
+    parent, name = _open_parent(root, relative, private=True)
+    try:
+        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        with os.fdopen(descriptor, 'w') as output:
+            output.write(content)
+    finally:
+        os.close(parent)
+
+
 def publish_runtime(root, relative, data, expected_identity=None, live_sockets=None):
     """Update only the pinned owned inode; a partial JSON read must remain HOLD."""
     if _child_parts(relative) not in {("runtime", "resources-owner.json"), ("runtime", "instance-run.json")}:
