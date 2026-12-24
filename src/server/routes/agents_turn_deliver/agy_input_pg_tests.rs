@@ -302,72 +302,74 @@ async fn s1b_activated_originless_and_unproved_http_input_has_no_effect_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_card_origin_delivers_once_pg() {
-    let fixture = Fixture::new(7_896_459).await;
-    let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
-    let mut body = assistant_input(fixture.destination);
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let origin = format!("a2ui:{token}:r1:0");
-    body["origin_id"] = json!(origin);
-    body["source"] = json!("a2ui_card");
-    sqlx::query("INSERT INTO discord_chat_cards(card_token,channel_id,agent_id,provider,card_message_id,snapshot,revision,pending_origin,pending_user_id,pending_payload,delivery_state,expires_at)
+    for (channel, prefix) in [(7_896_459, "a2ui"), (7_896_460, "a2ui-modal")] {
+        let fixture = Fixture::new(channel).await;
+        let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
+        let mut body = assistant_input(fixture.destination);
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let origin = format!("{prefix}:{token}:r1:0");
+        body["origin_id"] = json!(origin);
+        body["source"] = json!("a2ui_card");
+        sqlx::query("INSERT INTO discord_chat_cards(card_token,channel_id,agent_id,provider,card_message_id,snapshot,revision,pending_origin,pending_user_id,pending_payload,delivery_state,expires_at)
         VALUES ($1,$2,$3,'antigravity',19,'{}',1,$4,200,$5,'pending',now()+interval '1 hour')")
         .bind(&token).bind(fixture.destination as i64).bind(AGENT).bind(&origin).bind(&body).execute(&fixture.pool).await.unwrap();
-    let probe = DeliveryProbe::default();
-    let first = DELIVERY_PROBE_FOR_TEST
-        .scope(probe.clone(), fixture.request(body.clone()))
-        .await;
-    assert_eq!(first.1["delivery"], "queued", "{first:?}");
-    assert_eq!(
-        DELIVERY_PROBE_FOR_TEST
+        let probe = DeliveryProbe::default();
+        let first = DELIVERY_PROBE_FOR_TEST
             .scope(probe.clone(), fixture.request(body.clone()))
-            .await,
-        first
-    );
-    assert_eq!(probe.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        queue_texts(&fixture.shared, fixture.destination).await,
-        ["status?"]
-    );
-    let row = crate::db::imsg_reply::read_obligation(&fixture.pool, &origin)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.source, "external");
-    assert!(
-        agy_input::restore_queued(
-            &row,
-            &ProviderKind::Antigravity,
-            fixture.destination,
-            row.queued_message_id.as_ref().unwrap().parse().unwrap(),
-            200,
-            "status?"
-        )
-        .is_none()
-    );
-    SELECTED_WRITER
-        .scope(fixture.selection(), async {
-            let claimed = agy_input::restore_queued(
+            .await;
+        assert_eq!(first.1["delivery"], "queued", "{first:?}");
+        assert_eq!(
+            DELIVERY_PROBE_FOR_TEST
+                .scope(probe.clone(), fixture.request(body.clone()))
+                .await,
+            first
+        );
+        assert_eq!(probe.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            queue_texts(&fixture.shared, fixture.destination).await,
+            ["status?"]
+        );
+        let row = crate::db::imsg_reply::read_obligation(&fixture.pool, &origin)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.source, "external");
+        assert!(
+            agy_input::restore_queued(
                 &row,
                 &ProviderKind::Antigravity,
                 fixture.destination,
                 row.queued_message_id.as_ref().unwrap().parse().unwrap(),
                 200,
-                "status?",
+                "status?"
             )
-            .unwrap();
-            assert_eq!(claimed.guid, origin);
-            assert_eq!(
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'"
+            .is_none()
+        );
+        SELECTED_WRITER
+            .scope(fixture.selection(), async {
+                let claimed = agy_input::restore_queued(
+                    &row,
+                    &ProviderKind::Antigravity,
+                    fixture.destination,
+                    row.queued_message_id.as_ref().unwrap().parse().unwrap(),
+                    200,
+                    "status?",
                 )
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap(),
-                0
-            );
-        })
-        .await;
-    body["author_discord_user_id"] = json!("201");
-    assert_eq!(fixture.request(body).await.0, StatusCode::FORBIDDEN);
-    fixture.finish().await;
+                .unwrap();
+                assert_eq!(claimed.guid, origin);
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'"
+                    )
+                    .fetch_one(&fixture.pool)
+                    .await
+                    .unwrap(),
+                    0
+                );
+            })
+            .await;
+        body["author_discord_user_id"] = json!("201");
+        assert_eq!(fixture.request(body).await.0, StatusCode::FORBIDDEN);
+        fixture.finish().await;
+    }
 }

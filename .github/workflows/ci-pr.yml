@@ -346,6 +346,7 @@ jobs:
               - 'src/services/discord/bot_runtime.rs'
               - 'src/services/discord/catch_up.rs'
               - 'src/services/discord/catch_up/**'
+              - 'src/services/discord/chat_cards/**'
               - 'src/services/discord/commands/**'
               - 'src/services/discord/decisions/**'
               - 'src/services/discord/delegation_card.rs'

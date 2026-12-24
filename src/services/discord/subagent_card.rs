@@ -19,7 +19,7 @@ use super::status_panel_orphan_store::{self, SUBAGENT_WAITING, SubagentSource};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::{ChildCompletion, child_description};
 use adk_discord::services::discord::a2ui::DiscordMessage;
-use adk_discord::services::discord::subagent_events::{Batch, Event, read_events};
+use adk_discord::services::discord::subagent_events::{Batch, Event, read_events, terminal_status};
 
 pub(super) use super::thread_api::CONNECT;
 mod usage_summary;
@@ -478,6 +478,7 @@ impl Tail {
                 notice_uuid,
                 at,
                 success,
+                stopped,
                 waiting,
                 summary,
             } => {
@@ -506,17 +507,13 @@ impl Tail {
                     return child.wait(http).await;
                 }
                 child
-                    .finish(http, terminal_status(success), summary, true)
+                    .finish(http, terminal_status(success, stopped), summary, true)
                     .await?;
                 self.completed_notice_ids.extend(notice_uuid);
             }
         }
         Ok(())
     }
-}
-
-fn terminal_status(success: bool) -> &'static str {
-    if success { "완료" } else { "실패" }
 }
 
 impl Running {
@@ -576,7 +573,7 @@ impl Agent {
             run.child = child;
             if let Some(success) = status {
                 return self
-                    .finish(http, terminal_status(success), None, false)
+                    .finish(http, terminal_status(success, false), None, false)
                     .await;
             }
         }

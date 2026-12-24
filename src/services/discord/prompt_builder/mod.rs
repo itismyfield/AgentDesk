@@ -218,7 +218,7 @@ pub fn build_system_prompt_with_manifest(
         headless: shared_prompt_profile == SharedPromptProfile::Headless,
         docs,
     }
-    .render();
+    .render(view_model.cards);
     let mut system_prompt_owned = String::new();
     if let Some(base) = base.filter(|base| !base.text.is_empty()) {
         let mut layer = prompt_manifest_layer(

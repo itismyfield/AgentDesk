@@ -79,12 +79,18 @@ fn channel_message_builder(
     agent_channel: Option<ChannelId>,
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
+    nonce: Option<&str>,
 ) -> Result<CreateMessage, &'static str> {
     let mut message = text_message(agent_channel)
         .content(discord_content_or_zwsp(content)?)
         .allowed_mentions(relay_allowed_mentions());
     if let Some((reference_channel_id, reference_message_id)) = reference {
         message = message.reference_message((reference_channel_id, reference_message_id));
+    }
+    if let Some(nonce) = nonce {
+        message = message
+            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+            .enforce_nonce(true);
     }
     Ok(message)
 }
@@ -114,7 +120,8 @@ pub async fn send_channel_message(
     channel_id: ChannelId,
     content: &str,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(None, content, None).map_err(serenity::Error::Other)?;
+    let message =
+        channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
     dispatch_channel_message(http, channel_id, message).await
 }
 
@@ -144,7 +151,7 @@ pub async fn send_channel_message_pinging_only(
     pinged: Option<serenity::UserId>,
 ) -> serenity::Result<Message> {
     let reference = reply_to.map(|id| (channel_id, id));
-    let message = channel_message_builder(Some(channel_id), content, reference)
+    let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
     channel_id.send_message(http, message).await
@@ -193,7 +200,7 @@ pub(in crate::services::discord) async fn send_notice_with_reference(
     reference_channel: ChannelId,
     message: MessageId,
 ) -> serenity::Result<Message> {
-    let notice = channel_message_builder(None, content, Some((reference_channel, message)))
+    let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
         .map_err(serenity::Error::Other)?;
     channel.send_message(http, notice).await
 }
@@ -205,7 +212,7 @@ pub async fn send_channel_message_with_components(
     content: &str,
     components: Vec<CreateActionRow>,
 ) -> serenity::Result<Message> {
-    let message = channel_message_builder(None, content, None)
+    let message = channel_message_builder(None, content, None, None)
         .map_err(serenity::Error::Other)?
         .components(components);
     dispatch_channel_message(http, channel_id, message).await
@@ -349,8 +356,8 @@ mod tests {
         let overflow = format!("{exact}x");
         assert_eq!(discord_message_units(&exact), DISCORD_MSG_LIMIT);
         assert_eq!(discord_message_units(&overflow), DISCORD_MSG_LIMIT + 1);
-        assert!(channel_message_builder(None, &exact, None).is_ok());
-        assert!(channel_message_builder(None, &overflow, None).is_err());
+        assert!(channel_message_builder(None, &exact, None, None).is_ok());
+        assert!(channel_message_builder(None, &overflow, None, None).is_err());
         assert!(!needs_multiple_messages(&exact));
         assert!(needs_multiple_messages(&overflow));
     }

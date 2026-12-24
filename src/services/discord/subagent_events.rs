@@ -27,6 +27,7 @@ pub enum Event {
         notice_uuid: Option<String>,
         at: DateTime<Utc>,
         success: bool,
+        stopped: bool,
         waiting: bool,
         summary: Option<SubagentSummary>,
     },
@@ -159,6 +160,7 @@ fn record_events(row: &Value, offset: u64, at: DateTime<Utc>, events: &mut Vec<E
                 .map(str::to_owned),
             at,
             success: !notification_is_error(&status),
+            stopped: tui_task_card::notice_title(&status, "").0 == "🛑",
             waiting,
             summary: Some(SubagentSummary {
                 tool_count: note.tool_uses.and_then(|n| n.parse().ok()),
@@ -201,6 +203,14 @@ pub(crate) fn read_complete_lines(
         offset += read as u64;
     }
     Ok(offset)
+}
+
+pub fn terminal_status(success: bool, stopped: bool) -> &'static str {
+    match (success, stopped) {
+        (true, _) => "완료",
+        (_, true) => "멈춤",
+        _ => "실패",
+    }
 }
 
 pub fn notification_is_terminal(status: &str) -> bool {
@@ -300,6 +310,7 @@ fn record_tool_results(
                 notice_uuid: None,
                 at,
                 success,
+                stopped: false,
                 waiting: false,
                 summary,
             });
