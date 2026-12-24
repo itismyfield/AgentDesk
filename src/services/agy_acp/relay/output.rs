@@ -308,11 +308,12 @@ impl TurnOutput {
             .is_some_and(|name| tool_key(name) == "schedule")
     }
 
+    fn waiting(&self) -> bool {
+        !self.dialect.streams() && self.step == Step::Ready && self.has_open_tool()
+    }
+
     fn timer_ready(&self) -> bool {
-        !self.dialect.streams()
-            && self.step == Step::Ready
-            && self.has_open_tool()
-            && self.open_tools.iter().all(|id| self.schedule(id))
+        self.waiting() && self.open_tools.iter().all(|id| self.schedule(id))
     }
 
     pub(super) fn has_open_tool(&self) -> bool {
@@ -341,8 +342,22 @@ impl TurnOutput {
     pub fn render_with_speech(
         &self,
         finished: bool,
+        posted: &BTreeSet<usize>,
         speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
     ) -> Vec<RenderedActivity> {
+        let say = |ordinal: usize, mut start: usize, end: usize| {
+            let mut cards = Vec::new();
+            for &cut in posted.range(start + 1..end).chain([&end]) {
+                let first = cards.len();
+                let segment = speech(ordinal, cut, &self.reply_text(start, cut));
+                cards.extend(segment.into_iter().map(|mut card| {
+                    card.piece += first;
+                    card
+                }));
+                start = cut;
+            }
+            cards
+        };
         let end = if finished {
             self.activity.len()
         } else {
@@ -358,11 +373,7 @@ impl TurnOutput {
         let mut activity = self.activity.iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
             if *body_offset > spoken {
-                rendered.extend(speech(
-                    ordinal,
-                    *body_offset,
-                    &self.reply_text(spoken, *body_offset),
-                ));
+                rendered.extend(say(ordinal, spoken, *body_offset));
                 spoken = *body_offset;
             }
             if ordinal >= end {
@@ -390,7 +401,7 @@ impl TurnOutput {
                         _ if tool.name.is_none() && tool.steps_only => continue,
                         Some(name) if tool_key(name) == "update_steps" => continue,
                         None if !finished && tool.title.as_deref().is_none_or(str::is_empty) => {
-                            break;
+                            return rendered;
                         }
                         name => vec![tool.card(name.unwrap_or_default())],
                     }
@@ -404,6 +415,9 @@ impl TurnOutput {
                     payload,
                 }
             }));
+        }
+        if !finished && self.waiting() && self.body.len() > spoken {
+            rendered.extend(say(self.activity.len(), spoken, self.body.len()));
         }
         rendered
     }
