@@ -214,6 +214,12 @@ mod tests {
             assert_eq!(provider, ProviderKind::Unsupported(requested.to_string()));
             assert!(provider.execution_adapter().is_none());
         }
+        for requested in ["agy", "antigravity"] {
+            assert_eq!(
+                prompt_generation_provider(Some(requested)),
+                ProviderKind::Antigravity
+            );
+        }
         assert_eq!(prompt_generation_provider(None), ProviderKind::Claude);
     }
 }

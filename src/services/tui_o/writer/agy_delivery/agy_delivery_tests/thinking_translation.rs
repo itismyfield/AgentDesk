@@ -424,9 +424,80 @@ printf '%s\n' '{}'"#,
 }
 
 #[tokio::test]
+async fn system_blocks_end_at_speech_segment_edges() {
+    let block = "[System Message]: event\n[End System Message]";
+    let second = thought(SECOND);
+    for text in [
+        block.to_owned(),
+        format!("{block}\nCurrent local time: 09:30"),
+    ] {
+        let middle = [
+            runs("git status"),
+            says(&text),
+            thinks(SECOND),
+            says("결론"),
+        ];
+        let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+        assert_eq!(shown, ["Part one.", "git status", &second, "결론"]);
+        assert_eq!(stored.as_deref(), Some("Part one. 결론"));
+    }
+    let before_reply = [
+        says(&format!("\n{block}\nCurrent local time: 09:30")),
+        thinks(SECOND),
+        says("첫 줄\n둘째 줄"),
+    ];
+    let (shown, stored) = Resumed::finished(&before_reply, "end_turn").await;
+    assert_eq!(shown, ["Part one.", &second, "첫 줄\n둘째 줄"]);
+    assert_eq!(stored.as_deref(), Some("Part one. \n첫 줄\n둘째 줄"));
+    let middle = [
+        says("\n[System Message]: 미완성"),
+        runs("git status"),
+        says("중간"),
+        thinks(SECOND),
+    ];
+    let mut turn = Resumed::with_updates(&middle, &[says("결론"), stops("end_turn")]).await;
+    ToolCardSwitch::Tool
+        .set(turn.turn.root.path(), 7, false, 456)
+        .unwrap();
+    turn.proceed();
+    let open = turn
+        .recorded("Part one. \n[System Message]: 미완성중간")
+        .await;
+    let mut live = turn.live();
+    live.capture(turn.turn.root.path(), &open.output, None)
+        .unwrap();
+    live.drain_all(&turn.port, &Delivery).await.unwrap();
+    drop(live);
+    turn.proceed();
+    (&mut turn.running).await.unwrap().unwrap();
+    turn.settle().await;
+    let (shown, stored) = turn.shown_and_stored();
+    assert_eq!(
+        shown,
+        [
+            "Part one. \n[System Message]: 미완성",
+            "중간",
+            &second,
+            "결론"
+        ]
+    );
+    assert_eq!(
+        stored.as_deref(),
+        Some("Part one. \n[System Message]: 미완성중간결론")
+    );
+}
+
+#[tokio::test]
 async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
-    for tail in ["결론", ""] {
-        let middle = [runs("git status"), says("Part two."), thinks(SECOND)];
+    for (tail, wrapped) in [("결론", false), ("", false), ("결론", true)] {
+        let mut middle = vec![runs("git status")];
+        if wrapped {
+            middle.push(says("\n[System Message]:\ninternal"));
+            middle.push(says("\n[End System Message]\nCurrent local time: 09:30"));
+        } else {
+            middle.push(says("Part two."));
+        }
+        middle.push(thinks(SECOND));
         let mut turn = Resumed::with_updates(&middle, &[says(tail), stops("end_turn")]).await;
         turn.proceed();
         let read = async || {
@@ -447,19 +518,22 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
             .iter()
             .map(|(_, text)| text.trim())
             .collect::<Vec<_>>();
-        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts.len(), if wrapped { 3 } else { 4 }, "{texts:?}");
         assert_eq!(texts[1], "Part one.");
         assert!(texts[2].contains("git status"));
-        assert_eq!(texts[3], "Part two.");
+        assert_eq!(texts.get(3).copied(), (!wrapped).then_some("Part two."));
         turn.proceed();
         (&mut turn.running).await.unwrap().unwrap();
         turn.settle().await;
         let second = thought(SECOND);
-        let mut expected = vec!["Part one.", "git status", "Part two.", &second];
+        let mut expected = vec!["Part one.", "git status"];
+        expected.extend((!wrapped).then_some("Part two."));
+        expected.push(&second);
         expected.extend(Some(tail).filter(|tail| !tail.is_empty()));
         let (shown, stored) = turn.shown_and_stored();
         assert_eq!(shown, expected);
-        assert_eq!(stored, Some(format!("Part one. Part two.{tail}")));
+        let between = if wrapped { "\n" } else { "Part two." };
+        assert_eq!(stored, Some(format!("Part one. {between}{tail}")));
         let saved = std::fs::read(turn.turn.dir().join("100.json")).unwrap();
         let journal: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(journal["version"], 6, "v5 readers reject posted offsets");

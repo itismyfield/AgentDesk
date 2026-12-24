@@ -158,19 +158,6 @@ impl CatchUpDiscordApi for AgeApi {
         })
     }
 
-    fn cleanup_recovered_catch_up_hourglass<'a>(
-        &'a self,
-        shared: &'a Arc<SharedData>,
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.strict
-                .cleanup_recovered_catch_up_hourglass(shared, channel_id, message_id)
-                .await;
-        })
-    }
-
     fn enqueue_intervention<'a>(
         &'a self,
         shared: &'a Arc<SharedData>,
