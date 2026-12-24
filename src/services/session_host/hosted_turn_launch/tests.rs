@@ -419,7 +419,7 @@ impl Program {
                 Some(event.received_at),
                 false,
             );
-            self.hooks.send(event).unwrap();
+            let _ = self.hooks.send(event);
         }
         session.report("idle");
     }
