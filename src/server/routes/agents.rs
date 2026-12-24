@@ -622,7 +622,7 @@ pub async fn agent_timeline(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod live_transcript_tests;
 mod transcripts;
 pub use transcripts::{agent_live_transcripts, agent_transcript_detail, agent_transcripts};
