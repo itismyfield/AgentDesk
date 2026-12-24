@@ -1,4 +1,4 @@
-"""Readiness policy and same-response attribution for degraded reasons."""
+"""Same-response attribution for bounded preflight diagnostics."""
 
 import datetime as dt
 import re
@@ -12,7 +12,6 @@ GROUP = re.compile(r"turn_presence_unknown:(claude|codex):(~|(?:[A-Za-z0-9_.-]|%
                    r"([a-z][a-z0-9_]*):([a-z][a-z0-9_]*):([1-9][0-9]*):(0|[1-9][0-9]*)\Z")
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\Z")
 QUEUE_REASON = re.compile(r"provider:([a-z0-9_-]+):pending_queue_depth:([1-9][0-9]*)\Z")
-TARGET_QUEUE = re.compile(r"target_mailbox:([a-z0-9_-]+):pending_queue_depth<=([1-9][0-9]*)\Z")
 CHANNEL_NUMBER = r"[1-9][0-9]{0,19}"
 WRITER_ALARM = re.compile(rf"tui_o:([a-z][a-z0-9_]*):({CHANNEL_NUMBER})")
 RELAY_VERDICT = re.compile(
@@ -23,47 +22,6 @@ OUTPUT_STALL = re.compile(
 
 def unknown_family(reason):
     return isinstance(reason, str) and reason.startswith(PREFIX)
-
-
-def reason_allowed(reason, allowed):
-    return any(reason.startswith(p[:-1]) if p.endswith("*") else reason == p for p in allowed)
-
-
-def target_queue_allowance(options, provider):
-    """Allowed-reason entry for `allowed_target_queue_depth`: the target's provider mailbox may hold that many queued inputs."""
-    bound = options.get("allowed_target_queue_depth")
-    if bound is None:
-        return ()
-    if type(bound) is not int or bound < 1:
-        raise ValueError(f"allowed_target_queue_depth must be a positive integer, got {bound!r}")
-    return (f"target_mailbox:{provider}:pending_queue_depth<={bound}",)
-
-
-def target_queue_waived(payload, reason, allowed, target_channel):
-    """Waive a provider pending queue only when this response's target mailbox of that provider holds all of it within the bound.
-    The provider count is the sum over the same snapshot's mailboxes, so equality leaves no queue on other channels."""
-    match = QUEUE_REASON.fullmatch(reason)
-    bounds = [int(m[2]) for p in allowed if (m := TARGET_QUEUE.fullmatch(str(p))) and match and m[1] == match[1]]
-    target = channel_id(target_channel)
-    boxes = payload.get("mailboxes")
-    if not bounds or match is None or target is None or not isinstance(boxes, list) or int(match[2]) > min(bounds):
-        return False
-    own = [box for box in boxes if isinstance(box, dict) and box.get("provider") == match[1]
-           and channel_id(box.get("channel_id")) == target]
-    return len(own) == 1 and type(own[0].get("queue_depth")) is int and own[0]["queue_depth"] == int(match[2])
-
-
-def read_health(read, base_url, allowed):
-    status, body = read(base_url, "/api/health", timeout=5)
-    reasons = body.get("degraded_reasons") if isinstance(body, dict) else None
-    queue_bound = any(TARGET_QUEUE.fullmatch(str(p)) for p in allowed)
-    # Unknown waivers and the target queue bound are both judged on the detail body that names channels.
-    if isinstance(reasons, list) and any((unknown_family(r) and reason_allowed(r, allowed))
-                                         or (queue_bound and isinstance(r, str) and QUEUE_REASON.fullmatch(r))
-                                         for r in reasons):
-        status, body = read(base_url, "/api/health/detail", timeout=5)
-        return status, body, True
-    return status, body, False
 
 
 def agent_component(value):
@@ -128,19 +86,6 @@ def _presence_owners(body):
     ):
         return {}, "Unknown group/detail mismatch"
     return {group: {channel for channel, _ in actual[key]} for key, (group, _, _) in expected.items()}, None
-
-
-def unknown_error(body, target_channel):
-    """A group may be waived only when every complete detail row proves it is foreign."""
-    presence, error = _presence_owners(body)
-    if error:
-        return error
-    target = channel_id(target_channel)
-    if presence and target is None:
-        return "Unknown target/detail missing or invalid"
-    if any(target in channels for channels in presence.values()):
-        return "Unknown target channel is never waived"
-    return None
 
 
 def _queue_owners(body, provider, count):
@@ -208,36 +153,3 @@ def classify_degraded_reasons(body, target_channel):
                 channel = channel_id(alarm.get("channel_id"))
             classifications.append((None, "e2e_cell_alarm", _scope(target, {channel})))
     return classifications
-
-
-def ready_violations(payload, *, allowed_statuses=("healthy",), allowed_degraded_reasons=(), target_channel=None):
-    status = str(payload.get("status") or "").lower()
-    allowed_status_set = {s.lower() for s in allowed_statuses}
-    strict_healthy = allowed_status_set == {"healthy"}
-    violations = []
-    if status not in allowed_status_set:
-        violations.append(f"status={status or '<missing>'}")
-    if strict_healthy and payload.get("ok") is False:
-        violations.append("ok=false")
-    if strict_healthy and payload.get("degraded") is True:
-        violations.append("degraded=true")
-    if payload.get("fully_recovered") is False:
-        violations.append("fully_recovered=false")
-    reasons = payload.get("degraded_reasons") or []
-    if isinstance(reasons, list):
-        candidates = [r for r in reasons if unknown_family(r) and reason_allowed(r, allowed_degraded_reasons)]
-        if candidates or payload.get(PREFIX):
-            error = unknown_error(payload, target_channel)
-            if error:
-                violations.append(error)
-            if (status != "degraded" or payload.get("fully_recovered") is not True
-                    or ("ok" in payload and payload["ok"] is not False)
-                    or ("degraded" in payload and payload["degraded"] is not True)):
-                violations.append("Unknown detail readiness inconsistent")
-        blocked = [str(r) for r in reasons if not reason_allowed(str(r), allowed_degraded_reasons)
-                   and not target_queue_waived(payload, str(r), allowed_degraded_reasons, target_channel)]
-        if blocked:
-            violations.append(f"degraded_reasons={blocked}")
-    elif reasons:
-        violations.append(f"degraded_reasons={reasons!r}")
-    return violations

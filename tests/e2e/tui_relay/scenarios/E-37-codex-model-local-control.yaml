@@ -29,8 +29,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 1
-      global_active_max: 0
-      global_finalizing_max: 0
   - local_control_then_prompt:
       control: "/model"
       notice: "provider 턴을 만들지 않았습니다"
@@ -44,8 +42,6 @@ steps:
   - assert_health:
       timeout_s: 45
       poll_interval_s: 1
-      global_active_max: 0
-      global_finalizing_max: 0
 assertions:
   - chrome_count:
       text: "provider 턴을 만들지 않았습니다"

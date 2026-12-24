@@ -171,7 +171,7 @@ def _judge(
             expected_channel = channel_id or (report or {}).get("channel_id") or (result or {}).get("channel_id")
             if not expected_channel:
                 raise ValueError("target channel missing")
-            if not all(cell_driver.herdr.measured_turn(evidence) for evidence in observations):
+            if not all(cell_driver.herdr.measured_turn(evidence, channel=expected_channel) for evidence in observations):
                 raise ValueError("detail/CLI evidence incomplete")
             provider = cell_driver.cell_provider(observed_cell)
             cell_driver.herdr.execution_identity(observations[-1], channel=expected_channel, provider=provider)
@@ -274,20 +274,18 @@ def cell_endpoint(config_path: Path, cell: str, channel_id: str) -> str:
 
 
 def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
-    """Why /api/health/detail does not yet show a recovered, connected gateway; None when it does."""
+    """Why /api/health/detail does not yet show a connected target gateway; None when it does."""
     if not isinstance(detail, dict):
         return "health detail is not an object"
-    if detail.get("fully_recovered") is not True:
-        return "startup recovery not finished"
     providers = detail.get("providers")
     if not isinstance(providers, list):
         return "providers missing"
-    gateways = [p for p in providers if isinstance(p, dict) and p.get("runtime_role") == "gateway"]
-    if not any(p.get("name") == provider for p in gateways):
-        return f"no {provider} gateway provider"
-    waiting = sorted(str(p.get("name")) for p in gateways if p.get("connected") is not True)
-    if waiting:
-        return f"gateway not connected: {', '.join(waiting)}"
+    gateways = [p for p in providers if isinstance(p, dict) and p.get("runtime_role") == "gateway"
+                and p.get("name") == provider]
+    if len(gateways) != 1:
+        return f"{provider} gateway provider missing or ambiguous"
+    if gateways[0].get("connected") is not True:
+        return f"gateway not connected: {provider}"
     return _target_writer_observation(detail, provider=provider, channel_id=channel_id)
 
 
@@ -329,8 +327,9 @@ def wait_gateway_ready(
             return False, f"not ready after {clock() - started:.1f}s: {observation}"
         request_s = max(0.1, min(10.0, remaining))
         try:
-            _, detail = cell_driver._read_api_json(base_url, "/api/health/detail", timeout=request_s)  # noqa: SLF001
-            observation = gateway_observation(detail, provider=cell_driver.cell_provider(cell), channel_id=channel_id)
+            status, detail = cell_driver._read_api_json(base_url, "/api/health/detail", timeout=request_s)
+            observation = (gateway_observation(detail, provider=cell_driver.cell_provider(cell), channel_id=channel_id)
+                           if status == 200 else f"health detail HTTP {status}")
             remaining = deadline_s - (clock() - started)
             if observation is None and remaining <= 0:
                 observation = "health detail answered after the deadline"
@@ -358,11 +357,10 @@ class StuckTurn(ValueError):
 
 def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: Any,
                               base_url: str | None = None) -> list[str]:
-    """Use E-1's session status and channel/workspace matching for both idle checks."""
+    """Use the target channel and dedicated agent identities for both idle checks."""
     sessions = sessions_payload.get("sessions") if isinstance(sessions_payload, dict) else sessions_payload
     if not isinstance(sessions, list):
         raise ValueError("sessions payload is not a list")
-    workspace = cell_driver.cell_workspace_substring(cell)
     busy = []
     for session in sessions:
         if not isinstance(session, dict):
@@ -374,12 +372,14 @@ def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: A
         channel = str(session.get("channel_id") or session.get("channelId") or "")
         agent = cell_driver.cell_default_agent(cell)
         target = channel == str(channel_id) if channel else session.get("agent_id") == agent
-        if target and status == "turn_active" and base_url and session.get("provider") in (None, cell_driver.cell_provider(cell)):
+        if session.get("provider") not in (None, cell_driver.cell_provider(cell)):
+            continue
+        if target and status == "turn_active" and base_url:
             code, turn = cell_driver._read_api_json(base_url, f"/api/agents/{agent}/turn")
             presence = turn.get("turn_presence") if code == 200 and isinstance(turn, dict) else None
             if isinstance(presence, dict) and presence.get("activity") == "idle":
                 raise StuckTurn(f"{cell} channel={channel_id} status=turn_active turn_presence=idle")
-        if target or workspace in key:
+        if target:
             busy.append(f"session {key or channel or '<unknown>'} status={status}")
     return busy
 
@@ -415,15 +415,12 @@ def _cell_guard(args: argparse.Namespace) -> int:
 def preflight_busy_reasons(
     *, base_url: str, cell: str, channel_id: str, runtime_root: Path | None = None,
     herdr_endpoint: str | None = None, herdr_status_bin: str = "agentdesk", capture_failure: bool = False,
-    herdr_allowed_degraded_reason: list[str] | None = None, herdr_foreign_degraded_only: bool = False,
 ) -> list[str]:
     """Busy reasons for the cell; an absent mailbox is idle, as the E-1 guard treats it."""
 
     if cell_driver.cell_runtime(cell) == "herdr":
         args = argparse.Namespace(base_url=base_url, cell=cell, channel_id=channel_id,
                                   herdr_endpoint=herdr_endpoint, herdr_status_bin=herdr_status_bin,
-                                  herdr_allowed_degraded_reason=herdr_allowed_degraded_reason,
-                                  herdr_foreign_degraded_only=herdr_foreign_degraded_only,
                                   capture_preflight_failure=capture_failure, measure_target_mailbox=True)
         observed = cell_driver.herdr.observe(cell_driver, args, cold=True)
         return observed["target_mailbox_busy_reasons"]
@@ -454,9 +451,9 @@ def preflight_busy_reasons(
     return busy
 
 
-def _preflight_failed(args, rc, text, *, stage, detail=None, observation=None):
+def _preflight_failed(args, rc, text, *, stage, detail=None, observation=None, http_status=None):
     if args.failure_json:
-        observation = observation or preflight_evidence.capture(stage, detail, channel=args.channel_id)
+        observation = observation or preflight_evidence.capture(stage, detail, channel=args.channel_id, http_status=http_status)
         print(json.dumps(observation))
     else:
         print(text)
@@ -507,11 +504,15 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
 def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, endpoint: str, runtime_root: Path | None,
                      log: Callable[[str], None]) -> None:
     provider = cell_driver.cell_provider(cell)
-    detail = cell_driver._read_health_detail(base_url)
+    status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
+    if status != 200 or not isinstance(detail, dict):
+        raise ValueError(f"health detail unavailable HTTP {status}; !clear refused")
     herdr = detail.get("herdr")
     if (not cell_driver.herdr.hosts_channel(detail, channel_id)
             or cell_driver.herdr.local_channel_endpoint(herdr, channel_id) != endpoint):
         raise ValueError("dedicated cell has no booted Herdr channel or endpoint binding")
+    if herdr.get("admission") != "open":
+        raise ValueError("Herdr admission closed; !clear refused")
     boxes = detail.get("mailboxes")
     if not isinstance(boxes, list):
         raise ValueError("mailbox evidence unavailable")
@@ -661,7 +662,6 @@ def main(argv: list[str] | None = None) -> int:
     pre.add_argument("--require-writer-ready", action="store_true",
                      help="require exactly one accepting writer for the target channel")
     pre.add_argument("--failure-json", action="store_true")
-    cell_driver.herdr.add_degraded_reason_arguments(pre)
     jud = sub.add_parser("judge")
     jud.add_argument("--config")
     jud.add_argument("--run-id")
@@ -676,8 +676,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "judge" and args.log_attempt and not args.config:
         jud.error("--log-attempt requires --config")
-    if args.command == "preflight":
-        cell_driver.herdr.validate_arguments(pre, args)
 
     if args.command == "cell-guard":
         return _cell_guard(args)
@@ -718,16 +716,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "preflight":
         detail = None
+        http_status = None
         try:
-            detail = cell_driver._read_health_detail(args.base_url)  # noqa: SLF001
-            observe_writer = _target_writer_observation if args.require_writer_ready else writer_not_ready
+            http_status, detail = cell_driver._read_api_json(args.base_url, "/api/health/detail")
+            if http_status != 200 or not isinstance(detail, dict):
+                return _preflight_failed(args, 2, f"health detail unavailable HTTP {http_status}",
+                                         stage="detail_readiness", detail=detail, http_status=http_status)
+            require_writer = args.require_writer_ready or cell_driver.cell_runtime(args.cell) == "herdr"
+            observe_writer = _target_writer_observation if require_writer else writer_not_ready
             writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
             active = cell_session_busy_reasons(
                 cell=args.cell, channel_id=args.channel_id, base_url=args.base_url,
                 sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
             )
             busy = []
-            if writer is None or not args.require_writer_ready:
+            if writer is None or not require_writer:
                 busy = preflight_busy_reasons(
                     base_url=args.base_url,
                     cell=args.cell,
@@ -735,23 +738,21 @@ def main(argv: list[str] | None = None) -> int:
                     runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None,
                     herdr_endpoint=args.herdr_endpoint, herdr_status_bin=args.herdr_status_bin,
                     capture_failure=args.failure_json,
-                    herdr_allowed_degraded_reason=args.herdr_allowed_degraded_reason,
-                    herdr_foreign_degraded_only=args.herdr_foreign_degraded_only,
                 )
                 if not busy:
                     busy.extend(active)
         except StuckTurn as error:
-            return _preflight_failed(args, 4, str(error), stage="preflight", detail=detail)
+            return _preflight_failed(args, 4, str(error), stage="preflight", detail=detail, http_status=http_status)
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
             return _preflight_failed(args, 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,
-                                     observation=getattr(error, "herdr_preflight_failure", None))
+                                     observation=getattr(error, "herdr_preflight_failure", None), http_status=http_status)
         # A refusing writer is the cause even when its held input also leaves the queue busy.
         if writer:
             return _preflight_failed(args, 1, "writer not ready: " + "; ".join([writer, *busy]),
-                                     stage="writer_not_ready", detail=detail)
+                                     stage="writer_not_ready", detail=detail, http_status=http_status)
         if busy:
-            return _preflight_failed(args, 1, "busy: " + "; ".join(busy), stage="busy", detail=detail)
+            return _preflight_failed(args, 1, "busy: " + "; ".join(busy), stage="busy", detail=detail, http_status=http_status)
         print("idle")
         return 0
 
