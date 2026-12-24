@@ -9,18 +9,10 @@ pub enum ShutdownChange {
     Terminal,
 }
 
+#[derive(Default)]
 pub struct GrantGate {
     terminal: Mutex<bool>,
     changes: watch::Sender<()>,
-}
-
-impl Default for GrantGate {
-    fn default() -> Self {
-        Self {
-            terminal: Mutex::new(false),
-            changes: watch::channel(()).0,
-        }
-    }
 }
 
 impl GrantGate {
