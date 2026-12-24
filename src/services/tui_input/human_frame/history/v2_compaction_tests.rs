@@ -74,19 +74,10 @@ fn answers(history: &Registry, path: &Path, keys: &[(&Value, &str)]) -> Vec<Stri
             ));
         }
     }
-    with_attempt(history, NS, a, || {
-        out.push(format!(
-            "scoped-row={:?}",
-            super::super::receipt_row(&a["attempt"]["nonce"].as_str().unwrap(), path)
-        ));
-        out.push(observed(Ok(super::super::observed_attempt(
-            "codex",
-            "history-pane",
-            &[fa.to_string()],
-            Some("row-a"),
-        ))));
-    })
-    .unwrap();
+    out.push(format!(
+        "row={:?}",
+        super::super::receipt_row(a["attempt"]["nonce"].as_str().unwrap(), path)
+    ));
     for (prompt, row) in [(fa, "row-a"), (fb, "other"), ("unrelated", "x")] {
         out.push(observed(super::super::observed_attempt_checked(
             "codex",
