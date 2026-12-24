@@ -29,17 +29,31 @@ pub enum RunEntryPath {
     Hook,
 }
 
+impl RunEntryPath {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Manual => "manual",
+            Self::Hook => "hook",
+        }
+    }
+
+    pub fn record_unavailable(&self, routine_id: &str, reason: &str) {
+        let disposition = match self {
+            Self::Scheduled => "waiting",
+            Self::Manual | Self::Hook => "rejected",
+        };
+        tracing::info!(target: "agentdesk::server", %routine_id, entry_path = %self.as_str(), %reason, %disposition, "routine placement disposition");
+    }
+}
+
 pub async fn started(
     store: &RoutineStore,
     claimed: &ClaimedRoutineRun,
     entry_path: RunEntryPath,
     instance_id: Option<&str>,
 ) {
-    let entry_path = match entry_path {
-        RunEntryPath::Scheduled => "scheduled",
-        RunEntryPath::Manual => "manual",
-        RunEntryPath::Hook => "hook",
-    };
+    let entry_path = entry_path.as_str();
     let instance_id = instance_id
         .filter(|id| !id.trim().is_empty())
         .unwrap_or("unknown");
