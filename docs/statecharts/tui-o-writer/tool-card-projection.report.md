@@ -42,11 +42,11 @@ Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 
 | `LosePrepared`, `HistoryUnproved` | [deliver.rs:755](../../../src/services/tui_o/writer/deliver.rs#L755)가 이력을 읽고 확정하지 못한 게시를 `Unresolved`·`Ambiguous`로 끝낸다. |
 | `ObserveEdit`, `EndEdit` | [card_edits.rs:10](../../../src/services/tui_o/writer/deliver/card_edits.rs#L10)가 끝난 게시의 편집을 끝낸다. [card_edits.rs:115](../../../src/services/tui_o/writer/deliver/card_edits.rs#L115)는 거절된 PATCH를 끝낸다. 모델은 PATCH 응답을 따로 두지 않는다. |
 
-[수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 81번). [추가 시도 횟수를 다시 채우던 구성](WriterToolCardRefillBefore.cfg)은 `OneCountedRetry`를 어긴다. [수정 후 구성](WriterToolCardProjection.cfg)에서는 이 세 규칙과 기존 네 규칙이 모두 성립한다.
+[수정 전 구성](WriterToolCardUnsentBefore.cfg)은 두 규칙을 어긴다(TLC `-continue` 보고 횟수: `UnsentStaysOwed` 165번, `EditDebtEnds` 193번). [추가 시도 횟수를 다시 채우던 구성](WriterToolCardRefillBefore.cfg)은 `OneCountedRetry`를 어긴다. [수정 후 구성](WriterToolCardProjection.cfg)에서는 이 세 규칙과 기존 네 규칙이 모두 성립한다.
 
 ## 기존 표시와 정산 모델
 
-TLC 2.19 (tla2tools 1.7.4)는 도달 상태 3,385개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송은 읽을 수 있는 이력에서 부재를 확인했거나 요청이 나가지 않은 `NotSent`인 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
+TLC 2.19 (tla2tools 1.7.4)는 도달 상태 8,564개를 검사했다. 실패 Poll 표시, 새 빈 카드의 게시 0건, 기존 Prepared 저장 바이트 보존, 카드 키별 게시 최대 1건이 모두 성립했다. 모델은 고정된 카드 키 하나에 Poll과 선택적인 REPL을 두고 처음 게시와 크래시 재생을 검사한다. 저장 바이트는 줄의 튜플로 추상화한다. 재전송은 읽을 수 있는 이력에서 부재를 확인했거나 요청이 나가지 않은 `NotSent`인 경우를 모델링한다. 콘텐츠 마스킹과 일반 Claude 카드 바이트는 Rust 회귀 시험에서 비교한다.
 
 ## 모델 전이와 코드 좌표
 
