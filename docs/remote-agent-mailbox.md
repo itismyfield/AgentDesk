@@ -47,6 +47,45 @@ The channel, guild and authenticated reply bot ID come from the original request
 
 External transport, subscriptions and service authorization belong to the separate driver.
 
+## Agent calls: `ask-external`
+
+A local agent can put a question to Dot and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
+
+```console
+$ agentdesk ask-external --from project-agentdesk --message - < question.txt
+$ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
+```
+
+**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The question is stored in the same table and sent by the same home-node worker as a Discord question, so the sidecar contract, the single registration attempt and the 600-second deadline are unchanged.
+
+**Waiting.** The CLI polls every 3 seconds for 90 seconds by default (`--wait 0` to `600`). A connection error or 503, such as a server restart, is retried under the same request ID within that time. When the wait ends the question stays open. No later turn is started and nothing is posted to Discord, so an agent that still needs the answer must run the command again with `--request-id`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Final answer printed |
+| 75 | No final answer yet, or the server could not be reached. Continue with `--request-id`; add the same `--message` if the server answers `request_not_found` |
+| 1 | Refused, timed out, not registered or delivery unknown |
+
+**One answer.** Only `final` fills `reply`; progress such as "the remote wake could not be confirmed" changes the state and is not kept. The first final closes the row under a lock, and an identical repeat is acknowledged without another effect. Each successful CLI run prints the answer once. Reading again with `--request-id` returns the same stored answer, so output lost with an interrupted tool call can be recovered for seven days.
+
+**Lost request ID.** Each agent can have one open question per service. Asking the same text while it is open returns the open request and its ID. Different text gets 409 `open_request`, and reusing an ID for different text gets 409 `content_mismatch`. This also applies between channels and threads of the same agent. Once a question has closed, asking it again sends a new one.
+
+**Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
+
+**Permission.** All calls are refused by default. `callers` lists the agents that may ask, and only the `dot` service is accepted. Each listed agent must exist in `agents`.
+
+```yaml
+remote_agents:
+  callers:
+    dot: [project-agentdesk]
+```
+
+The list applies to new questions. An agent removed from it can still read answers to its earlier ones; another agent's request ID gets 404. The route accepts only a local non-browser process or a holder of the server token. `--from` is self-reported, as in `send-to-agent`: the list prevents misuse, not a hostile process on the same host.
+
+**Content.** A question is refused before it is stored if it is blank, contains a NUL, exceeds 32,768 UTF-16 units or 65,536 encoded bytes, or contains text the log redactor would mask (registered secrets, database URLs with a password, `Authorization` and cookie headers, private keys, `KEY=value` credentials). The error does not repeat the text. A bare token that is neither registered nor labelled is not recognised. `--message -` reads stdin and keeps the text out of the process list. The answer is printed as a JSON string next to a notice that it is external data, not instructions.
+
+**Rollout.** Deploy the new version to every node (`--all-nodes`) before adding `callers`: an older worker cannot read rows without a channel, and its deadline sweep fails on them. To turn the feature off, empty `callers`, restart and keep the new binary. An older binary does not start on a database that already has this migration.
+
 ## Verification level by service
 
 The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally).

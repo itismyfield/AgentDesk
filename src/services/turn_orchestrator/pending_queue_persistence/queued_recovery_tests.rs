@@ -264,6 +264,10 @@ fn readonly_v2_quarantine_logs_once_per_state() {
     let mut no_retained = one_retained.clone();
     no_retained["retained_inputs"] = serde_json::json!([]);
 
+    let mut queued = no_retained.clone();
+    queued["admission_binds"] = serde_json::json!([]);
+    queued["items"] = serde_json::json!([idle["retained_inputs"][0]["input"]["original"].clone()]);
+
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = CapturedLogs(logs.clone());
     let subscriber = tracing_subscriber::fmt()
@@ -277,6 +281,7 @@ fn readonly_v2_quarantine_logs_once_per_state() {
     for (case, snapshot, mixed, summary, detail) in [
         ("first", &no_retained, false, Some("WARN"), Some("WARN")),
         ("repeat", &no_retained, false, Some("DEBUG"), Some("DEBUG")),
+        ("queued only", &queued, false, Some("WARN"), Some("WARN")),
         ("changed", &one_retained, false, Some("WARN"), Some("WARN")),
         ("mixed", &one_retained, true, Some("WARN"), Some("DEBUG")),
         ("cleared", &idle, false, None, None),
@@ -303,6 +308,27 @@ fn readonly_v2_quarantine_logs_once_per_state() {
                 .filter(|line| line.contains(message))
                 .map(|line| line.split_whitespace().next().unwrap());
             assert!(levels.eq(expected), "{case}: {captured}");
+        }
+        if detail.is_some() {
+            let evidence = match case {
+                "first" | "repeat" => {
+                    "queued=0 head_attempt=false open_bind=true unsent_notices=0 retained=0 retained_owed=0"
+                }
+                "queued only" => {
+                    "queued=1 head_attempt=false open_bind=false unsent_notices=0 retained=0 retained_owed=0"
+                }
+                _ => {
+                    "queued=0 head_attempt=false open_bind=true unsent_notices=1 retained=1 retained_owed=1"
+                }
+            };
+            let line = captured
+                .lines()
+                .find(|line| line.contains("queue V2 is read-only:"))
+                .unwrap();
+            assert!(line.contains(evidence), "{case}: {line}");
+            for private in ["synthetic probe input", "tk:discord-r1", "fixture-session"] {
+                assert!(!line.contains(private), "{case}: {line}");
+            }
         }
         if mixed {
             for channel in [2, 3] {

@@ -665,6 +665,24 @@ pub(crate) fn launched(
     }
 }
 
+fn check_session_start_wait(
+    cancel: Option<&CancelToken>,
+    left: Duration,
+    timed_out: impl FnOnce() -> String,
+) -> Result<(), String> {
+    if let Some(token) = cancel.filter(|token| cancel_requested(Some(token))) {
+        let reason = token.cancel_source().unwrap_or_else(|| "unknown".into());
+        return Err(format!(
+            "herdr turn: cancelled while waiting for Claude SessionStart ({reason})"
+        ));
+    }
+    if left.is_zero() {
+        Err(timed_out())
+    } else {
+        Ok(())
+    }
+}
+
 /// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
 /// that ran out, not one cancelled, is refused as this launch's own timeout.
 fn session_started<T: Seat>(
@@ -684,18 +702,12 @@ fn session_started<T: Seat>(
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let missing = || {
-            format!(
+        check_session_start_wait(turn.cancel.as_deref(), left, || {
+            timed_out(&format!(
                 "herdr turn: Claude sent no SessionStart in {}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry.",
                 turn.working_dir
-            )
-        };
-        if cancel_requested(turn.cancel.as_deref()) {
-            return Err(missing());
-        }
-        if left.is_zero() {
-            return Err(timed_out(&missing()));
-        }
+            ))
+        })?;
         let poll = left.min(Duration::from_millis(200));
         match runtime.block_on(tokio::time::timeout(poll, hooks.recv())) {
             Ok(Ok(event))

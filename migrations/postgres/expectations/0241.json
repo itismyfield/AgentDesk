@@ -1,10 +1,6 @@
 [
   "table:remote_agent_requests",
   "not_null_column:remote_agent_requests.request_id",
-  "not_null_column:remote_agent_requests.discord_message_id",
-  "not_null_column:remote_agent_requests.origin_guild_id",
-  "not_null_column:remote_agent_requests.origin_channel_id",
-  "not_null_column:remote_agent_requests.reply_bot_identity",
   "not_null_column:remote_agent_requests.service",
   "not_null_column:remote_agent_requests.home_node",
   "not_null_column:remote_agent_requests.mailbox",

@@ -220,6 +220,7 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/global_active_counter_tests.rs"]
         pub mod global_active_counter_tests;
+        pub mod grant_fence;
         #[cfg(any(unix, test, feature = "test-support"))]
         pub mod herdr_owner_port;
         #[cfg(unix)]

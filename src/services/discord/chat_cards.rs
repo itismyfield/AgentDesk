@@ -423,18 +423,32 @@ fn bound(data: &Data, id: u64, agent: &str) -> bool {
     binding(id.into()).is_some_and(|(a, p)| a == agent && p == data.provider)
 }
 
-fn form(card: &Active<'_>, id: &str) -> Result<Option<(Value, bool, Vec<String>)>, Error> {
+struct Form {
+    data: Value,
+    close: bool,
+    numbers: Vec<String>,
+    selections: serde_json::Map<String, Value>,
+}
+
+fn form(card: &Active<'_>, id: &str) -> Result<Option<Form>, Error> {
     let mut rendered = card.surface.card(card.token, card.revision, false)?;
     let Some(Control::Modal {
         mut data,
         close,
         numbers,
+        selections,
+        ready: true,
     }) = rendered.controls.remove(id)
     else {
         return Ok(None);
     };
     data["custom_id"] = json!(id);
-    Ok(Some((data, close, numbers)))
+    Ok(Some(Form {
+        data,
+        close,
+        numbers,
+        selections,
+    }))
 }
 
 async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
@@ -458,7 +472,7 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     else {
         return Ok(None);
     };
-    Ok(form(&card, t.id)?.map(|(data, _, _)| json!({"type":9,"data":data})))
+    Ok(form(&card, t.id)?.map(|form| json!({"type":9,"data":form.data})))
 }
 
 fn modal_number(value: &str) -> Option<Value> {
@@ -504,7 +518,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {
         return Ok(false);
     };
-    let Some((schema, close, numbers)) = form(&card, t.id)? else {
+    let Some(form) = form(&card, t.id)? else {
         return Ok(false);
     };
     let mut values = serde_json::Map::new();
@@ -521,7 +535,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
             return Ok(false);
         }
     }
-    let fields = schema["components"].as_array().ok_or("invalid form")?;
+    let fields = form.data["components"].as_array().ok_or("invalid form")?;
     if fields.len() != values.len() {
         return Ok(false);
     }
@@ -534,7 +548,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
         if field["required"] == true && value == "" {
             return Ok(false);
         }
-        if numbers.iter().any(|n| n == id) {
+        if form.numbers.iter().any(|n| n == id) {
             let raw = value.as_str().unwrap_or_default().trim();
             *value = if raw.is_empty() && field["required"] != true {
                 Value::Null
@@ -545,13 +559,14 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
             };
         }
     }
+    values.extend(form.selections);
     let Some(token) = commit(
         pool,
         t,
         provider,
         card,
         "a2ui-modal",
-        (Some(Value::Object(values)), close),
+        (Some(Value::Object(values)), form.close),
     )
     .await?
     else {
