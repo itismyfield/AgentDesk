@@ -159,10 +159,17 @@ mod recorded {
         execution: Uuid,
         original: &TurnReceipt<'_>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let channel = key.destination.to_string();
         let mut tx = pool.begin().await?;
         input_fence(&mut tx, &channel).await?;
+        let first: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)
+                AND NOT EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)",
+        )
+        .bind(original.turn_id)
+        .fetch_one(&mut *tx)
+        .await?;
         let mut origins = original.consumed_origin_ids.to_vec();
         if crate::services::tui_input::input_key::is_discord_key(key.id.get()) {
             origins.push(discord_delivery_origin(key.destination.get(), key.id.get()));
@@ -193,7 +200,7 @@ mod recorded {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(first)
     }
 }
 

@@ -507,7 +507,7 @@ impl Handoff {
             projection.recorded_prompt_ended(lease);
             if gate.current().epoch() == Some(epoch.get())
                 && let Err(error) = projection
-                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .apply(lease, Effect::SettleSession(Some(execution), None))
                     .await
             {
                 tracing::warn!(channel, %error, "agy unsent session settlement held");

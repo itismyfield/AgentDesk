@@ -136,7 +136,12 @@ impl Rig {
             .await
             .unwrap();
         lease
-            .settle_session(&self.pool, &self.owner.discord_token_hash, Some(execution))
+            .settle_session(
+                &self.pool,
+                &self.owner.discord_token_hash,
+                Some(execution),
+                None,
+            )
             .await
             .unwrap();
         let effects = Effects::default();

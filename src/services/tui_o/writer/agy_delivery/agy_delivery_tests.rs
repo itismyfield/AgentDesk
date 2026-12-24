@@ -375,7 +375,9 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.calls.borrow_mut().push(effect);
         match effect {
-            Effect::SettleSession(_) if self.session.get() == Some(lease) => self.session.set(None),
+            Effect::SettleSession(..) if self.session.get() == Some(lease) => {
+                self.session.set(None)
+            }
             Effect::ReleaseLease if self.active.get() == Some(lease) => {
                 self.active.set(None);
                 self.releases.set(self.releases.get() + 1);
@@ -1020,7 +1022,7 @@ impl Projection for Probe {
         let mut sessions = self.0.lock().unwrap();
         let session = sessions.entry(lease.key.id.get()).or_default();
         match effect {
-            Effect::SettleSession(execution) => session.0 = execution,
+            Effect::SettleSession(execution, _) => session.0 = execution,
             Effect::ReleaseLease => session.1 = true,
         }
         Ok(())
@@ -1748,7 +1750,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
-                [Effect::SettleSession(Some(_)), Effect::ReleaseLease]
+                [Effect::SettleSession(Some(_), _), Effect::ReleaseLease]
             ));
             assert_eq!(effects.claims.get(), 1);
         },
@@ -2675,7 +2677,7 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
     assert_eq!(
         effects.calls.borrow().as_slice(),
         &[
-            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
+            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce), None),
             Effect::ReleaseLease,
         ]
     );
@@ -4321,7 +4323,7 @@ IFS= read -r stop
                 Err(ProduceFailure::Unsent(_))
             ));
             first
-                .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+                .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
                 .await
                 .unwrap();
             assert!(
@@ -4394,7 +4396,7 @@ IFS= read -r stop
             .unwrap();
         let nonce = old.header().execution_nonce;
         first
-            .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+            .settle_session(pool, &owner.discord_token_hash, Some(nonce), None)
             .await
             .unwrap();
         finish_recorded(
