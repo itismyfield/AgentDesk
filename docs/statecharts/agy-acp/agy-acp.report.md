@@ -478,7 +478,7 @@ A recorded turn has no inflight row, and its journal cannot rerun an input that 
 |---|---|
 | `Start` | `intake_turn/agy_recorded.rs::candidate` takes a `RestartHold` before it checks the channel. |
 | `PromptHandoff` | `producer.rs::Writer::on_handed_off` runs the callback from `Handoff::run`, which releases the hold. From here the journal and relay carry the turn. |
-| `ReturnUnsent` | `Candidate::prepare` failures and `Handoff::run`'s `unsent` exit return the input to the queue before the last hold drops. |
+| `ReturnUnsent` | A failed `Candidate::prepare` on the Discord path and `Handoff::run`'s `unsent` exit return the input before the last hold drops. A failed HTTP preparation answers 409 instead, so the caller still owns that input. |
 | `Fence` / `DrainAndSave` | `deferred_restart.rs::prepare_deferred_restart` waits on `IntakeWorkerLifecycle::wait_until_drained`, then `mailbox_restart_drain_all` saves the queue. |
 | `QueueWhileDraining` | `router/intake_gate.rs` queues new input once `restart_pending` is set. |
 | `Exit` / `Boot` | `runtime_bootstrap/spawns.rs` exits after publishing the receipt. Boot starts the saved input. |
