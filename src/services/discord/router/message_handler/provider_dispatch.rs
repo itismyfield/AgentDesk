@@ -37,6 +37,9 @@ impl OwnerTurn {
     pub(in crate::services::discord) async fn complete_locally(self) {
         match self {}
     }
+    pub(in crate::services::discord) async fn fail_front_locally(self) {
+        match self {}
+    }
     pub(in crate::services::discord) fn restart_operation(&self) -> Option<&str> {
         match *self {}
     }

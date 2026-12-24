@@ -375,6 +375,97 @@ async fn a_front_with_merged_followers_starts_as_before_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
+    use crate::db::intake_outbox::{
+        claim_pending_for_target, mark_failed_pre_accept, notify_exhausted_once,
+        owner_fence_pg_tests::seed,
+    };
+    let _env = env();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(CHANNEL);
+    let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    let _site = standby_site();
+    let (posts, _rest) = rest().await;
+    let standby = node(&pool).await;
+    for message in [MESSAGE, MESSAGE + 1] {
+        catch_up_enqueue(&standby, &arrival(message, 343_742_347, false, false)).await;
+    }
+    let route = seed(&pool, &CHANNEL.to_string(), "pending", false).await;
+    sqlx::query("UPDATE intake_outbox SET user_msg_id = $2 WHERE id = $1")
+        .bind(route)
+        .bind(MESSAGE.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    claim_pending_for_target(&pool, "fence-worker", "claude", "refusing-worker")
+        .await
+        .unwrap()
+        .expect("claim");
+    assert!(
+        mark_failed_pre_accept(&pool, route, "refusing-worker", "runtime ownership")
+            .await
+            .unwrap()
+    );
+    let (result, retired) = start_front(&standby).await;
+    assert_started_and_held(&result, &retired);
+    assert_eq!(items(&standby).await, [MESSAGE, MESSAGE + 1]);
+
+    assert_eq!(
+        notify_exhausted_once(&pool, None).await.unwrap(),
+        Some(route)
+    );
+    let (result, _) = start_front(&standby).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        items(&standby).await,
+        [MESSAGE + 1],
+        "the next input reaches the front"
+    );
+
+    let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+    standby.settings.write().await.allowed_channel_ids = vec![CHANNEL];
+    registry.register("claude".into(), standby.clone()).await;
+    let (source, reason, target, bot, content, key): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT source, reason_code, target, bot, content, session_key FROM message_outbox",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, body) = crate::services::discord::outbound::recovery_notice::deliver(
+        &*registry,
+        (&source, Some(&reason)),
+        (&target, &bot),
+        (&content, Some(&key)),
+    )
+    .await
+    .expect("the reply route takes this notice");
+    assert_eq!(status, "200 OK", "{body}");
+    let replies: Vec<Value> = posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|body| body["content"] == content.as_str())
+        .cloned()
+        .collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0]["message_reference"]["message_id"],
+        MESSAGE.to_string()
+    );
+    set_owner_wake_for_tests(channel, previous);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
     use super::{Cause, Failure, InputOrigin, OwnerTurn, Refusal};
