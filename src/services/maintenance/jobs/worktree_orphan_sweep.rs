@@ -181,10 +181,6 @@ async fn sweep_with_owners(
     Ok(report)
 }
 
-/// Sweeps unowned worktrees one level inside a managed-root child (`worktrees/<repo>/`).
-///
-/// Removal uses [`crate::services::git::cleanup_managed_worktree`] (keeps dirty and
-/// unmerged trees) or the missing-`.git` fallback, never the flat-root `--force` path.
 async fn sweep_managed_root(
     repo_root_dir: &Path,
     active_cwds: &HashSet<String>,
@@ -292,8 +288,6 @@ const MANAGED_FRESH_PROVISION_MIN_AGE: Duration = Duration::from_secs(60 * 30); 
 /// so this cannot hide a real orphan.
 const PROTECTED_INFRA_NAME_PREFIXES: &[&str] = &["release-"];
 
-/// True when `dir`'s final segment starts with one of `prefixes`, case-insensitive.
-/// Only the name is checked because the scan root itself lives under `~/.adk/release/`.
 fn name_has_prefix(dir: &Path, prefixes: &[&str]) -> bool {
     let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -302,10 +296,6 @@ fn name_has_prefix(dir: &Path, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| lower.starts_with(prefix))
 }
 
-/// True when the dir name is one the runtime creates for per-channel worktrees:
-/// `claude-`, `codex-adk-cdx` or `wt-` prefixes, case-insensitive. Anything else
-/// (`worker-*`, `integration-*`, plain `codex-*`, `fix-*`, …) is a manual dev worktree
-/// and is never a discard candidate.
 fn is_runtime_named_worktree(dir: &Path) -> bool {
     name_has_prefix(dir, &["claude-", "codex-adk-cdx", "wt-"])
 }
@@ -404,9 +394,6 @@ fn remove_orphan_worktree_blocking(path: &Path) -> RemovalResult {
     }
 }
 
-/// True only when `path/.git` is proven absent. A managed worktree whose parent repo could
-/// not be resolved may be plain-deleted only then, after [`MANAGED_CANCEL_LEAK_BACKSTOP`];
-/// an unreadable pointer may belong to a registered, possibly dirty worktree.
 fn git_pointer_missing(path: &Path) -> bool {
     matches!(
         path.join(".git").symlink_metadata(),

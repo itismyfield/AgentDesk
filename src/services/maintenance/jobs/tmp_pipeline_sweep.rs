@@ -179,8 +179,6 @@ async fn run_inner(tmp_root: &Path, pool: Option<&sqlx::PgPool>) -> Result<Sweep
     Ok(report)
 }
 
-/// Newest mtime under `dir`, or the number of entries that could not be read. A tree past the
-/// depth or entry limit counts as active now.
 fn bounded_recursive_last_activity(dir: &Path) -> std::result::Result<SystemTime, u64> {
     let mut latest = std::fs::symlink_metadata(dir)
         .and_then(|metadata| metadata.modified())

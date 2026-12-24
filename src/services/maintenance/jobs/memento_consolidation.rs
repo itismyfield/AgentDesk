@@ -1,7 +1,3 @@
-//! `memory.memento_consolidation`: weekly `memory_consolidate` call that merges duplicate and
-//! low-importance Memento fragments, so recall responses stay small. Without a configured
-//! Memento it only records a skip.
-
 use std::{future::Future, path::Path, time::Duration};
 
 use anyhow::{Result, anyhow};
@@ -98,7 +94,6 @@ where
     result
 }
 
-/// Memento sometimes nests counts under "stats", "summary" or "result".
 fn extract_count(payload: &Value, keys: &[&str]) -> Option<u64> {
     let nested = ["stats", "summary", "result"]
         .into_iter()

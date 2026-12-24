@@ -93,7 +93,6 @@ pub fn create_session_with_identity(
         .map_err(|e| format!("Failed to create tmux session: {e}"))
 }
 
-/// Kill a tmux session. Returns true if the kill command succeeded.
 pub fn kill_session(session_name: &str, reason: &str) -> bool {
     let ts = chrono::Local::now().format("%H:%M:%S");
     if is_blank_session_name(session_name) {

@@ -91,7 +91,6 @@ const WINDOWS: [(&str, &str, i32); 3] = [
     ),
 ];
 
-/// Runs every retention policy once.
 pub async fn db_retention_job(pool: &PgPool) -> Result<RetentionReport> {
     db_retention_pass(pool, || crate::db::postgres::background_should_yield(pool)).await
 }
