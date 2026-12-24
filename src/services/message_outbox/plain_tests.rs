@@ -63,7 +63,6 @@ async fn database(label: &str) -> (DispatchPostgresTestDb, PgPool) {
     let db = DispatchPostgresTestDb::try_create("adk_outbox_plain", label)
         .await
         .expect("plain enqueue contracts require real isolated PostgreSQL; never skip");
-    // Two table gates, the producer and the lock observer each hold a connection.
     let pool = db.connect_and_migrate_with_max_connections(5).await;
     (db, pool)
 }

@@ -1,5 +1,3 @@
-//! Producer-selected display metadata; the outbox row retains its original delivery identity.
-
 use super::{OutboxEnqueueError, OutboxMessage};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::session_identity::SessionIdentity;
@@ -136,7 +134,6 @@ pub(super) async fn designation(
     })))
 }
 
-/// Autoqueue completion explicitly opts in without changing its source or dedupe inputs.
 pub async fn enqueue_session_notice_pg_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     message: OutboxMessage<'_>,
