@@ -154,5 +154,9 @@ describe("home data", () => {
     ]);
     expect(status).toEqual({ connected: true, status: "connected" });
     expect(vi.mocked(request).mock.calls[0][0]).toBe("/api/agents/adk-dashboard/anchors?provider=claude");
+
+    vi.mocked(request).mockClear().mockResolvedValueOnce({ memento: { status: "connected" } });
+    await loadHomeMemento([{ id: "agy-agent", cli_provider: "antigravity", discord_channel_id: "3" } as never]);
+    expect(vi.mocked(request).mock.calls[0][0]).toBe("/api/agents/agy-agent/anchors?provider=antigravity");
   });
 });
