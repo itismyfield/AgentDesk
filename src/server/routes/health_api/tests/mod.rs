@@ -250,7 +250,7 @@ fn public_health_json_redacts_provider_and_mailbox_details() {
         "providers": [{"name": "codex", "connected": true}],
         "mailboxes": [{"channel_id": 123, "has_cancel_token": true}],
         "config_audit": {"warnings": ["secret-ish path"]},
-        "degraded_reasons": ["provider:codex:pending_queue_depth:2"],
+        "degraded_reasons": ["provider:codex:recovering_channels:2"],
     }));
 
     assert_eq!(public["status"], "degraded");
@@ -264,7 +264,7 @@ fn public_health_json_redacts_provider_and_mailbox_details() {
     // Known-provider reasons are carried verbatim.
     assert_eq!(
         public["degraded_reasons"],
-        json!(["provider:codex:pending_queue_depth:2"])
+        json!(["provider:codex:recovering_channels:2"])
     );
 }
 
@@ -277,7 +277,7 @@ fn public_health_json_degraded_iff_reasons_nonempty() {
         "db": false,
         "dashboard": true,
         "server_up": true,
-        "degraded_reasons": ["db_unavailable", "provider:claude:pending_queue_depth:1"],
+        "degraded_reasons": ["db_unavailable", "provider:claude:recovering_channels:1"],
     }));
     assert_eq!(degraded["degraded"], json!(true));
     let degraded_reasons = degraded["degraded_reasons"]
@@ -289,7 +289,7 @@ fn public_health_json_degraded_iff_reasons_nonempty() {
     );
     assert_eq!(
         degraded["degraded_reasons"],
-        json!(["db_unavailable", "provider:claude:pending_queue_depth:1"])
+        json!(["db_unavailable", "provider:claude:recovering_channels:1"])
     );
 
     // healthy => reasons present but EMPTY, and degraded is false.
@@ -390,9 +390,9 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         // colon-in-name with a COUNTED reason — only the digit count survives
         (
             "evil:host",
-            "pending_queue_depth:7",
+            "recovering_channels:7",
             &["evil", "host"],
-            "provider:unsupported:pending_queue_depth:7",
+            "provider:unsupported:recovering_channels:7",
         ),
         // left-anchor bypass attempt: a real id used as a name prefix
         (
@@ -446,7 +446,7 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         "status": "unhealthy", "version": "0.1.2", "db": false,
         "dashboard": true, "server_up": true,
         "degraded_reasons": [
-            "provider:codex:pending_queue_depth:2",
+            "provider:codex:recovering_channels:2",
             "provider:claude:disconnected",
             "provider:antigravity:recovering_channels:4",
             "provider:qwen:recovering_channels:5",
@@ -457,7 +457,7 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
     assert_eq!(
         mixed["degraded_reasons"],
         json!([
-            "provider:codex:pending_queue_depth:2",
+            "provider:codex:recovering_channels:2",
             "provider:claude:disconnected",
             "provider:antigravity:recovering_channels:4",
             "provider:unsupported:recovering_channels:5",
