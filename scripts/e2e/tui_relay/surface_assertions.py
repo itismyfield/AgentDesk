@@ -284,10 +284,13 @@ def _tmux_present(proc):
 
 
 def _herdr_present(rows, context):
-    if any(not isinstance(r, dict) or r.get("record") == "unreadable" or "channel" not in r for r in rows):
-        raise ValueError("herdr status has an unreadable row")
-    target = [r for r in rows if str(r["channel"]) == context["channel_id"] and r.get("state") != "retired"]
+    owned = [r for r in rows if isinstance(r, dict) and str(r.get("channel")) == context["channel_id"]]
+    if any(r.get("record") == "unreadable" for r in owned):
+        raise ValueError("herdr target row unreadable")
+    target = [r for r in owned if r.get("state") != "retired"]
     if not target:
+        if any(not isinstance(r, dict) or r.get("channel") is None for r in rows):
+            raise ValueError("herdr target absence cannot be proved from unreadable rows")
         return False
     if len(target) > 1:
         raise ValueError(f"herdr status has {len(target)} rows for the target")

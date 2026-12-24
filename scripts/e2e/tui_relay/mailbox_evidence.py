@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import assertions, health_readiness
+
 IDLE_MAILBOX_STATUSES = {"", "idle", "none"}
 IDLE_RELAY_STALL_STATES = {"", "healthy"}
 
@@ -33,6 +35,28 @@ def _mailbox_channel_id(mailbox: dict[str, Any]) -> str:
 
 def _mailbox_provider(mailbox: dict[str, Any]) -> str:
     return str(mailbox.get("provider") or mailbox.get("session_provider") or "").lower()
+
+
+def observed_target_mailbox(payload, channel, provider):
+    target = health_readiness.channel_id(channel)
+    boxes = payload.get("mailboxes")
+    failures = payload.get("mailbox_observation_failures", [])
+    if target is None or not isinstance(boxes, list) or not isinstance(failures, list):
+        raise assertions.AssertionError("target mailbox observation unavailable")
+
+    def owner(row):
+        key = health_readiness.channel_id(_mailbox_channel_id(row)) if isinstance(row, dict) else None
+        if key is None:
+            raise assertions.AssertionError("mailbox channel unavailable")
+        return key
+
+    if any(owner(failure) == target and failure.get("provider") in (None, provider) for failure in failures):
+        raise assertions.AssertionError("target mailbox observation failed")
+    owned = [box for box in boxes if owner(box) == target]
+    matches = [box for box in owned if _mailbox_provider(box) == provider]
+    if len(matches) > 1 or any(not _mailbox_provider(box) for box in owned):
+        raise assertions.AssertionError("target mailbox incomplete or ambiguous")
+    return matches[0] if matches else None
 
 
 def _relay_health(mailbox: dict[str, Any]) -> dict[str, Any]:
