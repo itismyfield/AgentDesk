@@ -4,6 +4,7 @@ A verdict is PASS only when every required piece of evidence was observed; a mis
 observation is a reason, never a silent success.
 """
 from dataclasses import dataclass, field
+from datetime import datetime
 import re
 from typing import Optional, Union
 
@@ -11,6 +12,7 @@ from scripts.dev_instance.driver import acp_receipt_ids
 from scripts.dev_instance.profile import snowflake
 
 LATE_WINDOW_S = 5.0
+DISCORD_EPOCH_MS = 1420070400000
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
 SESSION_BANNER = re.compile(r"🆕 새 세션 시작(?: \(최근 대화 \d+개를 읽어들였습니다\))?\n+")
 
@@ -46,6 +48,7 @@ class Turn:
     guid: str = None
     acp: Optional[Union[dict, str]] = None
     after: str = None
+    footer_id: str = None
 
     def completion_prefixes(self):
         return self.footer_prefix, "-# ✅", "-# 완료"
@@ -55,18 +58,29 @@ class Turn:
         prefixes = self.completion_prefixes() if self.guid is not None else self.footer_prefix
         body, footer = split_footer(row.get("content") or "", prefixes)
         if footer and self.done_at is None:
-            self.done_at = now
+            self.done_at, self.footer_id = now, row["id"]
         if not body.strip():
             return
         current = self.bodies.get(row["id"])
         if current is None:
-            self.bodies[row["id"]] = {"content": body, "first_seen": now, "changed": now}
+            self.bodies[row["id"]] = {"id": row["id"], "content": body, "first_seen": now, "changed": now,
+                                      "edited": row.get("edited_timestamp", "unobserved")}
         elif current["content"] != body:
             current.update(content=body, changed=now)
 
     def terminal(self):
         return (self.done_at is not None and self.identity is not None and self.idle_at is not None
                 and (self.guid is None or isinstance(self.acp, dict)))
+
+    def fixed_before_footer(self, body):
+        if self.done_at is None or body["first_seen"] > self.done_at or body["changed"] > self.done_at:
+            return False
+        if body["first_seen"] < self.done_at:
+            return True
+        if int(body["id"]) >= int(self.footer_id) or body["edited"] == "unobserved":
+            return False
+        footer_posted_ms = (int(self.footer_id) >> 22) + DISCORD_EPOCH_MS
+        return body["edited"] is None or datetime.fromisoformat(body["edited"]).timestamp() * 1000 <= footer_posted_ms
 
     def ordered(self):
         """Bodies by message ID; only the first may carry the fresh-session banner, which is not answer text."""
@@ -214,8 +228,7 @@ def judge_turn(turn, last):
         return reasons
     if len(bodies) < 3:
         reasons.append("not_split_into_three")
-    elif turn.done_at is None or any(body["first_seen"] >= turn.done_at or body["changed"] > turn.done_at
-                                     for body in bodies[:2]):
+    elif not all(turn.fixed_before_footer(body) for body in bodies[:2]):
         reasons.append("early_fragments_not_fixed")
     lines = [line for line in "\n".join(contents).split("\n") if line.strip()]
     if lines != turn.expected:
