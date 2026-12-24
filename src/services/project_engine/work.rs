@@ -3,12 +3,13 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
 };
 
+const TITLE_CHARS: usize = 100;
 const TRIAGE: &str = "멈춘 실행입니다. 기록을 읽고 할 일을 하나만 고르세요. \
     retry_stage는 이 단계를 다시, return_to는 앞 단계(stage, key)부터 다시, wait는 그대로 기다리기입니다. \
-    규칙으로 정할 수 없으면 needs_decision과 질문, 선택지로 사람에게 물으세요.";
+    규칙으로 정할 수 없으면 needs_decision과 질문, 선택지(고르면 일어나는 일을 detail에)로 사람에게 물으세요.";
 
 pub(super) fn link(open: &Open) -> String {
     let item = &open.item;
@@ -20,7 +21,11 @@ pub(super) fn link(open: &Open) -> String {
 
 pub(super) fn title(open: &Open, run: &Run) -> String {
     let stage = open.case.definition.stage(&run.stage_id);
-    let stage = stage.map_or(&*run.stage_id, |stage| &*stage.name);
+    let stage = match stage {
+        Some(stage) => &*stage.name,
+        None if run.stage_id == BUDGET_STAGE => "예산",
+        None => &*run.stage_id,
+    };
     let kind = if run.kind == Kind::Triage {
         " 예외 판단"
     } else {
@@ -30,7 +35,9 @@ pub(super) fn title(open: &Open, run: &Run) -> String {
         "" => String::new(),
         key => format!("[{key}]"),
     };
-    format!("{} {stage}{key}{kind}", open.item.id)
+    let item = &open.item;
+    let name: String = item.title.chars().take(TITLE_CHARS).collect();
+    format!("{} {stage}{key}{kind}: {name}", item.id)
 }
 
 pub(super) fn past<'a>(
@@ -248,7 +255,8 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["submit_other"] = json!([
         {"status": "pending", "check_after_s": 3600, "reason": "아직 판정할 때가 아닌 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",
-         "options": [{"key": "a", "label": "첫째"}, {"key": "b", "label": "둘째"}]},
+         "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
+            {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
     ]);
     if run.kind == Kind::Triage {
         let watched = case
