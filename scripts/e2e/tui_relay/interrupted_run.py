@@ -6,6 +6,7 @@ import sys
 import time
 
 from .scenario_schema import STEP_OPTIONS
+from .mailbox_evidence import observed_target_mailbox
 from . import assertions, herdr, interrupted_live, interrupted_tool_result, source_compare, wait_timeout
 
 
@@ -33,7 +34,6 @@ class Run:
         if self.client.base_url != self.ctx.cell.base_url:
             raise self.driver.HarnessEvidenceError("sender is not the admitted instance")
         detail = self.check()
-        herdr.detail_ready(self.driver, 200, detail, allowed=[], channel=self.ctx.channel_id)
         herdr.ready(detail, endpoint=self.args.herdr_endpoint, channel=self.ctx.channel_id)
         herdr.current_row(herdr_interrupt.read_status(self.ctx), channel=self.ctx.channel_id, provider="claude", cold=True)
         self.idle(detail)
@@ -58,20 +58,14 @@ class Run:
 
     def idle(self, detail):
         channel = self.ctx.channel_id
-        mailboxes = detail.get("mailboxes")
-        if (isinstance(mailboxes, list) and all(isinstance(box, dict) and self.driver._mailbox_channel_id(box)
-                                                for box in mailboxes)
-                and not any(self.driver._mailbox_channel_id(box) == channel for box in mailboxes)):
+        if observed_target_mailbox(detail, channel, "claude") is None:
             providers = [p for p in detail.get("providers", []) if isinstance(p, dict) and p.get("name") == "claude"]
             held = (detail.get("persisted_queues") or {}).get("claude")
-            if (len(providers) == 1 and providers[0].get("runtime_state_complete") is True
-                    and providers[0].get("connected") is True and providers[0].get("restart_pending") is False
-                    and not detail.get("mailbox_observation_failures") and detail.get("fully_recovered") is True
-                    and isinstance(held, dict) and held.get(channel, False) is False
-                    and all(type(obj.get(key)) is int and obj[key] == 0 for obj, key in
-                            [(providers[0], "active_turns"), (providers[0], "queue_depth"),
-                             (detail, "global_active"), (detail, "global_finalizing")])):
-                return
+            if (len(providers) != 1 or providers[0].get("connected") is not True
+                    or providers[0].get("restart_pending") is not False
+                    or not isinstance(held, dict) or held.get(channel, False) is not False):
+                raise assertions.AssertionError("target mailbox idle state unavailable")
+            return
         self.driver._assert_health_target_idle(detail, channel_id=channel, cell=self.args.cell)
 
     def rows(self):

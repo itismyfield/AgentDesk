@@ -354,7 +354,7 @@ impl Projection for Effects {
         _: crate::db::turns::TerminalOutcome,
         body: Option<&str>,
         _: (&[u64], [u8; 32]),
-        usage: Option<crate::db::turns::TurnTokenUsage>,
+        (usage, _): (Option<crate::db::turns::TurnTokenUsage>, Option<&str>),
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.delivered_usage.set(usage);
         *self.transcript.borrow_mut() = body.map(str::to_owned);
