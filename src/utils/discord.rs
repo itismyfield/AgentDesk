@@ -26,8 +26,6 @@ pub fn parse_owner_id(owner_id: Option<&str>) -> Result<Option<u64>, String> {
         .map_err(|_| "owner_id must be a valid Discord user id".to_string())
 }
 
-/// Compute a short hash key from the bot token (first 16 chars of SHA-256 hex)
-/// Uses "discord_" prefix to namespace Discord bot entries in settings.
 pub fn discord_token_hash(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());

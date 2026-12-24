@@ -2406,3 +2406,60 @@ async fn hosted_execution_channel_batch_matches_every_single_lookup_pg() {
     );
     db.drop().await;
 }
+
+#[tokio::test]
+async fn i8468_canonical_tuple_without_key_does_not_scan_aliases_pg() {
+    use crate::db::test_postgres_db::relation_scans;
+    let db = CanonicalIdentityPgDatabase::create().await.unwrap();
+    let pool = crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
+        &db.database_url,
+        "canonical identity pg",
+        1,
+    )
+    .await
+    .unwrap();
+    let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-canonical";
+    let channel = "1111111111111111411";
+    upsert_hook_session_with_identity_pg(&pool, params(key, channel), Some(identity(channel)))
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE session_key_aliases")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = relation_scans(&pool, ["session_key_aliases"]).await;
+    let canonical = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        None,
+        Some("claude"),
+        Some(identity(channel)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(canonical.1, key);
+    assert_eq!(relation_scans(&pool, ["session_key_aliases"]).await, before);
+
+    let alias = "claude/discord_0123456789abcdef/host-b:AgentDesk-claude-canonical";
+    sqlx::query("INSERT INTO session_key_aliases (session_key,session_id) VALUES ($1,$2)")
+        .bind(alias)
+        .bind(canonical.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let via_alias = crate::db::dispatched_session_canonical_identity::resolve_session_row_pg(
+        &pool,
+        Some(alias),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(via_alias, Some(canonical));
+    pool.close().await;
+    db.drop().await;
+}

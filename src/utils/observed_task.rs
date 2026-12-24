@@ -1,5 +1,3 @@
-//! A spawned background task whose panic is logged instead of lost.
-
 use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -10,8 +8,6 @@ pub fn spawn_observed<F>(task_name: &'static str, future: F) -> tokio::task::Joi
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    // Boxed before the hand-off: unoptimized builds otherwise copy the whole future through
-    // tokio::spawn's own frame, which overflowed 2 MiB test threads on the turn-start path.
     tokio::spawn(Box::pin(async move {
         match AssertUnwindSafe(future).catch_unwind().await {
             Ok(()) => {}
