@@ -370,13 +370,7 @@ async fn load_tick_agent_context(
         r#"
         SELECT a.id,
                COALESCE(NULLIF(BTRIM(a.status), ''), 'idle') AS status,
-               (SELECT td2.id
-                  FROM task_dispatches td2
-                  JOIN kanban_cards kc ON kc.latest_dispatch_id = td2.id
-                 WHERE td2.to_agent_id = a.id
-                   AND kc.status = 'in_progress'
-                 ORDER BY td2.created_at DESC NULLS LAST, td2.id DESC
-                 LIMIT 1) AS current_task_id,
+               NULL::TEXT AS current_task_id,
                (SELECT s.thread_channel_id
                   FROM sessions s
                  WHERE s.agent_id = a.id
@@ -676,6 +670,36 @@ mod tests {
         public_tick_failure,
     };
     use crate::services::routines::RoutineAction;
+
+    #[tokio::test]
+    async fn routine_tick_agent_context_skips_retired_dispatches_pg() {
+        use crate::db::test_postgres_db::{TestPostgresDb, relation_scans};
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate_with_max_connections(1).await;
+        let store = super::RoutineStore::new_with_timezone_and_checkpoint_limit(
+            pool.clone().into(),
+            "UTC",
+            256 * 1024,
+        );
+        for statement in [
+            "INSERT INTO agents (id, name, status) VALUES ('agent-1', 'One', 'idle')",
+            "INSERT INTO kanban_cards (id, title, status) VALUES ('card-1', 'One', 'in_progress')",
+            "INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, dispatch_type, status, created_at)
+             VALUES ('d-1', 'card-1', 'agent-1', 'review', 'dispatched', NOW())",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        let before = relation_scans(&pool, ["task_dispatches"]).await;
+        let agent = super::load_tick_agent_context(&store, Some("agent-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(relation_scans(&pool, ["task_dispatches"]).await, before);
+        assert_eq!(agent.current_task_id, None);
+        assert!(agent.is_idle);
+    }
 
     #[tokio::test]
     async fn routine_tick_agent_context_rejects_schema_errors_but_accepts_sql_null_pg() {
