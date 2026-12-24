@@ -221,7 +221,7 @@ pub(super) async fn share(conn: &mut PgConnection, id: &str) -> Result<Project> 
     found.ok_or_else(|| missing("project", id))
 }
 
-pub(super) async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
+pub async fn lock(conn: &mut PgConnection, id: &str) -> Result<Project> {
     let sql = "SELECT to_jsonb(p) FROM projects p WHERE id = $1 FOR UPDATE";
     let found = one(conn, sql, id).await?;
     found.ok_or_else(|| missing("project", id))

@@ -244,11 +244,7 @@ fn stored_launch_options_snapshot(
     Ok(snapshot)
 }
 
-pub(crate) fn judge_snapshot(
-    tmux_session_name: &str,
-    current: &LaunchOptionsSnapshot,
-    nonce: &str,
-) -> Result<(), LaunchOptionsMismatch> {
+fn stored_digest(tmux_session_name: &str, nonce: &str) -> Result<String, LaunchOptionsMismatch> {
     let stored_fingerprint =
         match session::read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
             LaunchEvidenceFile::Missing => return Err(LaunchOptionsMismatch::Missing),
@@ -257,7 +253,7 @@ pub(crate) fn judge_snapshot(
             }
             LaunchEvidenceFile::Present(fingerprint) => fingerprint,
         };
-    let stored_fingerprint = match stored_fingerprint.split_once(' ') {
+    let digest = match stored_fingerprint.split_once(' ') {
         Some((stored, digest)) if stored == nonce => digest,
         Some(_) => return Err(LaunchOptionsMismatch::Foreign),
         None => {
@@ -266,18 +262,31 @@ pub(crate) fn judge_snapshot(
             ));
         }
     };
-    if stored_fingerprint.len() != 64
-        || !stored_fingerprint
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(LaunchOptionsMismatch::Unreadable("invalid digest".into()));
     }
-    if stored_fingerprint == current.fingerprint {
+    Ok(digest.to_owned())
+}
+
+pub(crate) fn judge_snapshot(
+    tmux_session_name: &str,
+    current: &LaunchOptionsSnapshot,
+    nonce: &str,
+) -> Result<(), LaunchOptionsMismatch> {
+    let stored = stored_digest(tmux_session_name, nonce)?;
+    if stored == current.fingerprint {
         return Ok(());
     }
     Err(LaunchOptionsMismatch::Changed(
-        stored_launch_options_snapshot(tmux_session_name, stored_fingerprint)
+        stored_launch_options_snapshot(tmux_session_name, &stored)
             .map(|stored| current.changes_from(&stored)),
     ))
+}
+
+pub(crate) fn skips_approvals(tmux_session_name: &str, nonce: &str) -> bool {
+    stored_digest(tmux_session_name, nonce)
+        .ok()
+        .and_then(|digest| stored_launch_options_snapshot(tmux_session_name, &digest).ok())
+        .and_then(|mut stored| stored.fields.remove("readonly_mode"))
+        .is_some_and(|readonly| readonly == ["false"])
 }

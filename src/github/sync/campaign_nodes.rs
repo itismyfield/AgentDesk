@@ -1,5 +1,3 @@
-//! Campaign step of a repo sync: reads linked issues by number together with the
-//! `ClosedEvent` that closed them, then lets `campaigns::issue_sync` update the nodes.
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -12,7 +10,6 @@ use crate::github::GitHubAdapter;
 
 const ISSUE_BATCH_SIZE: usize = 25;
 const ISSUE_LOOKUP_TIMEOUT_SECS: u64 = 30;
-/// A closing event counts as the current closing when it lies this close to `closedAt`.
 const CLOSING_EVENT_TOLERANCE_SECS: i64 = 60;
 
 pub(super) async fn sync_campaign_nodes(
@@ -47,7 +44,6 @@ pub(super) async fn sync_campaign_nodes(
             Ok(fetched) => facts.extend(fetched),
             Err(error) => {
                 fetch_errors += 1;
-                // Dropping the listed facts too leaves these nodes entirely untouched this cycle.
                 for number in batch {
                     facts.remove(number);
                 }
@@ -137,7 +133,6 @@ async fn fetch_issue_batch(
         "-f".to_string(),
         format!("query={}", issue_batch_query(numbers)),
     ];
-    // Taken before the request, so a node written after it is newer than this read.
     let fetched_at = Utc::now();
     let output = adapter
         .run_async(
@@ -251,7 +246,6 @@ fn parse_issue_batch(
     Ok(facts)
 }
 
-/// The latest closing event, if it is the one behind `closedAt`.
 fn current_closing(
     timeline: Option<Timeline>,
     closed_at: Option<DateTime<Utc>>,

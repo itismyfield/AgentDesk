@@ -57,7 +57,7 @@ fn herdr_delivery_sends_once_for_both_providers() {
         );
         assert_eq!(next, HerdrDelivery::NotSent(HerdrNotSent::Duplicate));
         assert_eq!(case.escapes(), 1);
-        assert!(!StopTarget::for_token(&case.token).reaches_legacy_host());
+        assert!(!StopTarget::for_token(&ProviderKind::Codex, &case.token).reaches_legacy_host());
         assert!(!case.token.cancelled.load(Ordering::SeqCst));
         assert!(fx.take_calls().is_empty());
     });

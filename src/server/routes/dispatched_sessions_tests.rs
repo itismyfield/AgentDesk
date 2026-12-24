@@ -1595,6 +1595,10 @@ fn an_external_claude_is_named_only_by_its_own_process() {
     const SID: &str = "82650000-0000-4000-8000-000000000001";
     const OTHER: &str = "82650000-0000-4000-8000-000000000099";
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let _launchd_path = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "PATH",
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".as_ref(),
+    );
     let home = crate::config::runtime_root().unwrap().join("claude-home");
     let pid = std::process::id();
     let cwd = std::env::current_dir().unwrap();

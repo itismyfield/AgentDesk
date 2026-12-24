@@ -113,7 +113,6 @@ mod tests {
         "long_turn_watchdog",
         "relay_signal_rollup",
         "dispatch_watchdog",
-        "stall_watchdog",
         "tui_o_alarm",
         "adopt_fence_forward_notice",
         "routing_transition",
