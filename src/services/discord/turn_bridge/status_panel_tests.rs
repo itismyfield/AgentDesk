@@ -19,6 +19,7 @@ struct StatusPanelFallbackGateway {
     edit_error: Option<String>,
     edited_bodies: Mutex<Vec<String>>,
     deleted_ids: Mutex<Vec<MessageId>>,
+    replacement_ids: Mutex<Vec<MessageId>>,
     send_id: MessageId,
     can_chain_locally: bool,
     child: Option<ChildFixture>,
@@ -46,6 +47,7 @@ impl Default for StatusPanelFallbackGateway {
             edit_error: None,
             edited_bodies: Mutex::new(Vec::new()),
             deleted_ids: Mutex::new(Vec::new()),
+            replacement_ids: Mutex::new(Vec::new()),
             send_id: MessageId::new(1_500_000_000_000_999),
             can_chain_locally: true,
             child: None,
@@ -119,9 +121,10 @@ impl TurnGateway for StatusPanelFallbackGateway {
     fn replace_message_with_outcome<'a>(
         &'a self,
         _channel_id: ChannelId,
-        _message_id: MessageId,
+        message_id: MessageId,
         _content: &'a str,
     ) -> TestGatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
+        self.replacement_ids.lock().unwrap().push(message_id);
         Box::pin(async { Ok(ReplaceLongMessageOutcome::EditedOriginal) })
     }
 
@@ -305,6 +308,66 @@ fn completion_edit_skips_when_newer_turn_owns_this_panel() {
         ),
         "a different real on-disk turn owning THIS panel must suppress the edit"
     );
+}
+
+#[tokio::test]
+async fn retired_panel_completion_edits_in_place_and_never_reposts_after_404() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let panel = MessageId::new(1_546_054_800_008_706_001);
+    for two_messages in [false, true] {
+        for (failure, label) in [(false, "✅ 완료"), (true, "⚠️ 실패")] {
+            for missing in [false, true] {
+                let channel = ChannelId::new(
+                    8_706_000
+                        + u64::from(two_messages) * 4
+                        + u64::from(failure) * 2
+                        + u64::from(missing),
+                );
+                let shared = if two_messages {
+                    make_two_message_status_panel_shared_for_tests()
+                } else {
+                    make_status_panel_v2_shared_for_tests()
+                };
+                let gateway = StatusPanelFallbackGateway {
+                    edit_error: missing.then(|| "404 Unknown Message".to_string()),
+                    ..Default::default()
+                };
+                let mut last = String::new();
+                assert!(
+                    complete_status_panel_v2(
+                        &shared,
+                        &gateway,
+                        channel,
+                        Some(panel),
+                        &ProviderKind::Claude,
+                        1_700_000_000,
+                        &mut last,
+                        false,
+                        false,
+                        "retired_panel",
+                        41,
+                        true,
+                        failure
+                    )
+                    .await
+                );
+                assert_eq!(
+                    gateway.edited_message_ids.lock().unwrap().as_slice(),
+                    &[panel]
+                );
+                let bodies = gateway.edited_bodies.lock().unwrap();
+                assert_eq!(bodies.len(), 1);
+                assert!(bodies[0].contains(label), "{}", bodies[0]);
+                if missing {
+                    assert!(last.is_empty());
+                } else {
+                    assert_eq!(last, bodies[0]);
+                }
+                assert!(gateway.sent_messages.lock().unwrap().is_empty());
+                assert!(gateway.replacement_ids.lock().unwrap().is_empty());
+            }
+        }
+    }
 }
 
 #[test]
