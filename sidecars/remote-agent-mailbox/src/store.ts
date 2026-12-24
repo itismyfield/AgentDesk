@@ -181,11 +181,7 @@ export class Store {
   }
   settle(j: Job, code: number) {
     this.run('UPDATE jobs SET result=?,body=NULL WHERE id=? AND result IN (0,?)', code, j.id, unknown)
-    const failedPart =
-      j.kind === 'progress' &&
-      code !== 204 &&
-      ([404, 409, 410].includes(code) || this.one('SELECT id FROM boxes WHERE id=? AND final IS NOT NULL', j.rid))
-    if (j.kind === 'final' || failedPart) {
+    if (j.kind === 'final' || (j.kind === 'progress' && [404, 409, 410].includes(code))) {
       this.run('UPDATE boxes SET phase=?,body=NULL WHERE id=?', code, j.rid)
       this.run('UPDATE jobs SET result=410,body=NULL WHERE rid=? AND result=0', j.rid)
     }

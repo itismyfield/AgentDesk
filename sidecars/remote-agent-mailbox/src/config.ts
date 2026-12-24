@@ -50,7 +50,7 @@ export function config(env: NodeJS.ProcessEnv) {
     state = get('STATE')
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
-  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && service.replace(/[-_]/g, '') !== 'muse')
+  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickle|muse)$/.test(service.replace(/[-_]/g, '')))
   return {
     register,
     replies,
@@ -62,6 +62,7 @@ export function config(env: NodeJS.ProcessEnv) {
     state,
     key,
     owner: get('OWNER'),
+    dotClient: get('DOT_CLIENT_ID'),
     service,
     client: get('CLIENT'),
     clientSecret: get('CLIENT_SECRET'),

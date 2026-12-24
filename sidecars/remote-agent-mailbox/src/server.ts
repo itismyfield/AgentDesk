@@ -160,7 +160,7 @@ async function authorize(req: IncomingMessage, cfg: Config, hooks: Hooks): Promi
     (t.token_type !== undefined && String(t.token_type).toLowerCase() !== 'bearer')
   )
     return 401
-  if (t.sub !== cfg.owner || typeof t.scope !== 'string') return 403
+  if (t.sub !== cfg.owner || t.client_id !== cfg.dotClient || typeof t.scope !== 'string') return 403
   const grant = new Set(t.scope.split(' '))
   return scopes.some((x) => grant.has(x)) ? { grant, until: t.exp * 1000 } : 403
 }
