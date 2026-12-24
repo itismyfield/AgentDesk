@@ -99,9 +99,11 @@ def good(index, prompt):
 
 class E65Verdict(unittest.TestCase):
     def test_recorded_short_long_short_sequence_passes_with_every_evidence(self):
-        result = Cell(good).run()
-        self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
-        self.assertEqual(result["tool_observation"], "unobserved")
+        one_poll = lambda i, p: [(1, n, part) for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
+        for replies in (good, one_poll):
+            result = Cell(replies).run()
+            self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
+            self.assertEqual(result["tool_observation"], "unobserved")
 
     def test_false_pass_paths_are_reasons(self):
         lost = lambda i, p: [good(i, p)[0], good(i, p)[2]] if i == 1 else good(i, p)
@@ -109,11 +111,12 @@ class E65Verdict(unittest.TestCase):
         two = lambda i, p: [(1, 1, "\n".join(long_parts("r1")[:2])), (3, 3, long_parts("r1")[2])] if i == 1 else good(i, p)
         late = lambda i, p: good(i, p) + [(5, 7, p.rsplit(" ", 1)[-1])] if i == 2 else good(i, p)
         unfixed = lambda i, p: good(i, p) + [(4, 1, long_parts("r1")[0] + " ")] if i == 1 else good(i, p)
+        edited = lambda i, p: [(1, n, part, "2026-12-24T06:42:01.100000+00:00") for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
         no_footer = lambda i, p: [(1, 1, p.rsplit(" ", 1)[-1])] if i == 0 else good(i, p)
         cases = [(Cell(lost), "L", "reassembly_mismatch"), (Cell(duplicated), "L", "duplicate_body"),
                  (Cell(two), "L", "not_split_into_three"), (Cell(late), "T2", "late_body"),
                  (Cell(unfixed, busy=6), "L", "early_fragments_not_fixed"), (Cell(no_footer), "T1", "timeout"),
-                 (Cell(good, busy=99), "T1", "mailbox_not_idle"),
+                 (Cell(edited), "L", "early_fragments_not_fixed"), (Cell(good, busy=99), "T1", "mailbox_not_idle"),
                  (Cell(good, session=lambda i: f"s{i}"), "scenario", "conversation_not_continued"),
                  (Cell(good, session=lambda i: None), "scenario", "conversation_not_continued"),
                  (Cell(good, nonce_after="n2"), "scenario", "instance_restarted_or_unobserved")]
@@ -124,15 +127,6 @@ class E65Verdict(unittest.TestCase):
                 self.assertIn(reason, result["reasons"].get(part, []))
         # A turn that never terminates stops the sequence: no further input is sent.
         self.assertEqual(Cell(no_footer).run()["transmissions"], 1)
-
-    def test_fragments_first_seen_with_the_footer_are_ordered_by_their_discord_times(self):
-        for edited, status, reasons in ((None, "PASS", {}),
-                                        ("2026-12-24T06:42:01.100000+00:00", "FAIL", {"L": ["early_fragments_not_fixed"]})):
-            burst = lambda i, p: ([(1, n, part, edited if n == 2 else None) for n, part in enumerate(long_parts("r1"), 1)]
-                                  if i == 1 else good(i, p))
-            with self.subTest(edited=edited):
-                result = Cell(burst).run()
-                self.assertEqual((result["status"], result["reasons"]), (status, reasons))
 
     def test_only_the_fresh_session_banner_on_the_first_body_is_ignored(self):
         def first(lead, extra=()):
