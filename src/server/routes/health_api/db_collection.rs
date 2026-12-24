@@ -119,15 +119,12 @@ pub(super) async fn read_late(
             .map(|channel| (*channel, Err(message.to_string())))
             .collect::<SessionLookups>()
     };
-    let mut timed_out = false;
+    let timed_out = matches!(&sessions, Late::Elapsed) || matches!(&standby, Late::Elapsed);
     // Only a lookup that never started is marked: one cut after it started stays a failure.
     let not_started = matches!(sessions, Late::NotStarted);
     let lookups = match sessions {
         Late::Done(lookups) => lookups,
-        Late::Elapsed => {
-            timed_out = true;
-            unmeasured("health deadline elapsed during session lookup")
-        }
+        Late::Elapsed => unmeasured("health deadline elapsed during session lookup"),
         Late::NotStarted => unmeasured("health deadline elapsed before session lookup"),
     };
     let sessions = MailboxSessions {
@@ -136,11 +133,7 @@ pub(super) async fn read_late(
     };
     let standby_without_gateway = match standby {
         Late::Done(standby) => standby,
-        Late::Elapsed => {
-            timed_out = true;
-            false
-        }
-        Late::NotStarted => false,
+        Late::Elapsed | Late::NotStarted => false,
     };
     LateReads {
         sessions: detailed.then_some(sessions),

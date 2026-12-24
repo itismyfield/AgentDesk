@@ -1,8 +1,8 @@
 use super::SharedData;
 use super::execution_context::ExecutionContext;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim, EffectConfirmation,
-    EffectReason, OriginalGroup,
+    AttemptId, ChannelStore, Command, Control, Disposition, EffectCapture, EffectClaim,
+    EffectConfirmation, EffectReason, OriginalGroup,
 };
 use poise::serenity_prelude::ChannelId;
 
@@ -10,7 +10,10 @@ pub async fn cancel_owned(
     store: &crate::services::discord::native_owners::ChannelOwner,
     id: &AttemptId,
 ) -> Result<(), String> {
-    let mut state = store.lock().await;
+    cancel_attempt(&mut *store.lock().await, id).await
+}
+
+pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {
     let input = state
         .settlement()
         .attempt(id)

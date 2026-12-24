@@ -35,6 +35,9 @@ use crate::services::turn_orchestrator::native_settlement::{
 use std::collections::HashSet;
 use std::{future::Future, pin::Pin};
 
+#[path = "provider_exit.rs"]
+mod provider_exit;
+
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
 
@@ -142,6 +145,16 @@ pub async fn recover_ended(
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    recover_channel(shared, channel, owner, clear, false).await
+}
+
+async fn recover_channel(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    clear: Option<(&HostedLookup, Option<&AttemptId>)>,
+    observe_exit: bool,
+) -> Result<Option<HashSet<AttemptId>>, String> {
     let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
@@ -151,8 +164,27 @@ pub async fn recover_ended(
     {
         return Ok(None);
     }
-    let mut candidates = settlement.held_recovery_candidates(shared.provider.as_str());
-    if candidates.is_empty() {
+    let provider = shared.provider.as_str();
+    let mut candidates = settlement.held_recovery_candidates(provider);
+    let active = settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            if !observe_exit
+                || !matches!(
+                    input.phase,
+                    AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+                )
+            {
+                return None;
+            }
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
+                .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
     let _driver = match clear {
@@ -177,18 +209,30 @@ pub async fn recover_ended(
     };
     let record = match host {
         HostedLookup::Missing => None,
-        HostedLookup::Found(row) => Some(&row.record),
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) => Some((row, record)),
+            HostedRecord::Legacy => None,
+            HostedRecord::Unknown(_) => return Err("native recovery host unknown".into()),
+        },
         HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
             return Err("native recovery selector unconfirmed".into());
         }
     };
     match record {
-        Some(HostedRecord::Known(host)) if host.state != HostedState::Retired => {
+        Some((row, host)) if host.state != HostedState::Retired => {
             candidates.retain(|(_, group, _)| {
                 group.0.attempt.target.execution_nonce != host.execution_nonce
             });
+            if host.state == HostedState::Bound
+                && host.external().is_none()
+                && !active.is_empty()
+                && let Some((id, group)) =
+                    provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
+                        .await?
+            {
+                candidates.push((id, group, false));
+            }
         }
-        Some(HostedRecord::Unknown(_)) => return Err("native recovery host unknown".into()),
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
                 let target = &group.0.attempt.target;
@@ -259,8 +303,8 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
     for channel in owners.delivery_channels() {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
-            if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
-            {
+            let id = ChannelId::new(channel);
+            if let Err(detail) = recover_channel(shared, id, &owner, None, true).await {
                 tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");
             }
         }

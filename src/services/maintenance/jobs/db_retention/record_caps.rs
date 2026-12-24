@@ -1,10 +1,5 @@
-//! Caps the postmortem record tables (archives, audit and termination logs, trend and
-//! event rows) so they keep a bounded window instead of growing forever.
-
 use super::*;
 
-const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
-// `stat_date` is a zero-padded `YYYY-MM-DD` string, so text order is date order.
 const STAT_DATE: &str = "stat_date < to_char(CURRENT_DATE - $1::INT, 'YYYY-MM-DD')";
 
 const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
@@ -12,14 +7,11 @@ const CHECKPOINT_EVENT: &str = "at < NOW() - ($1::INT || ' days')::INTERVAL \
              ROW_NUMBER() OVER (PARTITION BY channel_id ORDER BY seq DESC) AS newest \
          FROM agent_recovery_checkpoint_events) ranked WHERE newest <= 8)";
 
-// An issue row is the GitHub-issue dedupe record and is not touched after the issue exists, so
-// it goes only once no event of its fingerprint is left and its last record is past $1 days.
 const API_FRICTION_ISSUE: &str = "COALESCE(last_event_at, updated_at, created_at) \
          < NOW() - ($1::INT || ' days')::INTERVAL \
      AND NOT EXISTS (SELECT 1 FROM api_friction_events e \
          WHERE e.fingerprint = api_friction_issues.fingerprint)";
 
-// Runs after the archive copies, so a row archived this pass gets its archive window.
 const CAPS: [(&str, &str, i32); 10] = [
     (
         "session_transcripts_archive",
@@ -69,13 +61,9 @@ const CAPS: [(&str, &str, i32); 10] = [
     ),
 ];
 
-pub(super) async fn retain(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-) -> Result<()> {
+pub(super) async fn retain(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
     for (table, aged, days) in CAPS {
-        retain_table_by_where(pool, dry_run, report, table, aged, days).await?;
+        retain_table_by_where(pool, report, table, aged, days).await?;
     }
     Ok(())
 }
@@ -91,8 +79,6 @@ mod tests {
             .unwrap_or_else(|err| panic!("read survivors `{sql}`: {err}"))
     }
 
-    // `(table, key column, insert binding key as $1 and age in days as $2, window days)`.
-    // The windows are the agreed policy, written out rather than read from the constants.
     const AGE: &str = "NOW() - ($2::INT || ' days')::INTERVAL";
     fn capped_tables() -> Vec<(&'static str, &'static str, String, i32)> {
         vec![
@@ -165,8 +151,6 @@ mod tests {
         ]
     }
 
-    /// Each capped table keeps the row a day inside its window and loses the row a day
-    /// past it; a transcript archived in the same pass stays in the archive.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_caps_record_tables_to_their_windows() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -187,8 +171,6 @@ mod tests {
                     .unwrap_or_else(|err| panic!("seed {table} {key}: {err}"));
             }
         }
-        // 179 days is past the hot window but inside the archive window. The ids stay
-        // clear of the `session_transcripts` sequence the hot row draws from.
         for (id, key, age) in [(1_000_001_i64, "old", 181), (1_000_002, "new", 179)] {
             sqlx::query(
                 "INSERT INTO session_transcripts_archive (id, turn_id, created_at) \
@@ -220,23 +202,7 @@ mod tests {
             }
             all
         };
-        let seeded = survivors(pool.clone(), keyed.clone()).await;
-
-        let dry = db_retention_job(&pool, true).await.expect("dry-run pass");
-        for (table, _) in &keyed {
-            assert_eq!(
-                dry.get(table, "delete_would").map(|t| t.rows_affected),
-                Some(1),
-                "{table}: dry-run counts the one aged row"
-            );
-        }
-        assert_eq!(
-            survivors(pool.clone(), keyed.clone()).await,
-            seeded,
-            "dry-run deletes nothing"
-        );
-
-        let report = db_retention_job(&pool, false).await.expect("live pass");
+        let report = db_retention_job(&pool).await.expect("live pass");
         for (table, _) in &keyed {
             assert_eq!(
                 report.get(table, "delete").map(|t| t.rows_affected),

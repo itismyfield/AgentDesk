@@ -10,7 +10,6 @@ use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
 use crate::services::provider::ProviderKind;
 
-/// Checks a caller-supplied origin without changing its spelling.
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
     if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
         return Err("origin_id_reserved");
@@ -18,7 +17,6 @@ pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static st
     Ok(())
 }
 
-/// Validates origins supplied in a public start or plain handoff, then places the body origin.
 pub fn start_metadata_with_origin(
     mut metadata: Option<Value>,
     origin_id: Option<&str>,
@@ -29,7 +27,6 @@ pub fn start_metadata_with_origin(
     place_start_origin(metadata, origin_id)
 }
 
-/// Carries a server-minted delegation through the same metadata conflict check.
 pub(super) fn start_metadata_with_delegation(
     mut metadata: Option<Value>,
     origin: &DelegationOrigin,
@@ -127,7 +124,6 @@ pub enum InputResult {
     },
     Terminal(OriginReceipt),
     Retained(OriginReceipt),
-    /// Admitted and still waiting in the channel's owner queue; no execution has taken it.
     Accepted {
         channel_id: u64,
     },

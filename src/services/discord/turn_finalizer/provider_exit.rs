@@ -1,0 +1,116 @@
+use super::super::{SharedData, native_control::cancel_attempt};
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedObservation};
+use crate::domain::human_input::native_source::Ticket;
+use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::discord::herdr_terminate::{read_end, retire_confirmed};
+use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::queue_io::retained_notice;
+use crate::services::discord::session_transition::SessionTransitionLease;
+use crate::services::session_host::herdr_endpoints;
+use crate::services::tui_o::writer::host::no_debt;
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, AttemptPhase, OriginalGroup,
+};
+use poise::serenity_prelude::ChannelId;
+
+pub(super) async fn end_exited(
+    shared: &SharedData,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+    owner: &ChannelOwner,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    active: Vec<(AttemptId, Ticket)>,
+) -> Result<Option<(AttemptId, OriginalGroup)>, String> {
+    let provider = shared.provider.as_str();
+    let nonce = record.execution_nonce.as_str();
+    let Ok(_transition) = SessionTransitionLease::try_acquire(shared, channel) else {
+        return Ok(None);
+    };
+    let Some(target) = herdr_endpoints().target(record) else {
+        return Ok(None);
+    };
+    let Ok(herdr_event) = read_end(target, record.clone()).await else {
+        return Ok(None);
+    };
+    let mailbox = shared.mailbox(channel);
+    let current = mailbox
+        .try_snapshot()
+        .await
+        .map_err(|_| "native mailbox unavailable")?;
+    let Some((id, ticket)) = active.into_iter().find(|(_, ticket)| {
+        ticket.key.execution_nonce() == Some(nonce)
+            && ticket.owning_episode.as_ref().is_some_and(|episode| {
+                current.active_turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                    && current.active_user_message_id.map(|id| id.get())
+                        == Some(episode.user_message_id)
+            })
+    }) else {
+        return Ok(None);
+    };
+    no_debt(channel.get(), ticket.source.as_ref()).await?;
+    let mut state = owner.lock().await;
+    let settlement = state.settlement();
+    let Some(attempt) = settlement.attempt(&id) else {
+        return Ok(None);
+    };
+    if settlement
+        .clear_fence()
+        .is_some_and(|clear| !clear.confirmed())
+        || !matches!(
+            attempt.phase,
+            AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+        )
+        || state.native_ticket(&id).as_ref() != Some(&ticket)
+    {
+        return Ok(None);
+    }
+    let group = attempt
+        .attribution
+        .as_ref()
+        .ok_or("missing exit attribution")?
+        .original_group();
+    retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
+    retire_confirmed(pool, row, record)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    cancel_attempt(&mut state, &id).await?;
+    let process = record
+        .expected
+        .as_ref()
+        .map(|expected| &expected.provider_process);
+    let exit_code = shell_status(provider, nonce);
+    tracing::info!(
+        event = "herdr_provider_exit",
+        channel_id = channel.get(),
+        provider,
+        execution_nonce = nonce,
+        provider_pid = process.map(|process| process.pid),
+        provider_start = process.map(|process| process.start.as_str()),
+        exit_code,
+        herdr_event,
+        "provider execution ended during its turn"
+    );
+    match release_hold(nonce) {
+        HoldRelease::Released => Ok(Some((id, group))),
+        kept => Err(format!("ended execution input hold: {kept:?}")),
+    }
+}
+
+fn shell_status(provider: &str, nonce: &str) -> Option<u8> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).ok()?;
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(context.with_extension("status"))
+        .ok()?;
+    let mut status = String::new();
+    file.take(4).read_to_string(&mut status).ok()?;
+    status
+        .parse::<u8>()
+        .ok()
+        .filter(|code| code.to_string() == status)
+}

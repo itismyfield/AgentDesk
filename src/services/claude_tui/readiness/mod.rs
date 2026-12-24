@@ -89,6 +89,12 @@ struct Ledger {
     starts: HashMap<(String, String), (DateTime<Utc>, Source)>,
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
+    dialogs: HashMap<String, Dialog>,
+}
+struct Dialog {
+    nonce: String,
+    at: DateTime<Utc>,
+    open: bool,
 }
 pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
@@ -163,8 +169,10 @@ pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
         .or_else(|| observe_restored_reply(session, path))
 }
 pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
-    observe_restored(session, None)
-        .is_some_and(|proof| nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce)))
+    !dialog_open(session)
+        && observe_restored(session, None).is_some_and(|proof| {
+            nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce))
+        })
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
@@ -478,7 +486,7 @@ fn reserve_source(
     clear: Option<clear::Evidence>,
     proof: Option<(ProofOrigin, u64)>,
 ) -> Option<Reservation> {
-    if !clear::claim(&source, clear.as_ref()) {
+    if dialog_open(&source.session) || !clear::claim(&source, clear.as_ref()) {
         return None;
     }
     let mut state = ledger();
@@ -577,6 +585,44 @@ impl Reservation {
             entry.submitted = true;
         }
     }
+}
+
+pub(super) fn note_session_state(
+    context: Option<&BindingContext>,
+    published: Option<DateTime<Utc>>,
+    payload: &Value,
+) {
+    let (Some(ctx), Some(at)) = (context, published) else {
+        return;
+    };
+    if ctx.provider != "claude"
+        || source::nonce(&ctx.tmux_session) != Some(Some(ctx.execution_nonce.clone()))
+    {
+        return;
+    }
+    let mut state = ledger();
+    if state
+        .dialogs
+        .get(&ctx.tmux_session)
+        .is_some_and(|seen| seen.nonce == ctx.execution_nonce && seen.at >= at)
+    {
+        return;
+    }
+    let dialog = Dialog {
+        nonce: ctx.execution_nonce.clone(),
+        at,
+        open: payload["waiting_for"] == "dialog open",
+    };
+    state.dialogs.insert(ctx.tmux_session.clone(), dialog);
+    changed(&mut state);
+}
+
+pub(crate) fn dialog_open(session: &str) -> bool {
+    let nonce = source::nonce(session).flatten();
+    ledger()
+        .dialogs
+        .get(session)
+        .is_some_and(|dialog| dialog.open && Some(&dialog.nonce) == nonce.as_ref())
 }
 
 /// Both root output blocking and feedback continuation use this same fence before replying.

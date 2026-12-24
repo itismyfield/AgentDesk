@@ -255,15 +255,12 @@ pub mod projection {
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
-    #[cfg(unix)]
-    use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
     };
-    use crate::services::turn_orchestrator::QueuePersistenceContext;
-
     #[cfg(unix)]
-    use crate::db::session_transcripts::SessionTranscriptEvent;
+    use crate::services::tui_o::writer::agy_delivery::{TranscriptMetadata, TranscriptSource};
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
@@ -320,9 +317,9 @@ pub mod projection {
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
             (steered, fingerprint): (&[u64], [u8; 32]),
-            (usage, events): (
+            (usage, metadata): (
                 Option<crate::db::turns::TurnTokenUsage>,
-                &[SessionTranscriptEvent],
+                TranscriptMetadata<'_>,
             ),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
@@ -383,7 +380,7 @@ pub mod projection {
                 confirmed_at: chrono::Utc::now(),
             };
             if let Some(row) = source
-                && !events.is_empty()
+                && let Some(events) = metadata.events(outcome, body)
             {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
@@ -404,7 +401,7 @@ pub mod projection {
                         dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
-                        events,
+                        events: &events,
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -641,6 +638,118 @@ mod tests {
         assert!(expected.matches(&message, 7, 9));
         message.nonce = Some(Nonce::String("agy:other".into()));
         assert!(!expected.matches(&message, 7, 9));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_completed_transcript_has_one_terminal_result() {
+        use crate::db::session_transcripts::headless_final_message;
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::shared_state::ChannelOwners;
+        use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let base = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let namespace = format!("antigravity/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
+        let projection = AgyProjection(shared);
+        let channel = ChannelId::new(8_339);
+        let source = TranscriptSource {
+            session_key: "acp-projection".into(),
+            logical_channel: channel.get(),
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original input".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: true,
+            default_usage_profile: false,
+        };
+        let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
+        let whole = Some(whole.as_str());
+        let partial = Some("partial answer");
+        for (id, outcome, body, saved) in [
+            (101, TerminalOutcome::Completed, whole, whole),
+            (102, TerminalOutcome::Cancelled, partial, partial),
+            (103, TerminalOutcome::Failed, partial, partial),
+            (104, TerminalOutcome::Completed, None, None),
+            (105, TerminalOutcome::Completed, Some("  \n"), None),
+            (106, TerminalOutcome::Completed, Some(" \0\t"), None),
+        ] {
+            let lease = TurnLease {
+                key: TurnKey {
+                    destination: channel.into(),
+                    id: MessageId::new(id).into(),
+                    nonce: uuid::Uuid::new_v4(),
+                },
+                revision: NonZeroU64::MIN,
+            };
+            let execution = uuid::Uuid::new_v4();
+            let turn = discord_turn_id(channel.get(), id);
+            for _ in 0..2 {
+                projection
+                    .confirm_delivery(
+                        lease,
+                        (execution, &[], Some(&source)),
+                        outcome,
+                        body,
+                        (&[], [0; 32]),
+                        (None, Default::default()),
+                    )
+                    .await
+                    .unwrap();
+                let (receipt, assistant, events): (
+                    String,
+                    Option<String>,
+                    Option<serde_json::Value>,
+                ) = sqlx::query_as(
+                    "SELECT t.terminal_outcome, s.assistant_message, s.events_json
+                        FROM turns t LEFT JOIN session_transcripts s USING (turn_id)
+                        WHERE t.turn_id=$1 AND t.terminal_confirmed_at IS NOT NULL",
+                )
+                .bind(&turn)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(receipt, outcome.as_str());
+                assert_eq!(assistant.as_deref(), saved);
+                let Some(text) = saved else {
+                    assert!(events.is_none());
+                    continue;
+                };
+                let events = events.unwrap();
+                if outcome != TerminalOutcome::Completed {
+                    assert_eq!(events, serde_json::json!([]));
+                    continue;
+                }
+                let [event] = events.as_array().unwrap().as_slice() else {
+                    panic!("expected one terminal event, got {events}");
+                };
+                assert_eq!(event["kind"], "result");
+                assert_eq!(event["content"], text);
+                assert_eq!(event["is_error"], false);
+                assert_eq!(
+                    headless_final_message("antigravity", &events).unwrap().text,
+                    text
+                );
+            }
+        }
+        pool.close().await;
+        db.drop().await;
     }
 
     #[cfg(unix)]

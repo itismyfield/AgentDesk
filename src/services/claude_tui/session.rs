@@ -13,7 +13,9 @@ pub(crate) use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
-use crate::services::claude_tui::hook_bundle::{HookBundleConfig, write_claude_launch_settings};
+use crate::services::claude_tui::hook_bundle::{
+    HookBundleConfig, session_state, write_claude_launch_settings,
+};
 use crate::services::process::shell_escape;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,6 +434,12 @@ fn write_launch_script(
     }
     let mut args = build_claude_tui_args(config, hook_settings_path);
     effort.append_args(&mut args);
+    let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
+    session_state::write_plugin(&state_plugin)?;
+    args.extend([
+        "--plugin-dir".to_string(),
+        state_plugin.display().to_string(),
+    ]);
     // `resumed=` is read off the argv this script runs, since a launch may start fresh in place of
     // the session its turn asked for.
     let resumed = args

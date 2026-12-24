@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::AppState;
+use super::respond::trimmed_nonempty;
 use crate::domain::provider_auth_profile::{
     DEFAULT_PROFILE_ID, ProfileBinding, ProviderAuthProfileDef,
 };
@@ -46,11 +47,7 @@ pub struct PrimaryProfileBody {
     pub profile_id: Option<String>,
 }
 
-pub(super) fn deserialize_auth_profile_patch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(deserializer).map(Some)
-}
+pub(super) use super::respond::present as deserialize_auth_profile_patch;
 
 /// GET /api/provider-auth-profiles
 pub async fn list_provider_auth_profiles(
@@ -224,17 +221,10 @@ pub async fn set_primary_profile(
     Json(body): Json<PrimaryProfileBody>,
 ) -> AppResult<Json<ProviderPrimaryProfileResponse>> {
     let kind = intern_provider(&provider).map_err(profile_error)?;
-    let profile_id = body
-        .profile_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_PROFILE_ID);
-    if profile_id != DEFAULT_PROFILE_ID {
-        validate_profile_id(profile_id).map_err(profile_error)?;
-    }
+    let profile_id = trimmed_nonempty(body.profile_id.as_deref()).unwrap_or(DEFAULT_PROFILE_ID);
+    validate_profile_selection(profile_id)?;
     repository::set_provider_primary_profile(kind.as_str(), profile_id)
-        .map_err(|error| AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Config, error))?;
+        .map_err(config_bad_request)?;
     Ok(Json(ProviderPrimaryProfileResponse {
         ok: true,
         provider: kind.as_str().to_string(),
@@ -248,19 +238,9 @@ pub async fn login_start(
     body: Option<Json<LoginStartBody>>,
 ) -> AppResult<Json<ProviderLoginStartResponse>> {
     let body = body.map(|Json(body)| body).unwrap_or_default();
-    let kind = intern_provider(&provider).map_err(profile_error)?;
-    if !extra_account_login_supported(&kind) {
-        return Err(profile_error(AuthProfileError::UnsupportedLogin(
-            kind.as_str().to_string(),
-        )));
-    }
+    let kind = login_provider(&provider)?;
     let catalog = queries::provider_auth_catalog();
-    let profile_id = match body
-        .profile_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    let profile_id = match trimmed_nonempty(body.profile_id.as_deref()) {
         Some(id) => {
             validate_profile_id(id).map_err(profile_error)?;
             if catalog.contains_key(id) {
@@ -282,11 +262,7 @@ pub async fn login_start(
     refuse_non_auth_target(&session)?;
     let home = create_empty_profile_home(&kind, &profile_id).map_err(profile_error)?;
     let overlay = overlay_for_home(kind.clone(), &profile_id, &home);
-    let argv = vendor_login_argv(&kind).ok_or_else(|| {
-        profile_error(AuthProfileError::UnsupportedLogin(
-            kind.as_str().to_string(),
-        ))
-    })?;
+    let argv = vendor_login_argv(&kind).ok_or_else(|| unsupported_login(&kind))?;
     let script = write_login_script(&home, &overlay, argv).map_err(profile_error)?;
     spawn_login_tmux(&session, &home, &script, kind.as_str()).map_err(|error| {
         AppError::new(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Internal, error)
@@ -313,21 +289,11 @@ pub async fn login_complete(
     Path(provider): Path<String>,
     Json(body): Json<LoginCompleteBody>,
 ) -> AppResult<Json<ProviderLoginCompleteResponse>> {
-    let kind = intern_provider(&provider).map_err(profile_error)?;
-    if !extra_account_login_supported(&kind) {
-        return Err(profile_error(AuthProfileError::UnsupportedLogin(
-            kind.as_str().to_string(),
-        )));
-    }
+    let kind = login_provider(&provider)?;
     let profile_id = body.profile_id.trim();
     validate_profile_id(profile_id).map_err(profile_error)?;
     let expected_home = extra_account_home(&kind, profile_id).map_err(profile_error)?;
-    let home = match body
-        .home
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    let home = match trimmed_nonempty(body.home.as_deref()) {
         Some(raw) => PathBuf::from(crate::utils::format::expand_tilde_string(raw)),
         None => expected_home.clone(),
     };
@@ -364,7 +330,7 @@ pub async fn login_complete(
             env: BTreeMap::new(),
         },
     )
-    .map_err(|error| AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Config, error))?;
+    .map_err(config_bad_request)?;
 
     tracing::info!(
         profile_id = %profile_id,
@@ -419,15 +385,11 @@ fn parse_auth_profile_patch(value: &Value) -> Result<Option<&str>, AppError> {
     match value {
         Value::Null => Ok(None),
         Value::String(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                Ok(None)
-            } else {
-                if trimmed != DEFAULT_PROFILE_ID {
-                    validate_profile_id(trimmed).map_err(profile_error)?;
-                }
-                Ok(Some(trimmed))
+            let profile_id = trimmed_nonempty(Some(raw));
+            if let Some(profile_id) = profile_id {
+                validate_profile_selection(profile_id)?;
             }
+            Ok(profile_id)
         }
         _ => Err(AppError::bad_request(
             "auth_profile must be a string, empty, or null",
@@ -442,24 +404,21 @@ fn account_payload(
     bindings: &[ProfileBinding],
     usage_by_key: &HashMap<(String, String), Value>,
 ) -> ProviderAuthAccount {
-    let mut bound_agents: Vec<String> = bindings
-        .iter()
-        .filter(|binding| {
-            binding.channel_id.is_none()
-                && binding.provider == provider.as_str()
-                && binding.profile_id == profile_id
-        })
-        .map(|binding| binding.agent_id.clone())
-        .collect();
-    bound_agents.sort();
-    bound_agents.dedup();
-    let mut bound_channels: Vec<String> = bindings
+    let mut bound_agents = Vec::new();
+    let mut bound_channels = Vec::new();
+    for binding in bindings
         .iter()
         .filter(|binding| binding.provider == provider.as_str() && binding.profile_id == profile_id)
-        .filter_map(|binding| binding.channel_id.clone())
-        .collect();
-    bound_channels.sort();
-    bound_channels.dedup();
+    {
+        match &binding.channel_id {
+            None => bound_agents.push(binding.agent_id.clone()),
+            Some(channel_id) => bound_channels.push(channel_id.clone()),
+        }
+    }
+    for bound in [&mut bound_agents, &mut bound_channels] {
+        bound.sort();
+        bound.dedup();
+    }
     let usage = usage_by_key
         .get(&(provider.as_str().to_string(), profile_id.to_string()))
         .map(|entry| ProviderAuthUsage {
@@ -522,6 +481,31 @@ fn refuse_non_auth_target(session: &str) -> Result<(), AppError> {
         )),
         None => Ok(()),
     }
+}
+
+fn validate_profile_selection(profile_id: &str) -> Result<(), AppError> {
+    if profile_id != DEFAULT_PROFILE_ID {
+        validate_profile_id(profile_id).map_err(profile_error)?;
+    }
+    Ok(())
+}
+
+fn login_provider(provider: &str) -> AppResult<ProviderKind> {
+    let kind = intern_provider(provider).map_err(profile_error)?;
+    if !extra_account_login_supported(&kind) {
+        return Err(unsupported_login(&kind));
+    }
+    Ok(kind)
+}
+
+fn unsupported_login(kind: &ProviderKind) -> AppError {
+    profile_error(AuthProfileError::UnsupportedLogin(
+        kind.as_str().to_string(),
+    ))
+}
+
+fn config_bad_request(error: String) -> AppError {
+    AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Config, error)
 }
 
 fn write_error(error: repository::WriteError) -> AppError {

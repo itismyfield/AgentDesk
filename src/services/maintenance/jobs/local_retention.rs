@@ -4,91 +4,38 @@ pub mod db_retention;
 pub mod hang_dump_cleanup {
 
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     use anyhow::Result;
-    pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-    #[derive(Debug, Clone)]
-    pub struct Config {
-        pub logs_dir: PathBuf,
-        pub max_age: Duration,
-    }
+    const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-    impl Config {
-        pub fn default_runtime() -> Self {
-            let logs_dir = crate::config::runtime_root()
-                .map(|root| root.join("logs"))
-                .unwrap_or_else(|| PathBuf::from("logs"));
-            Self {
-                logs_dir,
-                max_age: DEFAULT_MAX_AGE,
-            }
-        }
-    }
-
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct CleanupReport {
-        pub scanned_files: u64,
-        pub deleted_files: u64,
-        pub deleted_bytes: u64,
-        pub errors: u64,
-    }
-
-    pub async fn run(config: Config) -> Result<()> {
-        let report = run_inner(&config)?;
-        tracing::info!(
-            target: "maintenance",
-            job = "storage.hang_dump_cleanup",
-            logs_dir = %config.logs_dir.display(),
-            scanned = report.scanned_files,
-            deleted = report.deleted_files,
-            deleted_bytes = report.deleted_bytes,
-            errors = report.errors,
-            "hang_dump_cleanup completed"
-        );
-        Ok(())
-    }
-
-    pub fn run_inner(config: &Config) -> Result<CleanupReport> {
-        let mut report = CleanupReport::default();
-        if !config.logs_dir.exists() {
-            return Ok(report);
-        }
-
-        let cutoff = SystemTime::now()
-            .checked_sub(config.max_age)
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-
-        let Ok(entries) = std::fs::read_dir(&config.logs_dir) else {
-            return Ok(report);
-        };
-
-        for entry in entries.flatten() {
+    pub async fn run() -> Result<()> {
+        let logs_dir = crate::config::runtime_root()
+            .map(|root| root.join("logs"))
+            .unwrap_or_else(|| PathBuf::from("logs"));
+        let (mut scanned, mut deleted, mut deleted_bytes, mut errors) = (0u64, 0u64, 0u64, 0u64);
+        for entry in std::fs::read_dir(&logs_dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if !is_hang_dump(&path) {
                 continue;
             }
-            report.scanned_files = report.scanned_files.saturating_add(1);
-
-            let Ok(metadata) = entry.metadata() else {
-                report.errors = report.errors.saturating_add(1);
+            scanned += 1;
+            let found = entry
+                .metadata()
+                .and_then(|metadata| Ok((metadata.len(), metadata.modified()?)));
+            let Ok((size, modified)) = found else {
+                errors += 1;
                 continue;
             };
-            let Ok(modified) = metadata.modified() else {
-                report.errors = report.errors.saturating_add(1);
-                continue;
-            };
-            if modified >= cutoff {
+            if !modified.elapsed().is_ok_and(|age| age > MAX_AGE) {
                 continue;
             }
-
-            let size = metadata.len();
             match crate::runtime_layout::remove_file_if_present(&path) {
-                Ok(false) => continue,
+                Ok(false) => {}
                 Ok(true) => {
-                    report.deleted_files = report.deleted_files.saturating_add(1);
-                    report.deleted_bytes = report.deleted_bytes.saturating_add(size);
+                    deleted += 1;
+                    deleted_bytes += size;
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -97,12 +44,21 @@ pub mod hang_dump_cleanup {
                         error = %error,
                         "hang_dump_cleanup: failed to delete file"
                     );
-                    report.errors = report.errors.saturating_add(1);
+                    errors += 1;
                 }
             }
         }
-
-        Ok(report)
+        tracing::info!(
+            target: "maintenance",
+            job = "storage.hang_dump_cleanup",
+            logs_dir = %logs_dir.display(),
+            scanned,
+            deleted,
+            deleted_bytes,
+            errors,
+            "hang_dump_cleanup completed"
+        );
+        Ok(())
     }
 
     fn is_hang_dump(path: &Path) -> bool {

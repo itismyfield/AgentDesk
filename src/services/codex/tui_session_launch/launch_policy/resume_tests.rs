@@ -65,6 +65,12 @@ fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
             .expect("an exact restart resume must reach the actual Herdr argv preparation");
     assert_eq!(command.cwd, root.path());
     let script = session_host::session_temp_path("restart-argv", "sh");
+    let typed = crate::services::herdr_launch::HerdrLaunchCommand {
+        cwd: command.cwd,
+        command: format!("bash {}", crate::services::process::shell_escape(&script)),
+    }
+    .with_exit_status(&prepared.path);
+    assert_eq!(command.command, typed.command);
     let rendered = std::fs::read_to_string(script).unwrap();
     let exec = rendered
         .lines()

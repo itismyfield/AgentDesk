@@ -31,16 +31,17 @@ impl From<String> for RelayFailure {
     }
 }
 
-/// Whether a queued request is resent unchanged after `error`: a 425 always, and a Claude
-/// SessionStart's failed transport or 502/503/504 after a backoff, being transition evidence.
 pub(super) fn retries(provider: &str, event: &str, error: &RelayFailure) -> bool {
     let transport = match error {
         RelayFailure::Status(425) => return true,
         RelayFailure::Status(502..=504) | RelayFailure::Transport(_) => true,
         RelayFailure::Status(_) | RelayFailure::Other(_) => false,
     };
-    let start = HookEventKind::from_path(event) == HookEventKind::SessionStart;
-    if !(provider == "claude" && start && transport) {
+    let transition = matches!(
+        HookEventKind::from_path(event),
+        HookEventKind::SessionStart | HookEventKind::SessionState
+    );
+    if !(provider == "claude" && transition && transport) {
         return false;
     }
     std::thread::sleep(TRANSPORT_RETRY_BACKOFF);

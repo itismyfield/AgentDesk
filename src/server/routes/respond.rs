@@ -11,13 +11,23 @@ use sqlx::PgPool;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 
-pub(super) type Reply = (StatusCode, Json<Value>);
+pub(super) type Reply<T = Value> = (StatusCode, Json<T>);
 
 pub(super) const POOL_UNAVAILABLE: &str = "postgres pool unavailable";
 
 /// `{"error"}` with `status`; the body is the shared `utils::api` error body.
 pub(super) fn error(status: StatusCode, error: impl std::fmt::Display) -> Reply {
     (status, crate::utils::api::bad_request(error).1)
+}
+
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+pub(super) fn trimmed_nonempty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
@@ -27,7 +37,7 @@ pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
     }
 }
 
-pub(super) fn ok(body: Value) -> Reply {
+pub(super) fn ok<T>(body: T) -> Reply<T> {
     (StatusCode::OK, Json(body))
 }
 

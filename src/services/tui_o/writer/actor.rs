@@ -58,6 +58,7 @@ pub struct Undelivered {
     pub unsealed: usize,
     /// Active sources whose spooled cursor is behind the file's length.
     pub uncaptured: usize,
+    pub torn_tails: Vec<crate::services::tui_o::shadow::SourceId>,
     /// Binds past the checkpoint not applied yet, and sources whose start waits on an operator.
     pub binding_pending: usize,
     /// The last read that had asked when this poll began; a read takes only a poll begun after it.
@@ -750,13 +751,22 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let prepared = usize::from(store.ledger().unresolved().is_some());
         let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
         let mut uncaptured = self.sources.unattached_children(store)?;
+        let mut torn_tails = Vec::new();
         let mut captured = Vec::new();
         for cursor in store
             .cursors()
             .filter(|cursor| !cursor.retired && !self.sources.is_parked(&cursor.source))
         {
             let len = std::fs::metadata(&cursor.source.path).ok()?.len();
-            uncaptured += usize::from(cursor.captured_through < len);
+            if cursor.captured_through < len {
+                uncaptured += 1;
+                if self
+                    .sources
+                    .torn_tail(&cursor.source, cursor.captured_through, len)
+                {
+                    torn_tails.push(cursor.source.clone());
+                }
+            }
             captured.push((
                 cursor.source.path.clone(),
                 (cursor.source.dev, cursor.source.ino),
@@ -778,6 +788,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             prepared,
             unsealed,
             uncaptured,
+            torn_tails,
             binding_pending: unapplied.saturating_add(waiting.count()),
             asked,
             verified_work: self.verified.as_ref().map_or(0, |log| log.work.len()),

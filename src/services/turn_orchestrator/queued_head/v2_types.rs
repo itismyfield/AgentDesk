@@ -31,7 +31,7 @@ pub mod previous_v2;
 pub(crate) mod retry_wait;
 pub mod rotation;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
     HeadInjection,
     EffortRestart,
@@ -39,6 +39,8 @@ pub enum DriveBlock {
     OutstandingClaim,
     #[cfg(unix)]
     RetryWait,
+    #[cfg(unix)]
+    TurnRunning,
 }
 
 #[cfg(unix)]

@@ -23,7 +23,6 @@ pub struct AgentTurnSession {
     pub effective_active_dispatch_id: Option<String>,
     pub is_working: bool,
     pub turn_nonce: Option<String>,
-    /// Why the session may not be probed or captured by its tmux name, if it may not.
     pub host_unsupported: Option<String>,
     #[cfg(unix)]
     pub herdr_stop: Option<AgentHerdrStop>,
@@ -164,7 +163,6 @@ fn select_agent_turn_session(sessions: &[AgentTurnSession]) -> Option<AgentTurnS
         .cloned()
 }
 
-/// Every row's effective session state, in the rows' recency order.
 fn resolve_agent_turn_sessions(rows: Vec<AgentTurnSessionRow>) -> Vec<AgentTurnSession> {
     let mut resolver = SessionActivityResolver::new();
     rows.into_iter()

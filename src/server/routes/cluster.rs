@@ -66,54 +66,44 @@ pub async fn list_nodes(
     match node_registry::list_worker_nodes(pool, lease_ttl_secs).await {
         Ok(mut nodes) => {
             for node in &mut nodes {
-                crate::services::cluster::readiness::attach_diagnostics(node);
-                node["forwarding_diagnostics"] =
-                    crate::services::session_forwarding::probe::diagnostics(
-                        &state.config.cluster,
-                        node,
-                        state.cluster_instance_id.as_deref(),
-                    );
+                readiness::attach_diagnostics(node);
+                node["forwarding_diagnostics"] = probe::diagnostics(
+                    &state.config.cluster,
+                    node,
+                    state.cluster_instance_id.as_deref(),
+                );
             }
-            let forward_context =
-                crate::services::session_forwarding::ForwardCallerContext::from(&state.0);
-            crate::services::session_forwarding::probe::build_witness::attach(
-                &forward_context,
-                &mut nodes,
-            )
-            .await;
-            let (session_owners, session_owner_error) =
-                match crate::services::dispatched_sessions::list_dispatched_sessions_pg(pool, false)
+            let forward_context = ForwardCallerContext::from(&state.0);
+            probe::build_witness::attach(&forward_context, &mut nodes).await;
+            let sessions =
+                crate::services::dispatched_sessions::list_dispatched_sessions_pg(pool, false)
                     .await
-                {
-                    Ok(mut sessions) => {
+                    .map(|mut sessions| {
                         session_routing::enrich_session_owner_routing(
                             &mut sessions,
                             state.cluster_instance_id.as_deref(),
                             &nodes,
                         );
-                        session_routing::attach_active_session_counts_to_worker_nodes(
-                            &mut nodes, &sessions,
-                        );
-                        (
-                            session_routing::summarize_session_owner_routing(&sessions),
-                            None,
-                        )
-                    }
-                    Err(error) => {
+                        sessions
+                    })
+                    .map_err(|error| {
                         tracing::warn!("failed to load active session owner summary: {error}");
-                        session_routing::attach_active_session_counts_to_worker_nodes(
-                            &mut nodes,
-                            &[],
-                        );
-                        (
-                            json!({"total_active_sessions": null}),
-                            Some(json!({
-                                "code": "session_owner_summary_unavailable",
-                                "message": "active session owner summary unavailable",
-                            })),
-                        )
-                    }
-                };
+                        json!({
+                            "code": "session_owner_summary_unavailable",
+                            "message": "active session owner summary unavailable",
+                        })
+                    });
+            session_routing::attach_active_session_counts_to_worker_nodes(
+                &mut nodes,
+                sessions.as_deref().unwrap_or_default(),
+            );
+            let (session_owners, session_owner_error) = match sessions {
+                Ok(sessions) => (
+                    session_routing::summarize_session_owner_routing(&sessions),
+                    None,
+                ),
+                Err(error) => (json!({"total_active_sessions": null}), Some(error)),
+            };
             Ok((
                 StatusCode::OK,
                 Json(json!({
