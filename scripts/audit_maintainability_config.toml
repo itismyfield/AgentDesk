@@ -32,6 +32,3 @@
 # RAISING a ceiling admits more residue and is forbidden (#4269) — migrate the
 # tests with the production code instead.
 [parent_test_residue]
-# turn_finalizer.rs is itself a production giant (1048 prod LoC) carrying a
-# 3992-line inline test module (ratio ~3.8x). Freeze pending test migration.
-"src/services/discord/turn_finalizer.rs" = 3992

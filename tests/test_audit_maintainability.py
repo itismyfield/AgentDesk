@@ -2021,23 +2021,23 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
     def test_real_mapping_classifies_pure_leaf_overrides(self) -> None:
         provider = "src/adk_runtime_lib.rs::crate::services::provider"
         application = "src/adk_engine_lib.rs::crate::services::routines"
-        discord, restart_mode, terminal_proof = map(self._node, (
-            "services::discord::transport", "services::discord::restart_mode",
+        discord, session_identity, terminal_proof = map(self._node, (
+            "services::discord::transport", "services::discord::session_identity",
             "cli::restart_terminal_proof"))
         graph = self._graph()
-        graph["nodes"] = [provider, discord, restart_mode, terminal_proof, application]
+        graph["nodes"] = [provider, discord, session_identity, terminal_proof, application]
         graph["edges"] = [{"source": source, "target": target, "kind": "path", "sites": ["src/fixture.rs:1"]}
-                          for source, target in ((provider, restart_mode), (discord, terminal_proof),
-                                                 (restart_mode, provider), (terminal_proof, application))]
+                          for source, target in ((provider, session_identity), (discord, terminal_proof),
+                                                 (session_identity, provider), (terminal_proof, application))]
         graph["occurrence_projection"] = [{key: edge[key] for key in ("source", "target", "kind")} | {"count": 1}
                                           for edge in graph["edges"]]
         result = self.project(graph, self.baselines.load_mapping(REPO_ROOT))
         classified = {row["module"]: row["layer"] for row in result["classifications"]}
-        for module, layer in ((restart_mode, "vocabulary"), (terminal_proof, "foundation")):
+        for module, layer in ((session_identity, "vocabulary"), (terminal_proof, "foundation")):
             with self.subTest(module=module):
                 self.assertEqual(classified[module], layer)
         self.assertEqual({(row["source"], row["target"]) for row in result["reverse_dependencies"]},
-                         {(restart_mode, provider), (terminal_proof, application)})
+                         {(session_identity, provider), (terminal_proof, application)})
 
     def test_baseline_writer_rejects_crlf_replay_without_changing_bytes(self) -> None:
         payload = self.snapshot(self._graph(), self._mapping(), "a" * 40)

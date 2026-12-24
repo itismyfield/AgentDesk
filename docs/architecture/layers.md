@@ -25,9 +25,9 @@ rank로 가는 정본 edge는 역방향 의존으로 기록한다. 미분류 end
 논리 위치와 무관하게 adapter다. 혼재 모듈도 본체의 책임을 검토하고,
 책임이 다른 하위 모듈은 긴 prefix로 구분한다. 아직 검토하지 않았거나
 책임을 정하지 못한 모듈은 사유와 함께 미분류로 남긴다.
-`domain::lifecycle`이 재시작 mode enum·정적 변환을 소유하며 vocabulary다.
+`domain::lifecycle`은 stale turn 유예 시간 상수만 소유하며 vocabulary다.
 `domain::memory`(vocabulary)가 memory backend 값·기본값을, `utils::discord`(foundation)가 token hash 계산을 소유하고 `services::discord::settings`는 둘을 재노출한다.
-`services::discord::restart_mode`는 같은 타입을 재노출하는 vocabulary 호환 shim이고,
+`services::discord::session_identity`는 domain의 같은 타입을 재노출하는 vocabulary 호환 경계이고,
 `cli::restart_terminal_proof`의 nonce·경로·파일 증거 판정은 foundation이다.
 두 leaf는 부모의 Discord/최종 조립 책임보다 긴 prefix 규칙으로 분류한다.
 모든 규칙의 이유와 `file:line` 근거는 TOML에 있으며, 미분류 모듈의 전체 목록은
@@ -264,16 +264,9 @@ C3 squash 결과는 검토한 C3 accepted의 매핑·부채 records·zero-rule�
 
 ### Lifecycle 값 소유권 이동
 
-`InflightRestartMode`의 실제 소유는 `domain::lifecycle`이다. 두 variant와 serde 이름,
-수치 1/2, invalid→None, label은 기존 정의와 동일하다. Discord root와
-`services::discord::restart_mode`는 같은 타입을 위에서 아래로 재노출한다.
-domain은 services 실행 타입을 참조하지 않으며 기존 known 층과 rank는 유지한다.
-
-`services::provider`의 4참조, `services::queue`의 2참조,
-`services::turn_lifecycle`의 1참조만 정본 경로로 바꿨다.
-시작 소스 e285a5cff1의 W595/G878에서 W588/G871로 줄었고,
-각 source의 canonical target도 restart_mode에서 domain::lifecycle로 이동했다.
-내부 legacy 소비자 경로와 CancelToken의 AtomicU8·0 sentinel·Relaxed ordering은 유지한다.
+재시작 mode enum `InflightRestartMode`는 정본을 `domain::lifecycle`로 옮긴 뒤,
+#7651에서 옛 중계와 함께 enum·재노출 모듈·CancelToken 필드를 모두 지웠다.
+`domain::lifecycle`에는 stale turn 유예 시간 상수만 남았고 층과 rank는 그대로다.
 동일하면 검토된 C4 canonical과 C3·C4 기록을 보존하여 충돌을 풀고, 다르면 `DESIGN_DELTA`로 멈춘다.
 새 병합 source anchor에서 `--update-reductions`와 일반 `--check`를 실행하며, 과거 C3 매핑으로 C4 편입을 다시 승인하지 않는다.
 C5·C6도 이전 조각의 실제 squash와 검토한 accepted를 대조하는 같은 착지 절차를 적용한다.
