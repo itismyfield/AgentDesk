@@ -217,11 +217,10 @@ pub(super) fn parsed<T: std::str::FromStr>(id: &Option<String>) -> Result<T, Err
     id.ok_or_else(|| "decision publication id unavailable".into())
 }
 
-pub(super) async fn open_thread(
-    registry: &dyn DecisionRuntime,
+pub(super) async fn read_thread(
     http: &discord::Http,
     request: &RequestRow,
-) -> Result<discord::ChannelId, Error> {
+) -> Result<discord::GuildChannel, Error> {
     let thread: discord::ChannelId = parsed(&request.publication.forum_thread_id)?;
     let discord::Channel::Guild(current) = thread.to_channel(http).await? else {
         return Err("decision thread unavailable".into());
@@ -229,6 +228,14 @@ pub(super) async fn open_thread(
     if current.parent_id.map(|id| id.to_string()) != request.publication.forum_id {
         return Err("decision thread moved".into());
     }
+    Ok(current)
+}
+
+pub(super) async fn open_thread(
+    registry: &dyn DecisionRuntime,
+    current: discord::GuildChannel,
+) -> Result<discord::ChannelId, Error> {
+    let thread = current.id;
     if (current.thread_metadata).is_some_and(|thread| thread.archived || thread.locked) {
         let open = discord::EditThread::new().archived(false).locked(false);
         thread
@@ -295,7 +302,7 @@ async fn render(
     if request.rendered.as_deref() == Some(text.as_str()) {
         return parsed(&request.publication.forum_thread_id);
     }
-    let thread = open_thread(registry, http, request).await?;
+    let thread = open_thread(registry, read_thread(http, request).await?).await?;
     let disabled = request.lifecycle != Lifecycle::Open;
     let starter = parsed(&request.publication.forum_message_id)?;
     let mentions = discord::CreateAllowedMentions::new();
