@@ -425,9 +425,15 @@ printf '%s\n' '{}'"#,
 
 #[tokio::test]
 async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply() {
-    for tail in ["결론", ""] {
-        let middle = [runs("git status"), says("Part two."), thinks(SECOND)];
-        let mut turn = Resumed::with_updates(&middle, &[says(tail), stops("end_turn")]).await;
+    for (tail, wrapped) in [("결론", false), ("", false), ("결론", true)] {
+        let mut middle = vec![runs("git status"), says("Part two."), thinks(SECOND)];
+        let finish = if wrapped {
+            middle.insert(0, says("\n[System Message]:\ninternal"));
+            format!("\n[End System Message]\nCurrent local time: 09:30\n{tail}")
+        } else {
+            tail.to_owned()
+        };
+        let mut turn = Resumed::with_updates(&middle, &[says(&finish), stops("end_turn")]).await;
         turn.proceed();
         let read = async || {
             output::recorded_prompt(&turn.relay_dir, &turn.header, turn.turn.lease.key)
@@ -447,19 +453,22 @@ async fn acp_posts_text_before_tools_and_thoughts_then_only_the_remaining_reply(
             .iter()
             .map(|(_, text)| text.trim())
             .collect::<Vec<_>>();
-        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert_eq!(texts.len(), if wrapped { 3 } else { 4 }, "{texts:?}");
         assert_eq!(texts[1], "Part one.");
         assert!(texts[2].contains("git status"));
-        assert_eq!(texts[3], "Part two.");
+        assert_eq!(texts.get(3).copied(), (!wrapped).then_some("Part two."));
         turn.proceed();
         (&mut turn.running).await.unwrap().unwrap();
         turn.settle().await;
         let second = thought(SECOND);
-        let mut expected = vec!["Part one.", "git status", "Part two.", &second];
+        let mut expected = vec!["Part one.", "git status"];
+        expected.extend((!wrapped).then_some("Part two."));
+        expected.push(&second);
         expected.extend(Some(tail).filter(|tail| !tail.is_empty()));
         let (shown, stored) = turn.shown_and_stored();
         assert_eq!(shown, expected);
-        assert_eq!(stored, Some(format!("Part one. Part two.{tail}")));
+        let between = if wrapped { "\n" } else { "Part two." };
+        assert_eq!(stored, Some(format!("Part one. {between}{tail}")));
         let saved = std::fs::read(turn.turn.dir().join("100.json")).unwrap();
         let journal: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(journal["version"], 6, "v5 readers reject posted offsets");
