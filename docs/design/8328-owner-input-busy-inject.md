@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 <!-- doc-path-refs: removed src/services/discord/session_relay_sink/task_notification_context.rs src/services/discord/turn_finalizer/operator_release.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
+<!-- doc-path-refs: removed src/services/codex_tui/busy_inject/screen.rs -->
 
 <!-- doc-path-refs: proposed src/services/claude_tui/hosting/deferred_source.rs src/services/cluster/execution_capacity/channel_lease.rs src/services/tui_input/human_frame/history/v2/key_admit.rs src/services/codex_tui/busy_inject/tab_protocol.rs src/services/discord/recovery_engine/awaiting_echo_boot.rs src/services/discord/router/message_handler/intake_turn/owned_busy/late_start.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/inject.rs src/services/turn_orchestrator/queued_head/v2/awaiting_echo.rs -->
 

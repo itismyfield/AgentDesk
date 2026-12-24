@@ -98,7 +98,7 @@ impl HerdrLaunchHost for Launcher {
         self.rig.run_provider(&context_of(&nonce), false);
         self.rig.foreground(&[PROVIDER]);
         self.rig.show_panes(&[PANE]);
-        self.rig.answer("pane.read", Value::Null);
+        self.rig.show_titles(&[None]);
         self.nonces.lock().unwrap().push(nonce.clone());
         let stamp = |pid, seconds| crate::db::dispatched_sessions::hosted_execution::ProcessStamp {
             pid,
@@ -406,7 +406,6 @@ impl Fixture {
         }
     }
 
-    /// The launched pane runs its provider and shows a ready composer; `None` once the turn ended.
     fn start_provider(&self, launcher: &Launcher, ready: bool) -> Option<String> {
         if !wait_for(&self.finished, "launch evidence", || {
             !launcher.nonces.lock().unwrap().is_empty()
@@ -415,7 +414,7 @@ impl Fixture {
         }
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
         if ready {
-            self.rig.answer("pane.read", screen(READY));
+            self.rig.show_titles(&[Some("work")]);
         }
         Some(nonce)
     }

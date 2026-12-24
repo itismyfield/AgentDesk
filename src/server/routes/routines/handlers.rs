@@ -477,13 +477,19 @@ pub(super) async fn forward_run(
         .cluster_instance_id
         .as_deref()
         .filter(|id| !id.trim().is_empty());
-    let unavailable = || AppError::conflict("routine execution node unavailable");
-    let local = local.ok_or_else(unavailable)?;
+    let entry_path = match &entry {
+        ForwardRun::Manual(_) => RunEntryPath::Manual,
+        ForwardRun::Hook(_, _) => RunEntryPath::Hook,
+    };
+    let unavailable = |reason| {
+        entry_path.record_unavailable(id, reason);
+        AppError::conflict("routine execution node unavailable")
+    };
+    let local = local.ok_or_else(|| unavailable("local_instance_unconfigured"))?;
     let target = super::helpers::run_target(state, store, placement, local)
         .await
         .map_err(store_error)?
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(unavailable)?;
+        .map_err(unavailable)?;
     if let Err(error) = enforce_receiver_fence(headers, Some(&target), Some(local)) {
         return Ok(Some(error.into_response()));
     }
@@ -491,6 +497,10 @@ pub(super) async fn forward_run(
     let peer = match resolve_forward_target(&context, Some(&target), store.pool()).await {
         ForwardResolution::Local => return Ok(None),
         ForwardResolution::Unavailable { status, body } => {
+            entry_path.record_unavailable(
+                id,
+                body["code"].as_str().unwrap_or("forwarding_unavailable"),
+            );
             return Ok(Some((status, Json(body)).into_response()));
         }
         ForwardResolution::Forward(peer) => peer,

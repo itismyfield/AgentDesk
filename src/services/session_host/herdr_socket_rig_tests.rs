@@ -195,6 +195,12 @@ fn workspace_renamed(request: &Value) -> Value {
     }})
 }
 
+fn pane_titled(title: Option<&str>) -> Value {
+    json!({"type": "pane_info", "pane": {"pane_id": PANE, "terminal_id": "t1",
+        "workspace_id": "w1", "tab_id": "w1:1", "focused": false, "agent_status": "idle",
+        "revision": 7, "terminal_title": title}})
+}
+
 fn reply(request: &Value, answers: &Answers) -> Value {
     let method = request["method"].as_str().unwrap_or("");
     if let Some(results) = answers.lock().unwrap().get_mut(method) {
@@ -211,6 +217,7 @@ fn reply(request: &Value, answers: &Answers) -> Value {
             "pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER,
             "foreground_processes": [{"pid": PROVIDER, "name": "claude"}]
         }}),
+        "pane.get" => pane_titled(Some("work")),
         _ => json!({"type": "ok"}),
     };
     json!({"id": request["id"], "result": result})
@@ -483,6 +490,10 @@ impl HerdrRig {
                 "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
             }}),
         );
+    }
+
+    pub fn show_titles(&self, titles: &[Option<&str>]) {
+        self.answer_sequence("pane.get", titles.iter().copied().map(pane_titled));
     }
 
     /// Every later snapshot is complete and lists exactly `panes`.

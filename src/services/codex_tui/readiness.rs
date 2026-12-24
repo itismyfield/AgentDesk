@@ -20,6 +20,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{self as context, Bindi
 const QUIET: Duration =
     Duration::from_secs(crate::services::tui_turn_state::STALE_USER_SUBMITTED_RECLAIM_SECS as u64);
 const EVIDENCE_TTL: chrono::Duration = chrono::Duration::hours(24);
+const APPROVAL_TITLE_LAG: chrono::Duration = chrono::Duration::seconds(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -68,6 +69,7 @@ struct Key {
 struct Evidence {
     stop: Option<(String, DateTime<Utc>)>,
     prompt: Option<(String, DateTime<Utc>)>,
+    permission: Option<(String, DateTime<Utc>)>,
 }
 
 static EVIDENCE: LazyLock<Mutex<HashMap<Key, Evidence>>> = LazyLock::new(Default::default);
@@ -76,8 +78,6 @@ fn evidence() -> std::sync::MutexGuard<'static, HashMap<Key, Evidence>> {
     EVIDENCE.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Keeps a Codex Stop or UserPromptSubmit hook as evidence of the turn it names: only one with an
-/// accepted binding, the execution's own stored context and a publish time inside that execution.
 pub(crate) fn note_hook(
     accepted: bool,
     provider: &str,
@@ -86,10 +86,11 @@ pub(crate) fn note_hook(
     context: Option<&BindingContext>,
     published: Option<DateTime<Utc>>,
 ) {
-    if !accepted
-        || provider != "codex"
-        || !matches!(kind, HookEventKind::Stop | HookEventKind::UserPromptSubmit)
-    {
+    let kept = matches!(
+        kind,
+        HookEventKind::Stop | HookEventKind::UserPromptSubmit | HookEventKind::PermissionRequest
+    );
+    if !accepted || provider != "codex" || !kept {
         return;
     }
     let (Some(ctx), Some(at)) = (context, published) else {
@@ -138,6 +139,15 @@ pub fn stop_hook_matches(
         .is_some_and(|known| stop_matches(known, turn, activity))
 }
 
+pub fn permission_asked(path: &Path, nonce: &str) -> bool {
+    let key = Key::new(Some(nonce.to_owned()), path.to_path_buf());
+    let state = evidence();
+    state
+        .get(&key)
+        .and_then(|known| known.permission.as_ref())
+        .is_some_and(|(_, seen)| Utc::now().signed_duration_since(*seen) < APPROVAL_TITLE_LAG)
+}
+
 fn stop_matches(known: &Evidence, turn: &str, activity: Option<DateTime<Utc>>) -> bool {
     known.stop.as_ref().is_some_and(|(stopped, seen)| {
         stopped == turn && activity.is_none_or(|activity| activity <= *seen)
@@ -157,7 +167,7 @@ pub fn stop_hook_for_tests(path: &Path, nonce: &str, turn: &str, at: DateTime<Ut
 fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
     let mut state = evidence();
     state.retain(|_, entry| {
-        [&entry.stop, &entry.prompt]
+        [&entry.stop, &entry.prompt, &entry.permission]
             .into_iter()
             .flatten()
             .any(|(_, seen)| at.signed_duration_since(*seen) < EVIDENCE_TTL)
@@ -165,6 +175,7 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
     let entry = state.entry(key).or_default();
     let slot = match kind {
         HookEventKind::Stop => &mut entry.stop,
+        HookEventKind::PermissionRequest => &mut entry.permission,
         _ => &mut entry.prompt,
     };
     // A late hook of an older turn never replaces a newer one.

@@ -60,7 +60,6 @@ impl CodexPane {
             hosted: None,
         };
         pane.set("rollout.jsonl", rollout);
-        pane.show("busy_empty.ansi");
         let program = pane.path("tmux");
         let script = RETIRED_EXECUTOR.replace("@D@", &pane.dir.path().display().to_string());
         pane.set("tmux", &script);
@@ -89,7 +88,6 @@ impl CodexPane {
             &self.session(),
         )
         .await;
-        host.screen(&fs::read_to_string(self.path("cap.before")).unwrap());
         let dir = self.dir.path().to_owned();
         let mut body = String::new();
         let mut count = 0;
@@ -148,16 +146,6 @@ impl CodexPane {
         {
             host.unanswered_after(1);
         }
-    }
-
-    /// The pane before any paste shows this captured Codex screen.
-    fn show(&self, fixture: &str) {
-        let dir =
-            Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
-        self.set(
-            "cap.before",
-            &fs::read_to_string(dir.join(fixture)).unwrap(),
-        );
     }
 
     fn tmux_calls(&self) -> usize {

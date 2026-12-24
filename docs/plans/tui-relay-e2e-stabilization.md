@@ -25,7 +25,7 @@
 | Surface | 파일:라인 | 핵심 |
 |---|---|---|
 | Claude input | `src/services/claude_tui/input.rs:88-100` | `plan_prompt_submit`, paste 1800자, control char **reject** |
-| Codex input | `src/services/codex_tui/input.rs:1-100` | rounded-box composer, fresh=120s/followup=45s |
+| Codex input | `src/services/codex/herdr_turn.rs`, `src/services/codex_tui/signal.rs` | 화면을 읽지 않음. 새 세션은 창 제목을 15초까지 기다리고, 떠 있는 세션에는 바로 넣음 |
 | Notification strip | `format_ssh_direct_prompt_notification` @ `session_notice/injected_prompt_policy.rs`, `strip_terminal_controls` @ `tui_task_card.rs` | 표시용 control char strip — #2699 |
 | Claude tail | `src/services/claude_tui/transcript_tail.rs` + `tui_prompt_relay.rs:247,373,584,631` | offset JSON, rehydrate grace |
 | Codex tail | `src/services/codex_tui/rollout_tail.rs` | composer_ready, tool deadline 5m |

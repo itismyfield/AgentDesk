@@ -65,7 +65,6 @@ pub(crate) enum Protocol {
         post_paste_settle: std::time::Duration,
     },
     Codex,
-    GuardedCodex,
 }
 
 pub(crate) enum Step<'a> {
@@ -250,7 +249,6 @@ impl Plan<'_> {
             return Err(InputRun::Cancelled { confirmed: 0 });
         }
         self.outcome.enter_attempted |= enter;
-        self.outcome.composer_mutated |= self.protocol == Protocol::GuardedCodex && key.is_none();
         if claude {
             self.written = self.gate.writes() + 1;
         }

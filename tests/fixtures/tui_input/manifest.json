@@ -40,9 +40,5 @@
       "source": "i6325-design-v3-I-r6.md RX:209",
       "records": 1
     }
-  ],
-  "pane_files": [
-    "codex-idle-dim.ansi"
-  ],
-  "pane_source": "src/services/codex_tui/input.rs existing current_codex_idle_pane_uses_dim_evidence_to_override_plain_draft; workspace display replaced with /fixture/workspace"
+  ]
 }

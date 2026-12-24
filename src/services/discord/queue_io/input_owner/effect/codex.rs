@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::{Cause, Completion, Leaf, NoKey, Wait, refused};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
-use crate::services::codex_tui::busy_inject as codex_inject;
+use crate::services::codex_tui::{busy_inject as codex_inject, signal};
 use crate::services::discord::queue_io::human_input::CodexLedger;
 use crate::services::session_host::HerdrTarget;
 
@@ -38,8 +38,6 @@ impl CodexInput {
         )))
     }
 
-    /// `inject` on main's request and ledger, its outcome or panic mapped as `run_codex` maps it;
-    /// `probe` reads the pane once a modal refused it.
     fn run(
         &self,
         inject: impl FnOnce(
@@ -97,13 +95,11 @@ impl BusyCodexHerdr {
                 return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
-            let target = self.target.clone();
-            let probe = move || match target.capture_ansi(-80) {
-                Some(capture) if codex_inject::screen::delivery_veto(&capture).is_none() => {
-                    Screen::Ready
-                }
-                Some(_) => Screen::Blocked,
-                None => Screen::Unknown,
+            let (target, rollout) = (self.target.clone(), self.input.rollout.clone());
+            let probe = move || match signal::admit(&target, &rollout) {
+                Ok(()) => Screen::Ready,
+                Err(codex_inject::Veto::Modal) => Screen::Blocked,
+                Err(_) => Screen::Unknown,
             };
             Ok(self
                 .input

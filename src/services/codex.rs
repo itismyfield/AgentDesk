@@ -722,8 +722,7 @@ mod tui_hosting_tests {
 #[cfg(all(test, unix))]
 mod verified_admission_tests {
     use super::herdr_turn::{
-        CodexHerdrPorts, CodexHerdrTurn, execute,
-        verified_support::{verified_composer_for_test, verified_read_for_test},
+        CodexHerdrPorts, CodexHerdrTurn, execute, verified_support::verified_read_for_test,
     };
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedOwner, HostedRecord,
@@ -737,11 +736,11 @@ mod verified_admission_tests {
     };
     use crate::services::provider::CancelToken;
     use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, IdleCodex, KEY, NODE, PANE, SESSION,
+        HerdrRig, IdleCodex, KEY, NODE, SESSION,
     };
     use crate::services::session_host::{EvidenceGap, HerdrTarget};
     use crate::services::tui_prompt_dedupe::binding_context::{self, PreparedIncarnation};
-    use std::{path::Path, sync::Arc, time::Duration};
+    use std::{path::Path, sync::Arc};
 
     struct NoEffects;
 
@@ -937,25 +936,6 @@ mod verified_admission_tests {
         no_pane_mutation(&rig);
         pool.close().await;
         db.drop().await;
-    }
-
-    #[test]
-    fn verified_startup_dialog_error_returns_reason_without_teardown() {
-        let rig = HerdrRig::start();
-        let idle = rig.idle_codex();
-        let _registry = rig.registry_on_this_thread();
-        let target = gate(&idle.row).unwrap();
-        let before = std::fs::read(&idle.context).unwrap();
-        rig.answer("pane.read", serde_json::json!({"type":"pane_read","read":{
-            "pane_id":PANE, "source":"recent_unwrapped", "revision":1, "truncated":false,
-            "text":"Do you trust the files in this folder?\n› 1. Yes, continue\n  2. No, quit\nEnter to confirm"
-        }}));
-        assert_eq!(
-            verified_composer_for_test(&target, Duration::from_millis(250)).unwrap_err(),
-            "herdr turn: a codex modal holds the composer"
-        );
-        assert_eq!(std::fs::read(&idle.context).unwrap(), before);
-        no_pane_mutation(&rig);
     }
 
     #[tokio::test(flavor = "current_thread")]
