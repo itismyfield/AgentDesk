@@ -1950,13 +1950,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     "must retain exact continue-on-error policy", result.stderr
                 )
 
-    def test_hardening_rejects_a_cargo_test_name_filter_in_main(self) -> None:
-        main = MAIN_WORKFLOW.read_text(encoding="utf-8")
+    def test_hardening_rejects_a_cargo_test_name_filter_in_fake_e2e(self) -> None:
+        fake = FAKE_WORKFLOW.read_text(encoding="utf-8")
         whole = "cargo test --bins --test '*' -- --skip _pg"
-        self.assertEqual(main.count(whole), 1)
+        self.assertEqual(fake.count(whole), 1)
         result = self.run_hardening_fixture(
             PR_WORKFLOW.read_text(encoding="utf-8"),
-            {"ci-main.yml": main.replace(whole, "cargo test --bins --test '*' transition -- --skip _pg")},
+            {FAKE_WORKFLOW.name: fake.replace(whole, "cargo test --bins --test '*' transition -- --skip _pg")},
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("carries a name filter ['transition']", result.stderr)
@@ -2601,7 +2601,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             ("nested declarations", "nested libtest declarations must pass validation",
              {"nested_checker": None}),
             ("filtered cargo command", "cargo test commands must not carry a name filter",
-             {"extra_workflows": {MAIN_WORKFLOW.name: MAIN_WORKFLOW.read_text().replace(
+             {"extra_workflows": {FAKE_WORKFLOW.name: FAKE_WORKFLOW.read_text().replace(
                  "cargo test --doc ClaudeBinary", "cargo test --doc ClaudeBinary\n          cargo test --lib ignored", 1)}}),
             ("missing pinned helper", f"missing {helper}", {"missing_file": helper}),
             ("changed pinned helper", f"{helper} content hash mismatch", {"extra_files": {helper: "# changed\n"}}),
