@@ -209,6 +209,25 @@ async fn owes_restart_notice(mailbox: &ChannelMailboxHandle) -> Result<bool, Str
         .await
 }
 
+async fn settle_restart_notices(
+    shared: &Shared,
+    channel: ChannelId,
+    owner: &adk_discord::services::discord::native_owners::ChannelOwner,
+    mailbox: &ChannelMailboxHandle,
+) -> Result<bool, String> {
+    use crate::services::discord::turn_finalizer::active_supply::recover_ended;
+    if let Err(detail) = Box::pin(recover_ended(shared, channel, owner, None)).await {
+        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+    }
+    owner
+        .lock()
+        .await
+        .refresh_restart_notices(mailbox)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    owes_restart_notice(mailbox).await
+}
+
 fn retry_restart_notice(
     shared: &Shared,
     channel: ChannelId,
@@ -244,13 +263,7 @@ fn retry_restart_notice(
             }
             let Some(pool) = &shared.pg_pool else { return };
             let result = async {
-                owner
-                    .lock()
-                    .await
-                    .refresh_restart_notices(&mailbox)
-                    .await
-                    .map_err(|error| format!("{error:?}"))?;
-                if !owes_restart_notice(&mailbox).await? {
+                if !settle_restart_notices(&shared, channel, &owner, &mailbox).await? {
                     return Ok(false);
                 }
                 let http = shared.serenity_http_or_token_fallback();
@@ -303,6 +316,9 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
             recovered_owner = Some(owner);
         }
         if let Some(pool) = pool {
+            if let Some(owner) = &recovered_owner {
+                settle_restart_notices(shared, channel, owner, &mailbox).await?;
+            }
             let http = || shared.serenity_http_or_token_fallback();
             let result = notice::drain(pool, &mailbox, shared.provider.as_str(), channel.get(), Some(&http)).await;
             if let Some(owner) = recovered_owner && owes_restart_notice(&mailbox).await? {

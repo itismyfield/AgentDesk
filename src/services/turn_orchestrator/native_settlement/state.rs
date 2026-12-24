@@ -2270,7 +2270,6 @@ impl ChannelStore {
         for id in live {
             self.retain_native_custody(mailbox, &id).await?;
         }
-        self.refresh_restart_notices(mailbox).await?;
         let previous_epoch: Vec<_> = self
             .settlement()
             .committed
