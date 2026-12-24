@@ -27,6 +27,3 @@ pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
         Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => false,
     }
 }
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod test_support;
