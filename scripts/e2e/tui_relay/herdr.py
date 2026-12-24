@@ -217,14 +217,18 @@ def execution_identity(observation, *, channel, provider):
     return pane, row["nonce"]
 
 
+def measured_turn(observation):
+    return (isinstance(observation, dict) and observation.get("validated") is True
+            and isinstance(observation.get("herdr"), dict) and observation.get("surface") == "GET /api/health/detail"
+            and observation.get("status_surface") == "agentdesk herdr status"
+            and type(observation.get("current_input_holds")) is int and observation["current_input_holds"] == 0)
+
+
 def validate_warm_turn_lineage(evidence, *, channel, provider):
     if not isinstance(evidence, dict) or set(evidence) != {"T1", "T2", "AFTER_CLEAR"}:
         raise assertions.AssertionError("Herdr execution witnesses missing for T1/T2/AFTER_CLEAR")
-    for observation in evidence.values():
-        if (not isinstance(observation, dict) or observation.get("surface") != "GET /api/health/detail"
-                or observation.get("status_surface") != "agentdesk herdr status"
-                or type(observation.get("current_input_holds")) is not int or observation["current_input_holds"] != 0):
-            raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
+    if not all(measured_turn(observation) for observation in evidence.values()):
+        raise assertions.AssertionError("Herdr turn observation lacks detail/CLI evidence")
     first, followup, fresh = (execution_identity(evidence[label], channel=channel, provider=provider)
                               for label in ("T1", "T2", "AFTER_CLEAR"))
     if first != followup:

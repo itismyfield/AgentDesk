@@ -171,12 +171,8 @@ def _judge(
             expected_channel = channel_id or (report or {}).get("channel_id") or (result or {}).get("channel_id")
             if not expected_channel:
                 raise ValueError("target channel missing")
-            for evidence in observations:
-                if (evidence.get("surface") != "GET /api/health/detail" or evidence.get("validated") is not True
-                        or evidence.get("status_surface") != "agentdesk herdr status"
-                        or type(evidence.get("current_input_holds")) is not int
-                        or evidence["current_input_holds"] != 0):
-                    raise ValueError("detail/CLI evidence incomplete")
+            if not all(cell_driver.herdr.measured_turn(evidence) for evidence in observations):
+                raise ValueError("detail/CLI evidence incomplete")
             provider = cell_driver.cell_provider(observed_cell)
             cell_driver.herdr.execution_identity(observations[-1], channel=expected_channel, provider=provider)
             cell_driver.herdr.validate_warm_turn_lineage((result or {}).get("herdr_turn_lineage"),
