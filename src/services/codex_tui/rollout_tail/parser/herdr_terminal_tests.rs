@@ -214,6 +214,26 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     );
 }
 
+#[test]
+fn a_tail_without_its_stop_state_is_refused_before_reading() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), running_turn()).unwrap();
+    for token in [None, Some(Arc::new(CancelToken::new()))] {
+        let (tx, frames) = mpsc::channel();
+        let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
+            file.path(),
+            0,
+            None,
+            tx,
+            token,
+            || true,
+            None,
+        );
+        assert!(read.is_err(), "{read:?}");
+        assert_eq!(frames.try_iter().count(), 0);
+    }
+}
+
 /// A Herdr reply takes a fallback body only from its own turn's completion, never another turn's.
 #[test]
 fn a_herdr_reply_never_takes_another_turns_fallback_body() {
