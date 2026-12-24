@@ -12,12 +12,11 @@ pub(in crate::services::discord) fn set_for_test(channel: ChannelId, delay: Dura
     OVERRIDES.insert(channel, delay);
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) fn of(channel: ChannelId) -> Duration {
-    OVERRIDES.get(&channel).map_or(PRODUCTION, |delay| *delay)
-}
-
-#[cfg(not(all(any(test, feature = "test-support"), unix)))]
-pub(super) fn of(_channel: ChannelId) -> Duration {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    if let Some(delay) = OVERRIDES.get(&channel) {
+        return *delay;
+    }
+    let _ = channel;
     PRODUCTION
 }
