@@ -178,7 +178,7 @@ fn native_busy_modal_and_full_ledger_refuse_without_sending() {
         let rig = rig();
         rig.rig.show_titles(&[Some(title)]);
         if asked {
-            super::super::signal_tests::ask_permission(&rig.idle);
+            super::super::composer_tests::ask_permission(&rig.idle);
         }
         let full = Full::default();
         let (outcome, readies) = attempt(&rig, 240 + index, &full);
