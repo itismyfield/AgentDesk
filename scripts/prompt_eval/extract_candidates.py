@@ -9,14 +9,14 @@ import sys
 
 if __package__:
     from .run_eval import Parser
-    from .adapters import DecisionApiJudge, DecisionDisabledError, JUDGE_QUESTION
+    from .adapters import DecisionApiJudge, DecisionDisabledError
     from .dataset import (
         DecisionUnavailableError, EvalError, MAX_RECORD_BYTES, TURN_ID, external_file_path,
         reject_json_constant, unique_fields,
     )
 else:
     from run_eval import Parser
-    from adapters import DecisionApiJudge, DecisionDisabledError, JUDGE_QUESTION
+    from adapters import DecisionApiJudge, DecisionDisabledError
     from dataset import (
         DecisionUnavailableError, EvalError, MAX_RECORD_BYTES, TURN_ID, external_file_path,
         reject_json_constant, unique_fields,
@@ -150,7 +150,7 @@ def extract_candidates(rows, *, decide):
             "status": "draft", "id": f"draft-{identifier}", "source_turn_id": source,
             "correction_turn_id": correction_id, "input": state["input"],
             "user_correction": state["user_correction"], "must_follow": [state["user_correction"]],
-            "must_avoid": [], "judge_question": JUDGE_QUESTION,
+            "must_avoid": [],
         })
     return drafts
 
