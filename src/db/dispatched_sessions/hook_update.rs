@@ -2,8 +2,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     CanonicalSessionIdentity, HookSessionUpsertError, HookSessionUpsertOutcome, SessionEvidence,
-    SessionIdentityConflictKind, conflict, database_error, key_promotion, preserve_alias,
-    retired_revival_fence,
+    SessionIdentityConflictKind, conflict, database_error, preserve_alias, retired_revival_fence,
 };
 use crate::db::dispatched_sessions::HookSessionUpsert;
 
@@ -12,21 +11,14 @@ pub(super) async fn update_existing(
     target: SessionEvidence,
     params: &HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-    expected_actor: Option<(Option<&str>, Option<&str>)>,
     alias_nonce: Option<&str>,
-    registration: Option<&key_promotion::RegistrationWitness<'_>>,
 ) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
-    update_target(tx, target.id, params, identity, expected_actor, alias_nonce).await?;
-    let session_key = if let Some(witness) = registration {
-        key_promotion::promote_primary(tx, &target, witness).await?
-    } else {
-        preserve_alias(tx, params.session_key, target.id).await?;
-        target.session_key
-    };
+    update_target(tx, target.id, params, identity, alias_nonce).await?;
+    preserve_alias(tx, params.session_key, target.id).await?;
     Ok((
         HookSessionUpsertOutcome {
             inserted: false,
-            session_key,
+            session_key: target.session_key,
         },
         target.id,
     ))
@@ -44,7 +36,6 @@ async fn update_target(
     session_id: i64,
     params: &HookSessionUpsert<'_>,
     identity: Option<CanonicalSessionIdentity<'_>>,
-    expected_actor: Option<(Option<&str>, Option<&str>)>,
     expected_terminal_nonce: Option<&str>,
 ) -> Result<(), HookSessionUpsertError> {
     let terminal_actor_fenced = expected_terminal_nonce.is_some();
@@ -88,9 +79,7 @@ async fn update_target(
             END,
             last_heartbeat = NOW()
          WHERE id = $1
-           AND (NOT $18 OR (active_turn_nonce IS NOT DISTINCT FROM $19
-                            AND status IS NOT DISTINCT FROM $20))
-           AND (NOT $21 OR active_turn_nonce IS NOT DISTINCT FROM $22)
+           AND (NOT $18 OR active_turn_nonce IS NOT DISTINCT FROM $19)
            AND ",
         retired_revival_fence!(),
     ))
@@ -111,15 +100,12 @@ async fn update_target(
     .bind(params.raw_provider_session_id)
     .bind(params.turn_start_nonce)
     .bind(params.dispatched_origin)
-    .bind(expected_actor.is_some())
-    .bind(expected_actor.and_then(|(_, nonce)| nonce))
-    .bind(expected_actor.and_then(|(status, _)| status))
     .bind(terminal_actor_fenced)
     .bind(expected_terminal_nonce)
     .execute(&mut **tx)
     .await
     .map_err(database_error)?;
-    if updated.rows_affected() == 0 && (expected_actor.is_some() || terminal_actor_fenced) {
+    if updated.rows_affected() == 0 && terminal_actor_fenced {
         return Err(actor_state_changed());
     }
     Ok(())

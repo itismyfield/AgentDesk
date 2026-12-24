@@ -22,7 +22,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 .store(true, std::sync::atomic::Ordering::Release);
             let (channel, message) = (
                 ChannelId::new(7_340_504),
-                MessageId::new(100_000_000_839_804),
+                poise::serenity_prelude::MessageId::new(100_000_000_839_804),
             );
             let mailbox = shared.mailbox(channel);
             let persistence =
@@ -64,15 +64,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 Some(ingress::Intake::Accepted),
             );
             let mut report = ClearReport::default();
-            discard_waiting(
-                &shared,
-                &shared.provider,
-                channel,
-                &shared.provider.build_tmux_session_name("recovery-discard"),
-                &BTreeSet::new(),
-                &mut report,
-            )
-            .await;
+            discard_waiting(&shared, &shared.provider, channel, &mut report).await;
             let reactions: Vec<_> = shared
                 .turn_view_reconciler
                 .ops()
@@ -110,15 +102,7 @@ async fn the_recovery_discard_settles_each_removed_origin_pg() {
     admitted.await.unwrap();
 
     let mut report = ClearReport::default();
-    discard_waiting(
-        &shared,
-        &provider,
-        channel,
-        &shared.provider.build_tmux_session_name("recovery-discard"),
-        &BTreeSet::new(),
-        &mut report,
-    )
-    .await;
+    discard_waiting(&shared, &provider, channel, &mut report).await;
     let sql = "SELECT turn_id, terminal_outcome FROM turns WHERE channel_id = $1";
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(sql)
         .bind(channel.get().to_string())

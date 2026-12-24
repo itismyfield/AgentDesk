@@ -1,5 +1,3 @@
-//! Cached, authenticated reachability through the same pinned trusted target
-//! as session control. Registry advertisements never grant transport trust.
 use super::{ForwardCallerContext, trusted_request, trusted_target::build_trusted_target};
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -9,7 +7,6 @@ use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 
 const TTL_MS: i64 = 45_000;
-// Retry before cached evidence expires; the HTTP budget leaves time for trust resolution.
 const PROBE_INTERVAL: Duration = Duration::from_secs(15);
 const PROBE_DEADLINE: Duration = Duration::from_secs(3);
 const HTTP_DEADLINE: Duration = Duration::from_secs(2);

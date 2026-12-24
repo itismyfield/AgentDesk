@@ -13,7 +13,7 @@ use super::{
     VALVE_CLEARED_DISPATCH_MARKER_GRACE, apply_queue_exit_feedback, automatic_queue_progression,
     load_channel_pending_dispatch_marker, mailbox_finish, mailbox_has_blocking_active_turn,
     queue_io, queue_persistence_context, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
+    schedule_deferred_idle_queue_kickoff_immediate, task_supervisor,
 };
 use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
@@ -82,15 +82,6 @@ pub fn idle_queue_snapshot_has_kickable_backlog(
     !blocked_by_real_turn
         && snapshot.recovery_started_at.is_none()
         && idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel_id, snapshot)
-        // #3154: while a deferred synthetic turn-start is pending for this
-        // channel, the per-channel worker is waiting for the prior turn to
-        // finalize before claiming. Do NOT kick normal queued work in the
-        // meantime — that would re-introduce the very turn-interleave this fix
-        // serializes away.
-        && !tui_direct_pending_start::pending_synthetic_start_blocks_idle_kickoff(
-            provider.as_str(),
-            channel_id.get(),
-        )
 }
 
 pub async fn idle_queue_channel_has_kickable_backlog(

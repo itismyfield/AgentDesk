@@ -132,7 +132,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "TUI O activation and retired panel boot wiring": (
         "scripts/check_tui_o_admission.py",
         "tests/test_check_tui_o_admission.py",
-        "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,
     ),
     "Config snapshot disk-reader zero guard": (

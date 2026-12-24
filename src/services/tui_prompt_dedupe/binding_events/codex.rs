@@ -21,8 +21,6 @@ fn log_path(channel: u64) -> io::Result<Option<PathBuf>> {
     Ok(events_dir()?.map(|root| root.join(format!("{channel}.log"))))
 }
 
-mod observation;
-pub use observation::observe_channel;
 mod commit;
 #[cfg(unix)]
 pub mod settled;
@@ -32,7 +30,7 @@ pub use commit::commit_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use commit::{after_companion_for_tests, corrupt_companion_candidate_for_tests};
 pub use commit::{commit_claim_published, commit_executed_resume_published};
-pub(crate) use terminal::{SettledCompanions, terminal_pending_at_seq};
+pub(crate) use terminal::terminal_pending_at_seq;
 
 fn history(channel: u64, tmux: &str, nonce: &str) -> io::Result<Vec<BindingEvent>> {
     let mut events = binding_events_since(channel, 0)?;
@@ -435,11 +433,6 @@ fn ownership_record<T>(
 
 fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
     Ok(ownership_log(channel)?.0.records.clone())
-}
-
-fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<Vec<Logged>> {
-    validate_ownership_records(channel, &records)?;
-    Ok(records)
 }
 
 fn validate_ownership_records(channel: u64, records: &[Logged]) -> io::Result<()> {

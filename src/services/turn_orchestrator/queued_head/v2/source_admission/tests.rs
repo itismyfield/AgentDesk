@@ -2,10 +2,9 @@ use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-use crate::services::turn_orchestrator::queued_head::v2::routine_settlement::Disposition;
 use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
 use poise::serenity_prelude::ChannelId;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(crate) fn original(id: u64, text: &str) -> PendingQueueItem {
     serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":7272,
@@ -314,18 +313,8 @@ async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
         .unwrap();
     for n in 0..256 {
         let withdrawn = original(8_000_000_000_000_002_000 + n, "withdrawn before admission");
-        assert_eq!(
-            handle
-                .settle_routine_input(
-                    (namespace.into(), format!("withdrawn-{n}")),
-                    withdrawn,
-                    json!({"origin":"routine"}),
-                    false,
-                )
-                .await
-                .unwrap(),
-            Disposition::Withdrawn
-        );
+        let context = json!({"origin":"routine"});
+        withdraw(&handle, format!("withdrawn-{n}"), withdrawn, context).await;
     }
     drop(handle);
     drop(_registry);
@@ -382,26 +371,15 @@ async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
         handle.v2_admit_ticket(whole.clone(), ticket.into()).await,
         Ok(Admitted::Queued)
     );
-    let withdraw = |n: u64| {
+    let withdrawal = |n: u64| {
         (
             format!("old-withdrawal-{n}"),
             original(7_980_000 + n, "withdrawal"),
         )
     };
     for n in 0..254 {
-        let (ticket, item) = withdraw(n);
-        assert_eq!(
-            handle
-                .settle_routine_input(
-                    (namespace.into(), ticket),
-                    item,
-                    json!({"origin":"routine"}),
-                    false
-                )
-                .await
-                .unwrap(),
-            Disposition::Withdrawn
-        );
+        let (ticket, item) = withdrawal(n);
+        withdraw(&handle, ticket, item, json!({"origin":"routine"})).await;
     }
     drop(handle);
     drop(registry);
@@ -419,19 +397,8 @@ async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
         restored.v2_admission_status(ticket.into()).await,
         Ok(TicketStatus::Committed)
     );
-    let (withdrawal, item) = withdraw(254);
-    assert_eq!(
-        restored
-            .settle_routine_input(
-                (namespace.into(), withdrawal),
-                item,
-                json!({"origin":"routine"}),
-                false
-            )
-            .await
-            .unwrap(),
-        Disposition::Withdrawn
-    );
+    let (last, item) = withdrawal(254);
+    withdraw(&restored, last, item, json!({"origin":"routine"})).await;
     assert_eq!(
         restored.v2_admission_status(ticket.into()).await,
         Ok(TicketStatus::Committed)
@@ -459,15 +426,7 @@ async fn receipt_cap_on_withdrawal_keeps_the_seal() {
     let context = json!({"origin":"headless"});
     receipts.push(Ticket::new(ticket).unwrap().receipt(&input));
 
-    handle
-        .settle_routine_input(
-            ("withdrawal".into(), ticket.into()),
-            input.clone(),
-            context.clone(),
-            false,
-        )
-        .await
-        .unwrap();
+    withdraw(&handle, ticket.into(), input.clone(), context.clone()).await;
     assert_saved_receipt_cap(&fixture_path(channel), &receipts);
 
     handle
@@ -486,7 +445,19 @@ async fn receipt_cap_on_withdrawal_keeps_the_seal() {
     ));
 }
 
-/// The owner's queued texts and admission receipts.
+async fn withdraw(handle: &Handle, ticket: String, input: PendingQueueItem, context: Value) {
+    handle
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let receipt = Ticket::new(&ticket)?.receipt(&input);
+            let mut next = owner.snapshot.clone();
+            next.remember_routine_withdrawal(receipt, (digest(&context), false, None));
+            owner.commit(next)
+        })
+        .await
+        .unwrap();
+}
+
 async fn held(handle: &Handle) -> (Vec<String>, Vec<String>) {
     handle
         .v2_request(|slot| {
@@ -575,14 +546,4 @@ async fn delivered_routines_never_block_an_ordinary_admission_or_its_pending_ret
     assert!(held.last().unwrap().starts_with("tk:run-ab:"), "{held:?}");
     let restored = Owner::adopt(path, NAMESPACE.into()).unwrap();
     assert_eq!(restored.snapshot.admission_receipts, held);
-    let disposition = handle
-        .settle_routine_input(
-            (NAMESPACE.into(), "run-0".into()),
-            known,
-            json!({"run_id":0,"origin":"routine"}),
-            true,
-        )
-        .await
-        .unwrap();
-    assert_eq!(disposition, Disposition::Submitted);
 }

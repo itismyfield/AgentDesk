@@ -63,7 +63,6 @@ mod reply {
         pub(super) generation: u64,
         pub(super) run: Arc<()>,
         pub(super) closed: Option<Closed>,
-        pub(super) prepared: Option<Prepared>,
         pub(super) read_back: Option<ReadBack>,
         pub(super) deny: Option<DenyRecorded>,
     }
@@ -73,27 +72,6 @@ mod reply {
 pub(crate) use reply::Reply;
 #[cfg(any(test, feature = "test-support"))]
 pub use reply::Reply;
-
-mod prepared {
-    use super::*;
-
-    #[derive(Debug)]
-    pub struct Prepared {
-        pub(super) run: Arc<()>,
-        pub(super) floor: NativeFloor,
-    }
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use prepared::Prepared;
-#[cfg(any(test, feature = "test-support"))]
-pub use prepared::Prepared;
-
-impl Prepared {
-    pub(crate) fn floor(&self) -> &NativeFloor {
-        &self.floor
-    }
-}
 
 mod closed {
     use super::*;
@@ -211,21 +189,6 @@ impl Port {
                 _ => format!("{:?}", failure.error),
             })
     }
-
-    pub(crate) fn accepts_prepared(&self, prepared: &Prepared) -> bool {
-        Arc::ptr_eq(&self.run, &prepared.run)
-    }
-
-    pub(crate) fn take_prepared(&self, reply: Reply) -> Result<Prepared, &'static str> {
-        if self.generation != reply.generation || !Arc::ptr_eq(&self.run, &reply.run) {
-            return Err("stale_actor_reply");
-        }
-        let prepared = reply.prepared.ok_or("episode_not_prepared")?;
-        if !Arc::ptr_eq(&self.run, &prepared.run) {
-            return Err("stale_actor_reply");
-        }
-        Ok(prepared)
-    }
 }
 
 impl Receiver {
@@ -238,7 +201,6 @@ impl Receiver {
         writer: &mut ChannelWriter<P, L, A>,
         request: Request,
     ) {
-        let mut prepared = None;
         let mut read_back = None;
         let mut deny = None;
         let mut typed_failure = None;
@@ -251,9 +213,6 @@ impl Receiver {
             match request.operation {
                 #[cfg(any(test, feature = "test-support"))]
                 Operation::Prepare(floor) => {
-                    if let SubmitFloor::NativeFloor(floor) = &floor {
-                        prepared = Some((**floor).clone());
-                    }
                     writer.store().prepare_codex_floor(floor).map(|()| None)
                 }
                 Operation::Capture(intent) => {
@@ -280,11 +239,8 @@ impl Receiver {
                     capture().and_then(|floor| {
                         writer
                             .store()
-                            .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(
-                                floor.clone(),
-                            )))?;
-                        prepared = Some(floor);
-                        Ok(None)
+                            .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(floor)))
+                            .map(|()| None)
                     })
                 }
                 Operation::Close(span) => writer.store().close_codex_episode(*span).map(Some),
@@ -331,10 +287,6 @@ impl Receiver {
             generation: self.generation,
             run: Arc::clone(&self.run),
             closed,
-            prepared: prepared.map(|floor| Prepared {
-                run: Arc::clone(&self.run),
-                floor,
-            }),
             read_back: read_back.map(|projection| ReadBack {
                 run: Arc::clone(&self.run),
                 projection,
@@ -345,32 +297,6 @@ impl Receiver {
             }),
         });
         let _ = request.reply.send(reply);
-    }
-}
-
-impl crate::services::tui_o::writer::host::Readiness {
-    pub(crate) fn with_verified_prepared<T>(
-        &self,
-        channel: u64,
-        prepared: &Prepared,
-        effect: impl FnOnce() -> T,
-    ) -> Result<T, PersistenceReason> {
-        self.with_submission(channel, |port| {
-            Ok(if port.accepts_prepared(prepared) {
-                Ok(effect())
-            } else {
-                Err(PersistenceReason::ActorStale)
-            })
-        })
-        .map_err(|_| PersistenceReason::ActorUnavailable)?
-    }
-
-    pub(crate) fn prepared_reply(
-        &self,
-        channel: u64,
-        reply: Reply,
-    ) -> Result<Prepared, &'static str> {
-        self.with_submission(channel, |port| port.take_prepared(reply))
     }
 }
 

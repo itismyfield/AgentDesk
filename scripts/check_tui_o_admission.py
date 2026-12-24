@@ -16,26 +16,17 @@ RETIRED_IDLE_PRODUCER = re.compile(
     r"|maybe_spawn_claude_idle_response_tail|resume_unpublished|idle_tail_tool_opens|recover_idle_partial_response"
     r"|relay_claude_inputs|replay_codex_inputs)\b"
 )
-CLAIMS = "src/services/tui_o/cutover/channel_gate.rs"
-ADOPTION = "src/services/tui_o/channel_policy/adoption.rs"
-MARK_OWNERS = {"src/services/discord/queue_io/input_owner/ingress.rs": ["admit_raw:mark"]}
 RAW_CLAIM_OWNERS = {
-    "src/services/tui_o/cutover/channel_gate.rs": {"decide_with_snapshot"},
-    "src/services/tui_o/channel_policy/adoption.rs": {"claim_body"},
-    CUTOVER: {"<module>", "claim_for_placement"},
+    CUTOVER: {"claim_for_placement"},
     "src/services/tui_o/writer/host/managed_start.rs": {"start_managed"},
 }
 METHOD = r"claim(?:_body(?:_from)?)?"
 RAW_CLAIM = rf"\bo_owns_tui_output(?:_for_channel_tmux|_for_channel|_for_tmux_session|_with)?(?:_reserving)?\b|\bcandidate\s*\.\s*{METHOD}\s*\("
 DIRECT_CLAIM = re.compile(RAW_CLAIM)
 LOCAL_DIRECT_CLAIM = re.compile(rf"{RAW_CLAIM}|\.\s*{METHOD}\s*\(|::\s*{METHOD}\b")
-MARKS = {
-    "admit": re.compile(r"\b(?:mark_codex_turn_admitted|admit_codex_first)\b"),
-    "mark": re.compile(r"\.\s*(?:mark_turn_admitted|admit_first)\s*\(|::\s*(?:mark_turn_admitted|admit_first)\b"),
-}
 FUNCTION = re.compile(r"\bfn\s+(\w+)")
 BODY_START = re.compile(r"[{;]")
-CANDIDATE = re.compile(r"o_owns_tui_output|\bclaim(?:_body(?:_from)?)?\b|admit_codex_first|mark_codex_turn_admitted|mark_turn_admitted|admit_first")
+CANDIDATE = re.compile(r"o_owns_tui_output|\bclaim(?:_body(?:_from)?)?\b")
 
 
 def function_spans(text):
@@ -61,57 +52,14 @@ def sites(text, spans, pattern):
         yield pos, max(parents, key=lambda span: span[1])[0] if parents else "<module>"
 
 
-def named_body(text, spans, fn):
-    matches = [text[start + 1:end] for name, start, end in spans if name == fn]
-    return matches[0] if len(matches) == 1 else ""
-
-
 def custody_problems(path, text):
     if path in IDLE_RELAY_SOURCES and (retired := RETIRED_IDLE_PRODUCER.search(text)):
         yield f"{path}: retired idle producer {retired[0]} restored"
 
 
-def claim_problems(path, text, spans):
-    def compact(name):
-        return re.sub(r"\s+", "", named_body(text, spans, name))
-
-    if path == CLAIMS:
-        decide = compact("decide_with_snapshot")
-        if not all(token in decide for token in (
-            "ifsnapshot.channels().is_empty(){returnoutside_selection(snapshot,channel_id,ClaimReason::EmptySelection);}",
-            "if!snapshot.channels().contains(&channel_id){returnoutside_selection(snapshot,channel_id,ClaimReason::NonMember);}",
-            "letSome(candidate)=snapshot.candidate(channel_id)else{returnOk(legacy(ClaimReason::NoCandidate));};",
-            "execution.permit.is_err(){ClaimReason::OwnedHeld}",
-            "Some(origin)=>candidate.claim_body_from(channel_id,origin)",
-        )):
-            yield "claim gate reasons no longer follow the actual decision branches"
-    if path == ADOPTION:
-        take = compact("take")
-        claim = compact("claim_body_from")
-        reason = compact("claim_reason")
-        if (not all(token in take for token in (
-                "letmutstate=self.lock();letreason=state.claim_reason();",
-                "if*state==Adoption::Pending{*state=Adoption::Released;", "(state,reason)"))
-                or not all(token in claim for token in (
-                    "let(state,reason)=self.take(channel);letowned=state.owned();",
-                    "self.sends.started.fetch_add(1,Ordering::SeqCst)",
-                    "drop(state);BodyClaimed{owned,send,reason,}"))
-                or not all(f"Self::{state}=>ClaimReason::{value}" in reason for state, value in (
-                    ("Pending", "PendingReleased"), ("Released", "Released"), ("Deferred", "Deferred"),
-                    ("Committed", "OwnedByO"), ("Held", "OwnedHeld")))):
-            yield "claim reason and send must be decided under the same adoption lock"
-
-
 def source_problems(path, text):
     spans = tuple(function_spans(text))
     yield from custody_problems(path, text)
-    yield from claim_problems(path, text, spans)
-    marks = [mark for _, mark in sorted(
-        (pos, f"{owner}:{kind}")
-        for kind, pattern in MARKS.items() for pos, owner in sites(text, spans, pattern)
-    )]
-    if marks != MARK_OWNERS.get(path, []):
-        yield f"turn mark sites: {path} has {marks}, expected {MARK_OWNERS.get(path, [])}"
     pattern = LOCAL_DIRECT_CLAIM if path.startswith("src/services/tui_o/") else DIRECT_CLAIM
     raw = {owner for _, owner in sites(text, spans, pattern)}
     allowed = RAW_CLAIM_OWNERS.get(path, set())
@@ -124,7 +72,7 @@ def source_problems(path, text):
 def main():
     root = Path(__file__).resolve().parent.parent
     files, skipped = validated_scan_files(root, Path("src"), is_basename_test_file)
-    required = MARK_OWNERS.keys() | RAW_CLAIM_OWNERS.keys() | IDLE_RELAY_SOURCES
+    required = RAW_CLAIM_OWNERS.keys() | IDLE_RELAY_SOURCES
     for path in files:
         if path in skipped:
             continue
@@ -138,7 +86,7 @@ def main():
     if required:
         print(f"missing production files: {', '.join(sorted(required))}", file=sys.stderr)
         return 1
-    print("TUI O turn marks and direct claims OK")
+    print("TUI O direct claims OK")
     return 0
 
 

@@ -34,6 +34,7 @@ mod store;
 
 const CONSUMED: &str = "native_consumed";
 const TURN_VIEW_REACTIONS: [char; 7] = ['📬', '📥', '🔄', '⏳', '✅', '⚠', '🛑'];
+const FINAL_INTAKE_REACTIONS: [char; 2] = ['✅', '🛑'];
 const QUEUE_EXIT_FEEDBACK_REACTIONS: [char; 3] = ['🚫', '⌛', '⏏'];
 /// Marks on a message a busy turn's pane took or may have taken; never tracked as turn view state.
 const INJECTION_REACTIONS: [char; 3] = ['⏳', '➕', '❓'];
@@ -870,12 +871,15 @@ impl TurnViewReconciler {
 
     pub fn with_test_deliveries(deliveries: Vec<TurnViewDelivery>) -> Self {
         let reconciler = Self::default();
+        reconciler.queue_test_deliveries(deliveries);
         reconciler
-            .test_deliveries
+    }
+
+    pub fn queue_test_deliveries(&self, deliveries: Vec<TurnViewDelivery>) {
+        self.test_deliveries
             .lock()
             .expect("turn view test delivery lock")
             .extend(deliveries);
-        reconciler
     }
 
     pub fn target_lock_count(&self, target: TurnViewTarget) -> usize {

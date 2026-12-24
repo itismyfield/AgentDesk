@@ -410,7 +410,7 @@ class DormantCensusTests(unittest.TestCase):
         self.assertIn("protected boot/RETIRED body", errors[0])
 
     # Narrowed pins run on the real main sources: what each function pin catches and what it lets pass.
-    TURN = 'src/services/discord/tui_direct_pending_start/turn_retirement.rs'
+    TURN = 'src/services/discord/turn_retirement.rs'
 
     def protected_audit(self, path, edit=lambda code: code):
         code = edit(guard.classifier._production_text(Path(path)))

@@ -2,7 +2,6 @@ pub mod agent_read;
 pub mod agents;
 pub mod calendar;
 pub mod campaigns;
-pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
 pub mod channel_home_preferences;
 pub mod decision_forums;

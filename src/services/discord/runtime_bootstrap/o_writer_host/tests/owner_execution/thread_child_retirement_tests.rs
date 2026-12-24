@@ -162,7 +162,7 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
         IntakeRoute::Hold(_)
     ));
     assert_eq!(
-        cutover::o_owns_tui_output_for_channel(child, Some(ClaudeTui)),
+        cutover::peek_o_owns_tui_output_for_channel(child, Some(ClaudeTui)),
         Ok(true)
     );
 
