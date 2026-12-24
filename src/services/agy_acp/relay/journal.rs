@@ -136,9 +136,25 @@ pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io
 }
 
 #[cfg(windows)]
-pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+pub(super) fn publish_pipe(dir: &Path, id: Uuid) -> io::Result<()> {
+    replace_private(&socket_address(dir)?, id.as_bytes())
+}
+
+#[cfg(windows)]
+pub(super) fn pipe_id(dir: &Path) -> io::Result<Uuid> {
     check_directory(dir)?;
-    open_private(&socket_address(dir)?).map(drop)
+    let mut id = [0; 16];
+    let mut endpoint = open_private(&socket_address(dir)?)?;
+    if endpoint.metadata()?.len() != 16 {
+        return Err(invalid("invalid relay endpoint"));
+    }
+    endpoint.read_exact(&mut id)?;
+    Ok(Uuid::from_bytes(id))
+}
+
+#[cfg(windows)]
+pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+    pipe_id(dir).map(drop)
 }
 
 #[cfg(unix)]

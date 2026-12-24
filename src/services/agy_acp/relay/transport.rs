@@ -19,11 +19,11 @@ use tokio::net::windows::named_pipe::NamedPipeClient as Client;
 pub(super) use tokio::net::windows::named_pipe::NamedPipeServer as Server;
 
 use super::cancel::{PromptStop, PromptStopProgress};
-#[cfg(unix)]
-use super::journal::check_socket;
+use super::journal::invalid;
 #[cfg(windows)]
 use super::journal::{self, windows};
-use super::journal::{invalid, socket_address};
+#[cfg(unix)]
+use super::journal::{check_socket, socket_address};
 use super::steering::SteerRequest;
 use super::{Action, CancelExecution, Grant, Header, Prefix, Record, Shared, Span};
 
@@ -151,7 +151,7 @@ impl Listener {
         let id = uuid::Uuid::new_v4();
         let name = pipe_name(id);
         let pending = Self::create(&name, true)?;
-        crate::services::tui_o::store::replace_private(&socket_address(dir)?, id.as_bytes())?;
+        journal::publish_pipe(dir, id)?;
         Ok(Self { name, pending })
     }
 
@@ -164,13 +164,9 @@ impl Listener {
 
 #[cfg(windows)]
 pub(super) async fn connect(dir: &Path) -> io::Result<Client> {
-    use std::io::Read;
     use tokio::net::windows::named_pipe::ClientOptions;
     use windows_sys::Win32::{Foundation::ERROR_PIPE_BUSY, System::Pipes::WaitNamedPipeW};
-    journal::check_directory(dir)?;
-    let mut id = [0; 16];
-    journal::open_private(&socket_address(dir)?)?.read_exact(&mut id)?;
-    let name = pipe_name(uuid::Uuid::from_bytes(id));
+    let name = pipe_name(journal::pipe_id(dir)?);
     let socket = match ClientOptions::new().open(&name) {
         Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
             let wide: Vec<_> = name.encode_utf16().chain([0]).collect();

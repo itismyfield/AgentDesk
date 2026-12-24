@@ -793,6 +793,9 @@ mod recorded_tests {
     async fn reopened_relay_delivers_once_across_controller_restart() {
         use crate::services::agy_acp::relay::{Action, Controller, Direction, transport};
         use tokio::time::timeout;
+        #[cfg(unix)]
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(windows)]
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("relay user's root");
         let plan = TestRelay::plan();
