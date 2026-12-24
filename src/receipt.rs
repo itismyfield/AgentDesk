@@ -2093,6 +2093,96 @@ mod tests {
         assert_eq!(fs::read_to_string(qwen).unwrap(), contents);
     }
 
+    #[test]
+    fn receipt_prices_gpt6_and_hour_cache_and_leaves_unlisted_models_unpriced() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude/projects");
+        let codex = home.path().join(".codex/sessions");
+        fs::create_dir_all(&claude).unwrap();
+        fs::create_dir_all(&codex).unwrap();
+        let stamp = "2026-10-03T00:00:00Z";
+        let claude_lines = [
+            "ocx-claude-native--gpt-6.3-astra",
+            "ocx-claude-native--gpt-6.2-sol",
+            "claude-opus-5-6",
+            "claude-opus-5-9",
+        ]
+        .map(|model| {
+            let usage = if model == "claude-opus-5-6" {
+                serde_json::json!({
+                    "cache_creation_input_tokens": 1_000_000,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 600_000}
+                })
+            } else {
+                serde_json::json!({
+                    "input_tokens": 1_000_000,
+                    "cache_read_input_tokens": 1_000_000,
+                    "output_tokens": 1_000_000
+                })
+            };
+            serde_json::json!({
+                "type": "assistant", "timestamp": stamp, "sessionId": "s1",
+                "message": {"model": model, "usage": usage}
+            })
+            .to_string()
+        });
+        fs::write(claude.join("session.jsonl"), claude_lines.join("\n")).unwrap();
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "gpt-6-luna",
+            "gpt-6.3-astra-law",
+        ] {
+            let rollout = [
+                serde_json::json!({"type": "turn_context", "payload": {"model": model}}),
+                serde_json::json!({
+                    "type": "event_msg", "timestamp": stamp,
+                    "payload": {"type": "token_count", "info": {"total_token_usage": {
+                        "input_tokens": 2_000_000,
+                        "cached_input_tokens": 1_000_000,
+                        "output_tokens": 1_000_000
+                    }}}
+                }),
+            ];
+            fs::write(
+                codex.join(format!("{model}.jsonl")),
+                rollout.map(|line| line.to_string()).join("\n"),
+            )
+            .unwrap();
+        }
+
+        let time: DateTime<Utc> = stamp.parse().unwrap();
+        let receipt = collect_from_home(home.path(), time, time, "window");
+        let json = serde_json::to_value(&receipt).unwrap();
+        let mut rows: Vec<_> = json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let cents = row["cost"]
+                    .as_f64()
+                    .map(|cost| (cost * 100.0).round() as u64);
+                let name = row["display_name"].as_str().unwrap();
+                (row["provider"].as_str().unwrap(), name, cents)
+            })
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                ("Claude", "claude-opus-5-6", Some(680)),
+                ("Claude", "claude-opus-5-9", None),
+                ("Claude", "gpt-6.2-sol", Some(1210)),
+                ("Claude", "gpt-6.3-astra", Some(4840)),
+                ("Codex", "gpt-6-luna", Some(61)),
+                ("Codex", "gpt-6.2-sol", Some(1210)),
+                ("Codex", "gpt-6.3-astra", Some(4840)),
+                ("Codex", "gpt-6.3-astra-law", None),
+            ]
+        );
+        assert!((receipt.total - 128.41).abs() < 1e-9, "{}", receipt.total);
+    }
+
     fn usage_line(timestamp: &str) -> String {
         serde_json::json!({
             "type": "assistant",
