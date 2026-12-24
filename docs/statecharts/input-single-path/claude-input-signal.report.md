@@ -67,7 +67,7 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | 자동 대기 압축 | `claude_tui/readiness/compact.rs:53` `poll`, `:159` `spawn`(`claude_compact_trigger.rs:422`) | [readiness/compact.rs L120](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L120), [L168](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude_tui/readiness/compact.rs#L168) |
 | `/effort`, `/fast` | `discord/commands/tui_passthrough/herdr_settings.rs:216` `ready_pane`, `:222` `submit` | [herdr_settings.rs L219](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/discord/commands/tui_passthrough/herdr_settings.rs#L219) |
 | 답이 나오기 전에 멈춘 글이 입력창으로 돌아온 것의 정리 | `claude/herdr_stop_restored.rs:30` `spawn`, `:18` `clear_put_back` | [herdr_stop_restored.rs L38](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L38), [L59](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L59), [L76](https://github.com/itismyfield/AgentDesk/blob/f14b651e980aadfe25982efb0bbdfc413c8b7d6e/src/services/claude/herdr_stop_restored.rs#L76) |
-| 바꾸지 않음 | Codex 멈춤 `discord/turn_stop/codex_stop_delivery.rs:193`, `:891`, `:914`. 세션 화면 보기 `session_host/herdr_registry.rs:427` | 같음 |
+| 바꾸지 않음 | 세션 화면 보기 `session_host/herdr_registry.rs:427` | 같음 |
 
 ## 모델 행동과 코드
 

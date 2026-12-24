@@ -47,7 +47,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 | 승인 창 때문에 보류된 글을 깨우는 감시 | `discord/queue_io/input_owner/effect/codex.rs:69`, `:99` | 화면 | `signal::admit` |
 | `/compact` | `codex_tui/input/compact.rs:16`, `:47` | 넣기 전과 Enter 전에 화면 | rollout에 열린 턴이 없고 `signal::admit` 통과 |
 | 재시작 뒤 다음 글 | `codex/herdr_turn.rs:181` → `codex/herdr_turn/input_hold.rs:89` | rollout에서 앞 글을 찾음 | 같음. 줄바꿈과 앞뒤 공백을 정리해 비교. Enter 뒤 15초까지 없으면 미전달 알림 1건을 남기고 보류를 끝냄 |
-| `/stop` | `discord/turn_stop/codex_stop_delivery.rs:193`, `:891`, `:914` | 화면에서 승인 창을 읽음 | 이 조각에서 바꾸지 않음 |
+| `/stop` | `discord/turn_stop/codex_stop_verdict.rs` `unasked` | 화면에서 승인 창을 읽음 | `signal::awaits_answer`. [중단 보고서](codex-readiness.report.md#8081-codex-stop-without-the-screen) |
 
 ## 모델 행동과 코드
 
@@ -55,7 +55,7 @@ Codex 0.179.0과 0.180.0을 Herdr 0.9.5의 pane에서 재었다(Linux, 가짜 �
 |---|---|
 | `Boot` | `codex/tui_session_launch/launch_policy.rs:214`(제목 비움), `:221`(제목 고정); `session_host/herdr_host.rs:210` `window_title`; `codex_tui/signal.rs:19` |
 | `AskOpens`, `HookExpires` | `claude_tui/hook_server.rs:508` → `codex_tui/readiness.rs:81` `note_hook`; `:142` `permission_asked`; `:23` 2초 |
-| `AskTitled`, `AskAnswered`, `Approval` | `codex_tui/signal.rs:23` `admit` |
+| `AskTitled`, `AskAnswered`, `Approval` | `codex_tui/signal.rs:23` `awaits_answer`, `:28` `admit` |
 | `Type`과 보류 시작 | `codex/herdr_turn.rs:879`, `codex/herdr_turn/first_input.rs:164` → `codex/herdr_turn/input_hold.rs:70` `record`; 키는 `codex_tui/host_input.rs:14` |
 | `Record`, `ReaderSees` | `codex_tui/rollout_tail/following_source.rs:317` → `codex/herdr_turn/input_hold.rs:26`, `:49` |
 | `ReadEnds` | `codex/herdr_turn/input_hold.rs:58` |

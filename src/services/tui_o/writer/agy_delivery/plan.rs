@@ -52,7 +52,8 @@ impl State {
             recorded.footer.clone(),
             recorded.usage,
         )
-        .map_err(damage)?;
+        .map_err(damage)?
+        .with_model(recorded.model.clone());
         self.validate_plan(plan.stamp())?;
         Ok(plan)
     }
@@ -230,10 +231,23 @@ impl Plan {
                 output_origin: output_origin.cloned(),
                 footer: recorded_footer,
                 usage,
+                model: None,
             },
             body,
             footer,
         })
+    }
+
+    pub(super) fn with_model(mut self, model: Option<String>) -> Self {
+        if let Some(model) = &model {
+            let mut identity = Sha256::new();
+            identity.update(self.fingerprint);
+            identity.update(b"agy-model-v1");
+            identity.update(model);
+            self.fingerprint = identity.finalize().into();
+        }
+        self.recorded.model = model;
+        self
     }
 }
 
