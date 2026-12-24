@@ -124,8 +124,6 @@ def quota_contract() -> None:
 
     session, user, reply = [str(uuid.uuid4()) for _ in range(3)]
     start, at = "2026-12-24T00:00:00Z", "2026-12-24T00:00:10Z"
-    row = dict(id="first", kind="subscription", work=False, enabled=True, relogin=False,
-               weekly_pct=100, weekly_reset_at="2026-12-31T00:00:00Z")
     common = dict(sessionId=session, isSidechain=False, timestamp=at)
     asked = dict(common, type="user", uuid=user, message={"role": "user", "content": "one task"})
     message = {"role": "assistant", "model": "<synthetic>",
@@ -133,19 +131,18 @@ def quota_contract() -> None:
     answer = dict(common, type="assistant", uuid=reply, parentUuid=user, message=message,
                   isApiErrorMessage=True, error="rate_limit", apiErrorStatus=429)
     cases = [
-        (answer, row, True), (dict(answer, isSidechain=True), row, False),
-        (dict(answer, parentUuid=None), row, False), (dict(answer, error="authentication_error"), row, False),
-        (dict(answer, isApiErrorMessage=False), row, False),
-        (dict(answer, message={**message, "content": [{"type": "text", "text": "Too many requests"}]}), row, False),
-        (answer, dict(row, weekly_pct=97), False),
+        (answer, True), (dict(answer, isSidechain=True), False),
+        (dict(answer, parentUuid=None), False), (dict(answer, error="authentication_error"), False),
+        (dict(answer, isApiErrorMessage=False), False),
+        (dict(answer, message={**message, "content": [{"type": "text", "text": "Too many requests"}]}), False),
     ]
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory).resolve() / (session + ".jsonl")
-        for emitted, profile, expected in cases:
+        for emitted, expected in cases:
             path.write_text("\n".join(map(json.dumps, (asked, emitted))) + "\n", encoding="utf-8")
-            if exhausted([path], {}, session, start, profile, at, now=at) != expected:
+            if exhausted([path], {}, session, start, now=at) != expected:
                 raise AssertionError("incorrect native quota classification")
-        if exhausted([path], before([path]), session, start, row, at, now=at):
+        if exhausted([path], before([path]), session, start, now=at):
             raise AssertionError("an old native record was reused")
     print(len(cases) + 1)
 

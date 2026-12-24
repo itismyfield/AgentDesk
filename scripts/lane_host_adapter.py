@@ -87,7 +87,7 @@ def snapshot(args, provider):
     available = source.get("available") is True and capacity.get("available", True) is True
     if provider == "codex":
         ready = available
-        return {"host": args.machine, "available": ready, "observed_at": observed.isoformat(),
+        return {"host": args.machine, "available": ready,
                 "accounts": [{"id": provider, "kind": "unmanaged",
                               "enabled": ready, "relogin": False, "work": False}]}
     records = source["accounts"]
@@ -108,8 +108,7 @@ def snapshot(args, provider):
         clean.append(selected)
     if not all(_id(record.get("id")) for record in clean) or len({record["id"] for record in clean}) != len(clean):
         raise ValueError("invalid or duplicate account ID")
-    result = {"host": args.machine, "available": available,
-              "observed_at": observed.isoformat(), "accounts": clean}
+    result = {"host": args.machine, "available": available, "accounts": clean}
     if "order" in source:
         if not all(_id(item) for item in source["order"]):
             raise ValueError("invalid account order")
@@ -200,7 +199,10 @@ def resume_snapshot(args, call, view):
         raise ValueError("previous session registration mismatch")
     actual = identity(Path(prior["generation"]), call["provider"], args)
     native = prior.get("native") or actual
-    if not native or not native_uuid(native) or (actual and actual != native):
+    if native is None:
+        view["resumable"] = False
+        return view
+    if not native_uuid(native) or (actual and actual != native):
         raise ValueError("previous native session unconfirmed")
     registry = helper(args.host_helper)
     view["resumable"] = strict_records(registry, native, call["provider"])
@@ -422,11 +424,8 @@ def quota_verified(args, registered, native, cursor, start_at):
         return False
     try:
         from lane_quota import exhausted
-        view = snapshot(args, args.provider)
-        row = next(record for record in view["accounts"] if record["id"] == args.account)
-        return exhausted(registered.records(native, args.provider), cursor, native, start_at,
-                         row, view["observed_at"])
-    except (ImportError, OSError, ValueError, KeyError, TypeError, StopIteration):
+        return exhausted(registered.records(native, args.provider), cursor, native, start_at)
+    except (ImportError, OSError, ValueError, TypeError):
         return False
 
 def run(args):

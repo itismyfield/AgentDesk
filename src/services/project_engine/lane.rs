@@ -57,7 +57,8 @@ pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value
     });
     let previous = work::past(case, run)
         .rev()
-        .filter(|old| old.kind == run.kind && !old.voided() && old.agent() == by)
+        .filter(|old| old.kind == run.kind && old.agent() == by)
+        .filter(|old| !old.voided() && !old.ended(Outcome::Errored))
         .find(|old| {
             old.handle
                 .as_ref()
@@ -103,9 +104,10 @@ pub(super) async fn settle(
                 return Ok(());
             }
             let cancel = current.evidence["cancel"] == true;
+            let unheard = current.evidence["say"] != run.evidence["say"];
             let unknown = |current: &mut Run| {
                 current.state = State::Unknown;
-                current.check_after = Some(now + Duration::seconds(UNREACHED_S));
+                current.check_after = (!unheard).then(|| now + Duration::seconds(UNREACHED_S));
             };
             let Some(report) = report.filter(|report| report.is_object()) else {
                 unknown(current);
@@ -187,6 +189,8 @@ pub(super) async fn settle(
                 } else {
                     say(current, why, true);
                 }
+            } else if unheard {
+                case.runs[index].check_after = None;
             }
             Ok(())
         },
@@ -263,7 +267,7 @@ fn keep_handle(run: &mut Run, report: &Value) -> bool {
                     handle["blocked"][account] = json!(
                         until
                             .with_timezone(&Utc)
-                            .to_rfc3339_opts(SecondsFormat::Millis, true)
+                            .to_rfc3339_opts(SecondsFormat::Secs, true)
                     );
                 }
             }

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from lane_accounts import _instant, _number
+from lane_accounts import _instant
 
 
 LIMIT = 4 * 1024 * 1024
@@ -75,7 +75,7 @@ def _lines(path, prior):
         return data.splitlines()
 
 
-def _latest(path, prior, native_session, start, observed):
+def _latest(path, prior, native_session, start, now):
     ancestry = {}
     latest = None
     for line in _lines(path, prior):
@@ -96,7 +96,7 @@ def _latest(path, prior, native_session, start, observed):
             if prior is not None:
                 raise ValueError("stale appended row")
             continue
-        if at > observed or row.get("session_id", native_session) != native_session or not _uuid(row.get("uuid")):
+        if at > now or row.get("session_id", native_session) != native_session or not _uuid(row.get("uuid")):
             raise ValueError("unconfirmed current row")
         parent = row.get("parentUuid")
         prompt = ancestry.get(parent, False)
@@ -111,69 +111,45 @@ def _latest(path, prior, native_session, start, observed):
                         isinstance(item, dict) and item.get("type") == "text" for item in content
                     )):
                         prompt = True
-                    latest = (at, row["uuid"], None)
+                    latest = (at, row["uuid"], False)
             else:
-                latest = (at, row["uuid"], _dimension(row) if prompt else None)
+                latest = (at, row["uuid"], prompt and _limited(row))
         ancestry[row["uuid"]] = prompt
     return latest
 
 
-def _dimension(row):
+def _limited(row):
     message = row["message"]
     if (row.get("isApiErrorMessage") is not True or row.get("error") != "rate_limit"
             or row.get("apiErrorStatus", 429) != 429 or message.get("model") != "<synthetic>"):
-        return None
+        return False
     content = message.get("content")
     if not isinstance(content, list) or len(content) != 1:
-        return None
+        return False
     first = content[0]
     if not isinstance(first, dict) or first.get("type") != "text" or not isinstance(first.get("text"), str):
-        return None
+        return False
     diagnostic = first["text"].lower().replace("’", "'").replace("-", " ").replace("_", " ").strip()
-    if "not your usage limit" in diagnostic or not EXPLICIT.match(diagnostic):
-        return None
-    if diagnostic.startswith(("you've hit your 5 hour", "session limit", "api error: session limit")):
-        return "session"
-    if diagnostic.startswith(("you've hit your 7 day", "you've hit your weekly", "weekly limit", "api error: weekly limit")):
-        return "weekly"
-    return "generic"
+    return "not your usage limit" not in diagnostic and EXPLICIT.match(diagnostic) is not None
 
 
-def _at_cap(row, dimension, observed):
-    if row.get("kind") != "subscription" or row.get("enabled") is not True or row.get("relogin") is not False:
-        return False
-    work = row.get("work")
-    if type(work) is not bool:
-        return False
-    def cap(field):
-        value = row.get(field + "_pct")
-        threshold = row.get("work_" + field + "_cap") if work else 100
-        reset = _instant(row.get(field + "_reset_at"))
-        return (_number(value) and _number(threshold) and threshold > 0
-                and value >= threshold and reset is not None and reset > observed)
-    if dimension == "generic":
-        return cap("session") or cap("weekly")
-    return dimension in ("session", "weekly") and cap(dimension)
-
-
-def exhausted(paths, cursor, native_session, start_at, account_row, snapshot_at, *, now=None):
+def exhausted(paths, cursor, native_session, start_at, *, now=None):
     try:
         now = _instant(now if now is not None else datetime.now(timezone.utc))
-        start, observed = _instant(start_at), _instant(snapshot_at)
-        if (cursor is None or not _uuid(native_session) or not start or not observed or not now
-                or start > observed or not 0 <= (now - observed).total_seconds() <= 300):
+        start = _instant(start_at)
+        if cursor is None or not _uuid(native_session) or not start or not now or start > now:
             return False
         candidates = set()
         for path in _paths(paths):
             if path.name != native_session + ".jsonl":
                 return False
-            latest = _latest(path, cursor.get(str(path)), native_session, start, observed)
+            latest = _latest(path, cursor.get(str(path)), native_session, start, now)
             if latest is not None:
                 candidates.add(latest)
         if not candidates:
             return False
         last_at = max(row[0] for row in candidates)
         latest = [row for row in candidates if row[0] == last_at]
-        return len(latest) == 1 and _at_cap(account_row, latest[0][2], observed)
+        return len(latest) == 1 and latest[0][2]
     except (OSError, ValueError, TypeError, AttributeError):
         return False

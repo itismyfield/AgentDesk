@@ -326,9 +326,6 @@ class Lane:
         if not was:
             save(marker, {"turn": self.state["turn"]})
         if fd is not None:
-            end = optional(self.folder / "exit.json") or {}
-            if end.get("turn") == self.state["turn"]:
-                self.exit_code(end)
             return self.report("cancelled", reason="세션이 더 이상 실행 중이지 않습니다.")
         owner = optional(self.folder / f"turn-{self.state['turn']}" / "owner.json") or {}
         group = owner.get("pgid")

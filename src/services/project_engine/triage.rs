@@ -74,9 +74,10 @@ impl Engine {
             let why = "도구 등록이 바뀌어 다시 예약합니다.";
             end(&self.pool, config, run, Outcome::NotStarted, why).await?;
         } else if run.agent().is_some_and(|by| by.lane.is_some()) {
-            if run.state != State::Unknown {
-                mark(&self.pool, config, run, |run, _| run.state = State::Unknown).await?;
+            if run.state == State::Unknown {
+                return Ok(false);
             }
+            mark(&self.pool, config, run, |run, _| run.state = State::Unknown).await?;
         } else {
             mark(&self.pool, config, run, |run, _| {
                 run.evidence[TOOL_HASH] = json!(tag)
