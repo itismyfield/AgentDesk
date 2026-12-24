@@ -7,6 +7,10 @@
 #8080 대조: `refs/review/i8080-land1=b63a97c5115bf469c85996242d61732557122427`.
 이 문서는 조사·설계이며 prod 수정·cargo 빌드/시험·운영 상태 조회를 하지 않았다. 미생성 child 경로는 원 계획 후보로 표시하며, 이동한 코드는 조사 기준 SHA의 blob 링크로 보존한다.
 
+## #8081 적용 기준 (2026-12-24)
+
+Claude 입력은 어느 길에서도 pane을 읽지 않는다. 아래 본문의 composer·modal·draft 판독과 그 판독이 만드는 `Refused(Unknown)` 보류는 이력이다. 작업 중 턴에는 권한·질문 창이 떠 있어도 바로 넣고, 전달은 transcript의 같은 본문 기록으로만 확인한다. 지금 규칙은 [claude-input-signal.report.md](claude-input-signal.report.md)에 있다.
+
 ## 구현 재개 시 설계 경계 변경 알림 (2026-11-12 14:4x)
 
 P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 “세 번째 호스트는 호스트 구현 하나만 변경”은 원 설계의 host-specific owner routes/leaf 유지와 양립하지 않는다. 당시 `InteractiveSessionHost`/`InputTransport`가 nonce/current-source/verified-clear 위임을 제공하지 않아 별도 경계가 필요하므로 `DESIGN_DELTA`로 멈췄다. 현재 재개는 `herdr-busy-input.boundary-delta.md`의 Slice1(기존 Busy route/operation 공통화)과 Slice2(exact source/observer/reobserve·early/late 승인) 구분을 따른다. Slice1은 새 관측 승인을 활성화하지 않는다. 아래 7파일/+450과 시험표는 원 계획과 P2 보완의 이력이며, 새 경계 확장 규모를 승인한 것으로 읽지 않는다.
@@ -232,7 +236,7 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 
 - `src/services/claude/herdr_turn/composer.rs:50 observation`: capture 없음→Continue; Person/AgentDesk draft 또는 modal→Break(false) `:60-63`; otherwise `tmux_capture_indicates_claude_tui_ready_for_input`와 `owner==Empty`로 snapshot 작성 `:65-72`; `final_prompt_ready`가 true여야 send `:73`.
 - `composer.rs:125-130`: 10초 deadline(상수 `:13`), 200ms 판독; false 또는 timeout 모두 `InputRun::Refused(InputRefusal::Unknown)`로 합침.
-- `src/services/tmux_common.rs:347-348` 일반 ready marker는 active work 있으면 false. `claude_tui/input.rs`의 `final_prompt_ready`는 captured/live+marker+draft/busy/auth veto; live busy evidence가 최종 거부.
+- [당시 tmux common L347–L348](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/tmux_common.rs#L347-L348) 일반 ready marker는 active work 있으면 false. `claude_tui/input.rs`의 `final_prompt_ready`는 captured/live+marker+draft/busy/auth veto; live busy evidence가 최종 거부.
 - 따라서 일하는 중에도 composer 자체의 empty/typed 판독은 가능하지만 **idle-ready 근거를 얻을 수 없다**. “Herdr라 화면을 못 읽는다”는 원인 단정은 틀리다. capture 오류·unrecognized layout·busy·draft·modal이 같은 Unknown으로 접힌다. 운영 원문은 이 중 어느 것인지 분리하지 못하나, 코드의 busy-only rejection은 확정이다.
 - `first_input.rs:117-135`가 그 결과를 `Claude composer held before first key: Refused(Unknown)`로 담고, watch도 같은 idle-only `composer::when_ready`를 재호출 `:122`하므로 busy가 계속되면 깨우지 않는다.
 

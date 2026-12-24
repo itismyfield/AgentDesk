@@ -623,7 +623,7 @@ mod tests {
         let agents = [
             ("inject-on", 6_245_121_u64, "external"),
             ("inject-off", 6_245_122, "off"),
-            ("inject-menu", 6_245_123, "external"),
+            ("inject-held", 6_245_123, "external"),
             ("inject-unconfirmed", 6_245_124, "external"),
         ];
         let channels = agents.map(|(_, channel, _)| channel);
@@ -633,9 +633,9 @@ mod tests {
         }
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-        let [mut on, mut off, mut menu, mut unconfirmed] =
+        let [mut on, mut off, mut held, mut unconfirmed] =
             agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-        menu.menu();
+        let _composer = held.hold_composer();
         let session_key =
             build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &on.session());
 
@@ -666,7 +666,7 @@ mod tests {
 
         let input = json!({"text": text, "author_discord_user_id": "200", "source": "imessage"});
         let mut observed = Vec::new();
-        let panes = [&mut on, &mut off, &mut menu, &mut unconfirmed];
+        let panes = [&mut on, &mut off, &mut held, &mut unconfirmed];
         for ((agent, channel, mode), pane) in agents.iter().zip(panes) {
             if *mode != "off" {
                 pane.bind_hosted(&pool, &shared.token_hash).await;
@@ -727,7 +727,7 @@ mod tests {
             [
                 "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] host=true queued=0",
                 "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] host=false queued=1",
-                "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] host=false queued=1",
+                "inject-held: 200 queued turn=discord:6245123:* reason=handed_back veto=lock_contended detail=- keys=[] host=false queued=1",
                 "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] host=true queued=0",
             ]
         );
@@ -753,7 +753,7 @@ mod tests {
             1,
             "confirmed pane injection must produce one audit row"
         );
-        let [on_channel, off_channel, menu_channel, _] = channels.map(|id| id.to_string());
+        let [on_channel, off_channel, held_channel, _] = channels.map(|id| id.to_string());
         let expected = [
             (
                 "session",
@@ -771,9 +771,9 @@ mod tests {
             ),
             (
                 "channel",
-                &menu_channel,
+                &held_channel,
                 "api:server-admin",
-                &menu_channel,
+                &held_channel,
                 "queued",
             ),
         ];

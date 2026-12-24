@@ -182,10 +182,10 @@ Implementation source SHA: 664d1589dd99c3d51d9082194e0c09189035b4b1. Direct TLC 
 |---|---|---|
 | InputPathReadyPermissionPoison.cfg | before | ReadyPendingEventuallyExecutes |
 | InputPathReadyPermissionLater.cfg | after | none |
-| InputPathReadyPreflightOnly.cfg | before | ReadyPendingEventuallyExecutes |
-| InputPathReadyLateDialog.cfg | after | none |
 
-Permission metadata clears the current terminal while later completion remains eligible. A late approved startup picker must be polled again before SessionStart; its dialog Enter is separate from original payload writes. The concrete workspace plan is tested by callers, not proved by these abstract paths. Existing compact GREEN remains a design-B claim only.
+The two startup-picker configs of this table (`PreflightOnly`, `LateDialog`) were removed with the picker code (#8081): AgentDesk no longer answers a folder trust window.
+
+Permission metadata clears the current terminal while later completion remains eligible. Existing compact GREEN remains a design-B claim only.
 
 
 ## Historical B1 implementation / direct TLC correspondence
@@ -228,7 +228,7 @@ Continuation latches and recovery floors remain intact. A recovery floor already
 
 | Model action / contract | Production coordinate |
 |---|---|
-| Submitted worker remains alive | src/services/claude_tui/readiness/compact.rs:202 |
+| Submitted worker remains alive | `src/services/claude_tui/readiness/compact.rs` `spawn` |
 | completion parse / source checks before publication | src/services/claude_tui/readiness/compact.rs:86 |
 | closed local-command output classifier | src/services/claude_tui/readiness/compact/completion.rs:13 |
 | exact reservation / Start / recovery publication | src/services/claude_tui/readiness/compact/completion.rs:121 |
