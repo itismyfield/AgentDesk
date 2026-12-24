@@ -259,22 +259,14 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
             channel,
         )
     };
-    let (port, calls) = recording_port(&f, &shared, &capture, None, false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
     capture.sources.offer_native(&port).await;
-    assert_eq!(
-        calls.lock().unwrap().terminals,
-        [Err("native execution end unconfirmed".into())]
-    );
-    assert!(
-        owner
-            .lock()
-            .await
-            .settlement()
-            .attempt(&id)
-            .unwrap()
-            .phase
-            .unresolved()
-    );
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    assert_eq!(mailbox.has_active_turn().await, Ok(true));
     assert!(row().is_some());
     fs::OpenOptions::new()
         .append(true)
@@ -282,17 +274,13 @@ async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
         .unwrap()
         .write_all(b"\n")
         .unwrap();
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     capture
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
         .unwrap();
     capture.sources.tend(&mut capture.writer).unwrap();
     capture.sources.offer_native(&port).await;
-    {
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.offers, [Ok(true)]);
-        assert!(calls.proofs[0].raw.is_none());
-    }
     assert_retired(&owner, &id, settlement::Disposition::Executed).await;
     assert!(row().is_none());
     pool.close().await;
@@ -320,7 +308,13 @@ pub(super) async fn bound_herdr_session(
     }
 }
 
-async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig, channel: u64) {
+async fn ended_fixture(
+    pool: &sqlx::PgPool,
+    shared: &SharedData,
+    rig: &HerdrRig,
+    channel: u64,
+    nonce: &str,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
@@ -333,7 +327,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
     owner.discord_token_hash.clone_from(&shared.token_hash);
     owner.logical_key = "fixture-pane".into();
     owner.owner_node = NODE.into();
-    let mut hosted = test_support::record(&owner, NONCE, HostedState::Bound);
+    let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
     hosted.location = Some(HostedLocation {
         host: "herdr".into(),
         execution_node: NODE.into(),
@@ -342,7 +336,7 @@ async fn ended_fixture(pool: &sqlx::PgPool, shared: &SharedData, rig: &HerdrRig,
         named_session: SESSION.into(),
         pane_id: PANE.into(),
     });
-    hosted.expected = Some(rig.expected(NONCE));
+    hosted.expected = Some(rig.expected(nonce));
     test_support::insert_session(pool, &hosted).await;
     rig.show_panes(&[]);
     rig.exists(PROVIDER, false);
@@ -621,11 +615,194 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
         let target = effect_target(rig.socket());
         let path = root.join("runtime").join(format!("{case}-history.json"));
         let (f, id, owner) = effect_fixture(&shared, &path, channel, true, target).await;
-        ended_fixture(&pool, &shared, &rig, channel).await;
+        ended_fixture(&pool, &shared, &rig, channel, NONCE).await;
         check_file_change(case, &rig, &f, &id, &owner, &shared, &root).await;
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
+    use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve};
+    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+    use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let dir = root.join("runtime");
+    fs::create_dir_all(&dir).unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 94830001;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    ended_fixture(&pool, &shared, &rig, channel, &nonce).await;
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        true,
+    );
+
+    let transcript = dir.join("mid-turn.jsonl");
+    let answer = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
+        "message":{"id":"answer","role":"assistant",
+            "content":[{"type":"text","text":"output before the exit"}]}});
+    fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
+    let meta = fs::metadata(&transcript).unwrap();
+    let source = crate::domain::human_input::native_source::Source {
+        target: json!({"host":"herdr","owner":"fixture-pane","root":rig.socket(),"execution_nonce":nonce}),
+        provider: "claude".into(),
+        session_id: "native".into(),
+        file: [meta.dev(), meta.ino()],
+        transcript,
+        offset: 0,
+        binding_watermark: None,
+    };
+    let (id, key) = r3_reserve(&shared, channel, "mid-turn", &source, true, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &id, source, 1)
+        .await
+        .unwrap();
+    let owner = r3_channel(&shared, channel).await;
+    let ticket = owner.lock().await.native_ticket(&id).unwrap();
+    let f = Fixture {
+        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
+            dir.join("injected_frames.json"),
+        ),
+        ticket,
+        input: serde_json::Value::Null,
+    };
+    let (turn, _) = b2b_active(&f, &shared).await;
+    b2b_row(&f);
+    r3_keyed(&shared, channel, &id, &key).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+
+    use crate::services::tui_o::{
+        turn_mode::TestConfirmation,
+        writer::{
+            WriterConfig,
+            actor::{Owing, native_input::spawn_native},
+            host::{OwedView, process_readiness},
+        },
+    };
+    use tokio::sync::watch;
+    let _turns = TestConfirmation::new(channel);
+    let readiness = process_readiness();
+    let _claim = readiness.claim_for_test(channel);
+    let owing = Owing::default();
+    readiness.track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    let (stop, stopped) = watch::channel(false);
+    let port = crate::services::discord::turn_finalizer::native_effects::port_for_tests(
+        channel,
+        shared.clone(),
+        capture.bindings.clone(),
+    );
+    let actor = spawn_native(
+        &WriterConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        None,
+        capture.writer,
+        ShadowProvider::Claude,
+        capture.bindings,
+        (
+            stopped,
+            watch::channel(false).0,
+            watch::channel(None).0,
+            owing,
+        ),
+        Some(port),
+    )
+    .unwrap();
+
+    let notices = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
+            .bind(format!("channel:{channel}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let writer = log.reopen().unwrap();
+    let logged = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.try_clone().unwrap())
+            .finish(),
+    );
+    retry_channels(&shared).await;
+    assert!(notices().await.is_empty(), "a live provider ends no turn");
+
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    write!(file, "{answer}\n{{\"type\":\"").unwrap();
+    file.write_all(&"한".as_bytes()[..2]).unwrap();
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::context_path("claude", &nonce)
+            .unwrap();
+    fs::create_dir_all(context.parent().unwrap()).unwrap();
+    let launch = crate::services::herdr_launch::HerdrLaunchCommand {
+        cwd: dir.clone(),
+        command: "bash -c 'exit 37'".into(),
+    }
+    .with_exit_status(&context);
+    let status = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(launch.command)
+        .current_dir(launch.cwd)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(37));
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        false,
+    );
+    retry_channels(&shared).await;
+    retry_channels(&shared).await;
+    drop(logged);
+    stop.send_replace(true);
+    actor.await.unwrap();
+
+    assert_retired(&owner, &id, settlement::Disposition::Cancelled).await;
+    let posts = capture.posts.to(channel);
+    let notices = notices().await;
+    let log = fs::read_to_string(log.path()).unwrap();
+    let active = shared.mailbox(turn.channel_id).has_active_turn().await;
+    pool.close().await;
+    db.drop().await;
+    let exits: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("herdr_provider_exit"))
+        .collect();
+    assert_eq!(exits.len(), 1, "{log}");
+    for field in [
+        "herdr_event=\"pane_missing\"",
+        "provider_pid=",
+        "provider_start=",
+        "exit_code=37",
+    ] {
+        assert!(exits[0].contains(field), "{field}: {}", exits[0]);
+    }
+    assert_eq!(posts, ["output before the exit"]);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
+        assert!(!notices[0].contains(recovery), "{}", notices[0]);
+    }
+    assert_eq!(active, Ok(false), "the exited provider's turn is released");
 }
 
 type PortReply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -781,7 +958,7 @@ async fn check_writer_rejection(fault: PollFault) {
     .await;
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     fs::write(path, format!("{OWN_ROW}\n{RAW_TAIL}")).unwrap();
-    ended_fixture(&pool, &shared, &rig, channel).await;
+    ended_fixture(&pool, &shared, &rig, channel, NONCE).await;
     b2b_active(&f, &shared).await;
     b2b_row(&f);
     let through = (OWN_ROW.len() + 1) as u64;

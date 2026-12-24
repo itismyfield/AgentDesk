@@ -93,6 +93,12 @@ pub fn context_path(provider: &str, nonce: &str) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))
 }
 
+pub(crate) fn exit_status_suffix(context: &Path) -> String {
+    let path =
+        crate::services::process::shell_escape(&context.with_extension("status").to_string_lossy());
+    format!(r#"; (adk_rc=$?; set -C; printf '%s' "$adk_rc" > {path}; exit "$adk_rc")"#)
+}
+
 pub fn context_presence(provider: &str, nonce: &str) -> ContextPresence {
     let Ok(path) = context_path(provider, nonce) else {
         return ContextPresence::Unknown;
@@ -614,6 +620,9 @@ fn sweep(provider: &str, now: DateTime<Utc>, budget: usize) {
                 SpawnNonceMarker::Absent | SpawnNonceMarker::Unreadable => false,
             };
             if retired {
+                if !context_temp(path) {
+                    let _ = fs::remove_file(path.with_extension("status"));
+                }
                 let _ = fs::remove_file(path);
             }
         });
