@@ -3,7 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Case, Criteria, Executor, Kind, Outcome, OutputKind, Part, Run, Stage,
+    Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -89,6 +90,19 @@ pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
         .iter()
         .flat_map(|by| by["reasons"].as_array().into_iter().flatten());
     listed.extend(given.filter_map(Value::as_str).map(str::to_owned));
+    if run.kind == Kind::Work && run.executor == Executor::Decision {
+        for (stage, runs) in case.taken_as_best(&run.input) {
+            for made in runs {
+                let failures = made.failures.iter().flatten();
+                let why: Vec<_> = failures
+                    .flat_map(|by| &by.reasons)
+                    .map(|by| &**by)
+                    .collect();
+                let place = format!("{} {}", stage.name, made.instance_key);
+                listed.push(format!("{}: {}", place.trim_end(), why.join("; ")));
+            }
+        }
+    }
     listed
 }
 
@@ -269,6 +283,8 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
                 "exception": by.evidence["exception"], "reserved_at": by.reserved_at})
         });
         brief["history"] = history.collect();
+    }
+    if run.kind == Kind::Triage || run.executor == Executor::Decision {
         brief["why"] = json!(reasons(case, run));
     }
     brief

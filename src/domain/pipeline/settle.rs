@@ -208,9 +208,7 @@ impl Case {
         let targets = ask.targets.iter().flatten().filter(|_| key == "remake");
         for run in &mut self.runs {
             if let Some((_, draft)) = accepts.filter(|(id, _)| *id == run.id) {
-                run.accepted_by = Some(by.id);
-                run.revoked_at = None;
-                run.picked = Some(draft.clone());
+                run.accept(by.id, draft.clone());
             }
             if targets.clone().any(|id| *id == run.id) {
                 run.revoked_at = Some(self.now);
@@ -244,8 +242,10 @@ impl Case {
         let made = maker.and_then(|_| self.board().made(stage, key));
         let made = made.ok_or_else(|| Refusal::new("nothing_to_redo", stage))?;
         self.strike(made, Failure::new(None, reason));
+        let restart = (stage.to_owned(), key.to_owned(), self.last(stage, key));
         let run = &mut self.runs[made];
         run.revoked_at = run.accepted_by.map(|_| self.now);
+        run.verdict.get_or_insert_default().restarts.push(restart);
         Ok(run.id)
     }
 
