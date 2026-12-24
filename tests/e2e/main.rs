@@ -2617,16 +2617,87 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             self.assert_handled();
         }
 
+        fn input_receipt(&self, marker: &str) -> Option<Value> {
+            self.receipts("inputs").into_iter().find(|input| {
+                input["current"]
+                    .as_str()
+                    .is_some_and(|p| p.contains(marker))
+            })
+        }
+
+        pub(crate) async fn assert_background_followup(
+            &self,
+            event: &Value,
+            marker: &str,
+            ended: chrono::DateTime<chrono::Utc>,
+        ) {
+            let id = event["d"]["id"].as_str().unwrap();
+            let sent: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
+            eprintln!("{marker} parent_end={ended} message={id} sent={sent}");
+            assert!((0..=2000).contains(&(sent - ended).num_milliseconds()));
+            let receipt = poll_within(
+                async || {
+                    self.assert_handled();
+                    self.input_receipt(marker)
+                        .ok_or_else(|| format!("no receipt for {id}"))
+                },
+                Duration::from_secs(10),
+                "background parent follow-up injection",
+            )
+            .await;
+            let injected: Option<chrono::DateTime<chrono::Utc>> = receipt
+                .as_ref()
+                .ok()
+                .map(|input| serde_json::from_value(input["at"].clone()).unwrap());
+            let log = self.runtime_log();
+            let intake = format!("intake_stage msg_id={id} stage=intake ");
+            let mut lines = log.lines();
+            let accepted = lines
+                .find(|line| line.contains(&intake))
+                .and_then(|line| line.split_whitespace().next())
+                .map(|stamp| stamp.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+            let channel = format!("channel_id={} ", self.channel);
+            let mut first_hold = None;
+            let mut refused = None;
+            let mut cleanup = None;
+            for line in lines.filter(|line| line.contains(&channel)) {
+                let at = line
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap();
+                if injected.is_some_and(|got| at > got) {
+                    continue;
+                }
+                if line.contains("native cleanup deferred") {
+                    cleanup.get_or_insert(at);
+                }
+                if line.contains("another turn's durable inflight row holds") {
+                    refused.get_or_insert(at);
+                }
+                if line.contains("herdr busy entry decision")
+                    || line.contains("owner front not delivered")
+                {
+                    first_hold.get_or_insert(line);
+                }
+            }
+            eprintln!(
+                "{marker} intake={accepted:?} first_hold={first_hold:?} cleanup_deferred={cleanup:?} inflight_refusal={refused:?} injected={injected:?}"
+            );
+            let accepted = accepted.expect("missing Discord follow-up intake");
+            assert!(accepted >= sent && injected.is_none_or(|at| at >= accepted));
+            assert!(refused.is_none(), "durable inflight row refused {id}");
+            assert!(
+                !first_hold.is_some_and(|line| line.contains("turn_completion_pending")),
+                "completed background parent held {id} on first delivery"
+            );
+            Self::check_delay(self.provider, marker, sent, &receipt.unwrap());
+        }
+
         pub(crate) fn assert_injection_delay(&self, event: &Value, marker: &str) {
-            let input = self
-                .receipts("inputs")
-                .into_iter()
-                .find(|input| {
-                    input["current"]
-                        .as_str()
-                        .is_some_and(|p| p.contains(marker))
-                })
-                .unwrap();
+            let input = self.input_receipt(marker).unwrap();
             let sent: chrono::DateTime<chrono::Utc> =
                 serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
             Self::check_delay(self.provider, marker, sent, &input);
