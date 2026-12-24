@@ -136,9 +136,12 @@ fn affected(old: &BootSessionHosts, new: &BootSessionHosts) -> BTreeSet<u64> {
     old.channels
         .keys()
         .chain(new.channels.keys())
+        .chain(old.cores.keys())
+        .chain(new.cores.keys())
         .copied()
         .filter(|id| {
             old.channels.get(id) != new.channels.get(id)
+                || old.cores.get(id) != new.cores.get(id)
                 || old
                     .channels
                     .get(id)
@@ -157,6 +160,9 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
         HostedRecord::Legacy => false,
         HostedRecord::Unknown(_) => true,
         HostedRecord::Known(record) if record.state == HostedState::Retired => false,
+        HostedRecord::Known(_) if old.cores.get(&row.channel) != new.cores.get(&row.channel) => {
+            true
+        }
         HostedRecord::Known(record) => {
             let Some(location) = &record.location else {
                 return true;

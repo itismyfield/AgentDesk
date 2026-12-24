@@ -465,6 +465,13 @@ pub(crate) mod test_instance_validation {
         let Some(instance) = crate::config::test_instance::current()? else {
             return Ok(());
         };
+        let mut cores = config.session_hosts.core_endpoints();
+        if cores.any(|core| {
+            core.execution_node != instance.instance_id
+                || !core.socket_path.starts_with(&instance.root)
+        }) {
+            return Err("a test session core needs its own socket under the test root".into());
+        }
         validate_hosts(config, &instance.instance_id, &instance.herdr)
     }
 

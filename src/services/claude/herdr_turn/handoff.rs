@@ -668,6 +668,15 @@ fn select_session(
                 ..Selection::default()
             });
         }
+        if let Some(HostedRecord::Known(record)) = prior.row
+            && nonce.is_some_and(|nonce| prior.retired(nonce))
+            && never_spoke(record)
+        {
+            return Ok(Selection {
+                binding: Some(latest.clone()),
+                ..Selection::default()
+            });
+        }
         return Err("handoff native session is still Pending".into());
     }
     let needs_pin = pin.is_none();

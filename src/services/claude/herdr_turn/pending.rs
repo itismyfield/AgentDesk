@@ -191,14 +191,14 @@ impl HerdrTurn<'_> {
                     Ok(Some(row))
                         if matches!(&row.record, HostedRecord::Known(record)
                         if record.state == HostedState::Retired
-                            && record.location.is_none() && record.expected.is_none())
+                            && took_no_input(record))
                             && (require_unsent
                                 || !herdr_launch::o_writer_ready(
                                     self.channel_id,
                                     RuntimeHandoffKind::ClaudeTui,
                                 )) =>
                     {
-                        Some(unsent_child(self, parent, row)?)
+                        Some(unsent_predecessor(self, parent, row)?)
                     }
                     _ if require_unsent => return Err("child retirement changed".into()),
                     _ => None,
@@ -217,13 +217,14 @@ impl HerdrTurn<'_> {
     }
 }
 
-fn unsent_child(
+/// Proof that the thread's retired execution took no input, so this one starts it afresh: an input
+/// that never launched one, or whose own plan is still a fresh start of this clear generation.
+fn unsent_predecessor(
     turn: &HerdrTurn<'_>,
     parent: u64,
     row: &HostedObservation,
 ) -> Result<crate::services::herdr_launch::UnsentChild, String> {
     use crate::db::dispatched_sessions::hosted_execution::resume_plan;
-    use crate::services::herdr_launch::UnsentChild;
 
     let original = turn.child_original()?.ok_or("no child attempt identity")?;
     let HostedRecord::Known(record) = &row.record else {
@@ -233,14 +234,14 @@ fn unsent_child(
         return Err("child retirement changed".into());
     }
     not_held(&record.execution_nonce)?;
-    let proof = UnsentChild::from_unplaced(record, parent)?;
+    let proof = unsent_child(record, parent)?;
     let runtime = Handle::try_current().map_err(|error| error.to_string())?;
     let still_fresh = runtime.block_on(async {
         let Some(plan) = resume_plan::load_plan_pg(turn.pool, row.session_id(), original)
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Ok::<_, String>(false);
+            return Ok::<_, String>(true);
         };
         let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
             .await

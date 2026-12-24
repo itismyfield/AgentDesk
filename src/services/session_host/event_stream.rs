@@ -123,6 +123,7 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstSubmitOutcome {
+    /// A turn began, or a stop took the typed input over.
     Started,
     NotSent(HostRefusal),
     /// The text may have been typed, but no turn began: it is not delivered.
@@ -204,13 +205,11 @@ impl FirstInput<'_> {
                 )));
             }
         };
-        match ack.mutation {
+        let unclear = match ack.mutation {
             HostMutation::Refused(why) => return FirstSubmitOutcome::NotSent(why),
-            HostMutation::Indeterminate(why) if !(self.recorded)() => {
-                return FirstSubmitOutcome::UnconfirmedNotDelivered(why);
-            }
-            _ => {}
-        }
+            HostMutation::Indeterminate(why) => Some(why),
+            HostMutation::Confirmed => None,
+        };
         if ack.started == Some(true) || (self.recorded)() {
             return FirstSubmitOutcome::Started;
         }
@@ -220,9 +219,9 @@ impl FirstInput<'_> {
             |now| began(before, now),
             self.recorded,
         ) {
-            Waited::Reported(_) => FirstSubmitOutcome::Started,
+            Waited::Reported(_) | Waited::Cancelled => FirstSubmitOutcome::Started,
             _ => FirstSubmitOutcome::UnconfirmedNotDelivered(
-                "the first input was typed but no turn began".into(),
+                unclear.unwrap_or_else(|| "the first input was typed but no turn began".into()),
             ),
         }
     }

@@ -925,7 +925,7 @@ type HeldInputs = Option<Result<usize, String>>;
 /// A node with a local endpoint: the latest pass's counts and held inputs, without file reads.
 /// `None` without one.
 pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
-    if herdr_endpoints().is_empty() {
+    if registry::local_hosts(true).is_empty() {
         return None;
     }
     Some(with_pass(&pass_store(), |pass| {

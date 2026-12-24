@@ -1,10 +1,11 @@
-//! Configured Herdr input prepares before admission; other hosts retain lazy delivery.
+//! Input for a session host prepares before admission; other channels retain lazy delivery.
 use super::audit::DeliveryAudit;
 use super::{
     HumanInputRequest, RouteResponse, delivery_response, observed_delivery, observed_execution,
     preflight_human_input,
 };
 use crate::services::imsg_reply::{AdmissionInput, ReplyObligation, admission};
+use crate::services::session_host::thread_host::reattach_route;
 
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
@@ -18,7 +19,7 @@ pub(super) async fn deliver(
     let reply = match reply {
         Some(reply)
             if thread.is_none()
-                && (!crate::config::session_hosts::has_herdr_endpoint(channel.get())
+                && (reattach_route(channel.get()).is_none()
                     || !crate::services::discord::owner_takes_start(
                         &request.provider,
                         channel.get(),

@@ -24,8 +24,7 @@ pub fn of(turn: &HerdrTurn<'_>, nonce: &str) -> Result<Option<Arc<dyn ChildExecu
     if session_host::adopted::by_nonce("claude", nonce).is_some() {
         return Ok(None);
     }
-    let inherited = matches!(relation(turn.channel_id), Relation::Child { .. })
-        && !crate::config::session_hosts::has_herdr_endpoint(turn.channel_id);
+    let inherited = matches!(thread_host::herdr_parent(turn.channel_id), Ok(Some(_)));
     let parent =
         execution_context("claude", nonce).map(|context| context.claude_thread_writer_parent());
     if !inherited && !matches!(parent, Ok(Some(_))) {

@@ -154,10 +154,13 @@ impl InteractiveSessionHost for RexHost {
         &self,
         spec: &CreateSpec<'_>,
     ) -> Result<Option<CreatedSession>, HostError> {
-        match self.open(spec) {
-            Err(CallFailure::Unknown(_)) => Ok(self.labelled(spec.host_name)?),
-            opened => Ok(opened?),
+        if !spec.argv.is_empty() {
+            match self.open(spec) {
+                Err(CallFailure::Unknown(_)) => {}
+                opened => return Ok(opened?),
+            }
         }
+        Ok(self.labelled(spec.host_name)?)
     }
 
     fn submit_input(

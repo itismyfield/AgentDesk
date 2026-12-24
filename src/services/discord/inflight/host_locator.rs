@@ -46,7 +46,7 @@ impl PersistedHostLocator {
                 let complete = !wire.host_session_id.trim().is_empty()
                     && non_blank(&wire.pane)
                     && non_blank(&wire.execution_node)
-                    && (host_kind != HostKind::Herdr || wire.pane.is_some());
+                    && (!host_kind.is_hosted() || wire.pane.is_some());
                 complete.then_some(HostedRuntimeLocator {
                     execution_node: wire.execution_node,
                     host_kind,
@@ -89,7 +89,7 @@ impl<'de> Deserialize<'de> for PersistedHostLocator {
 impl InflightTurnState {
     pub(in crate::services::discord) fn has_native_herdr_input(&self) -> bool {
         matches!(&self.host_locator, Some(PersistedHostLocator::Known(locator))
-            if locator.host_kind == HostKind::Herdr)
+            if locator.host_kind.is_hosted())
     }
 }
 

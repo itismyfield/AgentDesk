@@ -991,7 +991,7 @@ async fn launch_as(
 
 /// Retires this launch's own Pending, then its runtime hint, once no create left for it; a row that
 /// moved on or names a pane is kept. Returns `error`, the failure that proved nothing was sent.
-async fn retire_unsent(
+pub(crate) async fn retire_unsent(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     nonce: &str,
@@ -1354,12 +1354,12 @@ pub(crate) struct UnsentChild {
 
 #[cfg(unix)]
 impl UnsentChild {
-    pub(crate) fn from_unplaced(record: &HostedExecution, parent: u64) -> Result<Self, String> {
+    /// `unsent`: the caller read that no input went to retired `record`.
+    pub(crate) fn of(record: &HostedExecution, parent: u64, unsent: bool) -> Result<Self, String> {
         let nonce = &record.execution_nonce;
         let context = execution_context("claude", nonce)?;
         if record.state != HostedState::Retired
-            || record.location.is_some()
-            || record.expected.is_some()
+            || !unsent
             || context.claude_thread_writer_parent() != Some(parent)
             || context.tmux_session != record.owner.logical_key
             || context

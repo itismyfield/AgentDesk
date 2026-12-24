@@ -976,9 +976,16 @@ impl CloseTarget {
             if matches!(proof, ExplicitProof::Idle(_)) {
                 return Err(Refused("idle cleanup is unavailable on this host".into()));
             }
-            let fence = core
-                .fence()
-                .map_err(|error| Refused(format!("{error:?}")))?;
+            let fence = match never_started {
+                Some(asked) => {
+                    asked
+                        .fence(shared, channel, record, || core.fence())
+                        .await?
+                }
+                None => core
+                    .fence()
+                    .map_err(|error| Refused(format!("{error:?}")))?,
+            };
             let target = if retired {
                 CloseTarget::Retired
             } else {
@@ -1025,7 +1032,10 @@ impl CloseTarget {
                 target
             };
             let shut = match never_started {
-                Some(asked) => asked.fence(shared, channel, record, &target).await,
+                Some(asked) => {
+                    let shut = || target.termination_fence();
+                    asked.fence(shared, channel, record, shut).await
+                }
                 None => target
                     .termination_fence()
                     .map_err(|error| Refused(format!("{error:?}"))),

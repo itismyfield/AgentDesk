@@ -710,7 +710,7 @@ async fn configured_plan(
         let ready = ready
             || (kind == RuntimeHandoffKind::ClaudeTui
                 && (claude_missing_eligible(channel_id, session_key, row.as_ref(), &endpoint)
-                    || matches!(thread_host::parent_policy(channel_id), thread_host::PolicyHost::Hosted {via_parent:Some(parent), ..} if crate::services::herdr_launch::ChildLaunchPermit::eligible(channel_id,parent,execution,&Ok(row.clone()),crate::services::tui_o::cutover::claude_thread::launch_policy,o_writer_ready))));
+                    || first_child_launch(channel_id, row.as_ref(), endpoint.host)));
         if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
@@ -780,6 +780,37 @@ async fn recorded_turn(
         Ok(plan) => TurnHost::Hosted(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
+}
+
+/// Whether a Claude thread may launch before its own writer is ready: no execution of it took an
+/// input yet. A session core's turn settles a Pending one itself before it launches.
+#[cfg(unix)]
+fn first_child_launch(channel: u64, row: Option<&HostedObservation>, host: HostKind) -> bool {
+    use crate::services::claude::herdr_turn::unsent_child;
+    use crate::services::herdr_launch::ChildLaunchPermit;
+    use crate::services::tui_o::cutover::claude_thread::launch_policy;
+    let thread_host::PolicyHost::Hosted {
+        via_parent: Some(parent),
+        ..
+    } = thread_host::parent_policy(channel)
+    else {
+        return false;
+    };
+    let unsent = |record: &HostedExecution| match record.state {
+        HostedState::Pending => host != HostKind::Herdr,
+        _ => unsent_child(record, parent).is_ok(),
+    };
+    let row = row
+        .filter(|row| !matches!(&row.record, HostedRecord::Known(record) if unsent(record)))
+        .cloned();
+    ChildLaunchPermit::eligible(
+        channel,
+        parent,
+        true,
+        &Ok(row),
+        launch_policy,
+        o_writer_ready,
+    )
 }
 
 #[cfg(unix)]

@@ -35,7 +35,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude::herdr_turn::{
-    HoldRelease, Seat, composer, gate, launched, load, not_held, release_hold,
+    Confirmed, HoldRelease, Seat, composer, gate, launched, load, not_held, release_hold,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::owner_input::Lineage;
@@ -97,14 +97,14 @@ pub trait CodexHerdrPorts {
         owner: &HostedOwner,
         record: &HostedExecution,
         source: &SourceId,
-        confirmed: &dyn Fn() -> bool,
+        confirmed: Confirmed<'_>,
     ) -> Result<bool, String>;
     /// `Ok` only while the reconcile reads the Bound execution as a match.
     fn confirm_bound(
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        confirmed: &dyn Fn() -> bool,
+        confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
     /// The channel's transition lease for resolving `owner`'s unplaced Pending.
     fn unplaced_lease(&self, _owner: &HostedOwner) -> Result<UnplacedLease, String> {

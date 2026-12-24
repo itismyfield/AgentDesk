@@ -30,7 +30,8 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(CreateError::Unsupported)
     }
 
-    /// The session an unanswered create of the same spec left behind, if exactly one exists.
+    /// The session an unanswered create of the same spec left behind, if exactly one exists. An
+    /// empty `argv` only looks for it and creates nothing.
     fn find_by_idempotency_key(
         &self,
         _spec: &CreateSpec<'_>,

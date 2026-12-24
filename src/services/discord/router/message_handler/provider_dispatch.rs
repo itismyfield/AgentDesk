@@ -428,7 +428,7 @@ fn herdr_turn(
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     #[cfg(unix)]
-    if crate::services::turn_host::herdr_turn_switched_on_for(turn.provider) {
+    if plan.switched_on(turn.provider) {
         return herdr::execute(turn, plan, sender);
     }
     let refusal = HerdrRefusal::ExecutorNotWired;
@@ -448,7 +448,9 @@ mod herdr {
         HostedExecution, HostedLookupKey, HostedOwner,
     };
     use crate::services::agent_protocol::StreamMessage;
-    use crate::services::claude::herdr_turn::{self, AttachRequest, HerdrTurn, HerdrTurnPorts};
+    use crate::services::claude::herdr_turn::{
+        self, AttachRequest, Confirmed, HerdrTurn, HerdrTurnPorts,
+    };
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
     use crate::services::codex::herdr_turn::{
         CodexHerdrPorts, CodexHerdrTurn, restart_intent::EffortResume,
@@ -463,6 +465,7 @@ mod herdr {
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
+        hosted_turn_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
@@ -533,16 +536,14 @@ mod herdr {
             let key = crate::services::platform::active_provider_context(turn.provider.as_str())
                 .and_then(|context| context.session_key);
             let child = plan.codex_child(turn.channel_id, key.as_deref(), &codex.owner)?;
-            return crate::services::codex::herdr_turn::execute_planned(
-                codex, child, &ports, sender,
-            );
+            return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
         let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
         let key = crate::services::platform::active_provider_context(turn.provider.as_str())
             .and_then(|context| context.session_key);
         let child = herdr.plan_child(plan, key.as_deref())?;
         herdr.force_fresh |= child.is_some();
-        herdr_turn::dispatch::execute_planned(herdr, child, &ports, sender)
+        hosted_turn_launch::claude(herdr, plan.host, child, &ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(
@@ -610,7 +611,7 @@ mod herdr {
             owner: &HostedOwner,
             record: &HostedExecution,
             source: &SourceId,
-            confirmed: &dyn Fn() -> bool,
+            confirmed: Confirmed<'_>,
         ) -> Result<bool, String> {
             let reader = GateReader::of(record, confirmed)?;
             let attached = Handle::current().block_on(attach_launched_codex_herdr_source(
@@ -631,7 +632,7 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            confirmed: &dyn Fn() -> bool,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
             self.confirmed(owner, record, confirmed)
         }
@@ -717,7 +718,7 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            confirmed: &dyn Fn() -> bool,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
             self.confirmed(owner, record, confirmed)
         }
@@ -765,7 +766,7 @@ mod herdr {
             &self,
             owner: &HostedOwner,
             record: &HostedExecution,
-            confirmed: &dyn Fn() -> bool,
+            confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
             let reader = GateReader::of(record, confirmed)?;
             let identity = crate::db::dispatched_session_canonical_identity::CanonicalSessionIdentity {
@@ -792,14 +793,11 @@ mod herdr {
         endpoint: HerdrEndpointId,
         pane: &'a str,
         evidence: HerdrPaneEvidence,
-        confirmed: &'a dyn Fn() -> bool,
+        confirmed: Confirmed<'a>,
     }
 
     impl<'a> GateReader<'a> {
-        fn of(
-            record: &'a HostedExecution,
-            confirmed: &'a dyn Fn() -> bool,
-        ) -> Result<Self, String> {
+        fn of(record: &'a HostedExecution, confirmed: Confirmed<'a>) -> Result<Self, String> {
             let (Some(location), Some(expected)) = (&record.location, &record.expected) else {
                 return Err("herdr turn: the execution has no launch evidence".into());
             };

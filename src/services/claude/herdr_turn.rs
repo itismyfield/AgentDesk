@@ -50,7 +50,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchOutcome, OwnerPort, UnsentChild, clear_epoch, launch_herdr_session,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
@@ -158,6 +158,7 @@ pub fn boot_launch_host() -> Option<Arc<dyn HerdrLaunchHost>> {
 }
 
 /// One turn; `row` is the record the turn host read for the channel's sessions row.
+#[derive(Clone)]
 pub struct HerdrTurn<'a> {
     pub pool: &'a PgPool,
     pub owner: HostedOwner,
@@ -179,14 +180,16 @@ pub struct HerdrTurn<'a> {
     pub cancel: Option<Arc<CancelToken>>,
 }
 
-/// The stored execution whose launched session the turn asks to attach, and its host's own read
-/// of whether that execution still runs.
+/// A host's own read of whether a stored execution still runs.
+pub type Confirmed<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// The stored execution whose launched session the turn asks to attach.
 pub struct AttachRequest<'a> {
     pub owner: &'a HostedOwner,
     pub record: &'a HostedExecution,
     pub session_id: &'a str,
     pub transcript: &'a Path,
-    pub confirmed: &'a dyn Fn() -> bool,
+    pub confirmed: Confirmed<'a>,
 }
 
 /// What a turn takes from its caller: launch host, hook events and the source reconcile.
@@ -200,7 +203,7 @@ pub trait HerdrTurnPorts {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        confirmed: &dyn Fn() -> bool,
+        confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
     /// The account and home a launch on `logical` runs under.
     fn auth_overlay(&self, logical: &str) -> Result<ProviderAuthOverlay, String> {
@@ -1010,8 +1013,44 @@ pub fn herdr_terminal_frame(
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
-fn is_turn_prompt(line: &str) -> bool {
+pub(crate) fn is_turn_prompt(line: &str) -> bool {
     serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
+}
+
+/// Whether retired `record` ended without taking an input: its log holds no start, or only fresh
+/// starts of sessions whose transcript was never written.
+fn never_spoke(record: &HostedExecution) -> bool {
+    let unwritten = |path: &str| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let events = (record.owner.channel_id.parse().ok())
+        .filter(|_| record.state == HostedState::Retired)
+        .and_then(|channel| binding_events_since(channel, 0).ok());
+    events.is_some_and(|events| {
+        let own = events.iter().filter(|event| {
+            event.tmux_session == record.owner.logical_key
+                && event.execution_nonce.as_ref() == Some(&record.execution_nonce)
+        });
+        own.map(|event| &event.new).all(|target| match target {
+            BindingTarget::Rejected { .. } => true,
+            BindingTarget::Pending {
+                payload_transcript_path: Some(path),
+                ..
+            } => unwritten(path),
+            _ => false,
+        })
+    })
+}
+
+/// Whether retired `record` took no input: it was never placed, or never spoke.
+fn took_no_input(record: &HostedExecution) -> bool {
+    record.location.is_none() && record.expected.is_none() || never_spoke(record)
+}
+
+/// Proof that thread execution `record` under `parent` retired without taking an input.
+pub(crate) fn unsent_child(record: &HostedExecution, parent: u64) -> Result<UnsentChild, String> {
+    UnsentChild::of(record, parent, took_no_input(record))
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this

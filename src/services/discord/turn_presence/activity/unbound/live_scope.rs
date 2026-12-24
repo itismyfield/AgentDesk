@@ -153,9 +153,17 @@ impl Snapshot {
                 .files
                 .historical_binding_name()
                 .map(|name| (name, Scope::HistoricalInventory)),
-            _ if crate::config::session_hosts::has_herdr_endpoint(self.channel.get()) => name
-                .filter(|_| ended_legacy)
-                .map(|name| (name, Scope::HerdrHistorical)),
+            _ if matches!(
+                self.policy_host,
+                PolicyHost::Hosted {
+                    via_parent: None,
+                    ..
+                }
+            ) =>
+            {
+                name.filter(|_| ended_legacy)
+                    .map(|name| (name, Scope::HerdrHistorical))
+            }
             _ => None,
         };
         if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {

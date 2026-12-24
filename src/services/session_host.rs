@@ -40,6 +40,8 @@ pub mod herdr_registry;
 #[cfg(unix)]
 mod herdr_settings;
 pub mod host_decision;
+#[cfg(unix)]
+pub mod hosted_turn_launch;
 mod idle_cleanup;
 #[cfg(unix)]
 pub mod idle_workspaces;

@@ -165,9 +165,30 @@ impl CoreExecution {
         }
     }
 
+    /// Presses `keys` while no close of this session can start.
+    pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
+        let send = || self.host.send_keys(self.session(), keys);
+        admit_recorded(&self.at, &self.nonce, send).unwrap_or_else(|why| {
+            let why = HostRefusal::Precondition(format!("{why:?}"));
+            Ok(HostMutation::Refused(why))
+        })
+    }
+
     /// Shuts out every input, so the execution can be ended.
     pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
         close_recorded(&self.at, &self.nonce)
+    }
+
+    /// Shuts out every input and ends the session; one left as it was takes input again.
+    pub fn close(&self) -> Result<(), NotEnded> {
+        let fence = self
+            .fence()
+            .map_err(|why| NotEnded::Refused(format!("{why:?}")))?;
+        self.end().inspect_err(|why| {
+            if matches!(why, NotEnded::Refused(_)) {
+                fence.reopen();
+            }
+        })
     }
 
     /// Ends the session and waits until its process is gone.
@@ -238,9 +259,7 @@ impl Composer for CoreExecution {
     }
 
     fn clear(&self, count: usize) -> bool {
-        let keys = vec![HostKey::Backspace; count];
-        let sent = self.host().send_keys(self.session(), &keys);
-        sent == Ok(HostMutation::Confirmed)
+        self.press(&vec![HostKey::Backspace; count]) == Ok(HostMutation::Confirmed)
     }
 }
 

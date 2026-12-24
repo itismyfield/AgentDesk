@@ -12,11 +12,8 @@ use crate::services::discord::inflight::marker_witness;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
-    HostKind, HostWitness, SessionTargetEvidence, session_record_witness,
-};
-use crate::services::session_host::{
-    HostKindMarker,
-    thread_host::{self, PolicyHost},
+    HostKind, HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,
+    thread_host::{self, PolicyHost, reattach_route},
 };
 use crate::services::tui_o::{
     shadow::ShadowProvider,
@@ -244,19 +241,16 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         && evidence.runtime_kind_marker.is_none()
         && !evidence.process_registry_hit;
     let clean = quiet && evidence.host_marker == HostWitness::Absent;
-    let retired_marker = matches!(
-        evidence.host_marker,
-        HostWitness::Absent
-            | HostWitness::Known {
-                kind: HostKind::Herdr,
-                target: None
-            }
-    );
     let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
         Ok(endpoint) => endpoint,
         Err(reason) => return hold(reason),
     };
     if let Some(endpoint) = endpoint {
+        let retired_marker = match &evidence.host_marker {
+            HostWitness::Absent => true,
+            HostWitness::Known { kind, target: None } => *kind == endpoint.host,
+            _ => false,
+        };
         let owner = reads.expected_owner;
         let (provider, token_hash) = (reads.provider, reads.token_hash);
         let node = crate::config::session_hosts::local_node();
@@ -496,17 +490,17 @@ fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> boo
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
-/// `registration` is what [`registration_channel`] read for `channel`; neither may be Herdr's.
+/// `registration` is what [`registration_channel`] read for `channel`; neither may have a host.
 fn local_registration(
     config: &Config,
     channel: u64,
     registration: u64,
     provider: &ProviderKind,
 ) -> bool {
-    use crate::config::session_hosts::has_herdr_endpoint;
     registered_tui(config, registration, provider)
-        && !has_herdr_endpoint(channel)
-        && !has_herdr_endpoint(registration)
+        && [channel, registration]
+            .iter()
+            .all(|channel| reattach_route(*channel).is_none())
 }
 
 #[cfg(any(test, feature = "test-support"))]
