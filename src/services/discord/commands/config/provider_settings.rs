@@ -152,7 +152,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         );
     let mut candidate = settings.clone();
     let key = channel_id.get().to_string();
-    candidate.channel_relaunch_pending.remove(&key);
     match &next_override {
         Some(model) => {
             candidate.channel_model_overrides.insert(key, model.clone());

@@ -427,9 +427,13 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         1
     );
     cache_window(340000);
-    replace(&fx, &ports)?;
+    let path = replace(&fx, &ports)?;
+    fx.rt.block_on(writer.step());
     let _next_effort = fx.reasoning_effort("high");
-    replace(&fx, &ports)?;
+    let stem = path.file_stem().unwrap().to_str().unwrap();
+    let kept = Some((&stem[stem.len() - 36..], path.as_path()));
+    let (_, text) = replace_turn(&fx, &ports, None::<fn()>, kept)?;
+    assert_eq!(text, "기억한 값은 답");
     assert_launch(&fx, "gpt-6-sol", "high");
     if terminate.is_none() {
         std::fs::write(&files.launch_options_snapshot_path, snapshot).unwrap();

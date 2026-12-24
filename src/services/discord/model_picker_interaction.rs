@@ -86,17 +86,9 @@ async fn persist_model_picker_notice(
         return Ok(model_picker_no_change_notice());
     }
     let saved = next.as_ref().and_then(|model| model.as_deref());
-    let key = channel.get().to_string();
-    let relaunch = shared
-        .settings
-        .read()
-        .await
-        .channel_relaunch_pending
-        .contains(&key);
     Ok(model_picker_change_notice(
         provider,
         saved,
-        relaunch,
         shared
             .overrides
             .model_session_reset_pending
@@ -107,15 +99,10 @@ async fn persist_model_picker_notice(
 fn model_picker_change_notice(
     provider: &crate::services::provider::ProviderKind,
     saved: Option<&str>,
-    relaunch: bool,
     reset_pending: bool,
 ) -> String {
-    let mut notice = if relaunch {
-        model_picker_relaunch_notice(saved)
-    } else {
-        model_picker_submit_notice(saved, reset_pending)
-    };
-    if (relaunch || !reset_pending) && provider.supports_resume() {
+    let mut notice = model_picker_submit_notice(saved, reset_pending);
+    if !reset_pending && provider.supports_resume() {
         notice.push_str(
             " 기존 세션 ID가 있으면 `/restart`로 대화를 유지한 채 바로 적용할 수 있습니다.",
         );
@@ -127,19 +114,12 @@ fn model_picker_submit_notice(saved_model: Option<&str>, reset_pending: bool) ->
     let session_note = if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
     } else {
-        "현재 대화는 유지됩니다. 저장한 모델은 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
+        "현재 대화는 유지됩니다. 저장한 모델은 hc·rex 세션이면 쉬고 있을 때 받은 다음 글부터, 그 밖의 세션이면 늦어도 TUI를 다시 띄우거나 새 세션을 시작할 때 적용됩니다."
     };
     match saved_model {
         Some(model) => format!("모델 설정을 `{model}`로 저장했습니다. {session_note}"),
         None => format!("모델 설정을 기본값으로 저장했습니다. {session_note}"),
     }
-}
-
-fn model_picker_relaunch_notice(saved_model: Option<&str>) -> String {
-    let saved = saved_model.map_or("기본값".to_string(), |model| format!("`{model}`"));
-    format!(
-        "모델 설정을 {saved}(으)로 저장했습니다. 다음 새 턴 시작 때 같은 세션에 적용하고, 실행 중에 바꿀 수 없으면 TUI를 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 모델로 처리됩니다."
-    )
 }
 
 fn model_picker_no_change_notice() -> String {
@@ -436,26 +416,17 @@ mod truthful_tests {
             ProviderKind::Codex,
             ProviderKind::Antigravity,
         ] {
-            for relaunch in [false, true] {
-                assert!(
-                    model_picker_change_notice(&provider, None, relaunch, false)
-                        .contains("/restart")
-                );
-            }
-            let reset = model_picker_change_notice(&provider, None, false, true);
+            assert!(model_picker_change_notice(&provider, None, false).contains("/restart"));
+            let reset = model_picker_change_notice(&provider, None, true);
             assert!(reset.contains("맥락 소실") && !reset.contains("/restart"));
         }
         let legacy = ProviderKind::Unsupported("claude".into());
         for reset in [false, true] {
             assert_eq!(
-                model_picker_change_notice(&legacy, None, false, reset),
+                model_picker_change_notice(&legacy, None, reset),
                 model_picker_submit_notice(None, reset)
             );
         }
-        assert_eq!(
-            model_picker_change_notice(&legacy, None, true, false),
-            model_picker_relaunch_notice(None)
-        );
     }
 
     #[test]

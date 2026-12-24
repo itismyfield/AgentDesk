@@ -153,11 +153,6 @@ fn capability_false_or_unknown_has_zero_save_stop() {
                         .channel_effort_levels
                         .contains_key(&channel.to_string())
                 );
-                assert!(
-                    !settings
-                        .channel_relaunch_pending
-                        .contains(&channel.to_string())
-                );
                 assert!(!shared.overrides.session_reset_pending.contains(&channel));
             }
             assert!(
@@ -486,11 +481,8 @@ fn ultra_saved_model_change_rejects_unsupported_model() {
                 );
                 let settings = shared.settings.read().await;
                 assert_eq!(settings.channel_effort_levels[&key], level);
-                if level == "ultra" {
-                    assert!(!settings.channel_relaunch_pending.contains(&key));
-                    if !supported {
-                        assert!(!settings.channel_model_overrides.contains_key(&key));
-                    }
+                if level == "ultra" && !supported {
+                    assert!(!settings.channel_model_overrides.contains_key(&key));
                 }
                 if level != "high" {
                     assert_eq!(

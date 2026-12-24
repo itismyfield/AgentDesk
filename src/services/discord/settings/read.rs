@@ -6,7 +6,6 @@ struct LegacyBotSettingsEntry {
     channel_model_overrides: std::collections::HashMap<String, String>,
     channel_fast_modes: std::collections::HashMap<String, bool>,
     channel_fast_mode_reset_pending: std::collections::HashSet<String>,
-    channel_relaunch_pending: std::collections::HashSet<String>,
     channel_effort_levels: std::collections::HashMap<String, String>,
 }
 
@@ -66,15 +65,6 @@ fn legacy_bot_settings_entry(
                 .collect()
         })
         .unwrap_or_default();
-    let channel_relaunch_pending = entry
-        .get("channel_relaunch_pending")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|id| id.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
     let channel_effort_levels = entry
         .get("channel_effort_levels")
         .and_then(|v| v.as_object())
@@ -92,7 +82,6 @@ fn legacy_bot_settings_entry(
         channel_model_overrides,
         channel_fast_modes,
         channel_fast_mode_reset_pending,
-        channel_relaunch_pending,
         channel_effort_levels,
     }
 }
@@ -160,7 +149,6 @@ fn bot_settings_from_entries(
         channel_model_overrides: legacy.channel_model_overrides,
         channel_fast_modes: legacy.channel_fast_modes,
         channel_fast_mode_reset_pending: legacy.channel_fast_mode_reset_pending,
-        channel_relaunch_pending: legacy.channel_relaunch_pending,
         channel_effort_levels: legacy.channel_effort_levels,
         owner_user_id: configured.and_then(|bot| bot.owner_id),
         allowed_user_ids: Option::unwrap_or_default(

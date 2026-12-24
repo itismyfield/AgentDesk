@@ -917,11 +917,10 @@ host_parity:
   - feature_id: effort-model
     scope: Codex `/effort`·ultra
     tmux: effort 저장 및 후속 적용 경로
-    herdr: Herdr `/effort` 진입은 live Claude만 허용하므로 거절
+    herdr: '`/effort`는 실행을 끝내고 같은 대화로 이어 띄움. 채널 설정 파일에서 바뀐 값은 다음 턴에 같은 대화로 적용'
     verdict: 다름
-    owner: 'Herdr Codex effort 진입과 적용 #8109'
-    evidence: '`src/services/discord/commands/config/effort.rs:122,142,167,219`, `src/services/discord/commands/tui_passthrough.rs:341`.
-      설정 소비 `src/services/discord/commands/control.rs:225`'
+    owner: 'Codex effort 적용 #8109, #7583'
+    evidence: '`src/services/discord/commands/effort_restart/herdr.rs:32`, `src/services/codex/herdr_turn/replacement.rs:19`'
   - feature_id: campaigns
     scope: 캠페인 진행·승인·실행 투영
     tmux: 원장 노드의 작업·실패·대기 상태 표시

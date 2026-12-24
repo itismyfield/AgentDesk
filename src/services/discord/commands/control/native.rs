@@ -33,7 +33,6 @@ pub(super) async fn clear_process_reset_pending(
     overrides.model_session_reset_pending.remove(&channel_id);
     overrides.session_reset_pending.remove(&channel_id);
     super::clear_all_fast_mode_reset_markers(shared, channel_id).await;
-    super::release_relaunch_pending(shared, channel_id).await;
 }
 
 #[cfg(unix)]

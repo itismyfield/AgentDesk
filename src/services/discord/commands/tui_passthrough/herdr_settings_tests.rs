@@ -393,7 +393,6 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         assert!(sends.iter().all(|p| p["pane_id"] == PANE));
         assert_eq!(typed(&sends), ["ctrl+s", "/effort high", "enter"]);
         let settings = fx.shared.settings.read().await;
-        assert!(settings.channel_relaunch_pending.is_empty());
         assert_eq!(
             settings
                 .channel_effort_levels
@@ -604,7 +603,6 @@ impl Fixture {
             settings.channel_fast_mode_reset_pending.is_empty(),
             "no persisted pending reset"
         );
-        assert!(settings.channel_relaunch_pending.is_empty());
         assert!(
             self.shared
                 .overrides
@@ -792,14 +790,6 @@ fn herdr_effort_on_a_dormant_channel_runs_from_the_next_message_pg() {
                 assert_eq!(fx.next_launch().await.0.as_deref(), Some(level));
             }
             assert!(rig.sends().is_empty());
-            assert!(
-                fx.shared
-                    .settings
-                    .read()
-                    .await
-                    .channel_relaunch_pending
-                    .is_empty()
-            );
 
             fx.record_execution(HostedState::Bound).await;
             fx.record_on_confirm(

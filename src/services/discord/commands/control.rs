@@ -119,10 +119,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         .overrides
         .model_session_reset_pending
         .contains(&channel_id);
-    let relaunch_pending =
-        matches!(provider, ProviderKind::Claude) && relaunch_pending_for(shared, channel_id).await;
-    let pending = fast_mode_reset_pending || model_reset_pending || relaunch_pending;
-    if !pending {
+    if !fast_mode_reset_pending && !model_reset_pending {
         sync_session_reset_pending(shared, channel_id);
         if fast_mode_channel_id != channel_id {
             sync_session_reset_pending(shared, fast_mode_channel_id);
@@ -160,9 +157,6 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
             .model_session_reset_pending
             .remove(&channel_id);
     }
-    if relaunch_pending {
-        release_relaunch_pending(shared, channel_id).await;
-    }
     sync_session_reset_pending(shared, channel_id);
     if fast_mode_channel_id != channel_id {
         sync_session_reset_pending(shared, fast_mode_channel_id);
@@ -178,9 +172,6 @@ async fn defer_session_settings(
     feature_channel_id: serenity::ChannelId,
 ) -> bool {
     let mut settings = shared.settings.write().await;
-    let channel_key = channel_id.to_string();
-    let relaunch =
-        *provider == ProviderKind::Claude && settings.channel_relaunch_pending.remove(&channel_key);
     let model = shared
         .overrides
         .model_session_reset_pending
@@ -202,22 +193,12 @@ async fn defer_session_settings(
     if feature_channel_id != channel_id {
         sync_session_reset_pending(shared, feature_channel_id);
     }
-    let stored = relaunch || stored_fast;
-    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| stored) {
+    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| stored_fast) {
         save_bot_settings(token, &settings);
     }
-    stored || model || fast
+    stored_fast || model || fast
 }
 
-async fn relaunch_pending_for(shared: &SharedData, channel_id: serenity::ChannelId) -> bool {
-    let settings = shared.settings.read().await;
-    settings
-        .channel_relaunch_pending
-        .contains(&channel_id.get().to_string())
-}
-
-/// Drops the pendings an ended TUI's next launch reflects: relaunch, fast reset of the settings it
-/// reads and model reset, under one settings lock, so a save after this keeps its own pending.
 #[cfg(unix)]
 pub(super) async fn consume_reflected(
     shared: &Arc<SharedData>,
@@ -226,7 +207,7 @@ pub(super) async fn consume_reflected(
 ) {
     let mut settings = shared.settings.write().await;
     let key = channel_id.get().to_string();
-    let mut removed = settings.channel_relaunch_pending.remove(&key);
+    let mut removed = false;
     // The launch reads fast mode from the channel's own setting, else from its thread parent's.
     let own = settings.channel_fast_modes.contains_key(&key);
     let parent = feature_settings_parent(channel_id).filter(|_| !own);
@@ -246,20 +227,6 @@ pub(super) async fn consume_reflected(
         sync_session_reset_pending(shared, channel_id);
         sync_session_reset_pending(shared, fast_channel);
     }
-    if let Some(token) = shared.http.cached_bot_token.get().filter(|_| removed) {
-        save_bot_settings(token, &settings);
-    }
-}
-
-/// Drops the channel's pending relaunch, in memory and on disk.
-pub(super) async fn release_relaunch_pending(
-    shared: &Arc<SharedData>,
-    channel_id: serenity::ChannelId,
-) {
-    let mut settings = shared.settings.write().await;
-    let removed = settings
-        .channel_relaunch_pending
-        .remove(&channel_id.get().to_string());
     if let Some(token) = shared.http.cached_bot_token.get().filter(|_| removed) {
         save_bot_settings(token, &settings);
     }

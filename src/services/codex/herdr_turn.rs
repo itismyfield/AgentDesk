@@ -139,6 +139,9 @@ pub(crate) trait CodexSeat: Seat + CodexPane {
     fn switches(&self) -> bool {
         false
     }
+    fn busy(&self) -> bool {
+        false
+    }
     fn switch(&self, _command: &str) -> bool {
         false
     }
@@ -277,7 +280,12 @@ pub(crate) fn execute_on<T: CodexSeat>(
                     ports.confirm_bound(&turn.owner, record, &|| target.confirmed())?;
                     let plan = plan_prompt_submit(turn.prompt)?;
                     let previous = match settings.replacement(record)? {
-                        Some(old) if settings.switched(&turn, ports, &target, &old)? => None,
+                        Some(old)
+                            if old.waits_for(&target)
+                                || settings.switched(&turn, ports, &target, &old)? =>
+                        {
+                            None
+                        }
                         previous => previous,
                     };
                     let Some(previous) = previous else {

@@ -15,15 +15,19 @@ pub(super) struct Replacement<'a> {
     reason: LaunchOptionsMismatch,
 }
 
+impl Replacement<'_> {
+    pub(super) fn waits_for(&self, target: &impl CodexSeat) -> bool {
+        preserves_session(&self.reason) && target.busy()
+    }
+}
+
 fn preserves_session(reason: &LaunchOptionsMismatch) -> bool {
     reason.changed_field_names().is_some_and(|fields| {
-        (fields.contains(&"model") || fields.contains(&"fast_mode_enabled"))
-            && fields.iter().all(|name| {
-                matches!(
-                    *name,
-                    "model" | "fast_mode_enabled" | "compact_token_limit" | "reasoning_effort"
-                )
-            })
+        let chosen = ["model", "fast_mode_enabled", "reasoning_effort"];
+        fields.iter().any(|name| chosen.contains(name))
+            && fields
+                .iter()
+                .all(|name| chosen.contains(name) || *name == "compact_token_limit")
     })
 }
 

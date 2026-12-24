@@ -20,8 +20,6 @@ pub struct DiscordBotSettings {
     pub channel_fast_modes: std::collections::HashMap<String, bool>,
     /// channel_id (string) → pending native fast mode reset on the next turn
     pub channel_fast_mode_reset_pending: std::collections::HashSet<String>,
-    /// channel_id (string) → pending same-session relaunch of the channel's local Claude TUI
-    pub channel_relaunch_pending: std::collections::HashSet<String>,
     /// channel_id (string) → effort level a local Claude TUI launches with
     pub channel_effort_levels: std::collections::HashMap<String, String>,
     /// Discord user ID of the registered owner (must be configured explicitly)
@@ -47,7 +45,6 @@ impl Default for DiscordBotSettings {
             channel_model_overrides: std::collections::HashMap::new(),
             channel_fast_modes: std::collections::HashMap::new(),
             channel_fast_mode_reset_pending: std::collections::HashSet::new(),
-            channel_relaunch_pending: std::collections::HashSet::new(),
             channel_effort_levels: std::collections::HashMap::new(),
             owner_user_id: None,
             allowed_user_ids: Vec::new(),

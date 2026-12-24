@@ -42,7 +42,7 @@ pub(super) async fn effort_save_notice(
     if level == "ultra" {
         return match save(shared, token, channel_id, provider, level).await {
             Ok(true) => {
-                "effort를 `ultra`로 저장했습니다. 다음 Claude TUI 기동부터 적용합니다.".into()
+                "effort를 `ultra`로 저장했습니다. hc·rex 세션이면 쉬고 있을 때 받은 다음 글부터, 그 밖의 세션이면 다음 Claude TUI 기동부터 적용합니다.".into()
             }
             Ok(false) => "effort는 이미 `ultra`로 저장돼 있습니다. 바꾼 설정이 없습니다.".into(),
             Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),

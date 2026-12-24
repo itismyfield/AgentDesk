@@ -393,9 +393,7 @@ fn save_runtime_bot_settings_checked(
     write_bytes_atomically(&path, &rendered)
 }
 
-/// Writes the local Claude TUI launch settings, the pending relaunches and effort levels, into the
-/// bot's entry the runtime save just wrote, adding the entry when the save left none.
-fn save_tui_launch_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
+fn save_effort_levels(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
     let Some(path) = bot_settings_path() else {
         return Ok(());
     };
@@ -407,25 +405,11 @@ fn save_tui_launch_settings(token: &str, settings: &DiscordBotSettings) -> std::
     let Some(obj) = json.as_object_mut() else {
         return Err(config_io_error(&path, "settings JSON must be an object"));
     };
-    let mut pending: Vec<_> = settings.channel_relaunch_pending.iter().collect();
-    pending.sort();
+    let field = "channel_effort_levels";
     let levels: std::collections::BTreeMap<_, _> = settings.channel_effort_levels.iter().collect();
-    let fields = [
-        (
-            "channel_relaunch_pending",
-            (!pending.is_empty()).then(|| serde_json::json!(pending)),
-        ),
-        (
-            "channel_effort_levels",
-            (!levels.is_empty()).then(|| serde_json::json!(levels)),
-        ),
-    ];
     let key = crate::utils::discord::discord_token_hash(token);
     let present = obj.get(&key).and_then(|entry| entry.as_object());
-    let unchanged = fields.iter().all(|(field, value)| {
-        value.is_none() && present.is_none_or(|entry| !entry.contains_key(*field))
-    });
-    if unchanged {
+    if levels.is_empty() && present.is_none_or(|entry| !entry.contains_key(field)) {
         return Ok(());
     }
     let entry = obj
@@ -437,11 +421,10 @@ fn save_tui_launch_settings(token: &str, settings: &DiscordBotSettings) -> std::
             "bot settings entry must be an object",
         ));
     };
-    for (field, value) in fields {
-        match value {
-            Some(value) => entry.insert(field.to_string(), value),
-            None => entry.remove(field),
-        };
+    if levels.is_empty() {
+        entry.remove(field);
+    } else {
+        entry.insert(field.to_string(), serde_json::json!(levels));
     }
     if entry.is_empty() {
         obj.remove(&key);
@@ -468,7 +451,7 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
     persist_bot_auth_to_yaml_checked(token, settings)?;
 
     let runtime = save_runtime_bot_settings_checked(token, settings);
-    if let Err(err) = runtime.and_then(|()| save_tui_launch_settings(token, settings)) {
+    if let Err(err) = runtime.and_then(|()| save_effort_levels(token, settings)) {
         let mut rollback_failed = false;
 
         if let (Some(path), Some(snapshot)) = (yaml_path.as_ref(), yaml_snapshot.as_ref()) {
@@ -575,7 +558,6 @@ mod runtime_settings_tests {
                     "channel_model_overrides": {"42": "model-a"},
                     "channel_effort_levels": {"42": "high"},
                     "channel_fast_modes": {"codex:42": true},
-                    "channel_relaunch_pending": ["42"],
                     "channel_codex_goals": {"42": true},
                     "channel_codex_goals_reset_pending": ["codex:42"],
                     "channel_node_overrides": {"42": "node-b"},
@@ -609,7 +591,6 @@ mod runtime_settings_tests {
                         .channel_fast_mode_reset_pending
                         .contains("codex:42")
                 );
-                assert!(settings.channel_relaunch_pending.contains("42"));
             }
             let managed = token == "managed-bot";
             for key in retired {

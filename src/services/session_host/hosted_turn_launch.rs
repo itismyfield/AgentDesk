@@ -543,6 +543,10 @@ impl CodexSeat for CoreExecution {
         true
     }
 
+    fn busy(&self) -> bool {
+        !self.rests()
+    }
+
     fn switch(&self, command: &str) -> bool {
         matches!(typed(self.submit(command)), InputRun::Applied)
     }

@@ -356,7 +356,7 @@ impl Rig {
             system_prompt: None,
             allowed_tools: &[],
             model: self.model,
-            effort: None,
+            effort: self.effort,
             fast_mode: self.fast,
             compact_token_limit: None,
             cancel: Some(cancel),
@@ -526,9 +526,15 @@ impl Program {
         }
         let typed = session.typed.last().cloned().unwrap_or_default();
         if let Some(chosen) = typed.strip_prefix("/model ") {
-            let (model, speed) = chosen.split_once(' ').unwrap_or((chosen, ""));
-            let tier = ["default", "priority"][usize::from(speed == "--speed=fast")];
-            let settings = json!({"model": model, "service_tier": tier});
+            let mut settings = json!({"service_tier": "default"});
+            for word in chosen.split(' ') {
+                match word.split_once('=') {
+                    Some(("--reasoning", effort)) => settings["reasoning_effort"] = json!(effort),
+                    Some((_, "fast")) => settings["service_tier"] = json!("priority"),
+                    Some(_) => {}
+                    None => settings["model"] = json!(word),
+                }
+            }
             let applied = json!({"type": "thread_settings_applied", "thread_settings": settings});
             append(&path, &[json!({"type": "event_msg", "payload": applied})]);
             return self.read_by_o(id, path);
@@ -990,6 +996,39 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
         assert_eq!(rig.conversation(), conversation, "{kind:?}");
         let sessions = taken(&rig.core(kind).world());
         assert_eq!(sessions, [(false, 4), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_effort_changed_alone_keeps_the_conversation_and_never_ends_a_busy_session() {
+    let under = |parent, first| CORES.into_iter().zip(first..).map(move |it| (it, parent));
+    let threads = under(Some(7_583_270), 7_583_273);
+    for ((kind, channel), parent) in under(None, 7_583_271).chain(threads) {
+        let case = format!("{kind:?} under {parent:?}");
+        let mut rig = Rig::open(kind, ProviderKind::Codex, channel, parent).await;
+        rig.answers();
+        rig.effort = Some("medium");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.effort = Some("high");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        let typed = rig.core(kind).world().sessions[0].typed.clone();
+        let command = "/model --reasoning=high".to_owned();
+        assert_eq!(typed, [rig.typed(), command, rig.typed()], "{case}");
+
+        rig.effort = Some("low");
+        rig.core(kind).world().sessions[0].status = Some("working");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 4)], "{case}: busy");
+        if parent.is_some() {
+            continue;
+        }
+        rig.effort = None;
+        assert_eq!(rig.turn(), Ok(()), "{case}: the default effort");
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        let sessions = taken(&rig.core(kind).world());
+        assert_eq!(sessions, [(false, 4), (true, 1)], "{case}");
     }
 }
 
