@@ -34,7 +34,7 @@ pub(super) fn turn_nonce_guard_matches(
     }
 }
 
-pub enum ReleaseCommit {
+pub(super) enum ReleaseCommit {
     #[cfg(unix)]
     Native(
         Box<(
@@ -42,10 +42,6 @@ pub enum ReleaseCommit {
             native_settlement::OriginalGroup,
         )>,
     ),
-    HoldBound {
-        notice_id: uuid::Uuid,
-        apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
-    },
 }
 
 impl ChannelMailboxHandle {
@@ -122,28 +118,6 @@ impl ChannelMailboxHandle {
         .unwrap_or_default()
     }
 
-    /// Operator recovery preserves queue payloads, ordering and pending claims.
-    pub async fn release_turn_lease_if_matches(
-        &self,
-        expected_actor: Arc<CancelToken>,
-        expected_user_message_id: MessageId,
-        expected_turn_nonce: String,
-        active_started_before: Instant,
-        persistence: QueuePersistenceContext,
-        commit: Option<ReleaseCommit>,
-    ) -> FinishTurnResult {
-        self.request_finish_if_matches(FinishIfMatches {
-            expected_actor: Some(expected_actor),
-            expected_user_message_id,
-            active_started_before: Some(active_started_before),
-            turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
-            preserve_queue: true,
-            commit,
-            persistence,
-        })
-        .await
-    }
-
     #[cfg(unix)]
     pub async fn finish_native_primary(
         &self,
@@ -159,7 +133,6 @@ impl ChannelMailboxHandle {
             expected_user_message_id: MessageId::new(episode.user_message_id),
             active_started_before: Some(before),
             turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
-            preserve_queue: false,
             commit: Some(ReleaseCommit::Native(Box::new((claim, original)))),
             persistence,
         };
@@ -199,7 +172,6 @@ impl ChannelMailboxHandle {
             expected_user_message_id,
             active_started_before: Some(active_started_before),
             turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
-            preserve_queue: false,
             commit: None,
             persistence,
         })
@@ -221,7 +193,6 @@ impl ChannelMailboxHandle {
             expected_user_message_id,
             active_started_before: None,
             turn_nonce_guard: TurnNonceGuard::Ignore,
-            preserve_queue: false,
             commit: None,
             persistence,
         })
@@ -246,7 +217,6 @@ impl ChannelMailboxHandle {
             expected_user_message_id,
             active_started_before: Some(active_started_before),
             turn_nonce_guard: TurnNonceGuard::Ignore,
-            preserve_queue: false,
             commit: None,
             persistence,
         })
@@ -256,7 +226,6 @@ impl ChannelMailboxHandle {
 
 pub(super) struct FinishIfMatches {
     pub(super) expected_actor: Option<Arc<CancelToken>>,
-    pub(super) preserve_queue: bool,
     pub(super) commit: Option<ReleaseCommit>,
     pub(super) expected_user_message_id: MessageId,
     pub(super) active_started_before: Option<Instant>,
@@ -272,7 +241,6 @@ pub(super) fn finish_turn_if_matches(
 ) {
     let FinishIfMatches {
         expected_actor,
-        preserve_queue,
         commit,
         expected_user_message_id,
         active_started_before,
@@ -294,9 +262,9 @@ pub(super) fn finish_turn_if_matches(
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
     #[cfg(unix)]
-    let preserve_v1 = preserve_queue || matches!(&commit, Some(ReleaseCommit::Native(_)));
+    let preserve_v1 = matches!(&commit, Some(ReleaseCommit::Native(_)));
     #[cfg(not(unix))]
-    let preserve_v1 = preserve_queue;
+    let preserve_v1 = false;
     let allowed = match commit {
         #[cfg(unix)]
         Some(ReleaseCommit::Native(release)) => {
@@ -318,9 +286,6 @@ pub(super) fn finish_turn_if_matches(
                 Err("native lease release claim changed".into())
             }
         }
-        Some(ReleaseCommit::HoldBound { apply, .. }) => {
-            super::policy_close::permit_ordinary_release(state).and_then(|()| apply())
-        }
         None => super::policy_close::permit_ordinary_release(state),
     };
     if let Err(error) = allowed {
@@ -341,7 +306,7 @@ pub(super) fn finish_turn_if_matches(
             .note_exact_release(expected_user_message_id, nonce);
     }
     let _ = reply.send(finished);
-    if !preserve_queue && let Some(user_message_id) = finished_user_message_id {
+    if let Some(user_message_id) = finished_user_message_id {
         consume_pending_dispatch_marker_if_matches(
             state,
             channel_id,
