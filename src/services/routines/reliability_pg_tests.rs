@@ -817,7 +817,8 @@ async fn builtin_watch_registration_accepts_check_input() {
         "https://[::1]/",
         "https://127.0.0.1",
         "https://169.254.1.1",
-        "https://[::ffff:10.0.0.1]",
+        "https://10.0.0.5",
+        "https://[::ffff:127.0.0.1]",
     ] {
         assert!(
             prepare("builtin/watch-web", Some(web(url)), true, true)
