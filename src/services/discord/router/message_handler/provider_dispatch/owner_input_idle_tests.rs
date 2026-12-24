@@ -163,7 +163,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
         let (result, regrant) = owned_busy::retry_front(
             &mailbox,
             front.clone(),
-            Some(GrantFence::for_runtime(&shared.restart)),
+            Some(shared.restart.grant_fence()),
             |front| {
                 attempts += 1;
                 let first = attempts == 1;

@@ -1027,7 +1027,7 @@ async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
     let (signals, delivered) = (shared.clone(), seen.clone());
     let first = original(channel, 0).message_id;
     let drive = Arc::new(Drive {
-        shutdown: Some(GrantFence::for_runtime(&shared.restart)),
+        shutdown: Some(shared.restart.grant_fence()),
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(
@@ -1074,7 +1074,7 @@ async fn shutdown_between_grant_request_and_actor_turn_preserves_the_queue() {
     let delivered = seen.clone();
     run_pass(
         Arc::new(Drive {
-            shutdown: Some(GrantFence::for_runtime(&fresh.restart)),
+            shutdown: Some(fresh.restart.grant_fence()),
             mailbox: restarted.clone(),
             channel,
             handoff: handoff(
@@ -1112,7 +1112,7 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
     let mailbox = owner(&ChannelMailboxRegistry::default(), channel, 1).await;
     let (delivered, mut received) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
-        shutdown: Some(GrantFence::for_runtime(&shared.restart)),
+        shutdown: Some(shared.restart.grant_fence()),
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(

@@ -221,7 +221,7 @@ fn retry_restart_notice(
         return;
     };
     let (owner, runtime) = (Arc::downgrade(owner), Arc::downgrade(shared));
-    let mut changes = GrantFence::for_runtime(&shared.restart).changes();
+    let mut changes = shared.restart.grant_fence().changes();
     tokio::spawn(async move {
         let _lease = lease;
         let mut delay = Duration::from_secs(5);

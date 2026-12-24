@@ -249,7 +249,7 @@ impl Owner {
 
     pub(crate) fn reconcile_restart_keyed_notices(
         &mut self,
-        groups: &std::collections::BTreeMap<String, super::super::OriginalGroup>,
+        groups: &std::collections::BTreeMap<String, (AttemptRef, Vec<QueueIdentity>)>,
     ) -> Result<(), String> {
         self.recover()?;
         let mut next = None;

@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep_until};
 use super::hold_once;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::{Change, Observations};
+use crate::services::discord::grant_fence::GrantFence;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
@@ -60,19 +61,6 @@ pub type Handoff =
 
 /// Runs once a pass found no front left to hand; the notices the owner owes post here.
 pub type Settled = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
-#[derive(Clone)]
-pub struct GrantFence(crate::services::discord::shared_state::ShutdownReader);
-
-impl GrantFence {
-    pub fn for_runtime(restart: &crate::services::discord::shared_state::RestartLifecycle) -> Self {
-        Self(restart.shutdown_reader())
-    }
-
-    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.0.changes()
-    }
-}
 
 pub struct Drive {
     pub shutdown: Option<GrantFence>,
@@ -327,7 +315,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut next_pass = None;
     let mut deadline_retry: Option<DeadlineRetry> = None;
     let mut armed_during_pass = false;
-    let mut shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.0.changes());
+    let mut shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.changes());
 
     loop {
         let request = {
@@ -353,7 +341,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
         };
         if pass.is_none() && !Arc::ptr_eq(&drive, &latest) {
             drive = latest;
-            shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.0.changes());
+            shutdown_changes = drive.shutdown.as_ref().map(|reader| reader.changes());
         }
         armed_during_pass |= arm;
         if requested == Some(Pass::Wake) {
@@ -693,12 +681,12 @@ async fn held(drive: &Drive, message: u64) -> bool {
 }
 
 pub fn shutting_down(reader: Option<&GrantFence>) -> bool {
-    reader.is_some_and(|reader| reader.0.load(Ordering::SeqCst))
+    reader.is_some_and(|reader| reader.closed())
 }
 
 pub fn during_grant<T>(reader: Option<&GrantFence>, f: impl FnOnce() -> T) -> Option<T> {
     match reader {
-        Some(reader) => reader.0.while_running(f),
+        Some(reader) => reader.while_running(f),
         None => Some(f()),
     }
 }

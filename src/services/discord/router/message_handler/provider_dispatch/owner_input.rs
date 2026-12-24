@@ -15,7 +15,7 @@ use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
 use crate::services::discord::queue_io::input_owner::drive::{
-    Drive, Front, FrontClaim, GrantFence, Handoff, Settled as Owed, claim_turn,
+    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
@@ -158,9 +158,7 @@ pub(in crate::services::discord) fn owner_drive(
     let drains = pool.clone();
     let notice = runtime.clone().map(delay_notice::DelayNotice::discord);
     let notice_runtime = runtime.clone();
-    let shutdown = runtime
-        .as_ref()
-        .map(|shared| GrantFence::for_runtime(&shared.restart));
+    let shutdown = runtime.as_ref().map(|shared| shared.restart.grant_fence());
     let handoff: Handoff = std::sync::Arc::new(move |front| {
         let (mailbox, pool, provider, idle, runtime) = (
             busy.clone(),

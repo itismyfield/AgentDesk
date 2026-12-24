@@ -404,9 +404,7 @@ pub fn make_shared_data_for_tests_with_ports(
             native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            input_grant_gate: Default::default(),
-            #[cfg(unix)]
-            input_grant_changes: tokio::sync::watch::channel(()).0,
+            input_grants: Default::default(),
             intake_worker_lifecycle: Default::default(),
             finalizing_turns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             current_generation: 0,

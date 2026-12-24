@@ -1,9 +1,8 @@
 //! Owned busy admission shared by the early and late entries.
 use super::*;
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyState};
-use crate::services::discord::queue_io::input_owner::{
-    claude_handoff, drive::GrantFence, held_watch,
-};
+use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
+use adk_discord::services::discord::grant_fence::GrantFence;
 
 #[path = "owned_busy/missing_watch.rs"]
 mod missing_watch;
@@ -51,7 +50,7 @@ pub(super) async fn handoff(
     (row, origin): (RunningTarget, InputOrigin),
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
-    let shutdown = runtime.map(|shared| GrantFence::for_runtime(&shared.restart));
+    let shutdown = runtime.map(|shared| shared.restart.grant_fence());
     retry_front(mailbox, front, shutdown, |front| {
         let (pool, row) = (pool.clone(), row.clone());
         async move {
