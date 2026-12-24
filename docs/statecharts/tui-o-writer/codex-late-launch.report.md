@@ -36,7 +36,7 @@ L1①c의 `LateSpec`에서 채택을 기다리는 Legacy 송신·복구 경로�
 
 provider가 첫 출력을 만들기 전에 fresh local admission의 현재 execution nonce·turn nonce·order·첫 prompt에 연결된 보류를 설치한다. `mark_turn_admitted`의 send snapshot만으로 이 보류가 구현되었다고 보지 않는다. 같은 admission의 Legacy body는 실제 send claim 전에 기다리며, 이 대기는 O ownership이나 delivery evidence가 아니다. durable init이 없는 동안 `owned=true`를 반환해 body를 버리지 않는다. commit 시에는 기존 O capture/identity/ledger가 같은 source를 재생하고 보류된 Legacy continuation은 실제 O ownership을 다시 읽는다. unsupported prefix, 최종 Refuse, lifecycle 무효화, launch/actor 종료는 보류를 끝내며, 기존 custody/continuation으로 정상 Legacy 전달을 재개한다. send counter의 초기·final 검사는 유지한다.
 
-보류 대기는 채택이 검사하는 relay slot/terminal custody를 획득하기 전에 배치한다. gate 안에서 기다린 채 `local_custody().blocks_takeover()` 또는 `relaying()`을 참으로 유지하면 순환 대기가 생긴다(`cutover/channel_gate.rs:196-205`, `:327-338`, `writer/late_adopt/codex.rs:281-283`, `discord/runtime_bootstrap/o_writer_host.rs:306-359`). 기존 unrelated custody와 queued-body 차단을 풀어 해결하지 않는다. 실제 bridge/watcher 진입점 시험은 결정 전 send 0, commit 후 전체 send 1, Refuse 후 Legacy 재개, bounded join을 확인해야 한다. 보류만 제거한 mutant는 성공 속성과 실제 body gate 시험을 깨뜨려야 한다.
+보류 대기는 채택이 검사하는 relay slot/terminal custody를 획득하기 전에 배치한다. gate 안에서 기다린 채 `local_custody().blocks_takeover()` 또는 `relaying()`을 참으로 유지하면 순환 대기가 생긴다(당시 `cutover/channel_gate.rs`의 `claim_then_send`·`claim_then_send_at`, `writer/late_adopt/codex.rs:281-283`, `discord/runtime_bootstrap/o_writer_host.rs:306-359`). 기존 unrelated custody와 queued-body 차단을 풀어 해결하지 않는다. 실제 bridge/watcher 진입점 시험은 결정 전 send 0, commit 후 전체 send 1, Refuse 후 Legacy 재개, bounded join을 확인해야 한다. 보류만 제거한 mutant는 성공 속성과 실제 body gate 시험을 깨뜨려야 한다.
 
 ### 제안하는 lifecycle 동기화 접점
 
