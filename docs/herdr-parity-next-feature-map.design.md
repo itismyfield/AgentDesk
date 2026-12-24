@@ -99,3 +99,5 @@ git grep -n -E 'feature_id:|coverage_claims|feature_contract' cd9951d3ca -- docs
 <!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs src/services/routines/session_control.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs -->
+
+<!-- doc-path-refs: removed tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml -->
