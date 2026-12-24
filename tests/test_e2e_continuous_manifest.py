@@ -251,7 +251,7 @@ class ContinuousManifestTests(unittest.TestCase):
             validate(plan, self.root)
         plan = copy.deepcopy(self.plan)
         plan['bundles']['P']['occurrences'][0].update(
-            scenario='E-24', provider='claude', host='pipe', cell='claude-pipe')
+            scenario='E-24', provider='claude', host='herdr', cell='claude-herdr')
         with self.assertRaises(ValueError):
             validate(plan, self.root)
 

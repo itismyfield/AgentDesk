@@ -415,10 +415,10 @@ class HerdrDegradedWaiver(unittest.TestCase):
         for pattern in ("*", "", " * "):
             with self.subTest(pattern=pattern), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
                 arguments("--herdr-allowed-degraded-reason", pattern)
-        argv = ["driver", "--cell", "claude-pipe", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
+        argv = ["driver", "--cell", "claude-tui", "--channel-id", "41", "--herdr-allowed-degraded-reason", "tui_o:released*"]
         with patch.object(sys, "argv", argv), self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()) as err:
             driver.parse_args()
-        self.assertIn("only to Herdr cells", err.getvalue())
+        self.assertIn("invalid choice", err.getvalue())
 
 
 CLEARED = "세션을 초기화했어요."

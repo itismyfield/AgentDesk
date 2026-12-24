@@ -135,6 +135,9 @@ def _gate(content: str) -> None:
         input_gate(content)
 
 
+E2E_SOURCE = "adk-claude-tui-e2e"
+
+
 @dataclasses.dataclass(frozen=True)
 class DiscordClient:
     base_url: str
@@ -186,7 +189,7 @@ class DiscordClient:
             {
                 "target": f"channel:{channel_id}",
                 "content": content,
-                "source": "adk-e2e-orchestrator",
+                "source": E2E_SOURCE,
                 "bot": "notify",
             }
         ).encode("utf-8")

@@ -276,7 +276,7 @@ class ScenarioKnownFailingContract(unittest.TestCase):
         if needle:
             record["wait_timeouts"] = [{"needle": needle.replace("{run_id}", RUN)}]
             outcome = driver.ScenarioStepAssertionError(f"timeout waiting for Discord text {needle!r}", record=record)
-        args = Namespace(cell="claude-pipe", channel_id="41", thread_channel_id="42", dry_run=False, allow_destructive=False,
+        args = Namespace(cell="claude-tui", channel_id="41", thread_channel_id="42", dry_run=False, allow_destructive=False,
                          base_url="http://offline.invalid", reset_before_each=False)
         with patch.object(driver, "run_one_cell", side_effect=outcome if needle else None, return_value=record), \
              patch.object(driver, "send_teardown_marker"):

@@ -3,7 +3,7 @@ title: Claude 연속 턴 → !clear → 새 세션 턴, 턴마다 본문 정확�
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-herdr]
+cells: [claude-herdr]
 isolation: required
 feature_coverage:
   schema: 1

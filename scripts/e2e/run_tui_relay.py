@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
 """Cell-based E2E smoke driver for AgentDesk Discord relay.
 
-Each invocation runs the YAML scenarios under ``tests/e2e/tui_relay/scenarios``
-against a single (provider, runtime) cell — e.g. ``claude-pipe`` against the
-``adk-claude-pipe-e2e`` channel. Multi-cell runs are orchestrated by the
-``adk-e2e-orchestrator`` agent, which invokes this script once per cell.
-
-Cell format: ``<provider>-<runtime>`` (``claude-pipe``, ``codex-pipe``,
-``claude-herdr``, ``codex-herdr``). A scenario is executed only when
-its ``cells:`` list includes the requested cell.
+Run one registered Herdr cell on its dedicated worker channel.
 
 Safety guards:
 - Lease file at ``/tmp/agentdesk-e2e-relay.<cell>.lease`` (per-cell).
@@ -19,7 +12,7 @@ Safety guards:
 Usage:
     scripts/e2e/run_tui_relay.py \\
         --base-url http://127.0.0.1:8791 \\
-        --cell claude-pipe \\
+        --cell claude-herdr \\
         --channel-id 1506... \\
         --output out/e2e/tui_relay/<run_id>
 """
@@ -68,8 +61,6 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
 
 
 SUPPORTED_CELLS: tuple[str, ...] = (
-    "claude-pipe",
-    "codex-pipe",
     "claude-herdr",
     "codex-herdr",
 )
@@ -256,7 +247,7 @@ def parse_args() -> argparse.Namespace:
         "--cell",
         required=True,
         choices=SUPPORTED_CELLS,
-        help="Provider+runtime cell to drive (e.g. claude-pipe).",
+        help="Provider+runtime cell to drive (e.g. claude-herdr).",
     )
     parser.add_argument(
         "--channel-id",
@@ -317,7 +308,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--handoff-from-agent",
-        default="adk-e2e-orchestrator",
+        default=discord.E2E_SOURCE,
         help="Source agent id stamped in the send-to-agent envelope.",
     )
     parser.add_argument(
@@ -2866,7 +2857,7 @@ def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, s
     marker = f"[E2E:DELIVER:{origin_id}]"
     text = marker + "\n" + params["text"].replace("{run_id}", run_id)
     response = client.deliver(cell_default_agent(cell), text, author,
-                              params.get("source", "adk-e2e-orchestrator"), origin_id)
+                              params.get("source", discord.E2E_SOURCE), origin_id)
     observed = {k: response.get(k) for k in ("delivery", "reason", "inject_veto", "channel_id")}
     observed.update(origin_id=origin_id, run_marker=marker)
     record["real_provider_contacted"] = True

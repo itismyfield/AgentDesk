@@ -172,7 +172,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         self.assertEqual(captured["timeout"], 12)
         self.assertEqual(captured["body"]["target"], "channel:1000000000000000001")
         self.assertEqual(captured["body"]["bot"], "notify")
-        self.assertEqual(captured["body"]["source"], "adk-e2e-orchestrator")
+        self.assertEqual(captured["body"]["source"], "adk-claude-tui-e2e")
 
     def test_handoff_prompt_starts_headless_codex_turn(self):
         captured = {}
@@ -186,8 +186,8 @@ class DiscordClientSendPrompt(unittest.TestCase):
         client = DiscordClient(
             base_url="http://127.0.0.1:8791",
             timeout_s=12,
-            handoff_to_agent="adk-codex-pipe-e2e",
-            handoff_from_agent="adk-e2e-orchestrator",
+            handoff_to_agent="adk-codex-tui-e2e",
+            handoff_from_agent="adk-claude-tui-e2e",
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -196,11 +196,11 @@ class DiscordClientSendPrompt(unittest.TestCase):
         self.assertEqual(response["ok"], True)
         self.assertEqual(
             captured["url"],
-            "http://127.0.0.1:8791/api/agents/adk-codex-pipe-e2e/turn/start",
+            "http://127.0.0.1:8791/api/agents/adk-codex-tui-e2e/turn/start",
         )
         self.assertEqual(captured["timeout"], 10.0)
         self.assertEqual(captured["body"]["prompt"], "hello")
-        self.assertEqual(captured["body"]["source"], "adk-e2e-orchestrator")
+        self.assertEqual(captured["body"]["source"], "adk-claude-tui-e2e")
         self.assertEqual(captured["body"]["provider"], "codex")
         self.assertEqual(captured["body"]["channel_id"], "1000000000000000002")
 
@@ -213,8 +213,8 @@ class DiscordClientSendPrompt(unittest.TestCase):
 
         client = DiscordClient(
             base_url="http://127.0.0.1:8791",
-            handoff_to_agent="adk-claude-pipe-e2e",
-            handoff_from_agent="adk-e2e-orchestrator",
+            handoff_to_agent="adk-claude-tui-e2e",
+            handoff_from_agent="adk-claude-tui-e2e",
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -227,7 +227,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
 
         def busy_error() -> urllib.error.HTTPError:
             error = urllib.error.HTTPError(
-                url="http://127.0.0.1:8791/api/agents/adk-claude-pipe-e2e/turn/start",
+                url="http://127.0.0.1:8791/api/agents/adk-claude-tui-e2e/turn/start",
                 code=409,
                 msg="Conflict",
                 hdrs={},
@@ -245,8 +245,8 @@ class DiscordClientSendPrompt(unittest.TestCase):
         client = DiscordClient(
             base_url="http://127.0.0.1:8791",
             timeout_s=30,
-            handoff_to_agent="adk-claude-pipe-e2e",
-            handoff_from_agent="adk-e2e-orchestrator",
+            handoff_to_agent="adk-claude-tui-e2e",
+            handoff_from_agent="adk-claude-tui-e2e",
         )
 
         with (

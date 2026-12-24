@@ -1401,7 +1401,7 @@ fn peer_directory_excludes_meeting_only_and_hidden_agents() {
         "adk-opencode-e2e",
         "adk-kilo-e2e",
         "adk-hermes-e2e",
-        "adk-e2e-orchestrator",
+        "adk-claude-tui-e2e",
     ] {
         yaml.push_str(&format!(
             "  - {{id: {id}, name: Hidden, peer_directory: false}}\n"

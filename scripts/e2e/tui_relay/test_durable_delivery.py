@@ -313,7 +313,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
     def _args(self, root: str) -> Namespace:
         return Namespace(
             base_url="http://agentdesk.test",
-            cell="claude-pipe",
+            cell="claude-tui",
             channel_id="99",
             thread_channel_id=None,
             reset_before_each=True,
@@ -329,7 +329,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "id": "E-35",
             "agent_mode": "none",
             "coverage_class": "live",
-            "cells": ["claude-pipe"],
+            "cells": ["claude-tui"],
             "durable_delivery_probe": True,
             "steps": [{"send_discord_prompt": "marker"}],
             "assertions": [],
@@ -357,7 +357,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ) as read_detail, patch.object(
             driver.lease,
             "_read_lease",
-            return_value={"run_id": "claude-pipe-fixture", "acquired_at": 1.0},
+            return_value={"run_id": "claude-tui-fixture", "acquired_at": 1.0},
         ), patch.object(driver, "reset_channel_state") as reset, patch.object(
             driver, "run_one_cell", return_value={}
         ) as run_one:
@@ -401,10 +401,10 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         ), patch.object(driver.lease, "_read_lease", return_value=None):
             result = driver.durable_probe_safety_gate(
                 base_url="http://agentdesk.test",
-                cell="claude-pipe",
+                cell="claude-herdr",
                 channel_id="99",
                 runtime_root=Path(root),
-                lease_run_id="claude-pipe-fixture",
+                lease_run_id="claude-herdr-fixture",
             )
         self.assertEqual(result["status"], "unevaluable", result)
         self.assertIn("E2E cell lease is not held by this probe", result["reasons"])
@@ -505,7 +505,8 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         finally:
             driver._disarm_phase_deadline(previous)  # noqa: SLF001
 
-    def _expired_e50_report(self, cell, deadline_option, seconds):
+    def _expired_smoke_report(self, cell, deadline_option, seconds):
+        scenario_id = "E-50" if driver.cell_provider(cell) == "claude" else "E-51"
         def expire_during_lease(*_args, **_kwargs):
             signal.raise_signal(signal.SIGALRM)
 
@@ -513,27 +514,28 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             argv = [
                 "run_tui_relay.py", "--cell", cell, "--channel-id", "99",
                 "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
-                "--filter", "E-50", deadline_option, str(seconds), "--output", output,
+                "--filter", scenario_id, deadline_option, str(seconds), "--output", output,
             ]
             with patch.object(sys, "argv", argv):
                 self.assertEqual(driver.main(), 1)
             report = json.loads((Path(output) / f"report.{cell}.json").read_text())
         row, = report["scenarios"]
+        self.assertEqual(row["id"], scenario_id)
         return row
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
     def test_phase_deadline_reports_selected_scenario(self):
-        row = self._expired_e50_report("claude-pipe", "--phase-deadline-s", 120)
+        row = self._expired_smoke_report("claude-herdr", "--phase-deadline-s", 120)
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
         self.assertEqual(row["id"], "E-50")
 
     @unittest.skipUnless(hasattr(signal, "setitimer"), "POSIX wall-clock timer required")
     def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
-        for cell in ("claude-pipe", "claude-herdr"):
+        for cell in driver.SUPPORTED_CELLS:
             with self.subTest(cell=cell):
-                row = self._expired_e50_report(cell, "--phase-deadline-per-turn-s", 60)
-                self.assertEqual(row["reason"], "E-50 phase exceeded 240s")
+                row = self._expired_smoke_report(cell, "--phase-deadline-per-turn-s", 60)
+                self.assertEqual(row["reason"], f"{row['id']} phase exceeded 240s")
 
 
 if __name__ == "__main__":
