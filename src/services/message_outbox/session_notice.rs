@@ -29,11 +29,7 @@ fn eligible(message: OutboxMessage<'_>) -> bool {
             )
         ) | ("queue_overflow_notice", Some("queue_overflow.evict"))
             | ("adopt_fence_forward_notice", Some("adopt.fence_forward"))
-            | ("stall_watchdog", Some("stall_watchdog_suspected_stall"))
-    ) || (message.source == "stall_watchdog"
-        && message
-            .reason_code
-            .is_some_and(|code| code.starts_with("stall_watchdog_suspected_stall:")))
+    )
 }
 
 fn channel_target(target: &str) -> Option<String> {
@@ -115,23 +111,6 @@ fn display_content(content: &str, completion: bool) -> String {
     session_notice::subtext(icon, detail)
 }
 
-fn preserve_stall_user_mentions(original: &str, mut display: String) -> String {
-    static MENTIONS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"<@[0-9]{15,21}>").expect("strict user mention pattern")
-    });
-    for mention in MENTIONS.find_iter(original) {
-        let raw = mention.as_str();
-        let escaped = format!("‹{}›", &raw[1..raw.len() - 1]);
-        if display.contains(&escaped) {
-            display = display.replace(&escaped, raw);
-        } else if !display.contains(raw) {
-            display.push(' ');
-            display.push_str(raw);
-        }
-    }
-    session_notice::finish(display)
-}
-
 pub(super) async fn designation(
     connection: &mut PgConnection,
     message: OutboxMessage<'_>,
@@ -150,12 +129,6 @@ pub(super) async fn designation(
     };
     let provider = provider_hint(connection, &channel, message.session_key).await?;
     let display = display_content(message.content, completion);
-    // Watchdog paging restores only producer-authored strict user mentions.
-    let display = if message.source == "stall_watchdog" {
-        preserve_stall_user_mentions(message.content, display)
-    } else {
-        display
-    };
     Ok(Some(json!({
         "version": 1,
         "provider_hint": provider.map(|provider| provider.as_str().to_string()),

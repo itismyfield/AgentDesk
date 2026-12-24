@@ -84,6 +84,17 @@ impl Fixture {
 }
 
 impl Registry {
+    pub fn scope_ticket(&self, namespace: &str, key: impl Into<Key>) -> Ticket {
+        let key = key.into();
+        Ticket {
+            source: Some(self.source(namespace, key.clone()).unwrap()),
+            key,
+            channel_id: 1,
+            extra: Default::default(),
+            owning_episode: None,
+        }
+    }
+
     fn edit_native_fixture(
         &self,
         namespace: &str,
