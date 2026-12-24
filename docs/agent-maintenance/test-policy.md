@@ -30,6 +30,8 @@ one that would break (change detector, tautology) is not written.
 7. Category ① needs a defect that actually reproduced (RED before the fix,
    GREEN after), once, at the owning boundary. No defensive tests for states no
    caller can produce.
+   Count a RED only when the test fails on its own assertion, not on a panic in
+   its setup. The JUnit XML in CI's `nextest-worker-*` artifacts proves that a named test ran.
 8. Do not build infrastructure for tests (lexers, censuses, probes, tests of
    tests).
 9. Do not synchronize with fixed sleeps. Use `tokio::time::pause`/`advance` or

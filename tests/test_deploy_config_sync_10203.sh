@@ -147,7 +147,7 @@ echo restart >>"{self.root}/restarted"
         path.write_text(f'#!/bin/sh\nprintf "%s %s\\n" "${{0##*/}}" "$*" >>{self.root}/validated\n{body}\n')
         path.chmod(0o755)
 
-    def sync(self, host="book"):
+    def sync(self, host="book", prelude=""):
         script = textwrap.dedent(f"""
             set -euo pipefail
             . "{REPO}/scripts/lib/deploy_sign_config.sh"; . "{REPO}/scripts/lib/deploy_peers.sh"
@@ -159,6 +159,7 @@ echo restart >>"{self.root}/restarted"
             _prepare_peer_binary() {{ PEER_BINARY_ENV="" PEER_BINARY_FAILURE=fixture; return 1; }}
             _wait_for_peer_deploy_verdict() {{ :; }}
             ssh() {{ env -i HOME="{self.peer_home}" PATH="$PATH" LC_ALL=C bash -c "${{*: -1}}"; }}
+            {prelude}
             _deploy_to_one_peer mini
         """)
         (self.root / "restarted").unlink(missing_ok=True)
@@ -224,6 +225,15 @@ echo restart >>"{self.root}/restarted"
         self.leader.write_text(self.leader.read_text().replace("new-model", "newer-model"))
         self.synced()
         self.assertEqual(self.peer.read_text(), text.replace("new-model", "newer-model"))
+
+    def test_peer_paths_are_read_while_the_shell_writes_line_by_line(self):
+        result = self.sync(prelude=r"""printf() {
+            case "$#:$1:${2:-}" in
+                2:%s:*$'\n'*) builtin printf '%s\n' "${2%%$'\n'*}"; sleep 0.2; builtin printf '%s' "${2#*$'\n'}" ;;
+                *) builtin printf "$@" ;;
+            esac
+        }""")
+        self.assertEqual(result.returncode, 0, result.log)
 
     def test_rejected_candidate_leaves_the_peer_file(self):
         self.write_binary(self.root / "built", 'cat "$3"; cat "$3" >&2; exit 1')
