@@ -843,6 +843,14 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     impl ScreenFixture {
         async fn new(root: &std::path::Path, rounds: u8) -> Self {
+            Self::scheduled(root, rounds, chrono::Utc::now()).await
+        }
+
+        async fn scheduled(
+            root: &std::path::Path,
+            rounds: u8,
+            due: chrono::DateTime<chrono::Utc>,
+        ) -> Self {
             use crate::services::routines::{NewRoutine, RoutineScriptLoader, RoutineStore};
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
@@ -884,7 +892,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     status: None,
                     execution_strategy: "fresh".into(),
                     schedule: None,
-                    next_due_at: Some(chrono::Utc::now()),
+                    next_due_at: Some(due),
                     checkpoint: Some(json!({"round":0,"rounds":rounds})),
                     discord_thread_id: None,
                     timeout_secs: None,
@@ -996,6 +1004,76 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             self.pool.close().await;
             self.db.drop().await;
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_early_expiry_preserves_booking_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let future = chrono::Utc::now() + chrono::Duration::hours(2);
+        let fx = ScreenFixture::scheduled(root.path(), 1, future).await;
+        let booked = fx
+            .store
+            .get_routine(&fx.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .next_due_at
+            .unwrap();
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, false, None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (done, cookie) = fx.link(&fx.reference().await).await;
+        assert_eq!(
+            fx.store
+                .expire_screen_waits(Some(future - chrono::Duration::hours(1)))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        let screen = send(
+            &fx.app,
+            "GET",
+            &done.replace("/done", "/screen"),
+            TAILNET,
+            &[("cookie", &cookie)],
+            Value::Null,
+        )
+        .await;
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(
+            (screen.status(), routine.next_due_at),
+            (StatusCode::GONE, Some(booked))
+        );
+        fx.dispose().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn desktop_handoff_screen_gate_manual_pause_releases_run_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let fx = ScreenFixture::new(root.path(), 1).await;
+        let run = fx.store.claim_run_now(&fx.id).await.unwrap().unwrap();
+        assert!(fx.store.pause_routine(&fx.id).await.unwrap());
+        let outcome = crate::services::routines::execute_claimed_script_run(
+            &fx.store, &fx.loader, None, run, true, None,
+        )
+        .await
+        .unwrap();
+        let routine = fx.store.get_routine(&fx.id).await.unwrap().unwrap();
+        assert_eq!(routine.pause_reason.as_deref(), Some("manual"));
+        assert!(fx.store.resume_routine(&fx.id, None).await.unwrap());
+        let next = fx
+            .store
+            .claim_run_now(&fx.id)
+            .await
+            .unwrap()
+            .expect("manual resume must allow immediate execution");
+        assert_ne!(next.run_id, outcome.unwrap().run_id);
+        fx.dispose().await;
     }
 
     #[tokio::test(flavor = "current_thread")]
