@@ -436,20 +436,4 @@ impl SharedData {
             |nonce| key.matches_episode_nonce(Some(nonce)),
         )
     }
-
-    pub fn relay_settlement_clear(&self, channel: ChannelId) -> bool {
-        self.tmux_relay_coords
-            .get(&channel)
-            .is_none_or(|coord| !coord.delivery_lease.is_held())
-            && self
-                .restart
-                .native_channel_owners
-                .get()
-                .is_none_or(|owners| match owners.opened(channel.get()) {
-                    Some(owner) => owner
-                        .try_lock()
-                        .is_ok_and(|store| !store.settlement().native_retry_pending()),
-                    None => !owners.knows(channel.get()),
-                })
-    }
 }

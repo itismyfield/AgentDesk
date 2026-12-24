@@ -1,11 +1,11 @@
 use super::*;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use crate::services::tui_o::store::fault::{self, Step};
 
 fn witness(root: &Path, id: &str) -> RestartEnd {
     let source_path = root.join(format!("native-{id}.jsonl"));
     fs::write(&source_path, b"open\nbody\n").unwrap();
-    let metadata = fs::metadata(&source_path).unwrap();
+    let metadata = stat::path(&source_path).unwrap();
     let (dev, ino) = file_identity(&metadata);
     RestartEnd {
         end_id: id.into(),

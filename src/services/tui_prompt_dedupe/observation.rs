@@ -54,28 +54,6 @@ pub fn observe_codex_prompt_in_turn_at(
     )
 }
 
-/// Codex entry for a rollout user record read in file order. The record's own turn wins
-/// over the reader's inferred one; only a complete record binds a Discord handoff.
-pub(crate) fn observe_codex_record_prompt_at(
-    tmux_session_name: &str,
-    prompt: &str,
-    entry_id: Option<&str>,
-    inferred_turn: Option<&str>,
-    record: &RecordEvidence,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    let native_turn = record.turn_id.as_deref().or(inferred_turn);
-    observe_inner(
-        "codex",
-        tmux_session_name,
-        &[prompt.to_string()],
-        (entry_id, None, native_turn),
-        PromptObservationEffect::NotifyAndLease,
-        observed_at,
-        (handoff::Evidence::Record(record), None),
-    )
-}
-
 /// A held input, observed again once its handoff settled.
 pub(super) fn observe_held_prompt(
     provider: &str,
@@ -147,10 +125,7 @@ pub(super) fn observe_inner(
     (entry_id, prompt_id, native_turn): ObservationIds<'_>,
     effect: PromptObservationEffect,
     observed_at: DateTime<Utc>,
-    (evidence, hosted_source): (
-        handoff::Evidence<'_>,
-        Option<hosted_source::HostedSourcePin>,
-    ),
+    (evidence, hosted_source): (handoff::Evidence, Option<hosted_source::HostedSourcePin>),
 ) -> PromptObservation {
     handoff::drain_expired_handoffs();
     let provider = normalize_provider(provider);
@@ -314,17 +289,10 @@ pub(super) fn observe_inner(
     let local_only_control = candidates
         .first()
         .and_then(|prompt| classify_local_only_slash_control(prompt));
-    let record = match evidence {
-        handoff::Evidence::Record(record) => Some(record),
-        _ => None,
-    };
-    let (decision, released) = {
+    let decision = {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
         state.purge_expired();
         let key = PromptKey::new(&provider, tmux_session_name);
-        let released = record
-            .map(|record| state.settle_handoff_for_record(&key, &candidates[0], record))
-            .unwrap_or_default();
         let observation = Observation {
             provider: &provider,
             tmux: tmux_session_name,
@@ -333,18 +301,13 @@ pub(super) fn observe_inner(
             native_turn,
             first_handed_row,
             local_only: local_only_control.is_some(),
-            may_park: record.is_none() && effect == PromptObservationEffect::NotifyAndLease,
+            may_park: effect == PromptObservationEffect::NotifyAndLease,
             effect,
             observed_at,
             hosted_source: hosted_source.as_ref(),
         };
-        (decide_observation(&mut state, &key, &observation), released)
+        decide_observation(&mut state, &key, &observation)
     };
-    // A record may have settled or ended a reservation; its mirror follows.
-    if record.is_some() {
-        handoff::drain_parked(&provider, tmux_session_name, released);
-        handoff::sync_durable(&provider, tmux_session_name);
-    }
     let (external_input_lease_generation, ssh_direct_observation_generation) = match decision {
         Decision::Joined { echo, turn } => {
             if echo {
@@ -477,19 +440,6 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
 pub fn is_ssh_direct_observation_pending(provider: &str, tmux_session_name: &str) -> bool {
     with_dedupe_key(provider, tmux_session_name, |state, key| {
         state.ssh_direct_observation_by_tmux.contains_key(&key)
-    })
-}
-
-pub fn record_suppressed_discord_origin_prompt(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-) {
-    if prompt.trim().is_empty() {
-        return;
-    }
-    with_dedupe_key(provider, tmux_session_name, |state, key| {
-        state.record_recent_observed_prompt(&key.provider, &key.key, prompt);
     })
 }
 

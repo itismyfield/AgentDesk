@@ -182,9 +182,9 @@ fn resume_point(
     file: &mut File,
     path: &Path,
     requested: &[(UnitKey, u32)],
-    meta: &std::fs::Metadata,
+    meta: &capture::stat::Metadata,
 ) -> Option<Resume> {
-    let identity = crate::services::tui_o::shadow::capture::file_identity(meta);
+    let identity = capture::file_identity(meta);
     if identity == (0, 0) {
         return None;
     }
@@ -268,7 +268,7 @@ pub fn local_batches(
     store.read_init(channel).ok()??;
     let path = dir.join(LEDGER_FILE);
     let mut file = File::open(&path).ok()?;
-    let before = file.metadata().ok()?;
+    let before = capture::stat::file(&file).ok()?;
     #[cfg(any(test, feature = "test-support"))]
     AFTER_SNAPSHOT.with(|hook| {
         if let Some(hook) = hook.take() {
@@ -297,7 +297,7 @@ pub fn local_batches(
 fn scan_local(
     file: &mut File,
     path: &Path,
-    before: &std::fs::Metadata,
+    before: &capture::stat::Metadata,
     requested: &[(UnitKey, u32)],
     deadline: Instant,
 ) -> Option<LocalEvidence> {
@@ -466,8 +466,8 @@ fn scan_local(
             }
         }
     }
-    let after = std::fs::metadata(path).ok()?;
-    if crate::services::tui_o::shadow::capture::file_identity(&after) != identity
+    let after = capture::stat::path(path).ok()?;
+    if capture::file_identity(&after) != identity
         || after.len() < before.len()
         || (after.len() == before.len() && after.modified().ok()? != before.modified().ok()?)
         || Instant::now() >= deadline

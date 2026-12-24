@@ -613,11 +613,8 @@ _health_json_has_reconcile_stalled() {
   # ["disk_low_free_bytes:123","provider:codex:reconcile_stalled"] therefore read
   # as clean here while jq — an ANY test over the array — blocked it, so the
   # deploy gate in `health_json_is_ready` fell OPEN on every node without jq.
-  # Nothing orders provider reasons first, either: `snapshot.rs` pushes the
-  # non-provider `relay_verdict_*` reason (via `apply_relay_verdict_polarity`)
-  # BEFORE it extends with the provider probe's reasons. Anchoring the element
-  # boundaries to `^` / `,` / `$` reproduces jq's per-element ANY test in one
-  # match.
+  # Anchoring the element boundaries to `^` / `,` / `$` reproduces jq's
+  # per-element ANY test in one match.
   #
   # `.*` spans commas on purpose, so a `<name>` that itself contains one (the
   # same operator-chosen `Unsupported(_)` id the `:` note above covers — the CSV
@@ -671,12 +668,9 @@ _health_json_names_a_provider_runtime() {
   # ["disk_low_free_bytes:123","provider:codex:disconnected"] read as
   # provider-LESS. jq (a `startswith` ANY test) refuses the #4348 rescue on that
   # body; the fallback granted it, keeping the exact stale-skip bug this
-  # predicate exists to close alive on every node without jq. Provider-first
-  # ordering is not an invariant that could have covered for it: `snapshot.rs`
-  # pushes the non-provider `relay_verdict_*` reason via
-  # `apply_relay_verdict_polarity` before extending with the provider probe's
-  # reasons. Anchoring the prefix to an element boundary (`^` / `,`) tests every
-  # element in one match, and resolves toward MATCHING — rescue REFUSED — which
+  # predicate exists to close alive on every node without jq. Anchoring the
+  # prefix to an element boundary (`^` / `,`) tests every element in one match,
+  # and resolves toward MATCHING — rescue REFUSED — which
   # is the strict direction.
   reasons_csv=$(_health_json_reasons "$health_json" || true)
   if [[ "$reasons_csv" =~ (^|,)provider: ]]; then
@@ -730,8 +724,7 @@ _health_json_degraded_reasons_all_match() {
 _health_json_deploy_nonblocking_ere() {
   # $1 allow_reconcile_degraded, $2 deploy verdict, $3 cluster_standby proven,
   # $4 providers whose TUI gateway restriction the body verifies (alternation).
-  # A relay verdict label cycles with placeholder state, so it cannot judge a
-  # deploy (2026-09-07 measurement). Deferred-hook depth is backlog,
+  # Deferred-hook depth is backlog,
   # so it only stops counting for a deploy verdict. Standby tokens join the set
   # once the body proves the node or the individual provider is standby. A TUI gateway reason is
   # accepted only for a provider whose role the body verifies. A TUI O channel
@@ -743,7 +736,7 @@ _health_json_deploy_nonblocking_ere() {
   # reader-count reason is accepted, and only for a deploy verdict.
   # $6 is the smoke E2E channel ids alone: a held source start there is the
   # smoke's own known failure, so it does not block a deploy verdict either.
-  local ere='^(relay_verdict_[^,]+|tui_o:released:[0-9]+|tui_o:binding_missing:[0-9]+|turn_presence_unknown:(claude|codex):(~|([A-Za-z0-9_.-]|%[0-9A-F]{2})+):[a-z][a-z0-9_]*:[a-z][a-z0-9_]*:[1-9][0-9]*:[0-9]+' ids_re='^[0-9]+([|][0-9]+)*$'
+  local ere='^(tui_o:released:[0-9]+|tui_o:binding_missing:[0-9]+|turn_presence_unknown:(claude|codex):(~|([A-Za-z0-9_.-]|%[0-9A-F]{2})+):[a-z][a-z0-9_]*:[a-z][a-z0-9_]*:[1-9][0-9]*:[0-9]+' ids_re='^[0-9]+([|][0-9]+)*$'
   [ "${1:-0}" = "1" ] && ere="$ere|provider:[^:,]+:reconcile_in_progress"
   [ "${2:-0}" = "1" ] && ere="$ere|provider:[^:,]+:deferred_hooks_backlog:[1-9][0-9]*"
   [ "${2:-0}" = "1" ] && [[ "${5:-}" =~ $ids_re ]] && ere="$ere|tui_o:too_many_readers:(${5})"
@@ -813,12 +806,6 @@ _health_json_deploy_blocking_reasons() {
     [[ "$reason" =~ $ere ]] || out="${out:+$out,}$reason"
   done
   printf '%s' "$out"
-}
-
-_health_json_degraded_only_relay_verdict() {
-  local health_json="$1"
-  _health_json_field_is_true "$health_json" "server_up" || return 1
-  _health_json_degraded_reasons_all_match "$health_json" '^relay_verdict_[^,]+$'
 }
 
 _health_json_unhealthy_only_no_provider_runtimes() {
