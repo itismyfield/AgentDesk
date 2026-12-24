@@ -19,10 +19,7 @@ mod agy;
 mod children;
 #[cfg(any(test, feature = "test-support"))]
 pub use adoption::stored;
-pub use adoption::{
-    Adoption, BodyClaimed, Candidate, ClaimReason, FirstAdmission, FirstPause, FirstProof,
-    LateBoundary, LegacySend, Site, first_prompt_digest,
-};
+pub use adoption::{Adoption, Candidate, FirstPause, Site};
 pub(crate) use children::RetirementTicket;
 
 #[derive(Clone, Debug, Default)]

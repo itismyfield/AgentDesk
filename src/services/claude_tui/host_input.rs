@@ -10,12 +10,12 @@ use super::input::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
     HostKind, SubmitPayload,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::session_host::{ResolvedSessionTarget, TargetHost, herdr_endpoints};
 use crate::services::tui_input::plan::execute;
 use std::process::Output;
 
@@ -350,29 +350,11 @@ pub enum InputTarget {
 
 impl InputTarget {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn from_hosted_target_for_test(
-        target: &ResolvedSessionTarget,
-        stored: &HostedExecution,
-    ) -> Self {
-        Self::from_host(&target.host, Some(stored))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn from_host(host: &TargetHost, stored: Option<&HostedExecution>) -> Self {
-        match host {
-            TargetHost::Known {
-                kind: HostKind::Herdr,
-                name,
-                ..
-            } => match stored.and_then(|record| herdr_endpoints().target(record)) {
-                Some(herdr) if herdr.pane_id() == name.as_str() => Self::Herdr(herdr),
-                Some(_) => Self::Refused(InputRefusal::Conflict),
-                None => Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
-            },
-            TargetHost::Known { kind, .. } => Self::Refused(InputRefusal::Unsupported(*kind)),
-            TargetHost::Unknown(_) => Self::Refused(InputRefusal::Unknown),
-            TargetHost::Conflict { .. } => Self::Refused(InputRefusal::Conflict),
-        }
+    pub fn from_record_for_test(stored: &HostedExecution) -> Self {
+        herdr_endpoints().target(stored).map_or(
+            Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
+            Self::Herdr,
+        )
     }
 }
 

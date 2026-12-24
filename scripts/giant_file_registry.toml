@@ -283,7 +283,6 @@ keep_reason = "Retain per-channel health snapshot composition as one maintained 
 # giants and must not be re-registered. Measured prod LoC (threshold 1000):
 #   - src/server/worker_registry.rs                              483 (#5688)
 #   - services/discord/outbound/turn_output_controller.rs        996 (#5679)
-#   - src/services/discord/tui_direct_pending_start.rs           935 (#5699)
 #   - src/services/discord/turn_finalizer.rs                     844
 # turn_output_controller.rs was deleted later with the old relay (#7651).
 

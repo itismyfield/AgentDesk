@@ -628,11 +628,6 @@ mod host_guard_tests {
         assert_eq!(delivered.len(), 1, "{delivered:?}");
         assert!(delivered[0].starts_with("-# 🧹 "), "{delivered:?}");
         assert!(!delivered[0].contains('⏳'), "{delivered:?}");
-        assert!(!dedupe::external_input_relay_lease_present(
-            "claude",
-            logical,
-            channel.get()
-        ));
     }
 
     #[tokio::test]

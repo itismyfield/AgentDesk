@@ -64,7 +64,6 @@ krx_services_tests::session_forwarding_probe::
 
 [Fast targeted tests: Terminal delivery evidence regressions]
 =services::tui_o::store::ledger::tests::i7441d5_post_confirmation_preserves_both_ledger_format_directions
-=services::discord::outbound::o_delivery_evidence::tests::i7441d5_durable_post_confirmation_rejects_foreign_or_changed_identity
 
 [Fast targeted tests: Turn timestamp storage]
 db::timestamps::tests::

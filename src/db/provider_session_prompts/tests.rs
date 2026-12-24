@@ -1,4 +1,4 @@
-use super::super::cancel_tombstones::tests::StorePgFixture;
+use super::store_pg_fixture::StorePgFixture;
 use super::*;
 
 const MIGRATION: &str = concat!(

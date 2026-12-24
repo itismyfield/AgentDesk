@@ -1,4 +1,3 @@
-use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::adoption_retry::{
     AdoptionHttp, DurableKind, NotDurableReason, adopt_from_hook, deferred_adoption_count,
@@ -7,21 +6,20 @@ use crate::services::claude_tui::hook_server::adoption_retry::{
 use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::source_verify::SourceRejection;
 use crate::services::session_host;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    observe_spawn_nonce_marker, tests::fixture_after_shared_test_env_lock,
-};
+use crate::services::tui_prompt_dedupe::binding_context::tests::fixture_after_shared_test_env_lock;
 use crate::services::tui_prompt_dedupe::binding_events::{
-    APPEND_FAULT, BINDING_EVENTS_DIR, forget_channel_for_tests, pinned_source, records_strict,
-    set_test_root,
+    APPEND_FAULT, BINDING_EVENTS_DIR, BindingEvent, BindingTarget, HookSignal,
+    forget_channel_for_tests, records_strict, set_test_root,
 };
 use crate::services::tui_prompt_dedupe::{
-    AFTER_CHECK, AdoptSkip, TEST_LOCK, TuiRuntimeBinding, adopt_claude_continuation_explained,
+    AdoptSkip, TEST_LOCK, TuiRuntimeBinding, adopt_claude_continuation_explained,
     adopt_claude_continuation_session, clear_claude_session_rotation,
     lock_claude_session_rotations_for_tests, register_launched_tmux_runtime_binding,
     register_provider_session, register_rehydrated_tmux_runtime_binding, register_tmux_channel,
     reset_state_for_tests, runtime_binding_for_tmux_session,
 };
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 /// Real writers on a scratch log root and spawn-marker root, with the dedupe state serialised.
@@ -73,25 +71,6 @@ impl Lane {
             .path()
             .join(BINDING_EVENTS_DIR)
             .join(format!("{channel}.log"))
-    }
-
-    fn judge(&self, channel: u64, tmux: &str, launch: &str) -> RestoreStep {
-        let launch = LaunchTranscript {
-            session_id: launch.to_owned(),
-            transcript: self.path(launch),
-        };
-        let marker = observe_spawn_nonce_marker(tmux);
-        let pinned = pinned_source(channel, tmux).unwrap();
-        let records = records_strict(channel);
-        judge_restore(
-            tmux,
-            records,
-            (pinned.as_ref(), None),
-            &marker,
-            Some(&launch),
-            Path::is_file,
-            observe_transcript,
-        )
     }
 }
 
@@ -178,42 +157,12 @@ fn launch_then_clear(lane: &Lane, channel: u64, tmux: &str, a_exists: bool) -> (
     (a, b)
 }
 
-/// The restore a rehydrate pass runs for the pane, registering what it judged.
-fn restore(channel: u64, tmux: &str, launch: &str, launch_path: &Path) -> PendingRestore {
-    let launch = LaunchTranscript {
-        session_id: launch.to_owned(),
-        transcript: launch_path.to_path_buf(),
-    };
-    let bind = |session: &str, path: &Path| claude(path, session);
-    restore_claude_pane(tmux, channel, Some(launch), bind).expect("the pane is judged")
-}
-
-fn seed(step: RestoreStep) -> LaunchSeed {
-    match step {
-        RestoreStep::SeedAfterLaunch(seed) => seed,
-        other => panic!("expected a launch seed, got {other:?}"),
-    }
-}
-
-fn exact(step: RestoreStep) -> ExactBinding {
-    match step {
-        RestoreStep::PublishExact(exact) => exact,
-        other => panic!("expected an exact publish, got {other:?}"),
-    }
-}
-
-const REGISTERED: Registration = Registration {
-    binding: true,
-    command_alias: true,
-    persisted: Some(Persisted::Logged),
-};
-
 #[test]
 fn torn_tail_is_not_corruption() {
     let lane = Lane::new();
     let (channel, tmux) = (7_503, "p2b-torn");
     stamp(tmux);
-    let (a, b) = launch_then_clear(&lane, channel, tmux, true);
+    launch_then_clear(&lane, channel, tmux, true);
     restart(channel);
     let mut log = fs::OpenOptions::new()
         .append(true)
@@ -222,76 +171,6 @@ fn torn_tail_is_not_corruption() {
     std::io::Write::write_all(&mut log, b"{\"seq\":3,\"chan").unwrap();
 
     assert_eq!(records_strict(channel).unwrap().unwrap().len(), 2);
-    assert_eq!(seed(lane.judge(channel, tmux, &a)).payload_session_id, b);
-}
-
-#[test]
-fn resolved_pending_restores_exactly_that_session_on_the_next_restart() {
-    let lane = Lane::new();
-    let resolve = |channel: u64, tmux: &str, respawn: bool| {
-        stamp(tmux);
-        let (a, b) = launch_then_clear(&lane, channel, tmux, false);
-        restart(channel);
-        if respawn {
-            stamp(tmux);
-        }
-        let b_path = lane.touch(&b);
-        assert!(register_rehydrated_tmux_runtime_binding(
-            "claude",
-            tmux,
-            channel,
-            claude(&b_path, &b)
-        ));
-        let records = records_strict(channel).unwrap().unwrap();
-        assert!(matches!(
-            records[2].new,
-            BindingTarget::Resolved { pending_seq: 2, .. }
-        ));
-        restart(channel);
-        (a, b)
-    };
-
-    let (channel, tmux) = (7_508, "p2b-resolved");
-    let (a, b) = resolve(channel, tmux, false);
-    let exact = exact(lane.judge(channel, tmux, &a));
-    assert_eq!(
-        (exact.session_id.as_str(), exact.transcript.clone()),
-        (b.as_str(), lane.path(&b)),
-        "Resolved B restores B"
-    );
-    assert_eq!(exact.launch_session_id, a);
-    let bound = exact.outcome(REGISTERED);
-    assert_eq!(
-        bound,
-        PendingRestore::BoundFromLedger {
-            pending_seq: 2,
-            exact_wait: None
-        }
-    );
-    fs::remove_file(lane.path(&b)).unwrap();
-    let waiting = self::exact(lane.judge(channel, tmux, &a)).outcome(REGISTERED);
-    let wait = ExactPathWait {
-        session_id: b.clone(),
-        transcript: lane.path(&b),
-    };
-    let expected = PendingRestore::BoundFromLedger {
-        pending_seq: 2,
-        exact_wait: Some(wait),
-    };
-    assert_eq!(waiting, expected, "a missing Resolved B waits for B");
-    assert!(!waiting.memo(), "and is judged again");
-    lane.touch(&b);
-    let back = self::exact(lane.judge(channel, tmux, &a)).outcome(REGISTERED);
-    assert_eq!(back, bound, "B comes back without a new log record");
-
-    let (channel, tmux) = (7_509, "p2b-resolved-respawn");
-    let (a, _) = resolve(channel, tmux, true);
-    let skip = RestoreStep::Finished(PendingRestore::NotEligible(NotEligible::NonceMismatch));
-    assert_eq!(
-        lane.judge(channel, tmux, &a),
-        skip,
-        "a Resolved from another execution is not restored"
-    );
 }
 
 /// A pane launched on an existing A, bound and logging to `channel`.
@@ -344,8 +223,7 @@ fn a_waiting_pending_stays_queued_when_the_candidate_behind_it_is_refused() {
 /// Transcripts live under `<home>/projects/<project>/<session>.jsonl`, as Claude writes them.
 mod verified_adoption {
     use super::*;
-    use crate::services::tui_o::shadow::capture::file_identity;
-    use crate::services::tui_prompt_dedupe::binding_events::{SourceId, binding_events_since};
+    use crate::services::tui_prompt_dedupe::binding_events::binding_events_since;
 
     fn first_row(session: &str) -> String {
         format!(
@@ -398,28 +276,6 @@ mod verified_adoption {
 
     fn bound(tmux: &str) -> TuiRuntimeBinding {
         runtime_binding_for_tmux_session(tmux).unwrap()
-    }
-
-    /// Whether the log pins the pane's current binding to a file identity.
-    fn pinned(channel: u64, tmux: &str) -> bool {
-        let binding = bound(tmux);
-        let session = binding.session_id.unwrap_or_default();
-        let pin = pinned_source(channel, tmux).unwrap();
-        pin.is_some_and(|pin| {
-            pin.session_id == session && pin.path == Path::new(&binding.output_path)
-        })
-    }
-
-    fn source(session: &str, path: &Path) -> SourceId {
-        let (dev, ino) =
-            file_identity(&crate::services::tui_o::shadow::capture::stat::path(path).unwrap());
-        let (session_id, path) = (session.to_owned(), path.to_path_buf());
-        SourceId {
-            session_id,
-            path,
-            dev,
-            ino,
-        }
     }
 
     fn rejected(channel: u64) -> Option<String> {
@@ -502,50 +358,6 @@ mod verified_adoption {
         }
     }
 
-    fn judge_at(channel: u64, tmux: &str, a: &str, a_path: &Path) -> RestoreStep {
-        let launch = LaunchTranscript {
-            session_id: a.to_owned(),
-            transcript: a_path.to_path_buf(),
-        };
-        let (records, marker) = (records_strict(channel), observe_spawn_nonce_marker(tmux));
-        let pinned = pinned_source(channel, tmux).unwrap();
-        judge_restore(
-            tmux,
-            records,
-            (pinned.as_ref(), None),
-            &marker,
-            Some(&launch),
-            Path::is_file,
-            observe_transcript,
-        )
-    }
-
-    /// Makes `path` unopenable, or openable again, while a stat of it still succeeds.
-    fn readable(path: &Path, readable: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if readable { 0o644 } else { 0o000 };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    type Hook = std::rc::Rc<dyn Fn() -> AdoptionHttp>;
-
-    /// Runs `hook` at the restore's check-to-record seam; the slot holds its answer, or `None` when
-    /// the restore's authority held it off and it runs after the restore, as a waiting hook does.
-    fn hook_at_restore_seam(
-        hook: Hook,
-    ) -> std::rc::Rc<std::cell::RefCell<Option<Option<AdoptionHttp>>>> {
-        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let seam_slot = slot.clone();
-        let seam = move || {
-            let mut answer = None;
-            let held_off =
-                session_host::source_authority_contention_key_for_tests(|| answer = Some(hook()));
-            *seam_slot.borrow_mut() = Some(answer.filter(|_| held_off.is_none()));
-        };
-        AFTER_CHECK.with_borrow_mut(|after| *after = Some(Box::new(seam)));
-        slot
-    }
-
     #[test]
     fn nested_source_authority_contention() {
         use crate::services::session_host::{
@@ -600,109 +412,6 @@ mod verified_adoption {
         assert_eq!(released, Ok(()));
         assert!(with_session_temp_source_authority(&key, || true));
     }
-
-    /// The pane's bound source, its pin and its log's current all name `session`'s `path`, and no
-    /// record after `since` names `left` again.
-    fn settled_on(
-        channel: u64,
-        tmux: &str,
-        (session, path): (&str, &Path),
-        left: &str,
-        since: u64,
-    ) {
-        let binding = bound(tmux);
-        assert_eq!(binding.session_id.as_deref(), Some(session));
-        assert_eq!(binding.output_path, path.display().to_string());
-        forget_channel_for_tests(channel);
-        assert_eq!(
-            pinned_source(channel, tmux).unwrap(),
-            Some(source(session, path))
-        );
-        let records = log(channel);
-        let current = records.iter().rev().find_map(|r| match &r.new {
-            BindingTarget::Source(s) | BindingTarget::Resolved { source: s, .. } => Some(s),
-            _ => None,
-        });
-        assert_eq!(current.map(|s| s.session_id.as_str()), Some(session));
-        let back = records.iter().filter(|r| r.seq > since).any(|r| {
-            matches!(&r.new, BindingTarget::Source(s) | BindingTarget::Resolved { source: s, .. } if s.session_id == left)
-        });
-        assert!(!back, "nothing re-registers {left} after the adoption");
-    }
-
-    #[test]
-    fn a_hook_adopting_c_while_the_restore_rechecks_b_keeps_c_after_polls_and_a_restart() {
-        let _lane = Lane::new();
-        let home = tempfile::tempdir().unwrap();
-        let (channel, tmux, a, b, c) = (7_790, "n2a-restore-hook-race", uuid(), uuid(), uuid());
-        let a_path = at(home.path(), "-work-a", &a, None);
-        pane(channel, tmux, &a, &a_path);
-        let b_path = at(home.path(), "-work-a", &b, None);
-        let clear_b = signal("session_start", Some("clear"), Some(&b_path));
-        assert_eq!(adopt(&a, &b, &clear_b), (None, None));
-        at(home.path(), "-work-a", &b, Some(&first_row(&b)));
-        // The first poll resolves B; the next one judges B again from the log's new seq.
-        let first = restore(channel, tmux, &a, &a_path);
-        assert!(
-            matches!(
-                first,
-                PendingRestore::BoundFromLedger {
-                    exact_wait: None,
-                    ..
-                }
-            ),
-            "{first:?}"
-        );
-        let resolved = log(channel).pop().unwrap().seq;
-        let older = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        fs::File::options()
-            .write(true)
-            .open(&b_path)
-            .unwrap()
-            .set_modified(older)
-            .unwrap();
-        let c_path = at(home.path(), "-work-a", &c, Some(&first_row(&c)));
-        let clear_c = signal("session_start", Some("clear"), Some(&c_path));
-        let (ha, hc) = (a.clone(), c.clone());
-        let hook: Hook = std::rc::Rc::new(move || adopt_from_hook(&ha, &hc, &clear_c));
-        let seam = hook_at_restore_seam(hook.clone());
-
-        restore(channel, tmux, &a, &a_path);
-        let answer = seam
-            .borrow_mut()
-            .take()
-            .expect("the restore reached its record");
-        let answer = answer.unwrap_or_else(|| hook());
-        assert_eq!(answer, AdoptionHttp::Durable(DurableKind::Adopted));
-        settled_on(channel, tmux, (&c, &c_path), &b, resolved);
-
-        let polled = restore(channel, tmux, &a, &a_path);
-        assert!(
-            matches!(
-                polled,
-                PendingRestore::BoundFromLedger {
-                    exact_wait: None,
-                    ..
-                }
-            ),
-            "{polled:?}"
-        );
-        settled_on(channel, tmux, (&c, &c_path), &b, resolved);
-
-        restart(channel);
-        let restarted = restore(channel, tmux, &a, &a_path);
-        assert!(
-            matches!(
-                restarted,
-                PendingRestore::BoundFromLedger {
-                    exact_wait: None,
-                    ..
-                }
-            ),
-            "{restarted:?}"
-        );
-        settled_on(channel, tmux, (&c, &c_path), &b, resolved);
-    }
 }
 
 /// While the pane waits on its `/clear` successor, a hook naming a headless SDK transcript in the
@@ -746,7 +455,3 @@ fn a_hook_naming_a_headless_sdk_transcript_never_becomes_the_pane_source() {
 
 #[path = "pending_history_tests.rs"]
 mod history;
-
-#[cfg(unix)]
-#[path = "pending_renumber_tests.rs"]
-mod renumber;

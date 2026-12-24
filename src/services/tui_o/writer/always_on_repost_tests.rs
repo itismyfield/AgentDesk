@@ -7,7 +7,7 @@ use crate::services::tui_o::repost::o_piece_delivery::{
 };
 use crate::services::tui_o::repost::runner::ChannelTurn;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::store::delivery_evidence;
+use crate::services::tui_o::store::ledger::confirmed_post;
 use crate::services::tui_o::writer::actor::Actor;
 use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
@@ -218,14 +218,11 @@ async fn confirmation_case(found: bool, restart: Restart) {
         assert_eq!(posted.payload.capacity(), 0);
         assert_eq!(piece_of(posted), Some(key("proof:0")));
         let proof_key = unit("proof:0");
-        let snapshot = delivery_evidence::local(
-            harness._runtime.path(),
-            CHANNEL,
-            &[(proof_key.clone(), 0)],
-            tokio::time::Instant::now() + Duration::from_secs(5),
-        )
-        .unwrap();
-        assert_eq!(snapshot.confirmed_post(&proof_key, 0, BOT), Some(1000));
+        let proof_piece = (proof_key, 0);
+        assert_eq!(
+            confirmed_post(harness._runtime.path(), CHANNEL, &proof_piece, BOT),
+            Some(1000)
+        );
         assert_eq!(writer.deliver(&proof).await, Step::Done);
         assert_eq!(harness.port.posts(), [proof_body, "one answer"]);
         writer.repost_turn_for_test().await;

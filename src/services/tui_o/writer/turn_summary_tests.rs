@@ -235,7 +235,7 @@ fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
 mod public_translations {
     use super::*;
     use crate::services::tui_o::shadow::THINKING_LABEL;
-    use crate::services::tui_o::store::delivery_evidence;
+    use crate::services::tui_o::store::ledger::confirmed_post;
     use crate::services::tui_o::writer::{
         deliver::Step,
         test_support::{BOT, Harness, Reply, Writer},
@@ -245,7 +245,6 @@ mod public_translations {
     use axum::{Json, Router, http::StatusCode, routing::post};
     use std::sync::atomic::Ordering;
     use tokio::sync::{mpsc, oneshot};
-    use tokio::time::Instant;
 
     const EN: &str = "Checking the status of the current request.";
     const KO: &str = "현재 요청의 상태를 확인합니다.";
@@ -339,6 +338,35 @@ mod public_translations {
     }
 
     #[tokio::test]
+    async fn a_padded_silent_turn_posts_nothing() {
+        const SILENT: &str = "\n\n\n\n\n\nNO_REPLY";
+        for (provider, row) in [
+            (
+                ShadowProvider::Claude,
+                json!({"type":"assistant","uuid":"silent","apiBlockIndex":0,"message":{
+                    "id":"silent","content":[{"type":"text","text":SILENT}]}}),
+            ),
+            (
+                ShadowProvider::Codex,
+                json!({"type":"response_item","payload":{
+                    "type":"message","role":"assistant","phase":"final_answer","id":"silent",
+                    "content":[{"type":"output_text","text":SILENT}]}}),
+            ),
+        ] {
+            let h = Harness::new();
+            h.gate.acquired();
+            h.port.use_fast_settlement();
+            let mut writer = h.writer();
+            let mut derive = begin(provider, &mut writer);
+            let work = deliver(&mut derive, &mut writer, &record(row)).await;
+            assert!(!work.is_empty(), "{provider:?}");
+            let answer = visible(provider, "answer", false);
+            deliver(&mut derive, &mut writer, &answer).await;
+            assert_eq!(h.port.posts(), [ANSWER], "{provider:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_visible_native_thought_is_edited_once_and_restarts_without_an_english_repost() {
         let _config = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -392,14 +420,11 @@ mod public_translations {
             drop((derive, writer));
             let mut writer = h.writer();
             assert_eq!(writer.store().ledger().violation(), None);
-            let evidence = delivery_evidence::local(
-                h._runtime.path(),
-                h.channel_id,
-                &[(key.clone(), 0)],
-                Instant::now() + WAIT_CAP,
-            )
-            .unwrap();
-            assert_eq!(evidence.confirmed_post(&key, 0, BOT), Some(message));
+            let piece = (key.clone(), 0);
+            assert_eq!(
+                confirmed_post(h._runtime.path(), h.channel_id, &piece, BOT),
+                Some(message)
+            );
             let mut replay = begin(provider, &mut writer);
             deliver(&mut replay, &mut writer, &row).await;
             deliver(

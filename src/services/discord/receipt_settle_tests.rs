@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 
 use super::*;
 use crate::db::turns::{TerminalOutcome, discord_turn_id};
+use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]
 async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn_pg() {

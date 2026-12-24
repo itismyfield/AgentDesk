@@ -57,23 +57,11 @@ impl AdoptSkip {
         }
         Some((tmux_session_name.clone(), binding))
     }
-
-    /// Why a candidate logs nothing on a pane without a channel mapping; a file-less one on a pane
-    /// the rehydrate pass maps is refused until that pass restores the mapping.
-    pub(super) fn unlogged(no_channel: bool, tmux_session: &str, candidate: &str) -> Option<Self> {
-        let mapped_by_pass = || super::super::pending::last_restore_outcome(tmux_session).is_some();
-        let file_less = || !std::path::Path::new(candidate).is_file();
-        match no_channel {
-            true if file_less() && mapped_by_pass() => Some(Self::ChannelNotRestored),
-            true => Some(Self::NoChannel),
-            false => None,
-        }
-    }
 }
 
 type Explained = (Option<(String, String)>, Option<AdoptSkip>);
 
-/// `adopt_claude_continuation_session` plus the reason when nothing was adopted or logged.
+#[cfg(any(test, feature = "test-support"))]
 pub fn adopt_claude_continuation_explained(
     command_session_id: &str,
     payload_session_id: &str,
@@ -83,8 +71,6 @@ pub fn adopt_claude_continuation_explained(
         .map(|(explained, _)| explained)
 }
 
-/// As `adopt_claude_continuation_explained`, with the session the pane was bound to when this
-/// hook moved it on; `None` when the hook moved nothing, as a later hook of the same move does.
 pub(crate) fn adopt_claude_continuation_moved(
     command_session_id: &str,
     payload_session_id: &str,
@@ -328,12 +314,6 @@ pub fn release_herdr_execution(logical: &str, nonce: &str) {
             executions.remove(logical);
         }
     });
-}
-
-/// Whether a claim on `logical` may be withheld: a Herdr host, or a pane a launch listed.
-/// Any other claim is admitted, whatever other panes are listed. Read under `herdr_listing_order`.
-pub fn herdr_claim_may_be_withheld(logical: &str, herdr_host: bool) -> bool {
-    herdr_host || herdr_execution_listed(logical)
 }
 
 /// Whether a launch or a reconcile listed `logical` as a Herdr pane, admitted or not.

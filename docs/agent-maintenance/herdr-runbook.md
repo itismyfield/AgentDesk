@@ -626,7 +626,7 @@ Claude와 Codex 실행기는 생산 dispatch에 연결되어 있지만 각각 �
 
 `host_for(Herdr)`는 등록된 단일 local endpoint의 읽기 전용 host를 선택한다. 선택할 수 없으면 fail-closed host를 반환한다. 이 registry 제공만으로 모든 공통 관측 소비자의 이전을 증명하지 않는다.
 
-근거: `src/services/session_host/resolve.rs:425`, `:427`; `src/services/session_host/herdr_registry.rs:48`, `:73`, `:77`, `:93`, `:101`, `:108`.
+근거: `src/services/session_host/resolve.rs`; `src/services/session_host/herdr_registry.rs:48`, `:73`, `:77`, `:93`, `:101`, `:108`.
 
 | facade 항목 | 확인한 구현 | 생산 소비자 연결 판정 |
 |---|---|---|
@@ -679,7 +679,7 @@ H3 probe 이전은 이번 축소 실적으로 계산하지 않는다. 해당 변
 
 | 모듈·좌표 | 역할 | 소유자 경계 |
 |---|---|---|
-| `src/services/session_host/traits.rs:7`; `src/services/session_host/resolve.rs:425`; `src/services/session_host/consumer_guard.rs` (삭제됨) | 공통 host 관측·입력 경계, host 선택과 소비자 guard | AgentDesk 공통 경계. 메서드 구현 제공과 생산 소비자 연결을 구분. 생성·종료·배달 판정은 별도 책임 |
+| `src/services/session_host/traits.rs:7`; `src/services/session_host/resolve.rs`; `src/services/session_host/consumer_guard.rs` (삭제됨) | 공통 host 관측·입력 경계, host 선택과 소비자 guard | AgentDesk 공통 경계. 메서드 구현 제공과 생산 소비자 연결을 구분. 생성·종료·배달 판정은 별도 책임 |
 | `src/services/session_host/herdr/model.rs:180`; `src/services/session_host/herdr/wire.rs:99`, `:117`; `src/services/session_host/herdr/contract.rs` | Socket API 요청·응답·framing·결과 변환 | AgentDesk가 wire와 결과 의미를 해석하고 Herdr가 요청을 실행 |
 | `src/services/session_host/herdr/transport.rs:80`, `:105`, `:143`, `:156` | local Unix socket, peer witness, 읽기 retry와 mutation 단발 전송 | AgentDesk 제어 연결. Herdr UI 클라이언트 재연결과 별개 |
 | `src/services/session_host/herdr/launch_host.rs:122`; `src/services/herdr_launch.rs:302`, `:333`, `:346` | workspace/pane 생성·실행 명령, Pending 선기록과 host 표식 | Herdr는 pane 실행 기반, AgentDesk는 실행 식별·명령·준비·기록 책임 |

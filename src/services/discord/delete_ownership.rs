@@ -5,7 +5,6 @@ use crate::services::tui_o::cutover::{CleanupReach, cleanup_reach};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum OwnerSource {
-    PendingStart,
     BoundNotice,
 }
 
@@ -48,15 +47,6 @@ pub(in crate::services::discord) fn recheck(target: DeleteTarget<'_>) -> DeleteO
         Ok(true) => Owned(source),
         Err(()) => Unreadable(source),
     };
-    let pending = super::tui_direct_pending_start::holds_for_retention(
-        provider,
-        channel_id,
-        Some(message_id),
-    );
-    let verdict = judged(pending.map_err(drop), OwnerSource::PendingStart);
-    if verdict != ConfirmedAbsent {
-        return verdict;
-    }
     let notice = super::busy_followup_retry_store::notice_bound_in_channel_checked(
         provider, channel_id, message_id,
     );
@@ -66,10 +56,6 @@ pub(in crate::services::discord) fn recheck(target: DeleteTarget<'_>) -> DeleteO
 impl OwnerSource {
     fn outcomes(self) -> (&'static str, &'static str) {
         match self {
-            Self::PendingStart => (
-                "skipped_owned:pending_start",
-                "skipped_unreadable:pending_start",
-            ),
             Self::BoundNotice => (
                 "skipped_owned:bound_notice",
                 "skipped_unreadable:bound_notice",
@@ -126,21 +112,8 @@ mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
-    fn json(value: impl serde::Serialize) -> Vec<u8> {
-        serde_json::to_vec(&value).unwrap()
-    }
-
     fn setup(case: &str) {
-        let start = super::super::tui_direct_pending_start::TuiDirectPendingStart {
-            provider: "claude".into(),
-            channel_id: CH,
-            anchor_message_id: MSG,
-            ..Default::default()
-        };
-        let file = format!("claude_{CH}_{MSG}.json");
         match case {
-            "pending start" => write(rs::tui_direct_pending_start_root(), &file, &json(start)),
-            "pending start unreadable" => write(rs::tui_direct_pending_start_root(), &file, b"{"),
             "bound notice" => {
                 busy_followup_retry_store::bind_notice_if_absent(
                     &ProviderKind::Claude,
@@ -164,8 +137,6 @@ mod tests {
         let provider = ProviderKind::Claude;
         let cases = [
             ("nothing", A),
-            ("pending start", O(PendingStart)),
-            ("pending start unreadable", U(PendingStart)),
             ("bound notice", O(BoundNotice)),
             ("bound notice unreadable", U(BoundNotice)),
         ];
