@@ -58,7 +58,11 @@ pub(super) async fn resolve_channel(
     };
     Ok(match resolve_target(pool, &ctx, !new_thread, &[]).await {
         Ok((_, Destination::Remote(target, ..)))
-            if intake_route::route_text(provider, channel) == IntakeRoute::Unselected =>
+            if channel
+                .parse()
+                .ok()
+                .and_then(|channel| intake_route::configured_home(provider, channel))
+                .is_none_or(|(_, home, _)| home == target) =>
         {
             Some(target)
         }

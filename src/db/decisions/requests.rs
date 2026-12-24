@@ -328,6 +328,8 @@ pub struct RequestRow {
     #[serde(skip)]
     pub rendered: Option<String>,
     #[serde(skip)]
+    pub post_deleted: bool,
+    #[serde(skip)]
     pub scan_cursor: Option<String>,
     #[serde(skip)]
     pub scan_due: bool,
@@ -375,7 +377,7 @@ async fn read(
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
                 p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
-                p.moderated_at, p.moderation_error,
+                p.moderated_at, p.moderation_error, r.forum_deleted_at IS NOT NULL AS post_deleted,
                 COALESCE(p.button_handles, '{}') AS button_handles, COALESCE(p.draft, '{}') AS draft,
                 COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
                 COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
