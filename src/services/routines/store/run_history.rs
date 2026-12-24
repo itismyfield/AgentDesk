@@ -14,6 +14,8 @@ impl RoutineStore {
                    result_json, error, discord_log_status, discord_log_error,
                    discord_message_id, discord_log_sections, run_spec, started_at,
                    finished_at, created_at, updated_at,
+                   CASE WHEN screen_state IS NOT NULL THEN jsonb_build_object(
+                     'run_id', id, 'generation', screen_generation, 'handoff_ref', screen_ref) END AS routine_wait,
                    (SELECT CASE
                         WHEN m.transport_state = 'acked' THEN 'posted_turn_unconfirmed'
                         WHEN m.transport_state = 'unknown' THEN 'completion_unconfirmed'
