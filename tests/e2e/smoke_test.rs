@@ -1154,7 +1154,7 @@ mod fake_discord {
                 .unwrap();
                 t.drain().await;
                 t.restart().await;
-                t.wake_watch("wake9747").await;
+                t.wake_watch("wake9747", "restart-origin9747").await;
                 t.visible("joined9747").await;
                 t.assert_inputs(&["first9747", "wake9747"]);
                 let inputs = t.receipts("inputs");
@@ -1198,7 +1198,7 @@ mod fake_discord {
                 let streaming = t.evidence.join("streaming.json");
                 fs::write(t.evidence.join("background"), "").unwrap();
                 t.until("provider opened background turn", || streaming.exists()).await;
-                t.wake_watch("wake9884").await;
+                t.wake_watch("wake9884", "background9884").await;
                 let turn: Value = serde_json::from_slice(&fs::read(streaming).unwrap()).unwrap();
                 let mut markers = vec!["warm9884", "wake9884"];
                 for marker in ["wake9884", "second9884", "third9884"] {

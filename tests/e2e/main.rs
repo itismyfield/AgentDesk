@@ -1187,7 +1187,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             let endpoint = t.health_url.strip_suffix("/api/health").unwrap();
-            t.wake_watch("idle-http9884").await;
+            t.wake_watch("idle-http9884", "idle-first-http9884").await;
             t.visible("idle-done9884").await;
             t.until("HTTP turn completed", || t.summaries() == 2).await;
             let queued = client
@@ -1225,7 +1225,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             pool.close().await;
         }
 
-        pub(crate) async fn wake_watch(&self, prompt: &str) {
+        pub(crate) async fn wake_watch(&self, prompt: &str, origin_id: &str) {
             let endpoint = self.health_url.strip_suffix("/api/health").unwrap();
             let reply = reqwest::Client::builder()
                 .no_proxy()
@@ -1234,7 +1234,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .post(format!("{endpoint}/api/agents/scenario/turn/start"))
                 .header(reqwest::header::ORIGIN, endpoint)
                 .json(&json!({
-                    "channel_id":self.channel.to_string(),"prompt":prompt,"source":"wake-watch","origin_id":prompt
+                    "channel_id":self.channel.to_string(),"prompt":prompt,"source":"wake-watch","origin_id":origin_id
                 }))
                 .send()
                 .await
