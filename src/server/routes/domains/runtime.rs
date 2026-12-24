@@ -132,6 +132,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/agents/{id}/input-result",
                 get(agents_input_result::input_result),
             )
+            .route(
+                "/agents/{id}/remote-requests",
+                post(agents_input_result::remote_request),
+            )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
             .route("/decision", post(decision_api::decide))
             .route(
