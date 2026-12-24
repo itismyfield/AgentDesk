@@ -49,6 +49,11 @@ fn cold_codex_herdr_submit_delivers_once_after_the_start_signal_pg() {
 }
 
 #[test]
+fn cold_codex_herdr_submit_delivers_original_once_after_provider_exit_pg() {
+    run_case(Case::Exited);
+}
+
+#[test]
 fn cold_codex_herdr_submit_sends_no_key_without_a_start_signal_pg() {
     run_case(Case::NeverReady);
 }
@@ -57,6 +62,7 @@ fn cold_codex_herdr_submit_sends_no_key_without_a_start_signal_pg() {
 enum Case {
     Submitted,
     Starting,
+    Exited,
     NeverReady,
     PendingLookup,
     CommitRefused,
@@ -85,8 +91,8 @@ fn run_case(case: Case) {
     let mut prepared: crate::services::tui_prompt_dedupe::binding_context::BindingContext =
         serde_json::from_slice(&std::fs::read(&context).unwrap()).unwrap();
     prepared.provider = "codex".into();
-    let context = PreparedIncarnation::create(prepared).unwrap().path;
-    rig.run_provider(&context, false);
+    let context = PreparedIncarnation::create(prepared.clone()).unwrap().path;
+
     let owner = HostedOwner {
         provider: "codex".into(),
         discord_token_hash: "cold-token".into(),
@@ -97,7 +103,7 @@ fn run_case(case: Case) {
     };
     let mut expected = rig.expected(nonce);
     expected.binding_provider = "codex".into();
-    let record = HostedExecution {
+    let mut record = HostedExecution {
         ownership: Default::default(),
         schema: 1,
         state: HostedState::Pending,
@@ -122,10 +128,34 @@ fn run_case(case: Case) {
             baseline_event_seq: None,
         },
     };
+    let mut initial = record.clone();
+    if case == Case::Exited {
+        let previous = "0123456789abcdef0123456789abcdef";
+        initial.execution_nonce = previous.into();
+        initial.source_ref.execution_nonce = previous.into();
+        initial.expected.as_mut().unwrap().binding_nonce = previous.into();
+        record.expected.as_mut().unwrap().provider_process.start = "darwin:1005.000000".into();
+        prepared.execution_nonce = previous.into();
+        rig.run_provider(&PreparedIncarnation::create(prepared).unwrap().path, false);
+    } else {
+        rig.run_provider(&context, false);
+    }
     rt.block_on(sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'codex', 'idle', 'discord_channel', $2, $3, $4)")
-        .bind(format!("codex/cold-token/{NODE}:{}", owner.logical_key)).bind("cold-token").bind("7272392").bind(serde_json::to_value(&record).unwrap()).execute(&pool)).unwrap();
-    if case == Case::Starting {
+        .bind(format!("codex/cold-token/{NODE}:{}", owner.logical_key)).bind("cold-token").bind("7272392").bind(serde_json::to_value(&initial).unwrap()).execute(&pool)).unwrap();
+    if case == Case::Exited {
+        recover_exited(
+            &rt,
+            &pool,
+            &rig,
+            &initial.execution_nonce,
+            &record,
+            &context,
+        );
+    }
+    if matches!(case, Case::Starting | Case::Exited) {
         rig.show_titles(&[None, Some("work")]);
+    }
+    if case == Case::Starting {
         rig.answer(
             "pane.read",
             json!({"type":"pane_read","read":{"pane_id":PANE,"source":"recent_unwrapped",
@@ -369,6 +399,13 @@ fn run_case(case: Case) {
         2,
         "Codex Herdr sends one paste and Enter: {sends:?}"
     );
+    if case == Case::Exited {
+        assert_eq!(sends[0]["pane_id"], PANE);
+        assert_eq!(
+            sends[0]["text"],
+            format!("\x1b[200~{}\x1b[201~", turn.prompt)
+        );
+    }
     assert_eq!(sends[1], json!({"pane_id": PANE, "keys": ["enter"]}));
     assert!(
         !matches!(submitted.logged_for_test().has_changed(), Ok(true)),
@@ -379,6 +416,66 @@ fn run_case(case: Case) {
             .unwrap()
             .contains("attachment + voice"),
         "Codex Herdr preserves prepared bytes"
+    );
+}
+
+fn recover_exited(
+    rt: &tokio::runtime::Runtime,
+    pool: &sqlx::PgPool,
+    rig: &HerdrRig,
+    previous: &str,
+    next: &HostedExecution,
+    context: &std::path::Path,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedLookup, bind_pg, install_pending_pg, record_launch_evidence_pg,
+    };
+    use crate::services::herdr_launch::retire;
+    use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+
+    let read = || {
+        let HostedLookup::Found(row) =
+            rt.block_on(crate::services::claude::herdr_turn::load(pool, &next.owner))
+        else {
+            panic!("hosted execution missing")
+        };
+        row
+    };
+    rig.show_panes(&[PANE]);
+    rig.foreground(&[PROVIDER]);
+    assert_eq!(
+        rt.block_on(bind_pg(pool, &read(), &next.owner, previous))
+            .unwrap(),
+        HostedCasOutcome::Written
+    );
+    let bound = read();
+    assert!(!rt.block_on(retire::prove(&bound)).unwrap().ended);
+    rig.foreground(&[SHELL]);
+    rig.exists(PROVIDER, false);
+    rt.block_on(retire::observed(pool, &bound, retire::Scope::Ended))
+        .unwrap();
+    let mut pending = next.clone();
+    let location = pending.location.take().unwrap();
+    let expected = pending.expected.take().unwrap();
+    assert_eq!(
+        rt.block_on(install_pending_pg(pool, &read(), pending))
+            .unwrap(),
+        HostedCasOutcome::Written
+    );
+    rig.run_provider(context, true);
+    rig.exists(PROVIDER, true);
+    rig.foreground(&[PROVIDER]);
+    assert_eq!(
+        rt.block_on(record_launch_evidence_pg(
+            pool,
+            &read(),
+            &next.owner,
+            &next.execution_nonce,
+            location,
+            expected,
+        ))
+        .unwrap(),
+        HostedCasOutcome::Written
     );
 }
 
