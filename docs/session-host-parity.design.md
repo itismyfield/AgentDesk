@@ -605,7 +605,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 잔존 경로 실측: 호스트 우회와 Process 표식
 
-기준: **`f7730305c88e98c3e8879ed352bd9e93346e7056`**. 아래 표는 이 커밋의 소스 좌표다. **운영 코드에서 trait를 통하지 않는 세션 호출이 남는다.** 예를 들어 유휴 복구는 [pre-T3 idle tmux readiness L38](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs#L38)에서 직접 화면을 얻는다. Process spawner가 없어졌어도 저장된 Process 종류는 여전히 `ProcessHost`를 선택한다. 계약 기준은 `src/services/session_host/traits.rs:9–80`의 create/submit/send_text/send_keys, presence/liveness/capture_screen, interrupt/terminate/recover다. Windows CI 통과·전환은 이 조사에서 확인하지 않았다. 두 DoD 모두 완료가 아니다.
+기준: **`f7730305c88e98c3e8879ed352bd9e93346e7056`**. 아래 표는 이 커밋의 소스 좌표다. **운영 코드에서 trait를 통하지 않는 세션 호출이 남는다.** 예를 들어 유휴 복구는 [pre-T3 idle tmux readiness L38](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/destructive_cancel_gate/idle_tmux_readiness.rs#L38)에서 직접 화면을 얻는다. Process spawner가 없어졌어도 저장된 Process 종류는 여전히 `ProcessHost`를 선택한다. 계약 기준은 [당시 InteractiveSessionHost](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/session_host/traits.rs#L9-L80)의 create/submit/send_text/send_keys, presence/liveness/capture_screen, interrupt/terminate/recover다. Windows CI 통과·전환은 이 조사에서 확인하지 않았다. 두 DoD 모두 완료가 아니다.
 
 **우회**는 해당 동작이 `InteractiveSessionHost`를 지나지 않는다는 뜻이다. 권한 검사가 없다는 뜻도, 배포 중에 실제 실행됐다는 뜻도 아니다. **T**는 #8118의 모든 provider 스레드 전환 후 #8709 tmux 은퇴, **H**는 소유권·동일 서버/실행 증거를 유지한 Herdr 경계 이관, **P**는 Process 소비자와 Windows 전환 확인, **운영도구**는 provider 세션과 별도인 서버·인증·배포 경로를 뜻한다. hc 인수는 #7438 실측 전까지 미확인이다.
 
@@ -640,7 +640,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 pinned tmux L41](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/session_handoff/pinned_tmux.rs#L41) | `attach_with` | 제어 연결 → `attach-session` | 아니오 · T |
 | [pre-T3 claude L1312](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude.rs#L1312) | `is_tmux_available` | 바이너리 가용성 → `is_available` | 해당 없음 · 도구 확인 |
 | [pre-T3 claude L1484](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude.rs#L1484) | `execute_streaming_local_tui_tmux` | 세션 옵션 → `set_option` | 아니오 · T |
-| `src/services/claude_tui/input.rs:305` | `ensure_tmux_success` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
+| [당시 Claude 입력 L305](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/input.rs#L305) | `ensure_tmux_success` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
 | `src/services/claude_tui/tui_relay.rs:236` | `handle_send_with_backend` | 진단 문자열 → `load-buffer` | 해당 없음 · 데이터 |
 | `src/services/claude_tui/tui_relay.rs:251` | `handle_send_with_backend` | 진단 문자열 → `paste-buffer` | 해당 없음 · 데이터 |
 | `src/services/claude_tui/tui_relay.rs:260` | `handle_send_with_backend` | 진단 문자열 → `send-keys` | 해당 없음 · 데이터 |
