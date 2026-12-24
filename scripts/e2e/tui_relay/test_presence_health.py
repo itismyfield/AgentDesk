@@ -203,7 +203,7 @@ class PresenceHealth(unittest.TestCase):
         args = SimpleNamespace(herdr_allowed_degraded_reason=[PREFIX] if waived else [],
             base_url="http://127.0.0.1:8797", channel_id=TARGET, cell="claude-herdr", herdr_endpoint="test")
         body = {**body, "herdr": dict(admission="open", restart_required=False,
-            configured_channels=[TARGET], endpoints={"test": dict(local=True)}, input_holds=0,
+            configured_channels=[TARGET], channel_endpoints={TARGET: "test"}, endpoints={"test": dict(local=True)}, input_holds=0,
             reconnect=dict(channels=0, published=0, withheld=0, unknown=0, pending=0))}
         row = dict(channel=TARGET, provider="claude", state="bound", nonce="same", pane="provider_running",
                    launch_evidence="recorded", input_hold=None)
