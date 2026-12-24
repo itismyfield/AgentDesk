@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::domain::human_input::native_source::TranscriptRange;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
-use crate::services::tui_o::store::ledger::input_notices::TranscriptRange;
 
 /// A source whose analysis has not advanced for this long stops holding pieces; they post without
 /// a reference from their first delivery attempt.

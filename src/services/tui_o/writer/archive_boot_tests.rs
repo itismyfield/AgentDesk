@@ -653,7 +653,7 @@ mod retired_native {
         fn save_ticketless(
             &self,
             origin: &NoticeOrigin,
-            runs: Vec<crate::services::tui_o::store::ledger::input_notices::TranscriptRange>,
+            runs: Vec<crate::domain::human_input::native_source::TranscriptRange>,
             _: &Arc<tokio::sync::Mutex<u64>>,
         ) -> bool {
             if origin.record.source.session_id == "s1" {

@@ -324,7 +324,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     pool: &sqlx::PgPool,
     channel: u64,
     origin: &NoticeOrigin,
-    save: crate::services::tui_o::store::ledger::input_notices::TranscriptRange,
+    save: crate::domain::human_input::native_source::TranscriptRange,
 ) -> Result<(), String> {
     let range = (save.start, save.end);
     let id = &origin.record.source;
