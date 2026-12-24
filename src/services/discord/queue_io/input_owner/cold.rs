@@ -58,30 +58,18 @@ pub struct ColdOutcome<O> {
     pub result: Result<O, String>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
     pub(super) settled: Settled,
-    pub(super) shutdown_refused: bool,
 }
 
-#[derive(Clone)]
-struct KeyFence {
-    shutdown: Option<GrantFence>,
-    refused: Arc<AtomicBool>,
+fn before_key(shutdown: &Option<GrantFence>) -> Option<GrantFence> {
+    let keyed = owner_input::key_attempted() == Some(true);
+    shutdown.clone().filter(|_| !keyed)
 }
 
-impl KeyFence {
-    fn before_key(&self) -> Self {
-        let keyed = owner_input::key_attempted() == Some(true);
-        Self {
-            shutdown: self.shutdown.clone().filter(|_| !keyed),
-            refused: self.refused.clone(),
-        }
-    }
-
-    fn admit(&self, start: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-        during_grant(self.shutdown.as_ref(), start).unwrap_or_else(|| {
-            self.refused.store(true, Ordering::SeqCst);
-            Err("runtime_shutting_down".into())
-        })
-    }
+fn admit(
+    shutdown: Option<&GrantFence>,
+    start: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    during_grant(shutdown, start).unwrap_or_else(|| Err(owner_input::SHUTTING_DOWN.into()))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -171,10 +159,6 @@ pub(super) async fn observe<O: Send + 'static>(
             (permit, settled, None)
         }
     };
-    let fence = KeyFence {
-        shutdown,
-        refused: Default::default(),
-    };
     let identity = serde_json::to_value(&key)
         .map_err(|e| ColdFailure::BeforeLeaf(BeforeEffect::Other(e.to_string())))?;
     let fallback = identity.clone();
@@ -187,35 +171,32 @@ pub(super) async fn observe<O: Send + 'static>(
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
             let native_approval = settled.native().cloned();
             let approved = AtomicBool::new(false);
-            let shutdown = fence.clone();
+            let fence = shutdown.clone();
             let approve: owner_input::Approve = Arc::new(move || {
                 let (key, clock) = (k.clone(), c.clone());
-                let shutdown = shutdown.before_key();
+                let shutdown = before_key(&fence);
                 let channel_owner = native_approval.is_some();
                 tokio::runtime::Handle::current().block_on(async {
                     m.v2_request(move |s| {
                         let owner = s.as_mut().ok_or("owner missing")?;
-                        shutdown.admit(|| {
-                            if channel_owner {
-                                owner.approve_native_first_key(&key, &*clock)
-                            } else {
-                                owner.approve_first_key(&key, &*clock)
-                            }
-                        })
+                        if channel_owner {
+                            owner.approve_native_first_key(&key, &*clock)
+                        } else {
+                            owner.approve_first_key(&key, &*clock)
+                        }
                     })
                     .await?;
-                    if let Some(native) = &native_approval
-                        && !approved.load(Ordering::Acquire)
-                    {
-                        native
-                            .owner
-                            .lock()
-                            .await
-                            .authorize_first_key(&native.id)
-                            .await
-                            .map_err(|error| {
-                                format!("native first key not durably authorized: {error:?}")
-                            })?;
+                    let mut unapproved = match &native_approval {
+                        Some(native) if !approved.load(Ordering::Acquire) => {
+                            Some((native.owner.lock().await, &native.id))
+                        }
+                        _ => None,
+                    };
+                    admit(shutdown.as_ref(), || Ok(()))?;
+                    if let Some((store, id)) = &mut unapproved {
+                        store.authorize_first_key(id).await.map_err(|error| {
+                            format!("native first key not durably authorized: {error:?}")
+                        })?;
                         approved.store(true, Ordering::Release);
                     }
                     Ok(())
@@ -223,14 +204,14 @@ pub(super) async fn observe<O: Send + 'static>(
             });
             let m = mailbox.clone();
             let k = key.clone();
-            let shutdown = fence.clone();
+            let fence = shutdown.clone();
             let commit: owner_input::Commit = Arc::new(move |_| {
                 let key = k.clone();
                 let now = clock();
-                let shutdown = shutdown.before_key();
+                let shutdown = before_key(&fence);
                 tokio::runtime::Handle::current().block_on(m.v2_request(move |s| {
                     let owner = s.as_mut().ok_or("owner missing")?;
-                    shutdown.admit(|| owner.payload_started(&key, now))
+                    admit(shutdown.as_ref(), || owner.payload_started(&key, now))
                 }))
             });
             let m = mailbox.clone();
@@ -279,10 +260,9 @@ pub(super) async fn observe<O: Send + 'static>(
                     pin,
                     hold,
                     || {
-                        let checked = fence.admit(|| Ok(())).and_then(|()| {
-                            (ticket.source.as_ref())
-                                .map_or(Ok(()), |source| source.validate(&ticket.key))
-                        });
+                        let checked = (ticket.source.as_ref())
+                            .map_or(Ok(()), |source| source.validate(&ticket.key))
+                            .and_then(|()| admit(shutdown.as_ref(), || Ok(())));
                         if let Err(error) = checked {
                             owner_input::vetoed(&error);
                             return Err(error);
@@ -303,7 +283,6 @@ pub(super) async fn observe<O: Send + 'static>(
                 result,
                 not_sent,
                 settled,
-                shutdown_refused: fence.refused.load(Ordering::SeqCst),
             },
         )
     })

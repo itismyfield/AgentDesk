@@ -1220,7 +1220,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     owner
         .lock()
         .await
-        .confirm_no_first_key(&sibling, &proof)
+        .confirm_no_first_key(&sibling, &proof, false)
         .await
         .unwrap();
     mailbox

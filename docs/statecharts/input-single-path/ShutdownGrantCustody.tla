@@ -61,12 +61,18 @@ Send ==
 
 RefuseSend ==
     /\ s.queued = "handoff" /\ s.process = "draining" /\ Mode # "BeforeSend"
+    /\ s' = [s EXCEPT !.queued = "refused"]
+
+Requeue ==
+    /\ s.queued = "refused" /\ s.process # "boot"
     /\ s' = [s EXCEPT !.queued = "items"]
 
 Boot ==
     /\ s.process = "draining"
     /\ s' = [s EXCEPT !.process = "boot", !.inFlight = FALSE,
-                 !.queued = IF @ \in {"granted", "handoff"} THEN "items" ELSE @]
+                 !.queued = IF @ = "refused" /\ Mode = "BeforeDisposition" THEN "resend"
+                            ELSE IF @ \in {"granted", "handoff", "refused"} THEN "items"
+                            ELSE @]
 
 Recover ==
     /\ s.process = "boot" /\ ~s.recovered
@@ -96,13 +102,13 @@ Sweep ==
     /\ ((~s.unsettled /\ s.drain) \/ s.notice # "none" \/ Mode = "BeforeSweep")
     /\ s' = [s EXCEPT !.hourglass = FALSE]
 
-Next == Request \/ DeferredBegin \/ Shutdown \/ Rollback \/ Grant \/ RefuseGrant \/ ReturnGrant \/ Send \/ RefuseSend
+Next == Request \/ DeferredBegin \/ Shutdown \/ Rollback \/ Grant \/ RefuseGrant \/ ReturnGrant \/ Send \/ RefuseSend \/ Requeue
         \/ Boot \/ Recover \/ Ready \/ Release \/ EnqueueNotice
         \/ DeliverNotice \/ Sweep
 
 Spec == Init /\ [][Next]_s /\ WF_s(Shutdown) /\ WF_s(Boot)
         /\ WF_s(Recover) /\ WF_s(Ready) /\ WF_s(Request)
-        /\ WF_s(Grant) /\ WF_s(ReturnGrant) /\ WF_s(Send) /\ WF_s(EnqueueNotice)
+        /\ WF_s(Grant) /\ WF_s(ReturnGrant) /\ WF_s(Send) /\ WF_s(Requeue) /\ WF_s(EnqueueNotice)
         /\ WF_s(DeliverNotice) /\ WF_s(Sweep)
 
 NoLateGrant == ~s.lateGrant

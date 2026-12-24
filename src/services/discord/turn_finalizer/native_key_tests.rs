@@ -231,11 +231,19 @@ async fn native_8148_coldsource_key_witnesses_pin_identity_and_preserve_exclusiv
         prove(wrong_attempt, f.ticket.channel_id),
         prove(f.ticket.key.to_value(), f.ticket.channel_id + 1),
     ] {
-        assert!(owner.confirm_no_first_key(&f.id, &proof).await.is_err());
+        assert!(
+            owner
+                .confirm_no_first_key(&f.id, &proof, false)
+                .await
+                .is_err()
+        );
     }
     assert_eq!(owner.settlement().revision(), before);
     let proof = prove(f.ticket.key.to_value(), f.ticket.channel_id);
-    owner.confirm_no_first_key(&f.id, &proof).await.unwrap();
+    owner
+        .confirm_no_first_key(&f.id, &proof, false)
+        .await
+        .unwrap();
     assert!(owner.authorize_first_key(&f.id).await.is_err());
     assert!(matches!(
         owner.settlement().attempt(&f.id).unwrap().phase,
