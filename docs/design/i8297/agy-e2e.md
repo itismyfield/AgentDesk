@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/stream_json_cli/codec.rs src/services/stream_json_cli/dialects/agy.rs src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 <!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->

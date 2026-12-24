@@ -4041,8 +4041,7 @@ mod pending {
         use super::*;
         let mismatch = case == 6;
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
-        use crate::services::provider::ProviderKind;
-        use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
+        use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
         let channel = owner.channel_id.parse::<u64>().unwrap();
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
@@ -4142,7 +4141,6 @@ IFS= read -r stop
                              reattach: bool,
                              budget: Duration| {
             let request = ProviderTurnRequest::for_discord_turn(
-                ProviderKind::Antigravity,
                 if selector.is_some() {
                     "followup"
                 } else {
@@ -4150,13 +4148,10 @@ IFS= read -r stop
                 }
                 .into(),
                 None,
-                ConfiguredToolPolicy::from_legacy_allowed_tools(&[]),
+                ToolPolicy::default(),
                 None,
                 root.into(),
-                None,
-                false,
                 budget,
-                None,
                 Some(channel),
             )
             .unwrap();
@@ -4186,6 +4181,7 @@ IFS= read -r stop
             };
             Box::pin(produce_recorded(
                 ApprovedTurn {
+                    cancel: None,
                     heartbeat_interval: if case == 9 {
                         Duration::from_millis(150)
                     } else {

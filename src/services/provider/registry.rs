@@ -109,9 +109,7 @@ pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
             crate::services::platform::resolve_provider_binary("claude").resolved_path
         }
         ProviderKind::Codex => crate::services::codex::resolve_codex_path(),
-        ProviderKind::Antigravity => {
-            crate::services::stream_json_cli::dialects::agy::resolve_agy_path()
-        }
+        ProviderKind::Antigravity => crate::services::platform::resolve_agy_binary().resolved_path,
         ProviderKind::Unsupported(_) => None,
     }
 }

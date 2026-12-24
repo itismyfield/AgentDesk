@@ -1676,6 +1676,11 @@ adk-runtime services::session_host::herdr_gate::hold_bound_capture::tests::rollo
 adk-runtime services::session_host::resolve::tests::a_retired_herdr_record_is_a_legacy_row_only_once_its_marker_names_tmux | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::resolve::tests::durable_tmux_with_registry_hit_is_a_conflict | removed | #8705 T3: Legacy tmux is now unconfigured; new tests keep lookup Hold and configured Herdr.
 adk-runtime services::session_host::submit::tests::bounded_timeout_keeps_uncertainty_and_original_cleanup_evidence | removed | #8705 T3: Retired agent-session tmux transport; preserve active Herdr writer and native-proof tests.
+adk-runtime services::stream_json_cli::child_ownership::tests::* | removed | Refs #8339 --print 자식 그룹 소유권과 재시작 회수 경로 폐기
+adk-runtime services::stream_json_cli::codec::tests::* | removed | Refs #8339 --print 전용 JSON 스트림 파서 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::default_argv_uses_conversation_not_continue | removed | Refs #8339 --print 인자 구성 폐기
+adk-runtime services::stream_json_cli::dialects::agy::tests::envelope_preserves_lengths | removed | Refs #8339 6범주 밖 문자열 단언. ACP fresh_agy_session_envelope_contains_memento_anchors_and_scope_hints에서 길이 검증
+adk-runtime services::stream_json_cli::policy::tests::* | removed | Refs #8339 6범주 밖 도구 설정 helper 폐기. 읽기 전용 차단은 ACP restricted_policy_fails_before_prepare에서 확인
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_nonzero_child_exit_cannot_commit_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::a_spawn_failure_settles_the_reservation | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::an_unsynced_segment_does_not_advance_the_frontier | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
@@ -1684,6 +1689,9 @@ adk-runtime services::stream_json_cli::runner::agy_recording_tests::legacy_headl
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::records_a_terminal_after_the_legacy_receiver_disconnects | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::same_imessage_origin_cannot_reserve_two_execution_ids | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
 adk-runtime services::stream_json_cli::runner::agy_recording_tests::stores_authoritative_body_and_preserves_the_legacy_done | removed | reduce-0433: retired agy --print spool/shadow deleted (#8339)
+adk-runtime services::stream_json_cli::runner::child_exit_tests::* | removed | Refs #8339 --print 프로세스 종료·취소 경로 폐기
+adk-runtime services::stream_json_cli::runner::tests::* | removed | Refs #8339 --print stdout 감시·stderr 수집·시작 제한 설정 폐기
+adk-runtime services::stream_json_cli::session::tests::* | removed | Refs #8339 --print conversation UUID 파싱 폐기
 adk-runtime services::terminal_status_formatting::tests::legacy_sonnet_bucket_is_not_relabeled_as_fable_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::quota_only_formatter_omits_context_window_4846 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
 adk-runtime services::terminal_status_formatting::tests::renders_context_window_when_quota_is_unavailable_4822 | removed | #7651: the usage-bucket formatter is deleted with the live-turn status lines and the end-of-turn summary, its only users
@@ -2353,6 +2361,9 @@ agentdesk services::discord::runtime_bootstrap::o_writer_host::fence_tests::b1b_
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_halt_tests::missing_halt_clear_waits_for_successor_binding_pg | removed | #8705 T3: named tmux writer launch/recovery fixture deleted; Herdr and queue/source proofs remain
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::park_missing_tests::missing_halt_tests::missing_halt_fresh_input_breaks_writer_cycle_pg | removed | #8705 T3: named tmux writer launch/recovery fixture deleted; Herdr and queue/source proofs remain
 agentdesk services::discord::runtime_bootstrap::queued_recovery::consent_tests::queued_recovery_legacy_preserves_fifo_and_never_reads_consent | removed | #10202 N-SH1: consent store 조회 0 검증 제거; queued_recovery_legacy_preserves_fifo로 실제 FIFO 복구·stale 카드 결과 단언 이동.
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_receipt_failure_reopens_agy_admission | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::deferred_restart_settles_active_agy_before_publishing_receipt | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
+agentdesk services::discord::runtime_bootstrap::shutdown::sigterm_tests::real_sigterm_persists_state_and_settles_active_agy_before_exit | removed | Refs #8339 --print 종료·재입장 폐기. SIGTERM 저장은 c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot에서 확인
 agentdesk services::discord::runtime_bootstrap::snapshot_reader_tests::shared_data_placeholder_uses_the_installed_display_mode | removed | #7651: the placeholder display setting and the live-event store that read it are deleted
 agentdesk services::discord::runtime_bootstrap::spawns::reachability_tests::warnings_follow_failures_and_recovery_per_watcher | removed | #8705 T3: Removed startup workers that install and retry managed tmux watchers. Former case: warnings follow failures and recovery per watcher.
 agentdesk services::discord::session_relay_sink::* | removed | #7651: 옛 중계의 본문 전송기를 삭제했다. 전송·재전송·영수증은 O writer와 repost 시험이 지킨다.

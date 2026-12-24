@@ -34,11 +34,6 @@ pub struct RuntimeSettingsConfig {
     /// Read live per turn; defaults to 3, zero disables, maximum 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_context_recent_pairs: Option<u64>,
-    /// First non-empty stdout deadline for Antigravity, read live per launch.
-    /// Unset/zero uses 60s; maximum 24h. A caller-supplied zero timeout
-    /// still uses the separate 90s unset handshake.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream_json_startup_output_timeout_secs: Option<u64>,
     /// Live follow-up readiness timeout; unset/zero defaults to 45s.
     /// Claude additionally caps busy-turn waits at 900s; Codex does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
