@@ -376,6 +376,7 @@ impl RawCapture {
             registrations_fingerprint: registrations_fingerprint(&snapshot.registrations).unwrap(),
             terminal: None,
             evidence: Vec::new(),
+            running: Vec::new(),
             receipts: Vec::new(),
         };
         Self {

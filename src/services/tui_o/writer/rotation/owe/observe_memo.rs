@@ -1,13 +1,21 @@
 //! One authenticated native prefix with the analysis of its last input. The memo lives and dies
 //! with the seed, so a reopened source never answers from an older file.
 use super::super::super::input_facts::native::{
-    Barrier, Evidence, MembershipReceipt, Projection, Registration, registrations_fingerprint,
-    terminal::RawWitness,
+    Barrier, Evidence, MembershipReceipt, Projection, Registration, Running,
+    registrations_fingerprint, terminal::RawWitness,
 };
 use crate::services::tui_o::shadow::CapturedRecord;
 use std::sync::{Arc, Mutex};
 
-pub(super) type Analyzed = Result<(Vec<Evidence>, Vec<Barrier>, Vec<MembershipReceipt>), String>;
+pub(super) type Analyzed = Result<
+    (
+        Vec<Evidence>,
+        Vec<Running>,
+        Vec<Barrier>,
+        Vec<MembershipReceipt>,
+    ),
+    String,
+>;
 
 #[derive(PartialEq)]
 struct Key {
@@ -155,7 +163,12 @@ impl Seed {
                 |ns: &str, ticket: &_| receipts.iter().all(|r| r.identity() != (ns, ticket));
             analysis.evidence.retain(|e| ready(&e.namespace, &e.ticket));
             analysis.barriers.retain(|b| ready(&b.namespace, &b.ticket));
-            Ok((analysis.evidence, analysis.barriers, receipts))
+            Ok((
+                analysis.evidence,
+                analysis.running,
+                analysis.barriers,
+                receipts,
+            ))
         };
         let Some(registrations) = spelled else {
             return reduce();
