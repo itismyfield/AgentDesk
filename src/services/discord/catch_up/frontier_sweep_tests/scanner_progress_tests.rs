@@ -393,12 +393,6 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     use crate::services::discord::router::{self, boot_probe};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let routing = |mode: &str| {
-        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "ADK_INTAKE_ROUTING_MODE",
-            std::ffi::OsStr::new(mode),
-        )
-    };
     let fx = Fixture::new().await;
     let channel = ChannelId::new(7_651_400);
     let (old, input) = (id(1, 700), human(channel, id(2, 30)));
@@ -431,7 +425,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         prompt_origin: IntakePromptOrigin::DiscordHuman,
         preserve_on_cancel: false,
     };
-    let _blocked = routing("enforce");
+    let _blocked = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
     boot_probe::dispatch_boot_live_for_tests(&deps, request, || {})
         .await
         .unwrap();
@@ -449,7 +443,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let queued = discord::mailbox_snapshot(&fx.shared, channel).await;
     assert_eq!(queued.intervention_queue.len(), 1);
 
-    let _open = routing("disabled");
+    let _open = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "disabled");
     let runs = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(tokio::sync::Notify::new());
     let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done);
