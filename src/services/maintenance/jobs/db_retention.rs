@@ -1,14 +1,8 @@
-//! DB retention pass: archives, aggregates or deletes aged rows per table, recording each
-//! step as a [`TableReport`]. Windows are the `*_RETENTION_DAYS` constants; the policy is
-//! described in `docs/storage-retention.md`. `kanban_cards` is never touched: done cards
-//! are permanent history. `intake_outbox` candidates are only counted, never deleted.
-
 mod record_caps;
 use crate::db::session_transcripts::TRANSCRIPT_RETENTION_DAYS;
 use anyhow::Result;
 use sqlx::{PgPool, postgres::PgQueryResult};
 
-/// Per-table outcome of a single retention pass.
 #[derive(Debug, Clone)]
 pub struct TableReport {
     pub table_name: &'static str,
@@ -16,7 +10,6 @@ pub struct TableReport {
     pub rows_affected: i64,
 }
 
-/// Retention outcomes and the separate intake candidate counts.
 #[derive(Debug, Clone, Default)]
 pub struct RetentionReport {
     pub tables: Vec<TableReport>,
@@ -31,7 +24,6 @@ impl RetentionReport {
         });
     }
 
-    /// Flat summary for log lines: `"tbl:action=N"` pairs.
     pub fn summary(&self) -> Vec<String> {
         self.tables
             .iter()
@@ -39,7 +31,6 @@ impl RetentionReport {
             .collect()
     }
 
-    /// Total rows deleted across all operations (excludes aggregate inserts).
     pub fn total_deleted(&self) -> i64 {
         self.tables
             .iter()
@@ -57,20 +48,16 @@ impl RetentionReport {
 }
 
 const OUTBOX_RETENTION_DAYS: i32 = 7;
-const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30; // operational telemetry, several rows per turn
-const SKILL_USAGE_RETENTION_DAYS: i32 = 90; // dashboard analytics
-const TURNS_RETENTION_DAYS: i32 = 90; // token/cost analytics, archived before delete
-// Archive rows go 180 days after the original `created_at`; how long a row stays after
-// archiving depends on when the weekly job runs.
+const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30;
+const SKILL_USAGE_RETENTION_DAYS: i32 = 90;
+const TURNS_RETENTION_DAYS: i32 = 90;
 const TRANSCRIPT_ARCHIVE_RETENTION_DAYS: i32 = TRANSCRIPT_RETENTION_DAYS + 90;
-const SLO_AGGREGATES_RETENTION_DAYS: i32 = 90; // SLO trend history
-const AUDIT_RECORD_RETENTION_DAYS: i32 = 180; // audit, recovery-audit and termination logs
-const API_FRICTION_EVENT_RETENTION_DAYS: i32 = 90; // repeat-pattern detection window
-const MEMENTO_FEEDBACK_STATS_RETENTION_DAYS: i32 = 90; // feedback totals window
-const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90; // agent recovery checkpoint WAL, on `at`
-const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365; // after the fingerprint's events are gone
-// `find_origin_receipt` looks up archived turns with no age bound, so keep them well past
-// the 90-day hot window.
+const SLO_AGGREGATES_RETENTION_DAYS: i32 = 90;
+const AUDIT_RECORD_RETENTION_DAYS: i32 = 180;
+const API_FRICTION_EVENT_RETENTION_DAYS: i32 = 90;
+const MEMENTO_FEEDBACK_STATS_RETENTION_DAYS: i32 = 90;
+const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90;
+const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365;
 const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
 const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
 const WINDOWS: [(&str, &str, i32); 3] = [
@@ -101,7 +88,6 @@ async fn db_retention_pass(
 ) -> Result<RetentionReport> {
     let mut report = RetentionReport::default();
 
-    // `agent_quality_event` is owned by the hourly observability retention sweep.
     yield_to_foreground(&should_yield).await;
     retain_session_transcripts(pool, &mut report).await?;
     for (table, aged, days) in WINDOWS {
@@ -122,7 +108,6 @@ async fn db_retention_pass(
     Ok(report)
 }
 
-/// Waits up to 30 seconds for foreground headroom before a retention step.
 async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
     for _ in 0..30 {
         if !should_yield() {
@@ -133,7 +118,6 @@ async fn yield_to_foreground(should_yield: &impl Fn() -> bool) {
 }
 
 async fn retain_session_transcripts(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
-    // INSERT … SELECT … WHERE NOT EXISTS keeps re-runs idempotent.
     let archived = sqlx::query(
         "INSERT INTO session_transcripts_archive \
              (id, turn_id, session_key, channel_id, agent_id, provider, dispatch_id, \
@@ -179,12 +163,9 @@ async fn retain_table_by_where(
     Ok(())
 }
 
-// Both steps share one transaction, so `NOW()` gives them the same cutoff, and the
-// DELETE's EXISTS guard only removes rows already copied to `turns_archive`.
 async fn retain_turns(pool: &PgPool, report: &mut RetentionReport) -> Result<()> {
     let mut tx = pool.begin().await?;
 
-    // INSERT … SELECT … WHERE NOT EXISTS keeps re-runs idempotent.
     let archived = sqlx::query(
         "INSERT INTO turns_archive \
              (turn_id, session_key, thread_id, thread_title, channel_id, agent_id, \
@@ -229,7 +210,6 @@ mod tests {
     use sqlx::Row;
     use std::time::Duration;
 
-    /// Exceeds `i32::MAX`; archiving it fails unless the archive token columns are BIGINT.
     const BIG_TOKENS: i64 = 3_000_000_000;
 
     async fn count(pool: &PgPool, sql: &'static str) -> i64 {
@@ -439,8 +419,6 @@ mod tests {
         db.drop().await;
     }
 
-    /// Inserts one `turns` row aged on `finished_at`, with `tokens` in the duration and
-    /// token columns.
     async fn seed_turn(pool: &PgPool, turn_id: &str, age_days: i32, tokens: i64) {
         sqlx::query(
             "INSERT INTO turns \
@@ -458,8 +436,6 @@ mod tests {
         .unwrap_or_else(|err| panic!("seed turns {turn_id}: {err}"));
     }
 
-    /// Seeds one stale and one fresh row in each of the three tables; the stale
-    /// `turns` row carries [`BIG_TOKENS`].
     async fn seed_fixtures(pool: &PgPool, stale_days: i32) {
         for (turn_id, age) in [("tle-old", stale_days), ("tle-new", 0)] {
             sqlx::query(
@@ -500,7 +476,6 @@ mod tests {
         .await;
         let pool = db.connect_and_migrate().await;
 
-        // 91 days is past every policy window (max is 90d).
         seed_fixtures(&pool, 91).await;
 
         let report = db_retention_job(&pool).await.expect("live retention pass");
