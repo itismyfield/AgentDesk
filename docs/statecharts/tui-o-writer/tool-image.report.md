@@ -91,14 +91,14 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 | `OldCommit` | `pieces.rs:273`, `pieces.rs:582`, `deliver.rs:471`. The earlier-binary variant derives with image delivery disabled. |
 | `Settle` | `deliver.rs:692`, `deliver/prepared.rs:58` |
 | `Derive` | `rotation/owe.rs:125`, `pieces.rs:273`, `pieces.rs:406`, `pieces.rs:582`, `pieces.rs:638`, `pieces.rs:657` |
-| `Filter`, `Refilter` | `rotation/readers.rs:326`, `replay.rs:17`, `actor.rs:435`, `owed.rs:153` |
+| `Filter`, `Refilter` | `rotation/readers.rs:326`, `replay.rs:17`, `actor.rs:435`, `owed.rs` |
 | `DeliverCommit` | `pieces.rs:591`, `deliver.rs:471` |
 | `DeliverBody` | `deliver.rs:480`, `deliver.rs:499` |
-| `DeliverSkip` | `deliver/prepared.rs:39`, `owed.rs:343`, `owed.rs:373` |
+| `DeliverSkip` | `deliver/prepared.rs:39`, `owed.rs`, `owed.rs` |
 | `Mark` | `deliver.rs:554`, `deliver/prepared.rs:31` |
 | `Send` | `deliver.rs:564`, `deliver.rs:578` |
 | `Land` | `deliver.rs:682`, `deliver/prepared.rs:74` |
-| `Finish` | `actor.rs:546`, `owed.rs:373`, `owed.rs:285` |
+| `Finish` | `actor.rs:546`, `owed.rs`, `owed.rs` |
 
 | Entry point | Corresponding input, derivation or delivery path |
 |---|---|
@@ -108,7 +108,7 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 | Live capture and newly owed source boundary | `rotation/retained_capture.rs:112`, `rotation/claude_boundary.rs:61`, `rotation/claude_boundary.rs:130` and `rotation/codex_fresh.rs:245` enter `rotation/owe.rs:45`. |
 | Retained replay | `rotation/missing_park.rs:6` enters `rotation/owe.rs:61`. Both paths call `rotation/owe.rs:125`. `actor.rs:564` retains the live input evidence until the turn or its pending delivery settles. |
 | New prompt, native start, named idle, physical end and source change | `pieces.rs:406`, `pieces.rs:236` and `pieces.rs:201`. |
-| Plain and verified queues | `actor.rs:472` and `owed.rs:301` both reach `deliver.rs:447` and then `deliver/prepared.rs:39`. |
+| Plain and verified queues | `actor.rs:472` and `owed.rs` both reach `deliver.rs:447` and then `deliver/prepared.rs:39`. |
 
 The temporary materializer places the bundle identity's channel in the filename with
 the content hash. The validator accepts that identity under the temporary bundle root

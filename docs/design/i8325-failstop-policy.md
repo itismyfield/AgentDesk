@@ -80,3 +80,5 @@
 | 세션 (a)/(b)/(c) | `src/services/discord/runtime_bootstrap/native_input_tests.rs:133`: 자기 슬롯만 반납. `src/services/discord/recovery_engine/herdr_row_end_tests.rs:247`: 타 작업 lock 미해제. `src/services/session_host/herdr/autostart_tests.rs:106`: 프로세스 시작/타 lock 해제 없음. `src/services/discord/runtime_bootstrap/gateway_lease_tests.rs:1093`: 멈추거나 늦은 증거 미채택 및 상한 경보. `src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:159`·`src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:182`·`src/services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs:236`: 마감 경계 확정 증거 보존, 실제 미확증만 marker·fence 유지 및 두 standby 후보 해제. |
 
 이 작업에서 Rust 빌드·시험·clippy 및 로컬 전수 정적 관문은 실행하지 않았다. RED/GREEN의 실제 실행 결과는 push된 head의 원격 검증에 남겨 두었다.
+
+<!-- doc-path-refs: removed src/services/tui_o/writer/actor/codex_submission.rs -->
