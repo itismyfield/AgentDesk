@@ -125,7 +125,7 @@ pub async fn resolve_original_bot_http(
                 let matches = if let Some(ctx) = cached {
                     ctx.cache.current_user().id.get() == bot
                 } else {
-                    http.get_current_user()
+                    adk_runtime::services::discord_http::admitted(http.get_current_user())
                         .await
                         .is_ok_and(|user| user.id.get() == bot)
                 };
@@ -142,7 +142,7 @@ pub async fn resolve_original_bot_http(
                 .ok_or("503 Service Unavailable")
         };
         let (http, _) = select_ok([named.boxed(), provider.boxed()]).await?;
-        match channel.to_channel(&http).await {
+        match adk_runtime::services::discord_http::admitted(channel.to_channel(&http)).await {
             Ok(serenity::Channel::Guild(verified))
                 if verified.id == channel
                     && verified.guild_id.get() == guild
@@ -316,7 +316,9 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
         let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
         if let Ok(http) = &http {
             let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
-            if retry_routine_preflight && let Err(error) = &channel_info {
+            if options.trusted_internal_outbox
+                && let Err(error) = &channel_info
+            {
                 target_read_error = Some(match error {
                     serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
                         response,
@@ -395,16 +397,13 @@ pub(super) async fn send_message_with_backends_and_delivery_options_for_caller(
             );
         }
         if !authorized {
-            if retry_routine_preflight {
-                if let Err(unavailable) = http {
-                    return Err(unavailable);
-                }
-                if let Some(status) = target_read_error {
-                    return Err((
-                        status,
-                        "routine input target metadata could not be read".into(),
-                    ));
-                }
+            if retry_routine_preflight && let Err(unavailable) = http {
+                return Err(unavailable);
+            }
+            if let Some(status) = target_read_error
+                && (retry_routine_preflight || status == "503 Service Unavailable")
+            {
+                return Err((status, "target channel metadata could not be read".into()));
             }
             return Err((
                 "403 Forbidden",

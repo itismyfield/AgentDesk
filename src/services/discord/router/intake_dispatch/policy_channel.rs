@@ -28,10 +28,13 @@ pub(super) async fn resolve(
         return Ok(id);
     }
     let deadline = tokio::time::Instant::now() + POLICY_LOOKUP_TIMEOUT;
-    let metadata = tokio::time::timeout_at(deadline, channel.to_channel(deps.http))
-        .await
-        .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
-        .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
+    let metadata = tokio::time::timeout_at(
+        deadline,
+        adk_runtime::services::discord_http::admitted(channel.to_channel(deps.http)),
+    )
+    .await
+    .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
+    .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
     let serenity::Channel::Guild(guild) = metadata else {
         return Ok(id);
     };

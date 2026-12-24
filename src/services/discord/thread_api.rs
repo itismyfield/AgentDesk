@@ -3,7 +3,7 @@ use serenity::{ChannelId, GuildChannel, GuildId};
 use std::sync::Arc;
 
 pub async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
-    match guild.get_active_threads(http).await {
+    match adk_runtime::services::discord_http::admitted(guild.get_active_threads(http)).await {
         Ok(result) => result.threads,
         Err(error) => {
             tracing::debug!(%guild, %error, "could not list active Discord threads");
@@ -80,7 +80,10 @@ pub fn archive_threads(http: Arc<serenity::Http>, source: ChannelId) {
 }
 
 async fn archive_before(http: Arc<serenity::Http>, source: ChannelId, before: i64) {
-    let lookup = tokio::try_join!(source.to_channel(&http), http.get_current_user());
+    let lookup = tokio::try_join!(
+        adk_runtime::services::discord_http::admitted(source.to_channel(&http)),
+        adk_runtime::services::discord_http::admitted(http.get_current_user())
+    );
     let Ok((serenity::Channel::Guild(channel), bot)) = lookup else {
         tracing::warn!(%source, "subagent thread archive skipped");
         return;
@@ -93,7 +96,10 @@ async fn archive_before(http: Arc<serenity::Http>, source: ChannelId, before: i6
             && starter_source(&http, bot.id, parent, thread.id).await == Some(source)
         {
             let end = serenity::EditThread::new().archived(true);
-            if let Err(error) = thread.id.edit_thread(&http, end).await {
+            if let Err(error) =
+                adk_runtime::services::discord_http::admitted(thread.id.edit_thread(&http, end))
+                    .await
+            {
                 tracing::warn!(thread = %thread.id, %error, "subagent thread archive failed");
             }
         }

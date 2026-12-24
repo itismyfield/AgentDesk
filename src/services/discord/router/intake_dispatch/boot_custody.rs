@@ -588,12 +588,12 @@ mod retry {
         input: MessageId,
         marker: &str,
     ) -> serenity::Result<Option<MessageId>> {
-        let bot_id = http.get_current_user().await?.id;
+        use adk_runtime::services::discord_http::admitted;
+        let bot_id = admitted(http.get_current_user()).await?.id;
         let mut cursor = input;
         loop {
-            let messages = channel
-                .messages(http, serenity::GetMessages::new().after(cursor).limit(100))
-                .await?;
+            let page = serenity::GetMessages::new().after(cursor).limit(100);
+            let messages = admitted(channel.messages(http, page)).await?;
             if let Some(posted) = messages.iter().find(|message| {
                 message.author.id == bot_id
                     && message.content == NOTICE_TEXT

@@ -65,7 +65,9 @@ pub(super) async fn publish(
         .application_id()
         .ok_or("decision bot unavailable")?;
     let logical: discord::ChannelId = request.logical_channel_id.parse()?;
-    let discord::Channel::Guild(scope) = logical.to_channel(&ctx.http).await? else {
+    let discord::Channel::Guild(scope) =
+        adk_runtime::services::discord_http::admitted(logical.to_channel(&ctx.http)).await?
+    else {
         return Err("decision target category unavailable".into());
     };
     let category = scope
@@ -174,7 +176,9 @@ pub(super) async fn reconcile(
     request: &RequestRow,
 ) -> Result<(), Error> {
     let forum: discord::ChannelId = parsed(&request.publication.forum_id)?;
-    let discord::Channel::Guild(channel) = forum.to_channel(http).await? else {
+    let discord::Channel::Guild(channel) =
+        adk_runtime::services::discord_http::admitted(forum.to_channel(http)).await?
+    else {
         return Err("decision forum unavailable".into());
     };
     let mut threads = http
@@ -222,7 +226,9 @@ pub(super) async fn read_thread(
     request: &RequestRow,
 ) -> Result<discord::GuildChannel, Error> {
     let thread: discord::ChannelId = parsed(&request.publication.forum_thread_id)?;
-    let discord::Channel::Guild(current) = thread.to_channel(http).await? else {
+    let discord::Channel::Guild(current) =
+        adk_runtime::services::discord_http::admitted(thread.to_channel(http)).await?
+    else {
         return Err("decision thread unavailable".into());
     };
     if current.parent_id.map(|id| id.to_string()) != request.publication.forum_id {

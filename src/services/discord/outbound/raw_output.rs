@@ -69,7 +69,7 @@ pub(in crate::services::discord) async fn request_for_channel<T, E: RequestError
     if let Ok(id) = channel.parse::<std::num::NonZeroU64>() {
         request(ChannelId::new(id.get()), raw).await
     } else {
-        raw.await
+        adk_runtime::services::discord_http::admitted(raw).await
     }
 }
 
@@ -77,7 +77,7 @@ pub fn request<T, E: RequestError>(
     channel: ChannelId,
     raw: impl Future<Output = Result<T, E>>,
 ) -> Pin<Box<impl Future<Output = Result<T, E>>>> {
-    Box::pin(async move {
+    Box::pin(adk_runtime::services::discord_http::admitted(async move {
         let Ok(context) = REQUEST_AUTHORITY.try_with(Clone::clone) else {
             return raw.await;
         };
@@ -90,7 +90,7 @@ pub fn request<T, E: RequestError>(
         .await
         .map_err(E::authority)?;
         guard.run(raw).await.map_err(E::authority)?
-    })
+    }))
 }
 
 #[cfg(any(test, feature = "test-support"))]

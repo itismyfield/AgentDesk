@@ -153,7 +153,7 @@ async fn forum_in(
     category: serenity::ChannelId,
     id: serenity::ChannelId,
 ) -> Result<Option<serenity::GuildChannel>, ForumError> {
-    match http.get_channel(id).await {
+    match adk_runtime::services::discord_http::admitted(http.get_channel(id)).await {
         Ok(serenity::Channel::Guild(channel))
             if channel.guild_id == guild
                 && channel.parent_id == Some(category)
@@ -172,12 +172,20 @@ async fn sees_every_channel(
     http: &serenity::Http,
     guild: serenity::GuildId,
 ) -> Result<bool, serenity::Error> {
-    let me = http.get_current_user().await?.id;
-    let member = http.get_member(guild, me).await?;
+    let me = adk_runtime::services::discord_http::admitted(http.get_current_user())
+        .await?
+        .id;
+    let member = adk_runtime::services::discord_http::admitted(http.get_member(guild, me)).await?;
     let everyone = serenity::RoleId::new(guild.get());
-    Ok(http.get_guild_roles(guild).await?.iter().any(|role| {
-        (role.id == everyone || member.roles.contains(&role.id)) && role.permissions.administrator()
-    }))
+    Ok(
+        adk_runtime::services::discord_http::admitted(http.get_guild_roles(guild))
+            .await?
+            .iter()
+            .any(|role| {
+                (role.id == everyone || member.roles.contains(&role.id))
+                    && role.permissions.administrator()
+            }),
+    )
 }
 
 pub(super) fn status(error: &serenity::Error) -> Option<u16> {

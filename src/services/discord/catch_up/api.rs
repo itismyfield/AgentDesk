@@ -179,8 +179,7 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
 
     fn current_user_id(&self) -> BoxFuture<'_, Result<Option<u64>, String>> {
         Box::pin(async move {
-            self.http
-                .get_current_user()
+            adk_runtime::services::discord_http::admitted(self.http.get_current_user())
                 .await
                 .map(|user| Some(user.id.get()))
                 .map_err(|err| err.to_string())
@@ -203,10 +202,11 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         request: CatchUpFetchRequest,
     ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
         Box::pin(async move {
-            channel_id
-                .messages(self.http, request.into_get_messages())
-                .await
-                .map_err(|err| err.to_string())
+            adk_runtime::services::discord_http::admitted(
+                channel_id.messages(self.http, request.into_get_messages()),
+            )
+            .await
+            .map_err(|err| err.to_string())
         })
     }
 }

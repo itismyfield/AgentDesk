@@ -279,7 +279,7 @@ impl BoundedTransport for RepostHttp {
         let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
         let message = envelope.message(flags);
         let body = serde_json::to_vec(&message);
-        async move {
+        crate::services::discord_http::admitted(async move {
             use crate::services::cluster::intake_router_hook::owner_record::output;
             let hold = match output::acquire(
                 scope.as_ref(),
@@ -354,7 +354,7 @@ impl BoundedTransport for RepostHttp {
             })
             .await
             .unwrap_or_else(WireOutcome::Unsent)
-        }
+        })
     }
 }
 
@@ -430,9 +430,7 @@ impl RepostHttp {
             .map_err(|error| error.to_string())?
             .build()
             .map_err(|error| error.to_string())?;
-        let response = self
-            .client
-            .execute(built)
+        let response = crate::services::discord_http::admitted(self.client.execute(built))
             .await
             .map_err(|error| error.to_string())?;
         let status = response.status();

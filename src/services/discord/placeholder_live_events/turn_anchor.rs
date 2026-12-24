@@ -94,10 +94,13 @@ impl super::PlaceholderLiveEvents {
         let real_id =
             user_msg_id.filter(|id| *id != 0 && !is_synthetic_headless_message_id_raw(*id));
         let guild_id = if real_id.is_some() {
-            let lookup = tokio::time::timeout(CHANNEL_LOOKUP_TIMEOUT, channel_id.to_channel(http))
-                .await
-                .ok()
-                .and_then(Result::ok);
+            let lookup = tokio::time::timeout(
+                CHANNEL_LOOKUP_TIMEOUT,
+                adk_runtime::services::discord_http::admitted(channel_id.to_channel(http)),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
             self.observe_panel_channel_kind(channel_id, None, lookup.as_ref());
             match lookup {
                 Some(Channel::Guild(channel)) => Some(channel.guild_id.to_string()),

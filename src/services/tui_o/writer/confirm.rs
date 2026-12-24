@@ -39,7 +39,7 @@ pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> 
 /// A read that fails or outlasts `READ_TIMEOUT` is an error, never an empty answer.
 pub async fn bounded<T>(read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     let late = |_| Err(format!("read exceeded {READ_TIMEOUT:?}"));
-    tokio::time::timeout(READ_TIMEOUT, read)
+    crate::services::discord_http::admitted(tokio::time::timeout(READ_TIMEOUT, read))
         .await
         .unwrap_or_else(late)
 }
