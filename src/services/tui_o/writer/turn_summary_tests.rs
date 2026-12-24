@@ -249,6 +249,11 @@ mod public_translations {
 
     const EN: &str = "Checking the status of the current request.";
     const KO: &str = "현재 요청의 상태를 확인합니다.";
+    const ANSWER: &str = "A regular public answer that must not be translated.";
+    const PROVIDERS: [(ShadowProvider, &str); 2] = [
+        (ShadowProvider::Claude, THINKING_LABEL),
+        (ShadowProvider::Codex, ""),
+    ];
     type Response = oneshot::Sender<Result<Json<Value>, StatusCode>>;
 
     fn install(endpoint: Option<String>) {
@@ -280,20 +285,25 @@ mod public_translations {
     }
 
     fn visible(provider: ShadowProvider, id: &str, thought: bool) -> CapturedRecord {
-        let body = if thought {
-            EN
-        } else {
-            "A regular public answer that must not be translated."
-        };
+        let body = if thought { EN } else { ANSWER };
         record(match provider {
             ShadowProvider::Claude => {
                 json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{"id":id,"content":[
                     if thought { json!({"type":"thinking","thinking":body}) } else { json!({"type":"text","text":body}) }
                 ]}})
             }
-            _ => {
-                json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","id":id,"content":[{"type":"output_text","text":if thought {format!("{THINKING_LABEL}{body}")} else {body.into()} }]}})
+            ShadowProvider::Codex => {
+                let phase = if thought {
+                    "commentary"
+                } else {
+                    "final_answer"
+                };
+                json!({"type":"response_item","payload":{
+                    "type":"message","role":"assistant","phase":phase,"id":id,
+                    "content":[{"type":"output_text","text":body}]
+                }})
             }
+            ShadowProvider::Antigravity => unreachable!(),
         })
     }
 
@@ -334,7 +344,7 @@ mod public_translations {
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
         let (mut requests, server) = translator().await;
-        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        for (provider, label) in PROVIDERS {
             let h = Harness::new();
             h.gate.acquired();
             h.port.use_fast_settlement();
@@ -354,10 +364,10 @@ mod public_translations {
             deliver(
                 &mut derive,
                 &mut writer,
-                &visible(provider, "progress", false),
+                &visible(provider, "answer", false),
             )
             .await;
-            assert_eq!(h.port.posts().len(), 2);
+            assert_eq!(h.port.posts(), [format!("{label}{EN}"), ANSWER.to_owned()]);
             assert!(h.port.edits.lock().unwrap().is_empty());
             release.send(Ok(Json(json!({"content":KO})))).unwrap();
             poll_within(
@@ -374,7 +384,7 @@ mod public_translations {
             )
             .await
             .unwrap();
-            let expected = format!("{THINKING_LABEL}{KO}");
+            let expected = format!("{label}{KO}");
             assert_eq!(
                 *h.port.edits.lock().unwrap(),
                 vec![(message, expected.clone())]
@@ -395,11 +405,12 @@ mod public_translations {
             deliver(
                 &mut replay,
                 &mut writer,
-                &visible(provider, "progress", false),
+                &visible(provider, "answer", false),
             )
             .await;
             assert_eq!(h.port.posts().len(), 2);
             assert_eq!(h.port.history.lock().unwrap()[0].content, expected);
+            assert_eq!(h.port.history.lock().unwrap()[1].content, ANSWER);
             assert_eq!(h.port.edits.lock().unwrap().len(), 1);
             assert!(requests.try_recv().is_err());
         }
@@ -411,7 +422,7 @@ mod public_translations {
         let _config = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
-        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        for (provider, label) in PROVIDERS {
             for mode in ["off", "late", "failed"] {
                 let (mut requests, server) = translator().await;
                 if mode == "off" {
@@ -477,8 +488,10 @@ mod public_translations {
                 }
                 assert!(requests.try_recv().is_err());
                 assert!(h.port.edits.lock().unwrap().is_empty());
-                assert_eq!(h.port.posts()[0], format!("{THINKING_LABEL}{EN}"));
-                assert_eq!(h.port.posts().len(), 4);
+                let posts = h.port.posts();
+                assert_eq!(posts[0], format!("{label}{EN}"));
+                assert!(posts.iter().any(|post| post == ANSWER));
+                assert_eq!(posts.len(), 4);
                 server.abort();
             }
         }
