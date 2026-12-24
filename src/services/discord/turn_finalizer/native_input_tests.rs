@@ -1550,6 +1550,20 @@ mod native_redesign_red {
         };
         use poise::serenity_prelude::{Http, Message, MessageId};
 
+        async fn stop(shared: Arc<SharedData>) {
+            let running = Arc::downgrade(&shared);
+            drop(shared);
+            await_within(
+                async {
+                    while running.strong_count() > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                },
+                WAIT_CAP,
+            )
+            .await;
+        }
+
         async fn assert_no_catch_up_remove(shared: &Arc<SharedData>, target: TurnViewTarget) {
             let http = Arc::new(Http::new("Bot test-token"));
             let mut message = Message::default();
@@ -1591,6 +1605,7 @@ mod native_redesign_red {
             (ChannelId::new(channel.get() + 10), 1),
             (ChannelId::new(channel.get() + 20), 2),
             (ChannelId::new(channel.get() + 30), 3),
+            (ChannelId::new(channel.get() + 40), 5),
         ] {
             let (fixture, id, key, turn) = bound_fixture(&shared, &dir, channel.get()).await;
             let target =
@@ -1621,6 +1636,13 @@ mod native_redesign_red {
             assert_eq!(crate::services::discord::queue_io::input_owner::notice::drain_synchronously_for_tests(
                 &pool, &shared.mailbox(channel), "claude", channel.get(),
             ).await, Ok(0));
+            if receipt_at == 5 {
+                sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+                    .bind(channel.get().to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
             prior.push((channel, target, receipt_at, fixture, id, key, bytes, end));
         }
         let posts = async || {
@@ -1629,7 +1651,7 @@ mod native_redesign_red {
             ).fetch_all(&pool).await.unwrap()
         };
         assert!(posts().await.is_empty());
-        drop(shared);
+        stop(shared).await;
 
         let shared = r3_shared(&root, &singleton, None, 2);
         shared
@@ -1705,7 +1727,7 @@ mod native_redesign_red {
             }
         }
         assert!(posts().await.is_empty());
-        drop(shared);
+        stop(shared).await;
 
         for generation in [3, 4] {
             let shared = r3_boot(&root, &singleton, &pool, generation);
@@ -1807,6 +1829,7 @@ mod native_redesign_red {
                     && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
                 "{rows:?}"
             );
+            stop(shared).await;
         }
         pool.close().await;
         db.drop().await;
