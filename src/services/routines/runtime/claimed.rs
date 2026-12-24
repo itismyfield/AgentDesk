@@ -10,9 +10,37 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let (has_runner, wake, has_deadline) = store.run_script_flags(&claimed).await?;
+    let spec = store.run_spec(&claimed.run_id).await?;
+    let (has_runner, wake, has_deadline) = RoutineStore::run_script_flags(&spec, &claimed);
+    if spec["one_shot"] == true
+        && let Some(outcome) = store.recover_once(&claimed, bot_http).await?
+    {
+        return Ok(Some(outcome));
+    }
     if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
         return Ok(Some(expired_outcome(claimed)));
+    }
+    let state = store.check_state(&claimed.routine_id).await?;
+    if wake
+        && has_runner
+        && crate::services::routines::builtin_check::recognizes(&claimed.script_ref)
+    {
+        let action = crate::services::routines::builtin_check::evaluate(
+            &claimed.script_ref,
+            &claimed.name,
+            state,
+        )
+        .await;
+        return finish_tick(
+            store,
+            bot_http,
+            claimed,
+            pause_on_terminal_failure,
+            has_deadline,
+            action,
+            None,
+        )
+        .await;
     }
     let mut script = if has_runner {
         loader.get_script(&claimed.script_ref).and_then(|script| {
@@ -38,7 +66,10 @@ pub async fn execute_claimed_script_run(
         }
         let action = match script {
             Ok(loaded) => {
-                tokio::task::spawn_blocking(move || trigger::wake_action(&loaded)).await?
+                tokio::task::spawn_blocking(move || {
+                    trigger::wake_action(&loaded, state.get("check_input"))
+                })
+                .await?
             }
             Err(error) => Err(error),
         };
@@ -77,7 +108,10 @@ pub async fn execute_claimed_script_run(
                 clock_override.unwrap_or_else(chrono::Utc::now),
                 previous_quiet_until,
             )?;
-            Ok::<_, &'static str>((trigger::run_check(&script), window_end))
+            Ok::<_, &'static str>((
+                trigger::run_check(&script, state.get("check_input")),
+                window_end,
+            ))
         })
         .await?
         {
@@ -139,7 +173,7 @@ pub async fn execute_claimed_script_run(
                 Vec::new()
             }
         };
-        match loader.script_refs() {
+        match loader.inventory_refs(crate::services::routines::builtin_check::available()) {
             Ok(script_refs) => merge_loaded_script_automation_inventory(
                 &mut automation_inventory,
                 script_refs,
@@ -257,7 +291,6 @@ pub(super) async fn fail_tick(
         error = %diagnostic,
         "routine tick evaluation failed"
     );
-    use crate::services::routines::store::CloseOutcome;
     let pause = terminal_failure_should_pause(pause_on_terminal_failure);
     match store
         .fail_claimed_run(
@@ -282,4 +315,135 @@ pub(super) async fn fail_tick(
         result_json,
         error: Some(public_reason),
     }))
+}
+
+use crate::services::platform::resolve_self_instance_id_without_config as node;
+use crate::services::routines::store::CloseOutcome;
+use crate::services::session_forwarding::{
+    ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
+};
+use anyhow::anyhow;
+
+impl RoutineStore {
+    pub async fn local_watch_receipt(
+        &self,
+        run: &str,
+        bot: &dyn RoutineBotHttpPort,
+    ) -> Result<bool> {
+        let spec = self.run_spec(run).await?;
+        anyhow::ensure!(spec["node"] == node(), "wrong watch node");
+        let provider = spec["input_provider"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing provider"))?;
+        let channel = spec["input_thread_id"]
+            .as_u64()
+            .or_else(|| spec["input_channel_id"].as_u64())
+            .ok_or_else(|| anyhow!("missing channel"))?;
+        let origin = spec["input_origin"]
+            .as_str()
+            .ok_or_else(|| anyhow!("missing origin"))?;
+        bot.previous_input(self.pool(), provider, channel, origin)
+            .await
+    }
+
+    async fn previous_receipt(
+        &self,
+        run: &str,
+        owner: &str,
+        bot: Option<&dyn RoutineBotHttpPort>,
+    ) -> Result<bool> {
+        if owner == node() {
+            return self
+                .local_watch_receipt(run, bot.ok_or_else(|| anyhow!("input unavailable"))?)
+                .await;
+        }
+        let ctx = ForwardCallerContext::from_live_globals(Some(self.pool().clone()));
+        let ForwardResolution::Forward(target) =
+            resolve_forward_target(&ctx, Some(owner), self.pool()).await
+        else {
+            anyhow::bail!("previous node unavailable")
+        };
+        let path = format!("/api/routines/runs/{run}/receipt");
+        let response = trusted_request(&ctx, &target, reqwest::Method::GET, &path)
+            .map_err(|_| anyhow!("watch receipt request unavailable"))?
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(response.json::<bool>().await?)
+    }
+
+    pub(in crate::services::routines) async fn recover_once(
+        &self,
+        claimed: &ClaimedRoutineRun,
+        bot: Option<&dyn RoutineBotHttpPort>,
+    ) -> Result<Option<RoutineRunOutcome>> {
+        let prior = self.interrupted_input(claimed).await?;
+        let Some((run, owner)) = prior else {
+            return Ok(None);
+        };
+        let receipt = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.previous_receipt(&run, &owner, bot),
+        )
+        .await;
+        let (action, status, result) = match receipt {
+            Ok(Ok(false)) => return Ok(None),
+            Ok(Ok(true)) => {
+                let result = json!({"reason":"input_enqueued","recovered_run":run});
+                if !self.claim_agent_input(&claimed.run_id).await? {
+                    let rejected = self.reject_input(claimed, false).await?;
+                    anyhow::ensure!(rejected.is_some(), "lost recovery claim");
+                    return Ok(rejected);
+                }
+                let closed = self
+                    .complete_agent_input(&claimed.run_id, result.clone(), None, None)
+                    .await?;
+                anyhow::ensure!(closed == CloseOutcome::Closed, "lost recovery claim");
+                ("agent", "succeeded", result)
+            }
+            _ => {
+                let result = json!({"reason":"delivery_unconfirmed"});
+                let closed = self
+                    .skip_input(claimed, false, "delivery_unconfirmed", false)
+                    .await?;
+                match closed {
+                    CloseOutcome::Closed => ("skip", "skipped", result),
+                    CloseOutcome::Expired => ("skip", "skipped", json!({"reason":"expired"})),
+                    CloseOutcome::Unchanged => anyhow::bail!("lost recovery claim"),
+                }
+            }
+        };
+        Ok(Some(outcome(claimed, action, status, result)))
+    }
+
+    pub(in crate::services::routines) async fn reject_input(
+        &self,
+        claimed: &ClaimedRoutineRun,
+        reserved: bool,
+    ) -> Result<Option<RoutineRunOutcome>> {
+        let mut result = json!({"reason":"stopped"});
+        match self.skip_input(claimed, reserved, "stopped", true).await? {
+            CloseOutcome::Unchanged => return Ok(None),
+            CloseOutcome::Expired => result["reason"] = json!("expired"),
+            CloseOutcome::Closed => {}
+        }
+        Ok(Some(outcome(claimed, "skip", "skipped", result)))
+    }
+}
+
+fn outcome(
+    claimed: &ClaimedRoutineRun,
+    action: &str,
+    status: &str,
+    result: Value,
+) -> RoutineRunOutcome {
+    RoutineRunOutcome {
+        run_id: claimed.run_id.clone(),
+        routine_id: claimed.routine_id.clone(),
+        script_ref: claimed.script_ref.clone(),
+        action: action.into(),
+        status: status.into(),
+        result_json: Some(result),
+        error: None,
+    }
 }

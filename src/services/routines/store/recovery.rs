@@ -107,7 +107,7 @@ impl RoutineStore {
         } else {
             None
         };
-        let scheduled_next_due_at = if run.from_hook || terminal.is_some() {
+        let scheduled_next_due_at = if run.from_hook || terminal.is_some() || close.preserve_due {
             None
         } else if let Some(next_due_at) = close.next_due_at {
             next_due_at

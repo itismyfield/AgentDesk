@@ -108,6 +108,30 @@ impl RoutineTurnStartStatus {
 }
 
 pub trait RoutineBotHttpPort: Send + Sync {
+    fn previous_input<'a>(
+        &'a self,
+        pool: &'a sqlx::PgPool,
+        provider: &'a str,
+        channel_id: u64,
+        origin: &'a str,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            use crate::services::agents::input_result::{OriginChannel, lookup};
+            anyhow::ensure!(
+                crate::config::runtime_root().is_some(),
+                "runtime root unavailable"
+            );
+            let target = OriginChannel {
+                provider: provider.into(),
+                channel_id,
+            };
+            Ok(lookup(pool, "", origin, &[target])
+                .await
+                .map_err(anyhow::Error::msg)?
+                .is_some())
+        })
+    }
+
     fn input_target<'a>(
         &'a self,
         provider: &'a str,

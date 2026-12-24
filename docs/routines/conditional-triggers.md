@@ -2,7 +2,7 @@
 
 ## Scheduled checks
 
-Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, closes stdin, and passes no arguments.
+Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, and passes no arguments. With optional `check_input`, stdin contains compact JSON (at most 2 KiB) followed by EOF. Otherwise stdin is closed.
 
 Scheduled runs and manual run-now calls execute the check and pass its result to `tick(ctx)` as `ctx.trigger`. The trigger contains `source: "check"`, `status` (`exited`, `timeout`, or `error`), `exitCode`, `stdout`, `stdoutTruncated`, `stderr`, and `durationMs`. Errors include an `error` code. Text is lossy UTF-8, capped at 4 KiB for stdout and 1 KiB for stderr. At 15 seconds the server kills the process group and allows up to two more seconds for output cleanup. Checks run serially in the scheduled batch. The JS decides whether to `skip`, `agent`, or `complete` even when the command fails.
 
@@ -57,6 +57,36 @@ Attach the routine with `agent_id`, its locally installed `script_ref`, a schedu
 Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
 
 Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
+
+## Built-in watches
+
+Use `POST /api/routines` with a scheduled check. Choose a name that tells the agent what to do when the condition holds. The name becomes the prompt.
+
+```json
+{
+  "agent_id": "example-agent",
+  "name": "Review the changed notice",
+  "script_ref": "builtin/watch-web",
+  "execution_mode": "channel",
+  "schedule": "@every 5m",
+  "wake_on_check": true,
+  "one_shot": true,
+  "expires_at": "2027-01-10T18:00:00+09:00",
+  "check_input": {"url":"https://example.com/notice","expect":{"changed":true}}
+}
+```
+
+| Script | Example check_input | When the watch fires |
+| --- | --- | --- |
+| `builtin/watch-web` | `{"url":"https://example.com/notice","expect":{"status":200}}` | The final status matches. Alternatively use `{"contains":"published"}` for a substring or `{"changed":true}` for a difference from the fixed registration hash. |
+| `builtin/watch-build` | `{"repo":"example/project","run_id":123}` | The run completes. The prompt includes its conclusion, including failure. Authenticate the node's `gh` CLI and make it available on PATH. |
+| `builtin/watch-mail` | `{"from_contains":"example.org","subject_contains":"release"}` | The configured checker finds a matching message after the optional RFC 3339 `after` timestamp, which defaults to registration time. |
+
+All checks have a 15-second limit. Web requests require public HTTPS without credentials. Each redirect is checked again. Body checks require a successful response of at most 4 KiB. A failed baseline read rejects registration with HTTP 422. Only status and substring watches can repeat. They fire on every matching tick.
+
+Set `AGENTDESK_WATCH_MAIL_COMMAND` to an absolute executable path on the registering node and every eligible execution node. The command receives the normalized JSON on stdin, inherits the node environment and manages its own credentials. Exit 0 indicates a match, 1 indicates no match and 75 or another unexpected code indicates failure. Missing configuration rejects registration with HTTP 422 and `mail_not_connected`. Keep credentials out of check inputs.
+
+One-shot inputs use `routine:{id}:once`. After an interrupted delivery, the next tick checks the previous node and recorded channel or thread before evaluating the condition. The authenticated node lookup uses `GET /api/routines/runs/{run}/receipt`. A missing response leaves `delivery_unconfirmed` and defers delivery. An accepted turn consumes the watch even when that turn later fails. Drain outstanding one-shot executions before switching from a server that used run-specific origins.
 
 ## Wait for a decision
 

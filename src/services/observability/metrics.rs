@@ -1,26 +1,9 @@
-//! Lightweight atomic observability counters for channel × provider.
-//!
-//! Introduced by issue #1070 (Epic #905 Phase 1) as a foundation layer on top
-//! of the existing, heavier `observability` module. The existing module writes
-//! structured events into SQLite/Postgres; this module maintains a pure
-//! in-memory atomic counter table for O(1) hot-path updates and cheap
-//! in-process snapshotting.
-//!
-//! Design goals:
-//! - Hot-path writes must be lock-free (DashMap + AtomicU64).
-//! - Counter keys are `(channel_id, provider)` tuples; `channel_id = 0` means
-//!   "aggregate / unknown channel" (so callers that only know the provider can
-//!   still record).
-//! - Snapshot returns a `Vec<CounterSnapshotRow>` suitable for serde
-//!   serialization without holding any lock.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;
 use serde::Serialize;
 
-/// Key for the counters table. `provider` is lowercased for stability.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CounterKey {
     pub channel_id: u64,
@@ -37,7 +20,6 @@ impl CounterKey {
 }
 
 enum_labels!(
-    /// Closed reason categories for permanently unrecoverable relay emissions.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum RelayPermanentLossReason {
         DriftStateTtlExpired => "drift_state_ttl_expired",
@@ -46,7 +28,6 @@ enum_labels!(
     pub const fn as_str(self) -> &'static str
 );
 
-/// Atomic counters per `(channel_id, provider)`. All fields use `AtomicU64`.
 #[derive(Debug, Default)]
 pub struct AtomicCounters {
     pub attempts: AtomicU64,
@@ -54,30 +35,13 @@ pub struct AtomicCounters {
     pub watcher_replacements: AtomicU64,
     pub success: AtomicU64,
     pub fail: AtomicU64,
-    /// #1085: turn entered with `session_id.is_some()` — provider session reused.
     pub session_reused: AtomicU64,
-    /// #1085: turn entered with `session_id.is_none()` — provider session created fresh.
     pub session_new: AtomicU64,
-    /// #1136: watcher hit the "inflight missing → DB dispatch fallback" path AND
-    /// the DB fallback failed to resolve a `dispatch_id`. Each increment marks
-    /// one occurrence where the legacy code would have silently dropped the
-    /// watcher; the runtime now keeps the live watcher attached and observable.
     pub watcher_db_fallback_resolve_failed: AtomicU64,
-    /// #4794: observed prompt-notification emissions that hit an authoritative
-    /// tmux-owner registry miss and were still pending when bounded three-state
-    /// probing definitively reported `DeadOrAbsent`. Poll misses are excluded;
-    /// `ProbeError` preserves the pending count; successful/already-effective
-    /// promotion drains it as delayed rather than lost. This is process-local and
-    /// cumulative per `(channel_id, provider)`.
     pub relay_permanent_loss: AtomicU64,
-    /// #4794: subset of permanent loss caused by unresolved drift state TTL expiry.
     pub relay_permanent_loss_drift_state_ttl_expired: AtomicU64,
-    /// #4794: subset of permanent loss confirmed by a dead/absent pane probe.
     pub relay_permanent_loss_dead_pane: AtomicU64,
-    /// #4794: `/resume` channel transition critical sections that exceeded the
-    /// observation threshold and continued without cancellation.
     pub resume_critical_section_overrun: AtomicU64,
-    /// #4913: canonical Discord identity writes rejected with a typed conflict.
     pub session_identity_conflicts: AtomicU64,
     pub session_identity_conflict_ambiguous_canonical: AtomicU64,
     pub session_identity_conflict_ambiguous_legacy: AtomicU64,
@@ -138,15 +102,11 @@ pub struct AtomicCountersSnapshot {
     pub fail: u64,
     pub session_reused: u64,
     pub session_new: u64,
-    /// #1136: see [`AtomicCounters::watcher_db_fallback_resolve_failed`].
     pub watcher_db_fallback_resolve_failed: u64,
-    /// #4794: confirmed lost observed-prompt emissions; see
-    /// [`AtomicCounters::relay_permanent_loss`] for exact inclusion rules.
     pub relay_permanent_loss: u64,
     pub relay_permanent_loss_drift_state_ttl_expired: u64,
     pub relay_permanent_loss_dead_pane: u64,
     pub resume_critical_section_overrun: u64,
-    /// #4913: see [`AtomicCounters::session_identity_conflicts`].
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
     pub session_identity_conflict_ambiguous_legacy: u64,
@@ -155,7 +115,6 @@ pub struct AtomicCountersSnapshot {
     pub session_identity_conflict_ownership_mismatch: u64,
 }
 
-/// One row emitted by `ObservabilityCounters::snapshot()`.
 #[derive(Debug, Clone, Serialize)]
 pub struct CounterSnapshotRow {
     pub channel_id: u64,
@@ -166,23 +125,14 @@ pub struct CounterSnapshotRow {
     pub success: u64,
     pub fail: u64,
     pub success_rate: f64,
-    /// #1085: cumulative count of turns that entered with an existing provider session_id.
     pub session_reused: u64,
-    /// #1085: cumulative count of turns that started without an existing provider session_id.
     pub session_new: u64,
-    /// #1085: ratio `session_reused / (session_reused + session_new)`; 0.0 when both zero.
     pub session_reuse_rate: f64,
-    /// #1136: cumulative count of watcher DB-dispatch-fallback resolve failures
-    /// for which the live watcher was kept attached instead of silently dropping.
     pub watcher_db_fallback_resolve_failed: u64,
-    /// #4794: confirmed lost observed-prompt emissions; see
-    /// [`AtomicCounters::relay_permanent_loss`] for exact inclusion rules.
     pub relay_permanent_loss: u64,
     pub relay_permanent_loss_drift_state_ttl_expired: u64,
     pub relay_permanent_loss_dead_pane: u64,
-    /// #4794: `/resume` transition critical sections observed beyond the threshold.
     pub resume_critical_section_overrun: u64,
-    /// #4913: canonical identity writes rejected with a typed conflict.
     pub session_identity_conflicts: u64,
     pub session_identity_conflict_ambiguous_canonical: u64,
     pub session_identity_conflict_ambiguous_legacy: u64,
@@ -191,7 +141,6 @@ pub struct CounterSnapshotRow {
     pub session_identity_conflict_ownership_mismatch: u64,
 }
 
-/// In-process registry of `(channel_id, provider) -> AtomicCounters`.
 #[derive(Debug, Default)]
 pub struct ObservabilityCounters {
     table: DashMap<CounterKey, Arc<AtomicCounters>>,
@@ -240,18 +189,12 @@ impl ObservabilityCounters {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// #1136: increment the watcher DB-fallback resolve-failure counter for
-    /// `(channel_id, provider)`. Called whenever the watcher detects that the
-    /// `inflight` state is missing AND the DB-side `dispatch_id` resolve also
-    /// failed, in which case the runtime keeps the live watcher attached and
-    /// marks the observation instead of silently dropping it.
     pub fn record_watcher_db_fallback_resolve_failed(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .watcher_db_fallback_resolve_failed
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// #4794: add a confirmed count of permanently unrecoverable relay emissions.
     pub fn record_relay_permanent_loss(
         &self,
         channel_id: u64,
@@ -271,8 +214,6 @@ impl ObservabilityCounters {
         .fetch_add(count, Ordering::Relaxed);
     }
 
-    /// #4794: a `/resume` transition remained in its non-cancellable critical
-    /// section beyond the observation threshold.
     pub fn record_resume_critical_section_overrun(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .resume_critical_section_overrun
@@ -308,8 +249,6 @@ impl ObservabilityCounters {
         .fetch_add(1, Ordering::Relaxed);
     }
 
-    /// #1085: record whether the turn entered with an existing provider session.
-    /// `session_id_present == true` increments `session_reused`, else `session_new`.
     pub fn record_session_entry(&self, channel_id: u64, provider: &str, session_id_present: bool) {
         let slot = self.slot(channel_id, provider);
         if session_id_present {
@@ -319,7 +258,6 @@ impl ObservabilityCounters {
         }
     }
 
-    /// Serde-friendly snapshot. Does not clear counters.
     pub fn snapshot(&self) -> Vec<CounterSnapshotRow> {
         let mut rows: Vec<CounterSnapshotRow> = self
             .table
@@ -401,12 +339,10 @@ pub fn record_fail(channel_id: u64, provider: &str) {
     global().record_fail(channel_id, provider);
 }
 
-/// #1136: convenience wrapper for `ObservabilityCounters::record_watcher_db_fallback_resolve_failed`.
 pub fn record_watcher_db_fallback_resolve_failed(channel_id: u64, provider: &str) {
     global().record_watcher_db_fallback_resolve_failed(channel_id, provider);
 }
 
-/// #1085: convenience wrapper for `ObservabilityCounters::record_session_entry`.
 pub fn record_session_entry(channel_id: u64, provider: &str, session_id_present: bool) {
     global().record_session_entry(channel_id, provider, session_id_present);
 }
@@ -419,7 +355,6 @@ pub fn record_session_identity_conflict(
     global().record_session_identity_conflict(channel_id, provider, kind);
 }
 
-/// #4794: record confirmed permanent relay loss as an additive emission count.
 pub fn record_relay_permanent_loss(
     channel_id: u64,
     provider: &str,
@@ -439,7 +374,6 @@ pub fn record_relay_permanent_loss(
     );
 }
 
-/// #4794: record a non-cancelling `/resume` critical-section overrun.
 pub fn record_resume_critical_section_overrun(channel_id: u64, provider: &str) {
     global().record_resume_critical_section_overrun(channel_id, provider);
 }
