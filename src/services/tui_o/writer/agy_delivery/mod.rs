@@ -154,30 +154,45 @@ fn transcript_start(source: &TranscriptSource) -> Option<chrono::DateTime<chrono
         .or_else(|| crate::services::turn_summary_line::quota::legacy_started(&source.started_at))
 }
 
-fn transcript_events(
-    body: Option<&str>,
-    model: Option<&str>,
-    spans: &[RecordedToolSpan],
-) -> Vec<SessionTranscriptEvent> {
-    let mut events: Vec<_> = spans
-        .iter()
-        .map(|span| SessionTranscriptEvent {
-            tool_name: Some(span.tool_name.clone()),
-            span_id: Some(span.call_id.clone()),
-            offset_ms: span.offset_ms,
-            status: span.status.clone(),
-            is_error: span.status.as_deref() == Some("failed"),
-            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
-        })
-        .collect();
-    if let Some(body) = body.filter(|body| !body.trim().is_empty()) {
-        events.push(SessionTranscriptEvent {
-            content: body.to_owned(),
-            model: model.map(str::to_owned),
-            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
-        });
+#[derive(Default)]
+pub struct TranscriptMetadata<'a> {
+    model: Option<&'a str>,
+    spans: &'a [RecordedToolSpan],
+}
+
+impl TranscriptMetadata<'_> {
+    pub fn events(
+        self,
+        outcome: crate::db::turns::TerminalOutcome,
+        body: Option<&str>,
+    ) -> Option<Vec<SessionTranscriptEvent>> {
+        let body = body.filter(|text| text.chars().any(|c| c != '\0' && !c.is_whitespace()));
+        if self.spans.is_empty() && body.is_none() {
+            return None;
+        }
+        let mut events: Vec<_> = self
+            .spans
+            .iter()
+            .map(|span| SessionTranscriptEvent {
+                tool_name: Some(span.tool_name.clone()),
+                span_id: Some(span.call_id.clone()),
+                offset_ms: span.offset_ms,
+                status: span.status.clone(),
+                is_error: span.status.as_deref() == Some("failed"),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+            })
+            .collect();
+        if outcome == crate::db::turns::TerminalOutcome::Completed
+            && let Some(body) = body
+        {
+            events.push(SessionTranscriptEvent {
+                content: body.to_owned(),
+                model: self.model.map(str::to_owned),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+            });
+        }
+        Some(events)
     }
-    events
 }
 
 pub trait Projection {
@@ -204,7 +219,7 @@ pub trait Projection {
         _: (&[u64], [u8; 32]),
         _: (
             Option<crate::db::turns::TurnTokenUsage>,
-            &[SessionTranscriptEvent],
+            TranscriptMetadata<'_>,
         ),
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
@@ -383,16 +398,6 @@ impl<'a> Replay<'a> {
                             let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
-                            let events = transcript
-                                .as_ref()
-                                .map(|_| {
-                                    transcript_events(
-                                        body,
-                                        recorded.model.as_deref(),
-                                        &recorded.tool_spans,
-                                    )
-                                })
-                                .unwrap_or_default();
                             projection
                                 .confirm_delivery(
                                     lease,
@@ -400,7 +405,13 @@ impl<'a> Replay<'a> {
                                     outcome,
                                     body,
                                     (&recorded.steered, plan.fingerprint),
-                                    (recorded.usage, &events),
+                                    (
+                                        recorded.usage,
+                                        TranscriptMetadata {
+                                            model: recorded.model.as_deref(),
+                                            spans: &recorded.tool_spans,
+                                        },
+                                    ),
                                 )
                                 .await?;
                         }

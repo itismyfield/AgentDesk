@@ -42,28 +42,6 @@ fn tmux_output<S: AsRef<std::ffi::OsStr>>(
     command.output()
 }
 
-#[cfg(unix)]
-fn failed_output(stderr: &str) -> Output {
-    use std::os::unix::process::ExitStatusExt;
-
-    Output {
-        status: std::process::ExitStatus::from_raw(64 << 8),
-        stdout: Vec::new(),
-        stderr: stderr.as_bytes().to_vec(),
-    }
-}
-
-#[cfg(windows)]
-fn failed_output(stderr: &str) -> Output {
-    use std::os::windows::process::ExitStatusExt;
-
-    Output {
-        status: std::process::ExitStatus::from_raw(64),
-        stdout: Vec::new(),
-        stderr: stderr.as_bytes().to_vec(),
-    }
-}
-
 fn wait_for_tmux_output(
     mut command: Command,
     timeout: Duration,
@@ -115,61 +93,35 @@ pub fn create_session_with_identity(
         .map_err(|e| format!("Failed to create tmux session: {e}"))
 }
 
-fn log_kill_request(session_name: &str, reason: &str) {
+pub fn kill_session(session_name: &str, reason: &str) -> bool {
     let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!("  [{ts}] ✂ tmux kill requested: session={session_name} reason={reason}");
-}
-
-fn log_kill_result(session_name: &str, reason: &str, output: &Output) {
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    if output.status.success() {
-        tracing::info!("  [{ts}] ✂ tmux kill succeeded: session={session_name} reason={reason}");
-        return;
+    if is_blank_session_name(session_name) {
+        tracing::warn!("  [{ts}] ⚠ refusing tmux kill for blank session name reason={reason}");
+        return false;
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if stderr.is_empty() {
-        tracing::warn!(
-            "  [{ts}] ⚠ tmux kill failed: session={session_name} reason={reason} status={}",
-            output.status
-        );
-    } else {
-        tracing::warn!(
+    if session_identity::require_managed(session_name).is_err() {
+        return false;
+    }
+    tracing::info!("  [{ts}] ✂ tmux kill requested: session={session_name} reason={reason}");
+    let output = tmux_output(["kill-session", "-t", &exact_target(session_name)]);
+    let ts = chrono::Local::now().format("%H:%M:%S");
+    match output {
+        Ok(output) if output.status.success() => {
+            tracing::info!(
+                "  [{ts}] ✂ tmux kill succeeded: session={session_name} reason={reason}"
+            );
+            return true;
+        }
+        Ok(output) => tracing::warn!(
             "  [{ts}] ⚠ tmux kill failed: session={session_name} reason={reason} status={} stderr={}",
             output.status,
-            stderr
-        );
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => tracing::warn!(
+            "  [{ts}] ⚠ tmux kill spawn failed: session={session_name} reason={reason} error={error}"
+        ),
     }
-}
-
-fn kill_session_output_internal(session_name: &str, reason: &str) -> std::io::Result<Output> {
-    if is_blank_session_name(session_name) {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!("  [{ts}] ⚠ refusing tmux kill for blank session name reason={reason}");
-        return Ok(failed_output("refusing tmux kill for blank session name\n"));
-    }
-    if let Err(error) = session_identity::require_managed(session_name) {
-        return Ok(failed_output(&error));
-    }
-    log_kill_request(session_name, reason);
-    let output = tmux_output(["kill-session", "-t", &exact_target(session_name)]);
-    match &output {
-        Ok(output) => log_kill_result(session_name, reason, output),
-        Err(error) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] ⚠ tmux kill spawn failed: session={session_name} reason={reason} error={error}"
-            );
-        }
-    }
-    output
-}
-
-/// Kill a tmux session. Returns true if the kill command succeeded.
-pub fn kill_session(session_name: &str, reason: &str) -> bool {
-    kill_session_output_internal(session_name, reason)
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+    false
 }
 
 /// Set a tmux session option. Errors are silently ignored (fire-and-forget).

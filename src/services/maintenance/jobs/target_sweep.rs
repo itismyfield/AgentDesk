@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -7,51 +7,30 @@ use crate::services::process::{configure_child_process_group, output_within};
 use anyhow::Result;
 
 use crate::utils::format::safe_prefix;
-pub const DISK_THRESHOLD_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const SWEEP_TIME_DAYS: &str = "30";
 const CARGO_SWEEP_TIMEOUT: Duration = Duration::from_secs(300);
-
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub workspace_root: PathBuf,
-    pub sweep_time_days: u32,
-    pub disk_threshold_bytes: u64,
-    pub dry_run: bool,
-}
-
-impl Config {
-    pub fn default_runtime() -> Self {
-        let workspace_root = std::env::var_os("CARGO_MANIFEST_DIR")
-            .map(PathBuf::from)
-            .or_else(|| crate::config::runtime_root().map(|root| root.join("workspaces/agentdesk")))
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self {
-            workspace_root,
-            sweep_time_days: 30,
-            disk_threshold_bytes: DISK_THRESHOLD_BYTES,
-            dry_run: false,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SweepReport {
     pub target_exists: bool,
     pub disk_usage_bytes: u64,
-    pub threshold_triggered: bool,
     pub cargo_sweep_available: bool,
     pub invoked_sweep: bool,
     pub removed_files: u64,
     pub removed_bytes: u64,
 }
 
-pub async fn run(config: Config) -> Result<()> {
-    let report = collect_and_sweep(config).await?;
+pub async fn run() -> Result<()> {
+    let workspace_root = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .or_else(|| crate::config::runtime_root().map(|root| root.join("workspaces/agentdesk")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let report = collect_and_sweep(workspace_root, CARGO_SWEEP_TIMEOUT).await?;
     tracing::info!(
         target: "maintenance",
         job = "storage.target_sweep",
         target_exists = report.target_exists,
         disk_usage_bytes = report.disk_usage_bytes,
-        threshold_triggered = report.threshold_triggered,
         cargo_sweep_available = report.cargo_sweep_available,
         invoked_sweep = report.invoked_sweep,
         removed_files = report.removed_files,
@@ -61,48 +40,26 @@ pub async fn run(config: Config) -> Result<()> {
     Ok(())
 }
 
-pub async fn collect_and_sweep(config: Config) -> Result<SweepReport> {
-    collect_and_sweep_within(config, CARGO_SWEEP_TIMEOUT).await
+async fn inspect_target(target_dir: PathBuf) -> Result<SweepReport> {
+    tokio::task::spawn_blocking(move || {
+        if !target_dir.exists() {
+            return SweepReport::default();
+        }
+        SweepReport {
+            target_exists: true,
+            disk_usage_bytes: measure_dir_size(target_dir),
+            cargo_sweep_available: which::which("cargo-sweep").is_ok(),
+            ..SweepReport::default()
+        }
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("target sweep filesystem task failed: {error}"))
 }
 
-async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<SweepReport> {
-    let target_dir = config.workspace_root.join("target");
-    let disk_threshold_bytes = config.disk_threshold_bytes;
-    let dry_run = config.dry_run;
-    let (target_exists, disk_usage_bytes, cargo_sweep_available) =
-        tokio::task::spawn_blocking(move || {
-            let target_exists = target_dir.exists();
-            let disk_usage_bytes = target_exists
-                .then(|| measure_dir_size(&target_dir).unwrap_or(0))
-                .unwrap_or(0);
-            (
-                target_exists,
-                disk_usage_bytes,
-                which::which("cargo-sweep").is_ok(),
-            )
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("target sweep filesystem task failed: {error}"))?;
-
-    if !target_exists {
-        return Ok(SweepReport {
-            target_exists: false,
-            ..SweepReport::default()
-        });
-    }
-
-    let threshold_triggered = disk_usage_bytes >= disk_threshold_bytes;
-
-    if dry_run || !cargo_sweep_available {
-        return Ok(SweepReport {
-            target_exists: true,
-            disk_usage_bytes,
-            threshold_triggered,
-            cargo_sweep_available,
-            invoked_sweep: false,
-            removed_files: 0,
-            removed_bytes: 0,
-        });
+async fn collect_and_sweep(workspace_root: PathBuf, timeout: Duration) -> Result<SweepReport> {
+    let mut report = inspect_target(workspace_root.join("target")).await?;
+    if !report.cargo_sweep_available {
+        return Ok(report);
     }
 
     tracing::info!(
@@ -114,10 +71,8 @@ async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<S
     let mut command = Command::new("cargo");
     configure_child_process_group(&mut command);
     command
-        .arg("sweep")
-        .arg("--time")
-        .arg(config.sweep_time_days.to_string())
-        .current_dir(&config.workspace_root)
+        .args(["sweep", "--time", SWEEP_TIME_DAYS])
+        .current_dir(&workspace_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -164,29 +119,24 @@ async fn collect_and_sweep_within(config: Config, timeout: Duration) -> Result<S
             safe_prefix(error, OUTPUT_EXCERPT_BYTES)
         );
     }
-    let (removed_files, removed_bytes) = parse_cargo_sweep_output(&stdout).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unrecognized cargo sweep output: {}",
-            safe_prefix(stdout.trim(), OUTPUT_EXCERPT_BYTES)
-        )
-    })?;
+    (report.removed_files, report.removed_bytes) =
+        parse_cargo_sweep_output(&stdout).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unrecognized cargo sweep output: {}",
+                safe_prefix(stdout.trim(), OUTPUT_EXCERPT_BYTES)
+            )
+        })?;
 
-    Ok(SweepReport {
-        target_exists: true,
-        disk_usage_bytes,
-        threshold_triggered,
-        cargo_sweep_available: true,
-        invoked_sweep: true,
-        removed_files,
-        removed_bytes,
-    })
+    report.invoked_sweep = true;
+    Ok(report)
 }
+
 #[cfg(any(test, feature = "test-support"))]
 static MEASURE_THREAD_OBSERVER: std::sync::Mutex<
     Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
 > = std::sync::Mutex::new(None);
 
-fn measure_dir_size(dir: &Path) -> Result<u64> {
+fn measure_dir_size(dir: PathBuf) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(observer) = MEASURE_THREAD_OBSERVER
         .lock()
@@ -196,23 +146,20 @@ fn measure_dir_size(dir: &Path) -> Result<u64> {
         let _ = observer.send(std::thread::current().id());
     }
     let mut total = 0u64;
-    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut stack = vec![dir];
     while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
             if metadata.is_dir() {
                 stack.push(entry.path());
             } else if metadata.is_file() {
-                total = total.saturating_add(metadata.len());
+                total += metadata.len();
             }
         }
     }
-    Ok(total)
+    total
 }
 
 fn parse_cargo_sweep_output(stdout: &str) -> Option<(u64, u64)> {
@@ -227,7 +174,7 @@ fn parse_cargo_sweep_output(stdout: &str) -> Option<(u64, u64)> {
             let amount = rest.split_whitespace().next()?.replace(['_', ','], "");
             removed_bytes = Some(amount.parse().ok()?);
         } else if line.to_ascii_lowercase().contains("removing") {
-            removed_files = removed_files.saturating_add(1);
+            removed_files += 1;
         }
     }
     Some((removed_files, removed_bytes?))
@@ -269,14 +216,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(sender);
 
-        let report = collect_and_sweep(Config {
-            workspace_root: root.path().to_path_buf(),
-            sweep_time_days: 30,
-            disk_threshold_bytes: 10,
-            dry_run: true,
-        })
-        .await
-        .unwrap();
+        let report = inspect_target(target).await.unwrap();
         let walk_thread = receiver.recv().unwrap();
         *MEASURE_THREAD_OBSERVER
             .lock()
@@ -285,20 +225,19 @@ mod tests {
         assert_ne!(walk_thread, runtime_thread);
         assert!(report.target_exists);
         assert_eq!(report.disk_usage_bytes, 17);
-        assert!(report.threshold_triggered);
         assert!(!report.invoked_sweep);
     }
 
     #[cfg(unix)]
     async fn with_fake_cargo_sweep(script: &str, check: impl FnOnce(Result<SweepReport>)) {
-        run_with_fake_cargo_sweep(script, async |config| {
-            check(collect_and_sweep(config).await)
+        run_with_fake_cargo_sweep(script, async |workspace_root| {
+            check(collect_and_sweep(workspace_root, CARGO_SWEEP_TIMEOUT).await)
         })
         .await;
     }
 
     #[cfg(unix)]
-    async fn run_with_fake_cargo_sweep(script: &str, run: impl AsyncFnOnce(Config)) {
+    async fn run_with_fake_cargo_sweep(script: &str, run: impl AsyncFnOnce(PathBuf)) {
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
         use std::os::unix::fs::PermissionsExt;
 
@@ -307,16 +246,7 @@ mod tests {
         let name = thread.name().expect("named libtest worker");
         let workspace_root = std::env::current_dir().unwrap();
         if workspace_root.join(FIXTURE_MARKER).is_file() {
-            await_within(
-                run(Config {
-                    workspace_root,
-                    sweep_time_days: 30,
-                    disk_threshold_bytes: DISK_THRESHOLD_BYTES,
-                    dry_run: false,
-                }),
-                WAIT_CAP,
-            )
-            .await;
+            await_within(run(workspace_root), WAIT_CAP).await;
             return;
         }
 
@@ -384,8 +314,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn target_sweep_timeout_ends_cargo_and_its_child() {
-        run_with_fake_cargo_sweep(HUNG_SWEEP, async |config| {
-            let error = collect_and_sweep_within(config, Duration::from_secs(3))
+        run_with_fake_cargo_sweep(HUNG_SWEEP, async |workspace_root| {
+            let error = collect_and_sweep(workspace_root, Duration::from_secs(3))
                 .await
                 .unwrap_err()
                 .to_string();
@@ -398,9 +328,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_target_sweep_leaves_no_child_running() {
-        run_with_fake_cargo_sweep(HUNG_SWEEP, async |config| {
+        run_with_fake_cargo_sweep(HUNG_SWEEP, async |workspace_root| {
             let pids = tokio::select! {
-                result = collect_and_sweep_within(config, Duration::from_secs(3)) => {
+                result = collect_and_sweep(workspace_root, Duration::from_secs(3)) => {
                     panic!("sweep ended before cancellation: {result:?}")
                 }
                 pids = hung_sweep_pids() => pids,

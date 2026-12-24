@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::respond::{Reply, error, ok};
+use super::respond::{Reply, error, ok, trimmed_nonempty};
 
 mod group_response;
 mod guides;
@@ -46,12 +46,7 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
         return ok(json!({ "endpoints": endpoints }));
     }
 
-    if let Some(category) = query
-        .category
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(category) = trimmed_nonempty(query.category.as_deref()) {
         let category = canonical_category(category);
         let matching: Vec<&EndpointDoc> = endpoints
             .iter()
