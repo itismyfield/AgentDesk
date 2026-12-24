@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,9 +67,12 @@ pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path, regis
 fn registered_workspace(cwd: &Path, home: &Path, registered: &[String]) -> Option<String> {
     let home = home.canonicalize().ok()?;
     let cwd = cwd.canonicalize().ok()?;
-    let repository = repository_root(&cwd);
     let below_home = |path: &Path| path != home && path.starts_with(&home);
-    if !below_home(&cwd) || repository.as_deref().is_some_and(|root| !below_home(root)) {
+    if !below_home(&cwd) {
+        return None;
+    }
+    let repository = repository_root(&cwd);
+    if repository.as_deref().is_some_and(|root| !below_home(root)) {
         return None;
     }
     let registered: Vec<PathBuf> = registered
@@ -103,12 +107,22 @@ fn repository_root(cwd: &Path) -> Option<PathBuf> {
 
 pub(super) fn record(config: &Path, workspace: &str, wait: Duration) -> io::Result<bool> {
     let file = crate::utils::secret_file::replacement_target(config)?;
-    let read = || -> io::Result<Value> { Ok(serde_json::from_slice(&std::fs::read(&file)?)?) };
+    let read = || -> io::Result<Value> {
+        match std::fs::read(&file) {
+            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+            Err(error) => Err(error),
+        }
+    };
     let trusted = |value: &Value| value["projects"][workspace][ACCEPTED] == true;
     if trusted(&read()?) {
         return Ok(false);
     }
-    let _lock = ClaudeConfigLock::acquire(config, wait)?;
+    let _claude_lock = ClaudeConfigLock::acquire(config, wait)?;
+    let _target_lock = config
+        .is_symlink()
+        .then(|| ClaudeConfigLock::acquire(&file, wait))
+        .transpose()?;
     let mut value = read()?;
     if trusted(&value) {
         return Ok(false);
@@ -122,10 +136,17 @@ pub(super) fn record(config: &Path, workspace: &str, wait: Duration) -> io::Resu
         .and_then(Value::as_object_mut)
         .ok_or_else(|| io::Error::other("unexpected Claude config shape"))?
         .insert(ACCEPTED.into(), true.into());
+    let permissions = match std::fs::metadata(&file) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::Permissions::from_mode(0o600)
+        }
+        Err(error) => return Err(error),
+    };
     crate::domain::atomic_write::prepare_with_permissions(
         &file,
         &serde_json::to_string_pretty(&value)?,
-        std::fs::metadata(&file)?.permissions(),
+        permissions,
     )
     .and_then(|prepared| prepared.publish())
     .map_err(|failure| failure.error)?;
