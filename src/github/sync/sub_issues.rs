@@ -22,10 +22,17 @@ const WITH_REOPENING: TimeDelta = TimeDelta::seconds(60);
 const CHILDREN: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { subIssues(first: 100) { nodes {
     number title body state repository { nameWithOwner } labels(first: 50) { nodes { name } }
-    comments(last: 1) { nodes { createdAt body } }
     timelineItems(itemTypes: [CLOSED_EVENT, REOPENED_EVENT], last: 1) { nodes { __typename
       ... on ClosedEvent { createdAt closer { __typename } } ... on ReopenedEvent { createdAt } } }
   } } } } }";
+const COMMENTS: &str =
+    "query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { state
+    timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } }
+    comments(last: 20, before: $before) {
+    nodes { createdAt body authorAssociation author { __typename login } }
+    pageInfo { hasPreviousPage startCursor }
+  } } } }";
 const PARENT: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id parent { id number } } } }";
 const ADOPT: &str = "mutation($parent: ID!, $child: ID!) {
@@ -47,7 +54,6 @@ struct Child {
     state: String,
     repository: Value,
     labels: Nodes<Value>,
-    comments: Nodes<Event>,
     timeline_items: Nodes<Event>,
 }
 
@@ -57,9 +63,37 @@ struct Event {
     #[serde(rename = "__typename", default)]
     kind: String,
     created_at: DateTime<Utc>,
-    #[serde(default)]
-    body: String,
     closer: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    created_at: DateTime<Utc>,
+    body: String,
+    author_association: Option<String>,
+    author: Option<Value>,
+}
+
+impl Comment {
+    fn trusted(&self) -> bool {
+        let Some(author) = &self.author else {
+            return false;
+        };
+        let Some(login) = author["login"].as_str().filter(|login| !login.is_empty()) else {
+            return false;
+        };
+        let Some(kind) = author["__typename"].as_str() else {
+            return false;
+        };
+        (matches!(
+            kind,
+            "User" | "Bot" | "Organization" | "EnterpriseUserAccount" | "Mannequin"
+        ) && matches!(
+            self.author_association.as_deref(),
+            Some("OWNER" | "MEMBER" | "COLLABORATOR")
+        )) || kind == "Bot" && login == "github-actions"
+    }
 }
 
 impl Child {
@@ -112,13 +146,20 @@ async fn graphql(
     }
 }
 
-async fn issue(adapter: &dyn GitHubAdapter, query: &str, repo: &str, number: i64) -> Result<Value> {
+async fn issue(
+    adapter: &dyn GitHubAdapter,
+    query: &str,
+    repo: &str,
+    number: i64,
+    before: Option<&str>,
+) -> Result<Value> {
     let (owner, name) = repo.split_once('/').unwrap_or_default();
-    let fields = [
+    let mut fields = vec![
         ("owner", owner.to_owned()),
         ("name", name.to_owned()),
         ("number", number.to_string()),
     ];
+    fields.extend(before.map(|cursor| ("before", cursor.to_owned())));
     let mut data = graphql(adapter, query, &fields).await?;
     Ok(data["repository"]["issue"].take())
 }
@@ -140,7 +181,7 @@ pub(super) async fn sync_sub_issues(
             continue;
         };
         let reading = async {
-            let mut listed = issue(adapter, CHILDREN, repo, umbrella).await?;
+            let mut listed = issue(adapter, CHILDREN, repo, umbrella, None).await?;
             let children: Nodes<Child> = serde_json::from_value(listed["subIssues"].take())?;
             anyhow::Ok(children.nodes)
         };
@@ -149,7 +190,7 @@ pub(super) async fn sync_sub_issues(
             Vec::new()
         });
         for child in children {
-            if let Err(error) = follow(pool, workspaces, &project, &child).await {
+            if let Err(error) = follow(pool, workspaces, &project, &child, adapter).await {
                 let (project, issue) = (&project.id, child.number);
                 tracing::warn!(project, issue, %error, "sub-issue not followed");
             }
@@ -163,6 +204,7 @@ async fn follow(
     workspaces: &Workspaces,
     project: &Project,
     child: &Child,
+    adapter: &dyn GitHubAdapter,
 ) -> Result<()> {
     let repo = child.repository["nameWithOwner"].as_str();
     let items: Vec<Json<Item>> = sqlx::query_scalar(
@@ -194,7 +236,7 @@ async fn follow(
         let stopped = item.status_reason.as_ref().map(|by| &by["cancelled"]);
         let action = match item.status {
             ItemStatus::Done if open && item.closes_issue => {
-                restart(pool, workspaces, &item, child, item.id == own).await?;
+                restart(pool, workspaces, &item, child, item.id == own, adapter).await?;
                 continue;
             }
             ItemStatus::Cancelled if open && stopped == Some(&json!(CLOSED)) => {
@@ -265,6 +307,7 @@ async fn restart(
     item: &Item,
     child: &Child,
     own: bool,
+    adapter: &dyn GitHubAdapter,
 ) -> Result<()> {
     let Some(reopened) = child.changed("ReopenedEvent") else {
         return Ok(());
@@ -287,12 +330,14 @@ async fn restart(
     let Some(stage) = judge.and_then(Stage::sends_back).filter(|_| again) else {
         return Ok(());
     };
-    let said = child.comments.nodes.last();
-    let said = said.filter(|by| by.created_at >= reopened.created_at - WITH_REOPENING);
+    let Some(repo) = child.repository["nameWithOwner"].as_str() else {
+        bail!("sub-issue repository missing");
+    };
+    let reason = reopen_reason(adapter, repo, child.number, reopened.created_at).await?;
     let redo = Action::Redo {
         stage: stage.to_owned(),
         key: String::new(),
-        reason: format!("{REOPENED} {}", said.map_or("", |by| &*by.body)),
+        reason,
     };
     let at = (&*item.project_id, &*item.id);
     if own {
@@ -300,6 +345,55 @@ async fn restart(
     }
     control::repin(pool, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     Ok(())
+}
+
+async fn reopen_reason(
+    adapter: &dyn GitHubAdapter,
+    repo: &str,
+    number: i64,
+    reopened: DateTime<Utc>,
+) -> Result<String> {
+    let mut before = None;
+    let since = reopened - WITH_REOPENING;
+    loop {
+        let mut issue = issue(adapter, COMMENTS, repo, number, before.as_deref()).await?;
+        let events: Nodes<Event> = serde_json::from_value(issue["timelineItems"].take())?;
+        if issue["state"] != "OPEN"
+            || !events
+                .nodes
+                .iter()
+                .any(|event| event.created_at == reopened)
+        {
+            bail!("sub-issue reopening changed while reading comments");
+        }
+        let page = &mut issue["comments"];
+        let comments: Vec<Comment> = serde_json::from_value(page["nodes"].take())?;
+        for by in comments.into_iter().rev() {
+            if by.created_at < since {
+                return Ok(REOPENED.to_owned());
+            }
+            if by.trusted() {
+                return Ok(if by.body.is_empty() {
+                    REOPENED.to_owned()
+                } else {
+                    format!("{REOPENED} {}", by.body)
+                });
+            }
+        }
+        let info = &page["pageInfo"];
+        match (
+            info["hasPreviousPage"].as_bool(),
+            info["startCursor"].as_str(),
+        ) {
+            (Some(false), _) => return Ok(REOPENED.to_owned()),
+            (Some(true), Some(cursor))
+                if Some(cursor) != before.as_deref() && !cursor.is_empty() =>
+            {
+                before = Some(cursor.to_owned());
+            }
+            _ => bail!("invalid sub-issue comment cursor"),
+        }
+    }
 }
 
 async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> Result<()> {
@@ -314,12 +408,12 @@ async fn move_parents(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) ->
     for (uid, pending, home, umbrella) in moved {
         let number = pending["issue"].as_i64().unwrap_or_default();
         let moving = async {
-            let child = issue(adapter, PARENT, repo, number).await?;
+            let child = issue(adapter, PARENT, repo, number, None).await?;
             let now = &child["parent"];
             let (change, parent) = match home.zip(umbrella) {
                 Some((home, umbrella)) => (
                     ADOPT,
-                    issue(adapter, PARENT, &home, umbrella).await?["id"].take(),
+                    issue(adapter, PARENT, &home, umbrella, None).await?["id"].take(),
                 ),
                 None => (RELEASE, now["id"].clone()),
             };

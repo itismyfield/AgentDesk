@@ -353,7 +353,18 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert!(world.quiet());
 
     world.body = "## DoD\n- [ ] 눌린다\n- [ ] 저장된다";
-    world.sync("OPEN", "ReopenedEvent", WHY).await;
+    let trusted = json!({"body": WHY, "authorAssociation": "MEMBER",
+        "author": {"__typename": "User", "login": "member"}});
+    let untrusted = [
+        ("CONTRIBUTOR", json!({"__typename": "User", "login": "another"})),
+        ("NONE", json!({"__typename": "User", "login": "github-actions"})),
+        ("NONE", json!({"__typename": "Bot", "login": "other-actions"})),
+        ("OWNER", Value::Null),
+        ("MEMBER", json!({"__typename": "User"})),
+    ].map(|(association, author)| json!({"body": "다른 이유", "authorAssociation": association, "author": author}));
+    let mut comments = vec![trusted];
+    comments.extend(untrusted.iter().cycle().take(20).cloned());
+    world.sync_comments("OPEN", "ReopenedEvent", comments).await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
     assert_eq!(given["item"]["body"], world.body);
@@ -369,6 +380,28 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
         .iter()
         .map(|by| &by["runs"][0]["item"]["open_siblings"]);
     assert_eq!(left.collect::<Vec<_>>(), [1, 1]);
+    let old = json!({"createdAt": Utc::now() - chrono::Duration::minutes(2),
+        "body": "오래된 사유", "authorAssociation": "OWNER",
+        "author": {"__typename": "User", "login": "owner"}});
+    let bot = json!({"body": "자동 검사", "authorAssociation": "NONE",
+        "author": {"__typename": "Bot", "login": "github-actions"}});
+    for (candidate, expected) in [
+        (bot, "GitHub 이슈가 다시 열렸습니다. 자동 검사"),
+        (old, "GitHub 이슈가 다시 열렸습니다."),
+    ] {
+        let mut comments = vec![candidate];
+        comments.extend_from_slice(&untrusted);
+        world.sync_comments("OPEN", "ReopenedEvent", comments).await;
+        let turn = world.turn().await;
+        let given = world.write(&turn).await;
+        let why = reasons(&given);
+        assert!(why.contains(&expected), "{why:?}");
+        assert!(
+            !why.iter()
+                .any(|s| s.contains("다른 이유") || s.contains("오래된 사유"))
+        );
+        world.steps("code", "issue-7").await;
+    }
     world.close(server).await;
 }
 
@@ -490,6 +523,63 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
 }
 
 #[tokio::test]
+async fn a_lost_lane_wrapper_is_reprobed_without_replacing_its_session_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    world.project("code", headless()).await;
+    let session = "fixture-session";
+    let first = json!({"session": session, "account": "first"});
+    world.answers("lane-held", &pending(first.clone()));
+    world.add("code", "held", "초안").await;
+    let runs = world
+        .until("/project-runs", "runs", |by| by[0]["handle"] == first)
+        .await;
+    let path = format!("/project-runs/{}", runs[0]["id"].as_str().unwrap());
+    world.flag("lane-held.terminated");
+    let lost = world
+        .until(&path, "run", |by| by["state"] == "unknown")
+        .await;
+    assert_eq!(lost["handle"], first);
+    assert_eq!(lost["node_id"], runs[0]["node_id"]);
+    assert!(lost["outcome"].is_null());
+    drop(server);
+
+    world.lift("lane-held.terminated");
+    let second = json!({"session": session, "account": "second",
+        "blocked": {"first": "2099-01-01T00:00:00Z"}});
+    world.answers("lane-held", &pending(second.clone()));
+    world
+        .sql(
+            "UPDATE stage_runs SET check_after = NOW() WHERE id = $1",
+            &lost,
+        )
+        .await;
+    let server = world.serve(SOON);
+    let resumed = world.until(&path, "run", |by| by["handle"] == second).await;
+    assert_eq!(resumed["state"], "started");
+    assert!(resumed["outcome"].is_null());
+    world.lift("lane-held.answer");
+    assert_eq!(world.steps("code", "held").await, PASSED);
+    let calls = world.calls("lane-held");
+    assert!(calls.iter().all(|by| by["runs"][0]["run_id"] == lost["id"]));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|by| by["runs"][0]["handle"].is_null())
+            .count(),
+        1
+    );
+    let last = &calls.last().unwrap()["runs"][0];
+    assert_eq!(last["handle"], second);
+    assert_eq!(last["resume"], true);
+    assert_eq!(
+        calls.last().unwrap()["accounts"]["blocked"],
+        second["blocked"]
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg() {
     let split = |source: &mut Value| {
         let mut far = source["workspaces"]["lab"].clone();
@@ -518,7 +608,16 @@ async fn a_moved_run_keeps_the_tools_of_the_workspace_it_began_in_pg() {
 
 #[tokio::test]
 async fn a_lane_starts_from_the_commit_it_repairs_or_builds_on_pg() {
-    let world = World::open().await;
+    for host in ["mac", "wsl"] {
+        top_lane_rounds(host).await;
+    }
+}
+
+async fn top_lane_rounds(host: &str) {
+    let world = World::with(|config| {
+        config["workspaces"]["lab"]["tools"]["lane"]["argv"] = json!(["worker.py", host]);
+    })
+    .await;
     let server = world.serve(FALLBACK);
     let commits = |body: &mut Value| {
         let stages = &mut body["pipeline"]["stages"];
@@ -532,14 +631,24 @@ async fn a_lane_starts_from_the_commit_it_repairs_or_builds_on_pg() {
     };
     makes("빈 글", "a");
     world.flag("check-fix.hold");
-    world.shaped("code", headless(), commits).await;
-    world.add("code", "fix", "초안").await;
+    let mut top = headless();
+    top["level"] = json!("top");
+    world.shaped("code", top, commits).await;
+    let item = json!({"id": "fix", "title": "초안", "priority": "1", "level": "top",
+        "acceptance": [{"id": "done", "text": "된다"}]});
+    world.site.done("POST", "/projects/code/items", item).await;
     world.reached("check-fix", 1).await;
     makes("초안", "b");
     world.lift("check-fix.hold");
     let whole = [&["make rejected", "check failed"][..], &PASSED].concat();
     assert_eq!(world.steps("code", "fix").await, whole);
     let calls = world.called("lane-fix", 3).await;
+    for (round, call) in calls[..2].iter().enumerate() {
+        assert_eq!(call["runs"][0]["stage"]["round"], json!(round + 1));
+        assert_eq!(call["argv"], json!([host]));
+        assert_eq!(call["assignment"]["model"], "claude-opus-5-6");
+        assert_eq!(call["assignment"]["effort"], "max");
+    }
     let bases = calls.iter().map(|by| by["assignment"]["base"].as_str());
     let (first, second) = ("a".repeat(40), "b".repeat(40));
     assert_eq!(

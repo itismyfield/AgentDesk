@@ -33,13 +33,13 @@ pub struct Runner {
     pub called: Notify,
 }
 
-type Answer = Result<Value, (Outcome, String)>;
+type Answer = Result<Option<Value>, (Outcome, String)>;
 
 fn halted(run: &Run) -> bool {
     excused(run) && run.evidence["cancel"] != true
 }
 
-fn run_tool(mut command: Command, input: &Value, stopped: impl Fn() -> bool) -> Answer {
+fn run_tool(mut command: Command, input: &Value, lane: bool, stopped: impl Fn() -> bool) -> Answer {
     let broken = |why: String| (Outcome::Errored, why);
     let mut child = command.spawn().map_err(|error| broken(error.to_string()))?;
     let (mut stdin, input) = (child.stdin.take(), input.to_string());
@@ -50,6 +50,8 @@ fn run_tool(mut command: Command, input: &Value, stopped: impl Fn() -> bool) -> 
     let output = output.map_err(|error| broken(error.to_string()))?;
     match output.stop {
         GroupStop::Cancelled => return Err((Outcome::Cancelled, "중단했습니다.".to_owned())),
+        GroupStop::TimedOut if lane => return Ok(None),
+        GroupStop::Exited if lane && output.status.code().is_none() => return Ok(None),
         GroupStop::TimedOut => return Err(broken("10분 안에 답하지 않았습니다.".to_owned())),
         GroupStop::Exited if !output.status.success() => {
             return Err(broken(format!("도구가 {}로 끝났습니다.", output.status)));
@@ -60,7 +62,7 @@ fn run_tool(mut command: Command, input: &Value, stopped: impl Fn() -> bool) -> 
     let answer = answer.map_err(|error| broken(format!("도구의 답을 못 읽음: {error}")))?;
     let results = answer.get("results").filter(|results| results.is_object());
     let results = results.ok_or_else(|| broken("도구의 답에 results가 없습니다.".to_owned()))?;
-    Ok(results.clone())
+    Ok(Some(results.clone()))
 }
 
 impl Runner {
@@ -150,9 +152,10 @@ impl Runner {
         } else {
             let input = self.input(&opened, resumed).await?;
             let command = command(config, workspace, &opened[0].1, log.try_clone()?)?;
+            let lane = opened[0].1.agent().is_some();
             let cancelled = self.cancelled.subscribe();
             let stopped = move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
-            tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
+            tokio::task::spawn_blocking(move || run_tool(command, &input, lane, stopped)).await?
         };
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
@@ -160,7 +163,7 @@ impl Runner {
         let mut stored = Ok(());
         for (open, run) in &opened {
             let report = match &answer {
-                Ok(results) => Ok(results.get(run.id.to_string())),
+                Ok(results) => Ok(results.as_ref().and_then(|by| by.get(run.id.to_string()))),
                 Err((outcome, why)) => Err((*outcome, format!("{why} {said}"))),
             };
             stored = stored.and(self.settle(config, open, run, report).await);

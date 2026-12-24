@@ -181,9 +181,19 @@ impl GitHubAdapter for GitHub {
             }
         }
         let parent = json!({"id": format!("I{parent}"), "number": parent});
-        let issue = json!({
-            "id": format!("I{}", field("number=")), "parent": parent,
-            "subIssues": {"nodes": [self.child]}});
+        let issue = if query.contains("comments(last: 20, before: $before)") {
+            assert!(query.contains("authorAssociation author { __typename login }"));
+            assert_eq!(self.child["number"].to_string(), field("number="));
+            let all = self.child["comments"]["nodes"].as_array().unwrap();
+            let end = field("before=").parse().unwrap_or(all.len());
+            let start = end.saturating_sub(20);
+            json!({"state": self.child["state"], "timelineItems": self.child["timelineItems"],
+                "comments": {"nodes": &all[start..end],
+                "pageInfo": {"startCursor": start.to_string(), "hasPreviousPage": start > 0}}})
+        } else {
+            json!({"id": format!("I{}", field("number=")), "parent": parent,
+                "subIssues": {"nodes": [self.child]}})
+        };
         let reply = json!({"data": {"repository": {"issue": issue}}});
         Box::pin(async move { Ok(reply.to_string()) })
     }
@@ -641,13 +651,29 @@ impl World {
     }
 
     pub async fn sync(&self, state: &str, event: &str, said: &str) -> Vec<String> {
+        let comment = json!({"body": said, "authorAssociation": "OWNER",
+            "author": {"__typename": "User", "login": "owner"}});
+        self.sync_comments(state, event, vec![comment]).await
+    }
+
+    pub async fn sync_comments(
+        &self,
+        state: &str,
+        event: &str,
+        mut comments: Vec<Value>,
+    ) -> Vec<String> {
         let now = Utc::now();
+        for comment in &mut comments {
+            if comment["createdAt"].is_null() {
+                comment["createdAt"] = json!(now);
+            }
+        }
         let at = self.event_at.unwrap_or(now);
         let child = json!({
             "number": 7, "title": "초안", "body": self.body, "state": state,
             "repository": {"nameWithOwner": REPO},
             "labels": {"nodes": [{"name": "priority:P1"}]},
-            "comments": {"nodes": [{"createdAt": now, "body": said}]},
+            "comments": {"nodes": comments},
             "timelineItems": {"nodes": [
                 {"__typename": event, "createdAt": at, "closer": self.closer}]}});
         let github = GitHub {

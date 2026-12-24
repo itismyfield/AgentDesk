@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import json
 import os
 import pathlib
+import signal
 import sys
 import time
 
@@ -45,11 +48,16 @@ def main() -> None:
     results = {}
     for run in job["runs"]:
         name = f"{job['tool']}-{run['item']['id']}"
-        call = {**job, "runs": [run], "together": len(job["runs"]), "env": sorted(os.environ)}
+        call = {
+            **job, "runs": [run], "together": len(job["runs"]),
+            "env": sorted(os.environ), "argv": sys.argv[1:],
+        }
         with (HERE / f"{name}.calls").open("a", encoding="utf-8") as calls:
             calls.write(json.dumps(call) + "\n")
         while (HERE / f"{name}.hold").exists():
             time.sleep(0.01)
+        if (HERE / f"{name}.terminated").exists():
+            os.kill(os.getpid(), signal.SIGTERM)
         broken = HERE / f"{name}.broken"
         if broken.exists():
             sys.exit(broken.read_text(encoding="utf-8"))
