@@ -12,8 +12,7 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
-    StaleSweepPort,
+    FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
 };
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
@@ -220,24 +219,6 @@ impl QueueCancelPort for HealthRegistry {
         channel: u64,
     ) -> BoxFuture<'a, Option<serde_json::Value>> {
         Box::pin(stop::run_herdr_cancel(self, provider, channel))
-    }
-}
-
-impl StaleSweepPort<AxisBSite> for HealthRegistry {
-    fn automatic_stale_sweep_warrants<'a>(
-        &'a self,
-        session_key: &'a str,
-        provider_name: &'a str,
-        channel_id: Option<&'a str>,
-        site: AxisBSite,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(super::stale_sweep::automatic_stale_sweep_warrants(
-            self,
-            session_key,
-            provider_name,
-            channel_id,
-            site,
-        ))
     }
 }
 

@@ -44,7 +44,7 @@ for mode in jq fallback; do
     expect_blocked "$mode: a partial reason match cannot waive a suffix" \
         "$(body '["tui_o:schema_blocked:14242424242424242410"]')"
     expect_ready "$mode: an existing nonblocking cause can mix with the named one" \
-        "$(body '["tui_o:schema_blocked:1420201500000000000","relay_verdict_unknown_codex_c1"]')"
+        "$(body '["tui_o:schema_blocked:1420201500000000000","tui_o:released:1"]')"
     for axis in server_up db dashboard; do
         expect_blocked "$mode: $axis=false still blocks" "${INCIDENT/\"$axis\":true/\"$axis\":false}"
     done
@@ -173,7 +173,7 @@ for LOG_RC in 0 1; do
         fail "health wrapper did not log the exact waiver line"
     fi
 done
-LOG_BODY=$(body '["relay_verdict_unknown_codex_c1"]') LOG_RC=0
+LOG_BODY=$(body '["tui_o:released:1"]') LOG_RC=0
 equal "a pattern matching no additional causes logs none" \
     "$(_deploy_wait_with_allow_degraded fixture 1 1 0 1 1 1 1)" \
     '▸ [allow-degraded] pattern=<tui_o:schema_blocked:[0-9]+> waived=<none>'
