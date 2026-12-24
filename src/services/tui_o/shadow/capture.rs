@@ -249,9 +249,16 @@ pub(crate) fn hash_prefix_into(
 }
 
 fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
-    guard.extend_from_slice(chunk);
-    let excess = guard.len().saturating_sub(TAIL_GUARD_BYTES as usize);
-    guard.drain(..excess);
+    let limit = TAIL_GUARD_BYTES as usize;
+    let tail = &chunk[chunk.len().saturating_sub(limit)..];
+    guard.drain(..guard.len().saturating_sub(limit - tail.len()));
+    let needed = guard.len() + tail.len();
+    if needed > guard.capacity() {
+        guard.reserve_exact(needed.next_power_of_two().min(limit) - guard.len());
+    } else if guard.capacity() > limit {
+        guard.shrink_to(limit);
+    }
+    guard.extend_from_slice(tail);
 }
 
 impl CapturedRecord {
@@ -740,6 +747,29 @@ mod tests {
     fn line_ends() -> Vec<u64> {
         let newlines = FIXTURE.iter().enumerate().filter(|(_, b)| **b == b'\n');
         newlines.map(|(i, _)| i as u64 + 1).collect()
+    }
+
+    #[test]
+    fn capture_guard_retains_only_the_exact_cursor_tail() {
+        let limit = TAIL_GUARD_BYTES as usize;
+        let sizes = [17, limit - 18, 2, limit, 64 * limit + 3, 19, 0];
+        let bytes: Vec<_> = (0..sizes.iter().sum::<usize>())
+            .map(|i| b'!' + (i % 89) as u8)
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.jsonl");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut capture = SourceCapture::open(source_id_for("s", &path).unwrap(), 0).unwrap();
+        let mut cursor = 0;
+        for size in sizes {
+            if size == 0 {
+                capture.guard.reserve_exact(limit);
+            }
+            assert!(poll(&mut capture, size as u64).unwrap().is_empty());
+            cursor += size;
+            assert_eq!(capture.guard, bytes[cursor.saturating_sub(limit)..cursor]);
+            assert!(capture.guard.capacity() <= limit);
+        }
     }
 
     #[test]
