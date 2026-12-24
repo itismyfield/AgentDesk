@@ -337,10 +337,11 @@ def joined_input(turn):
     ready("✻ Working… (esc to interrupt)")
     prompt = read_frame(bytearray())
     received = stamp()
-    prompt_id = str(uuid.uuid4())
-    append(source, {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": prompt_id,
-        "message": {"role": "user", "content": prompt}})
-    hook("UserPromptSubmit", {"prompt": prompt, "prompt_id": prompt_id})
+    codex = PROVIDER == "codex"
+    prompt_id = turn if codex else str(uuid.uuid4())
+    for row in user_rows(prompt, prompt_id)[-2:]:
+        append(source, stamped(row))
+    hook("UserPromptSubmit", {"prompt": prompt, ("turn_id" if codex else "prompt_id"): prompt_id})
     record_input(prompt, at=received, turn=turn)
 
 def title(state=""):
@@ -406,12 +407,14 @@ def user_rows(prompt, turn):
     if PROVIDER == "claude":
         return [{"type": "user", "uuid": turn, "message": {"role": "user", "content": prompt}}]
     return [
-        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
-        {"type": "turn_context", "payload": {"turn_id": turn}},
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn, "root_turn_id": turn}},
+        {"type": "turn_context", "payload": {"turn_id": turn, "root_turn_id": turn,
+            "sandbox_policy": {"type": "danger-full-access"}}},
         {"type": "response_item", "payload": {"id": str(uuid.uuid4()),
             "type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}],
             "internal_chat_message_metadata_passthrough": {"turn_id": turn, "create_time": time.time(), "content_item_kinds": ["user.text"]}}},
-        {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage"}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn, "item": {
+            "type": "UserMessage", "id": str(uuid.uuid4()), "content": [{"type": "text", "text": prompt, "text_elements": []}]}}},
     ]
 
 def tool_rows(tool):
