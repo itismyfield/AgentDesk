@@ -120,7 +120,10 @@ impl Rig {
         let boot = boot_config((NODE, &configured, &provider), host, &[hc, rex]);
         let forced = (
             force_config_for_test(&boot),
-            force_for_test(Admission::new(true, None)),
+            force_for_test(Admission::new(
+                true,
+                Some(root.path().join("admission-off")),
+            )),
             environment,
         );
         let db = TestPostgresDb::create().await;
