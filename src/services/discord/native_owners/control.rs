@@ -11,6 +11,7 @@ use adk_runtime::services::provider::CancelToken;
 pub(in crate::services::discord) enum Authority {
     Ordinary,
     AlreadyRequested,
+    Settled,
     Claimed(Box<Claim>),
 }
 
@@ -117,7 +118,7 @@ pub(in crate::services::discord) async fn begin<C>(
         .collect();
     let id = match matches.as_slice() {
         [] => return Ok(Authority::Ordinary),
-        [(_, false)] => return Ok(Authority::AlreadyRequested),
+        [(_, false)] => return Ok(Authority::Settled),
         [(id, true)] => id.clone(),
         _ => return Err("native control current attempt ambiguous".into()),
     };
