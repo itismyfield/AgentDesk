@@ -190,7 +190,6 @@ impl CancelToken {
 
     /// Restore a durable turn episode. `None` preserves the legacy row's
     /// identity instead of silently upgrading it to an unrelated episode.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn from_persisted_turn_nonce(turn_nonce: Option<String>) -> Self {
         Self::with_turn_nonce(turn_nonce.filter(|nonce| !nonce.is_empty()))
     }
