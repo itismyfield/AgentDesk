@@ -144,7 +144,12 @@ continuous health, or S8 rollout. E-35 PASS does not distinguish the spawn write
 from the `restore.rs` (removed) old-generation adoption writer because the durable record
 does not encode which writer produced it.
 
-The durable funnel depends on exactly **five symbols** arranged as **four
+> **Record writer removed (#7651).** The legacy record described in this section was
+> written only by the old relay, so nothing writes a new one. A channel with a writer
+> store is judged by the writer's ledger instead
+> (`scripts/e2e/tui_relay/durable_delivery.py`). The four stages below are history.
+
+The durable funnel depended on exactly **five symbols** arranged as **four
 independent enforcement stages**:
 
 1. `shadow_mirror_delivered_frontier_inner` rejects a zero generation and an

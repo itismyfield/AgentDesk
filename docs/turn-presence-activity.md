@@ -32,7 +32,7 @@ provider uses a ready pane to turn an unproven Tail into Idle.
 ## Unbound and expected Unknown results
 
 Watcher absence first invalidates the old observation and pending worker.
-Unbound then collects channel-name candidates, binding/inflight evidence,
+Unbound then collects channel-name candidates, binding evidence,
 host evidence, and an inventory of the namespace a start would use. A missing
 watcher alone is insufficient evidence of absence.
 
