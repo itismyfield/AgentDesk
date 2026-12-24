@@ -278,7 +278,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "discord":{"guild_id":GUILD_ID.to_string(),"owner_id":USER_ID,"bots":{
                     "provider":{"provider":"claude","token":"fake-claude"},
                     "provider_2":{"provider":"codex","token":"fake-codex"},
-                    "announce":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
+                    "command":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
                 "providers":{(kind):{"runtime":"tui"}},
                 "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
                     (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
@@ -1088,9 +1088,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.server.take();
             {
                 let path = t.root.path();
-                let announce = adk_runtime::runtime_layout::credential_token_path(path, "announce");
-                fs::create_dir_all(announce.parent().unwrap()).unwrap();
-                fs::write(announce, "fake-announce").unwrap();
+                let command = adk_runtime::runtime_layout::credential_token_path(path, "command");
+                fs::create_dir_all(command.parent().unwrap()).unwrap();
+                fs::write(command, "fake-announce").unwrap();
                 let owned =
                     adk_runtime::services::dcserver_singleton::acquire_for_tests(path).unwrap();
                 let hash = adk_runtime::utils::discord::discord_token_hash("fake-claude");
