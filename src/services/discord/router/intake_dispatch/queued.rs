@@ -423,6 +423,10 @@ pub(crate) async fn start_owner_front(
         owner.complete_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
     }
+    if resend_requested(deps, &provider, channel_id, intervention.message_id).await {
+        owner.fail_front_locally().await;
+        return Ok(super::super::IntakeExecution::Executed);
+    }
     let at = (intervention.author_id, request_owner_name);
     let mut submission = queued_submission(provider, channel_id, intervention, at, (false, false));
     match admit_text_intake(deps, &submission).await {
@@ -463,6 +467,27 @@ async fn turn_completed(
         Ok(false) => false,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %turn_id, %error, "owner front completion unread; starting it");
+            false
+        }
+    }
+}
+
+async fn resend_requested(
+    deps: &super::super::message_handler::IntakeDeps<'_>,
+    provider: &ProviderKind,
+    channel_id: serenity::ChannelId,
+    message_id: serenity::MessageId,
+) -> bool {
+    let Some(pool) = deps.shared.pg_pool.as_ref() else {
+        return false;
+    };
+    let (channel, message) = (channel_id.get(), message_id.get());
+    match crate::db::intake_outbox::exhausted_notice_sent(pool, provider.as_str(), channel, message)
+        .await
+    {
+        Ok(sent) => sent,
+        Err(error) => {
+            tracing::warn!(channel_id = channel, user_msg_id = message, %error, "owner front resend notice unread; starting it");
             false
         }
     }

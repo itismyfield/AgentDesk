@@ -224,7 +224,9 @@ pub enum FailedPreAcceptSweepOutcome {
 
 pub(crate) mod pre_accept_sweep;
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::services::cluster::pre_accept_sweep::sweep_failed_pre_accept_once;
+pub use crate::services::cluster::pre_accept_sweep::{
+    notify_exhausted_once, sweep_failed_pre_accept_once,
+};
 
 mod worker_status;
 pub(crate) use worker_status::claim_pending_for_worker;
@@ -232,13 +234,29 @@ pub(crate) use worker_status::claim_pending_for_worker;
 use worker_status::confirm_claim;
 pub(crate) use worker_status::has_pending_worker_candidate;
 #[cfg(any(test, feature = "test-support"))]
-pub use worker_status::{
-    claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims,
-};
+pub use worker_status::{claim_pending_for_target, claim_pending_for_target_except};
 pub use worker_status::{
     mark_accepted, mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
-    return_claimed_to_pending, sweep_stamped_claims,
+    return_claimed_to_pending, sweep_stale_pre_accept_claims,
 };
+
+pub async fn exhausted_notice_sent(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: u64,
+    user_msg_id: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM intake_outbox
+          WHERE channel_id = $1 AND user_msg_id = $2 AND provider = $3
+            AND exhausted_notice_outbox_id IS NOT NULL)",
+    )
+    .bind(channel_id.to_string())
+    .bind(user_msg_id.to_string())
+    .bind(provider)
+    .fetch_one(pool)
+    .await
+}
 
 /// Operator-driven status query. Returns the most recent `limit` rows
 /// (or rows for a specific channel when `channel_id_filter` is Some),

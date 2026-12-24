@@ -1,9 +1,12 @@
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::db::intake_outbox::pre_accept_sweep::{Preparation, prepare_locked};
+use crate::db::intake_outbox::pre_accept_sweep::{
+    Preparation, lock_exhausted, prepare_locked, record_exhausted_notice,
+};
 use crate::db::intake_outbox::{FailedPreAcceptSweepOutcome, IntakeOutboxRow};
 use crate::domain::cluster_policy::ExecutionRequirements;
+use crate::services::message_outbox::{OutboxEnqueueError, forward_exhausted};
 
 pub async fn sweep_failed_pre_accept_once(
     pool: &PgPool,
@@ -28,6 +31,33 @@ pub async fn sweep_failed_pre_accept_once(
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+pub async fn notify_exhausted_once(
+    pool: &PgPool,
+    retry: Option<(u32, u64)>,
+) -> Result<Option<i64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(row) = lock_exhausted(&mut tx, retry).await? else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let notice = forward_exhausted::enqueue_on_tx(&mut tx, &row)
+        .await
+        .map_err(|error| match error {
+            OutboxEnqueueError::Database(error) => error,
+            other => sqlx::Error::Protocol(format!("{other:?}")),
+        })?;
+    record_exhausted_notice(&mut tx, row.id, notice).await?;
+    tx.commit().await?;
+    tracing::warn!(
+        outbox_id = row.id,
+        channel_id = row.channel_id,
+        user_msg_id = row.user_msg_id,
+        attempt_no = row.attempt_no,
+        "[cluster] forwarded intake exhausted its retries; asked for a resend"
+    );
+    Ok(Some(row.id))
 }
 
 fn select_target_index(
