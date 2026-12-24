@@ -466,7 +466,6 @@ pub(super) async fn forward_run(
     headers: &HeaderMap,
     entry: ForwardRun<'_>,
 ) -> AppResult<Option<Response>> {
-    use crate::services::discord::health::routine_ports::RoutineTarget;
     use crate::services::session_forwarding::{
         ForwardCallerContext, ForwardResolution, encode_path_segment, enforce_receiver_fence,
         resolve_forward_target, trusted_request,
@@ -487,15 +486,10 @@ pub(super) async fn forward_run(
         AppError::conflict("routine execution node unavailable")
     };
     let local = local.ok_or_else(|| unavailable("local_instance_unconfigured"))?;
-    let target = match super::helpers::run_target(state, store, placement)
+    let target = super::helpers::run_target(state, store, placement, local)
         .await
         .map_err(store_error)?
-    {
-        RoutineTarget::CallerDefault => local.to_owned(),
-        RoutineTarget::Node(node) if !node.trim().is_empty() => node,
-        RoutineTarget::Node(_) => return Err(unavailable("empty_execution_target")),
-        RoutineTarget::Unavailable(reason) => return Err(unavailable(reason)),
-    };
+        .map_err(unavailable)?;
     if let Err(error) = enforce_receiver_fence(headers, Some(&target), Some(local)) {
         return Ok(Some(error.into_response()));
     }

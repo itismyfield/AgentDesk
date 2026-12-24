@@ -73,14 +73,21 @@ pub(super) async fn run_target(
     state: &AppState,
     store: &RoutineStore,
     placement: &crate::services::routines::store::RunPlacement,
-) -> anyhow::Result<RoutineTarget> {
-    routine_target(
+    local: &str,
+) -> anyhow::Result<Result<String, &'static str>> {
+    let target = routine_target(
         store.pool(),
         state.health_registry.as_deref(),
         placement.agent_id.as_deref(),
         placement.execution_mode.as_deref(),
     )
-    .await
+    .await?;
+    Ok(match target {
+        RoutineTarget::CallerDefault => Ok(local.to_owned()),
+        RoutineTarget::Node(node) if !node.trim().is_empty() => Ok(node),
+        RoutineTarget::Node(_) => Err("empty_execution_target"),
+        RoutineTarget::Unavailable(reason) => Err(reason),
+    })
 }
 
 pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
