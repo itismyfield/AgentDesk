@@ -43,7 +43,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py c2ca4eea9ca284ba97e6db13a79f0949
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 91bede6a9e4e240af601d9cdb1f52af2c3f124bfa87bd15e82e1c09e9b7f086b || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 7c31cc2b66df20f9d7b2fb6ed32ad8540c0da31917afe4527fbff3b1d22fb716 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 465dffc37adf5aeaa384864c320efb7f942d512f7205709058519934bfebfeb5 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -419,7 +419,7 @@ expected_closure_if = {
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
-cache_steps = Array(changes_job["steps"]).select { |step| step["uses"].to_s.start_with?("actions/checkout") || %w[sweep_policy sweep_cache reused_cap].include?(step["id"]) }
+cache_steps = Array(changes_job["steps"]).select { |step| step["uses"].to_s.start_with?("actions/checkout") || %w[comparison_history sweep_policy sweep_cache reused_cap].include?(step["id"]) }
 cache_wiring = {"permissions" => changes_job["permissions"], "outputs" => changes_job.fetch("outputs").slice(*%w[sweep_cache rust_tests single_wave sweep_proof]), "steps" => cache_steps}
 unless PrNextestWiring.job_fingerprint(cache_wiring) == PrNextestWiring::CACHE_LOOKUP_SHA
   warn "#{path}: changed-paths cache verification must remain exact"
