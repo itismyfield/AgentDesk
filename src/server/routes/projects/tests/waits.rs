@@ -68,6 +68,35 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
 }
 
 #[tokio::test]
+async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
+    let world = World::open().await;
+    let server = world.serve(FALLBACK);
+    let approved = |body: &mut Value| {
+        let stages = &mut body["pipeline"]["stages"];
+        stages[0]["limit"] = json!(1);
+        stages[0]["on_limit"] = json!("best");
+        stages[3] = json!({"id": "approve", "name": "승인", "judges": "land", "needs": ["make"],
+            "run": {"decision": {"ask": "확정할까요?", "options": [
+                {"key": "approve", "label": "확정", "result": "pass"},
+                {"key": "rework", "label": "다시", "result": "fail"}]}}});
+    };
+    world.shaped("code", headless(), approved).await;
+    world.add("code", "fix", "제목").await;
+    let question = world.question("code", "fix").await;
+    let context = world.request(&question).await.context;
+    assert!(context.contains("- 구현: 1회차"), "{context}");
+    let id = question["id"].as_str().unwrap();
+    let (_, shown) = world.cli(&format!("agentdesk project run show {id}")).await;
+    let why = shown["work"]["why"].as_array().unwrap();
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(
+        why[0].as_str().unwrap().starts_with("구현 1회차: "),
+        "{why:?}"
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_person_sees_a_picture_of_each_draft_to_pick_or_accept_pg() {
     const SMALL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mMwBAAAMwAyxxqb7AAAAABJRU5ErkJggg==";
     const WHOLE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";

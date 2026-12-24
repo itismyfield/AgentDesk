@@ -4,6 +4,7 @@ use crate::domain::decision_options;
 type Script = fn(&mut Flow, Uuid) -> Option<Value>;
 
 const ORDERS: u64 = 20;
+const OPINION: &str = "자막을 키운다";
 
 fn every_order(name: &str, script: Script, want: &str) {
     for seed in 0..ORDERS {
@@ -445,7 +446,11 @@ fn approval(flow: &Flow, id: Uuid) -> Option<String> {
         .as_ref()
         .filter(|_| run.stage_id == "approve")?;
     let fits = |text: &str| decision_options::fits([text, "", "", ""], &ask.options);
-    Some(flow.case.posted(run, Vec::new(), "", fits).unwrap())
+    Some(
+        flow.case
+            .posted(run, vec![OPINION.to_owned()], "", fits)
+            .unwrap(),
+    )
 }
 
 #[test]
@@ -503,6 +508,7 @@ fn the_final_approval_never_cuts_a_long_list_of_scenes() {
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("영상 생성: 32곳"), "{}", asked[0]);
     assert!(asked[0].contains(&whole), "{}", asked[0]);
+    assert!(asked[0].contains(OPINION), "{}", asked[0]);
 }
 
 #[test]

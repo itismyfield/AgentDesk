@@ -226,6 +226,35 @@ fn a_clip_a_person_sent_back_is_never_taken_as_best_again() {
 }
 
 #[test]
+fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
+    let mut flow = until(Flow::new("youtube_video", 0), "clip[s01]");
+    flow.case.cap_usd = Some(1000.0);
+    let first = flow.only("clip[s01]");
+    let report = flow.good(first);
+    for _ in 0..2 {
+        let made = flow.only("clip[s01]");
+        flow.settle(made, report.clone()).unwrap();
+        flow.plan();
+        flow.miss("clip_check[s01]", "default", &[]);
+    }
+    let mut flow = until(flow, "compose_check");
+    flow.miss("compose_check", "clip", &["s01"]);
+    flow.choose("compose", "remake");
+    for _ in 0..2 {
+        let again = flow.only("clip[s01]");
+        flow.settle(again, report.clone()).unwrap();
+        flow.plan();
+        if flow.at("clip_check", "s01").iter().any(|run| run.open()) {
+            flow.miss("clip_check[s01]", "default", &[]);
+        }
+    }
+    let trace = flow.trace();
+    let mut clips = flow.at("clip", "s01").into_iter();
+    assert!(!clips.any(Run::accepted), "{trace:#?}");
+    assert_eq!(flow.asks("clip"), 1, "{trace:#?}");
+}
+
+#[test]
 fn a_late_result_never_touches_the_new_round() {
     let mut flow = until(Flow::new("code", 0), "ci");
     let ci = flow.only("ci");
