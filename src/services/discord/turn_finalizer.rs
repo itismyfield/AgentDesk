@@ -699,6 +699,9 @@ pub(in crate::services::discord) fn arm_finalize_panic_once_for_test() {
 pub mod test_support;
 
 #[cfg(test)]
+mod channel_isolation_tests;
+
+#[cfg(test)]
 pub(super) mod tests {
     pub(in crate::services::discord) use super::test_support::with_isolated_runtime_root;
     use super::*;
