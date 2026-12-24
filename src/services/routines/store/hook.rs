@@ -1,6 +1,7 @@
 use super::*;
 use crate::utils::auth::constant_time_token_eq;
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 
 pub enum HookClaim {
     Claimed(Box<ClaimedRoutineRun>),
@@ -49,13 +50,11 @@ impl RoutineStore {
         placement: &RunPlacement,
     ) -> Result<HookClaim> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
-            "SELECT id, agent_id, fallback_agent_id, max_retries,
-                    COALESCE(script_ref, '') AS script_ref, name,
-                    execution_strategy, checkpoint, discord_thread_id, timeout_secs, runner, in_flight_run_id
+        let row = sqlx::query(concat!(
+            "SELECT ", claim_columns!(), ", runner, in_flight_run_id
              FROM routines WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3 AND status = 'enabled' AND NOT wake_on_check
-             AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE",
-        )
+             AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE"
+        ))
         .bind(id).bind(&placement.agent_id).bind(&placement.execution_mode).fetch_optional(&mut *tx).await?;
         let Some(row) = row else {
             return Ok(HookClaim::NotFound);

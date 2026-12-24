@@ -207,11 +207,7 @@ pub fn writer_fingerprint(
 /// Invalidate the entire endpoint because a privileged maintenance credential
 /// can consolidate facts written under other client credentials. Fingerprints
 /// still isolate credentials: this can permit extra writes, never merge tenants.
-pub fn invalidate_writer_receipts(
-    directory: &Path,
-    endpoint: &str,
-    _auth_identity: &str,
-) -> Result<(), String> {
+pub fn invalidate_writer_receipts(directory: &Path, endpoint: &str) -> Result<(), String> {
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let generation = format!("{:032x}", rand::random::<u128>());
     let temporary = directory.join(format!(".generation-{generation}.tmp"));
@@ -368,7 +364,7 @@ mod tests {
         let old_claim = WriterClaim::acquire(dir.path(), &key).unwrap().unwrap();
         let other_tenant =
             writer_fingerprint(dir.path(), "https://memory.test", "other", &fact()).unwrap();
-        invalidate_writer_receipts(dir.path(), "https://memory.test/mcp", "tenant").unwrap();
+        invalidate_writer_receipts(dir.path(), "https://memory.test/mcp").unwrap();
         old_claim.complete().unwrap();
         let new_key =
             writer_fingerprint(dir.path(), "https://memory.test", "tenant", &fact()).unwrap();
@@ -391,7 +387,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        invalidate_writer_receipts(dir.path(), "https://memory.test", "tenant").unwrap();
+        invalidate_writer_receipts(dir.path(), "https://memory.test").unwrap();
         let after_mutation =
             writer_fingerprint(dir.path(), "https://memory.test", "tenant", &fact()).unwrap();
         assert!(

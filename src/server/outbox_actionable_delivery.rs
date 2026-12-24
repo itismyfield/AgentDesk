@@ -154,20 +154,30 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> DeliveryAttempt {
-    match adk_runtime::services::remote_agent_mailbox::destination(pg_pool, row.id, &row.content)
-        .await
+    if row
+        .reason_code
+        .as_deref()
+        .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        Ok(Some(owner)) => {
-            return routing_notice::deliver_owned(registry, pg_pool, row, owner)
-                .await
-                .into();
-        }
-        Ok(None) => (),
-        Err(error) => {
-            return DeliveryAttempt::BeforePost(
-                "503 Service Unavailable".into(),
-                error.to_string(),
-            );
+        match adk_runtime::services::remote_agent_mailbox::destination(
+            pg_pool,
+            row.id,
+            &row.content,
+        )
+        .await
+        {
+            Ok(Some(owner)) => {
+                return routing_notice::deliver_owned(registry, pg_pool, row, owner)
+                    .await
+                    .into();
+            }
+            Ok(None) => (),
+            Err(error) => {
+                return DeliveryAttempt::BeforePost(
+                    "503 Service Unavailable".into(),
+                    error.to_string(),
+                );
+            }
         }
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
@@ -311,6 +321,35 @@ pub(super) fn failure_action(
 #[cfg(test)]
 mod tests {
     use super::{delivery_content, should_fallback_to_notify};
+
+    #[tokio::test]
+    async fn non_mailbox_outbox_skips_remote_ownership_lookup() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/unused").unwrap();
+        pool.close().await;
+        let registry = super::HealthRegistry::new();
+        let mut row = super::PendingMessageOutboxRow {
+            id: 1,
+            target: "channel:42".into(),
+            content: "test".into(),
+            bot: "notify".into(),
+            source: "merge-automation".into(),
+            reason_code: None,
+            session_key: None,
+            retry_count: 0,
+            attachment: Ok(None),
+            claim_owner: "fixture".into(),
+            claimed_at: chrono::Utc::now(),
+        };
+        assert_eq!(
+            super::deliver(&registry, &pool, &row).await.response().0,
+            "retired_source"
+        );
+        row.reason_code = Some("remote_agent.reply".into());
+        assert_eq!(
+            super::deliver(&registry, &pool, &row).await.response().0,
+            "503 Service Unavailable"
+        );
+    }
 
     #[test]
     fn background_notice_selects_provider_owner_and_defers_without_notify_fallback() {

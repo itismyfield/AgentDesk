@@ -11,7 +11,7 @@
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
-    Arc, Mutex as StdMutex,
+    Arc, Mutex as StdMutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::{Mutex, broadcast};
@@ -24,15 +24,32 @@ pub type BatchBuffer = Arc<Mutex<HashMap<String, PendingEvent>>>;
 
 const BROADCAST_HISTORY_LIMIT: usize = 256;
 
+pub const DASHBOARD_RESYNC: &str = "dashboard_resync";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResyncReason {
+    ClientLagged,
+    HistoryGap,
+    ServerRestarted,
+    ListenerReconnected,
+}
+
+pub struct Replay {
+    pub missed: Option<ResyncReason>,
+    pub events: Vec<Arc<BroadcastEvent>>,
+}
+
 #[derive(Debug)]
 pub struct BroadcastEvent {
     pub id: String,
     pub event: String,
     pub data: serde_json::Value,
+    ws_message: OnceLock<String>,
 }
 
 impl BroadcastEvent {
-    pub fn as_ws_message(&self) -> String {
+    pub fn as_ws_message(&self) -> &str {
         #[derive(Serialize)]
         struct Envelope<'a> {
             data: &'a serde_json::Value,
@@ -41,12 +58,14 @@ impl BroadcastEvent {
             event: &'a str,
         }
 
-        serde_json::to_string(&Envelope {
-            data: &self.data,
-            id: &self.id,
-            event: &self.event,
+        self.ws_message.get_or_init(|| {
+            serde_json::to_string(&Envelope {
+                data: &self.data,
+                id: &self.id,
+                event: &self.event,
+            })
+            .expect("JSON event envelope is serializable")
         })
-        .expect("JSON event envelope is serializable")
     }
 }
 
@@ -91,6 +110,7 @@ impl BroadcastBus {
             ),
             event: event.to_string(),
             data,
+            ws_message: OnceLock::new(),
         });
         if history.len() >= BROADCAST_HISTORY_LIMIT {
             history.pop_front();
@@ -106,20 +126,26 @@ impl BroadcastBus {
 
     /// Events after `last_event_id`. A cursor from another incarnation (or the
     /// legacy bare-number form) replays the whole retained history instead.
-    pub fn replay_since(&self, last_event_id: &str) -> Vec<Arc<BroadcastEvent>> {
+    pub fn replay_since(&self, last_event_id: &str) -> Replay {
         let last_seen = self.sequence_of(last_event_id);
-        self.history
+        let history = self
+            .history
             .lock()
-            .map(|history| {
-                history
-                    .iter()
-                    .filter(|event| {
-                        last_seen.is_none_or(|seen| self.sequence_of(&event.id) > Some(seen))
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let oldest = history
+            .front()
+            .and_then(|event| self.sequence_of(&event.id));
+        let missed = match (last_seen, oldest) {
+            (None, _) => Some(ResyncReason::ServerRestarted),
+            (Some(seen), Some(oldest)) if seen < oldest - 1 => Some(ResyncReason::HistoryGap),
+            _ => None,
+        };
+        let events = history
+            .iter()
+            .filter(|event| last_seen.is_none_or(|seen| self.sequence_of(&event.id) > Some(seen)))
+            .cloned()
+            .collect();
+        Replay { missed, events }
     }
 
     /// Sequence number of an id minted by this incarnation, `None` otherwise.
@@ -263,7 +289,7 @@ mod replay_incarnation_tests {
         assert_eq!(delivered.len(), BROADCAST_HISTORY_LIMIT);
         for (index, cursor) in delivered.iter().enumerate() {
             assert_eq!(
-                ids(&bus.replay_since(cursor)),
+                ids(&bus.replay_since(cursor).events),
                 delivered[index + 1..].to_vec(),
                 "replay after cursor {cursor} at history index {index}"
             );
@@ -293,9 +319,9 @@ mod replay_incarnation_tests {
             })
             .collect();
 
-        assert_eq!(ids(&restarted.replay_since(&cursor)), emitted);
+        assert_eq!(ids(&restarted.replay_since(&cursor).events), emitted);
         // Tabs open across the upgrade still hold a bare numeric cursor.
-        assert_eq!(ids(&restarted.replay_since("10000")), emitted);
+        assert_eq!(ids(&restarted.replay_since("10000").events), emitted);
     }
 
     #[test]
@@ -308,14 +334,14 @@ mod replay_incarnation_tests {
         let published = bus.send("change", payload.clone());
         let live_first = first.try_recv().expect("first live event");
         let live_second = second.try_recv().expect("second live event");
-        let replay = bus.replay_since(&cursor.id);
+        let replay = bus.replay_since(&cursor.id).events;
 
         assert_eq!(replay.len(), 1);
         assert!(Arc::ptr_eq(&published, &live_first));
         assert!(Arc::ptr_eq(&live_first, &live_second));
         assert!(Arc::ptr_eq(&live_first, &replay[0]));
         let frame: serde_json::Value =
-            serde_json::from_str(&replay[0].as_ws_message()).expect("valid event frame");
+            serde_json::from_str(replay[0].as_ws_message()).expect("valid event frame");
         assert_eq!(
             frame,
             json!({"id": published.id, "type": "change", "data": payload})
@@ -330,7 +356,10 @@ mod replay_incarnation_tests {
             .map(|n| bus.send("live", json!({ "n": n })).id.clone())
             .collect();
 
-        assert_eq!(ids(&bus.replay_since(&emitted[1])), emitted[2..].to_vec());
-        assert!(bus.replay_since(&emitted[3]).is_empty());
+        assert_eq!(
+            ids(&bus.replay_since(&emitted[1]).events),
+            emitted[2..].to_vec()
+        );
+        assert!(bus.replay_since(&emitted[3]).events.is_empty());
     }
 }

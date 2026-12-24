@@ -405,7 +405,7 @@ async fn check_retained_cap(
         local_get(app, uri).await,
         (StatusCode::OK, expected.clone())
     );
-    crate::services::maintenance::jobs::db_retention::db_retention_job(pool, false)
+    crate::services::maintenance::jobs::db_retention::db_retention_job(pool)
         .await
         .unwrap();
     let archived: String =
@@ -1575,21 +1575,36 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     let (bound, thread) = (7_340_921_u64, 7_340_922_u64);
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "requester", Some("7340920"), None).await;
-    seed(&pool, "threaded", Some(&bound.to_string()), None).await;
+    let retried = 7_340_923_u64;
+    let (cc, cdx) = (bound.to_string(), retried.to_string());
+    seed(&pool, "threaded", Some(&cc), Some(&cdx)).await;
+    let mut terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
+    let handoff = handoff.await.unwrap();
+    let specialist = handoff.delegation.unwrap().origin.id();
+    record_target(&pool, handoff.metadata.as_ref(), bound, &terms, None)
+        .await
+        .unwrap();
+    write_row("codex", retried, &running_row(66, &[&specialist]));
     let handoff = handoff_origin(&pool, "requester", "threaded", true, None, None, None);
     let handoff = handoff.await.unwrap();
     let origin = handoff.delegation.unwrap().origin.id();
-    let terms = DelegationTerms::from_request(true, "requester", None, None, None).unwrap();
+    terms.thread_parent = Some(bound);
     record_target(&pool, handoff.metadata.as_ref(), thread, &terms, None)
         .await
         .unwrap();
     let app = router_with(crate::config::Config::default(), Some(pool.clone()));
+    let uri = format!("/agents/threaded/input-result?origin_id={specialist}");
+    let (status, body) = local_get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["channel_id"], retried.to_string(), "{body}");
     let uri = format!("/agents/threaded/input-result?origin_id={origin}");
     let (status, _) = local_get(&app, &uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let gate = require_superseded_stopped(&pool, "requester", Some(&origin)).await;
     assert_eq!(gate, Err((409, "superseded_stop_unconfirmed")));
 
+    write_row("claude", bound, &running_row(55, &[&origin]));
     write_row("antigravity", thread, &running_row(77, &[&origin]));
     let execution = format!("discord:{thread}:77");
     let (status, body) = local_get(&app, &uri).await;
@@ -1652,7 +1667,7 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
         ),
         (
             bound,
-            fence("requester", &execution),
+            fence("requester", &format!("discord:{bound}:55")),
             (409, "delegation_execution_changed"),
         ),
     ] {

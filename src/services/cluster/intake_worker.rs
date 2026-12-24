@@ -105,9 +105,9 @@ impl IntakeWorkerLifecycle {
     }
 
     fn finish_admission_after_open_check(&self) -> Option<IntakeWorkerTickGuard<'_>> {
-        self.active_ticks.fetch_add(1, Ordering::SeqCst);
+        self.hold_drain();
         if self.admission_fenced.load(Ordering::SeqCst) {
-            self.finish_tick();
+            self.release_drain();
             return None;
         }
         Some(IntakeWorkerTickGuard { lifecycle: self })
@@ -130,7 +130,11 @@ impl IntakeWorkerLifecycle {
         self.admission_fenced.load(Ordering::SeqCst)
     }
 
-    fn finish_tick(&self) {
+    pub fn hold_drain(&self) {
+        self.active_ticks.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn release_drain(&self) {
         if self.active_ticks.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.drained.notify_waiters();
         }
@@ -155,7 +159,7 @@ pub(crate) struct IntakeWorkerTickGuard<'a> {
 
 impl Drop for IntakeWorkerTickGuard<'_> {
     fn drop(&mut self) {
-        self.lifecycle.finish_tick();
+        self.lifecycle.release_drain();
     }
 }
 

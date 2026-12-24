@@ -1,5 +1,3 @@
-//! Internal conversation keys and opaque messenger message references.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

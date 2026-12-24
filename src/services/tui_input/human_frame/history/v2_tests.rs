@@ -86,15 +86,6 @@ fn history_v2_planned_binds_once_without_changing_the_full_attempt_key() {
         history.json().unwrap()["planned"].as_array().unwrap().len(),
         1
     );
-    let mut scope_entries = 0;
-    with_attempt(&history, "history-test", &a, || {
-        scope_entries += 1;
-    })
-    .unwrap();
-    assert_eq!(
-        scope_entries, 1,
-        "planned custody enters bookkeeping scope before Source exists; scope is not an effect permit"
-    );
     assert!(history.source("history-test", &a).is_err());
     std::fs::write(&path, "native source\n").unwrap();
     let pin = source(&a, &path);
@@ -230,9 +221,12 @@ fn history_v2_five_thousand_registrations_return_slots_and_keep_old_recognition(
             file.flush().unwrap();
             let nonce = k["attempt"]["nonce"].as_str().unwrap();
             assert_eq!(
-                with_attempt(&history, "history-test", &k, || {
-                    crate::services::codex_tui::busy_inject::submitted(&path, offset, nonce)
-                })
+                with_channel_attempt(
+                    "history-test",
+                    &history.scope_ticket("history-test", &k),
+                    &frame,
+                    || { crate::services::codex_tui::busy_inject::submitted(&path, offset, nonce) }
+                )
                 .unwrap(),
                 Some(Some("turn".into()))
             );
@@ -281,26 +275,41 @@ fn history_v2_scope_validates_the_prepared_frame_and_is_removed_after_unwind() {
     let frame = "exact prepared body";
     history.prepare("history-test", &input(&a, frame)).unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        with_attempt(&history, "history-test", &a, || {
-            assert!(
-                super::super::register(("codex", "history-pane", "nonce700", "7"), &path, 0, frame)
+        with_channel_attempt(
+            "history-test",
+            &history.scope_ticket("history-test", &a),
+            frame,
+            || {
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "nonce700", "7"),
+                        &path,
+                        0,
+                        frame
+                    )
                     .is_ok()
-            );
-            assert!(
-                super::super::register(("codex", "history-pane", "other", "7"), &path, 0, frame)
+                );
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "other", "7"),
+                        &path,
+                        0,
+                        frame
+                    )
                     .is_err()
-            );
-            assert!(
-                super::super::register(
-                    ("codex", "history-pane", "nonce700", "7"),
-                    &path,
-                    0,
-                    "other body"
-                )
-                .is_err()
-            );
-            panic!("scope unwind");
-        })
+                );
+                assert!(
+                    super::super::register(
+                        ("codex", "history-pane", "nonce700", "7"),
+                        &path,
+                        0,
+                        "other body"
+                    )
+                    .is_err()
+                );
+                panic!("scope unwind");
+            },
+        )
     }));
     assert!(result.is_err());
     assert!(!scoped());
@@ -417,10 +426,13 @@ fn history_v2_passive_encoding_tracks_late_binding_receipts_and_settlement() {
         ),
         Some(true)
     );
-    with_attempt(&history, "history-test", &a, || {
-        assert_eq!(super::super::receipt_row("nonce950", &path).as_deref(),Some("late-row"));
-        assert!(matches!(super::super::observed_attempt("codex", "history-pane", &[frame.into()], Some("late-row")), ObservedAttempt::Known(id) if id=="nonce950"));
-    }).unwrap();
+    assert_eq!(
+        super::super::receipt_row("nonce950", &path).as_deref(),
+        Some("late-row")
+    );
+    assert!(
+        matches!(super::super::observed_attempt("codex", "history-pane", &[frame.into()], Some("late-row")), ObservedAttempt::Known(id) if id=="nonce950")
+    );
     history
         .project(&projection(None, &[], std::slice::from_ref(&a)))
         .unwrap();

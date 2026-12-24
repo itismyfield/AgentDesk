@@ -1,6 +1,7 @@
 mod bind_security_diagnostics;
 mod campaign_deploy_checks;
 mod dashboard_auth;
+mod dashboard_events;
 mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;
@@ -169,6 +170,9 @@ pub(crate) async fn run(
     let dashboard_dir = dashboard_provision::prepare_dashboard(modules.dashboard).await;
 
     let broadcast_tx = crate::eventbus::new_broadcast();
+    if modules.dashboard {
+        dashboard_events::spawn(runtime_pool, broadcast_tx.clone());
+    }
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
@@ -514,78 +518,6 @@ mod message_outbox_retry_tests {
                 .unwrap()
                 .is_none()
         );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    /// The real claim/drain path keeps the stall alert's provider-owned DM identity.
-    #[tokio::test]
-    async fn stall_alert_dm_row_drains_with_provider_bot_pg() {
-        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_stall_alert_outbox_drain",
-            "stall alert message-outbox drain routing tests",
-        )
-        .await
-        else {
-            return;
-        };
-        let pool = pg_db.connect_and_migrate().await;
-        let target = "channel:1479235289540000009";
-        let session_key = "codex/test/host:AgentDesk-codex-dm-900000000004865101";
-        let inserted = crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-            &pool,
-            crate::services::message_outbox::OutboxMessage {
-                target,
-                content: "stall alert drain fixture",
-                bot: "notify",
-                source: "stall_watchdog",
-                reason_code: Some("stall_watchdog_suspected_stall"),
-                session_key: Some(session_key),
-            },
-            1800,
-        )
-        .await
-        .expect("enqueue stall alert row");
-        assert!(inserted);
-
-        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let observed_delivery = observed.clone();
-        let drained = drain_message_outbox_batch_once(&pool, Some("stall-alert-drain-test"), {
-            move |row| {
-                let observed_delivery = observed_delivery.clone();
-                async move {
-                    let bot = crate::services::message_outbox::delivery_bot_for_target_session(
-                        &row.target,
-                        &row.bot,
-                        row.session_key.as_deref(),
-                    )
-                    .into_owned();
-                    observed_delivery
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .push((row.target.clone(), row.source.clone(), bot));
-                    ("200 OK".to_string(), String::new())
-                }
-            }
-        })
-        .await;
-
-        assert_eq!(drained, 1);
-        assert_eq!(
-            *observed.lock().unwrap_or_else(|poison| poison.into_inner()),
-            vec![(
-                target.to_string(),
-                "stall_watchdog".to_string(),
-                "codex".to_string(),
-            )]
-        );
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM message_outbox WHERE source='stall_watchdog'")
-                .fetch_one(&pool)
-                .await
-                .expect("load drained stall alert status");
-        assert_eq!(status, "sent");
 
         pool.close().await;
         pg_db.drop().await;

@@ -1,27 +1,40 @@
 use axum::Json;
 use axum::extract::Path;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{Author, Body, Patch, Reason, Scope, error, explained, strict_body};
+use super::{
+    Asked as Queried, Author, Body, Patch, Reason, Scope, cursor_position, database_unavailable,
+    default_limit, error, explained, json_result, next_cursor, page_limit, revalidated,
+    strict_body, strict_query,
+};
+use crate::db::projects::board::{self, ItemFilter, ProjectItemCard, Sources};
 use crate::db::projects::control::{self, Action};
 use crate::db::projects::items::{self, ItemInput};
+use crate::db::projects::missing;
 use crate::db::projects::moving::{self, Move};
 use crate::db::projects::runs::{self, Asked};
+use crate::db::projects::waiting::{self, Hold};
 use crate::domain::pipeline::Run;
 use crate::error::AppResult;
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectItemListResponse {
-    items: Vec<runs::ItemView>,
+    items: Vec<ProjectItemCard>,
+    sources: Sources,
+    next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectItemResponse {
-    item: runs::ItemView,
+    #[cfg_attr(test, ts(type = "ProjectItem & ProjectItemCard"))]
+    item: Value,
 }
 
 #[derive(Serialize)]
@@ -33,7 +46,8 @@ pub struct ProjectItemMoveResponse {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectItemActionResponse {
-    item: runs::ItemView,
+    #[cfg_attr(test, ts(type = "ProjectItem & ProjectItemCard"))]
+    item: Value,
     cancel: Vec<Uuid>,
 }
 
@@ -45,24 +59,96 @@ pub struct ProjectRunResponse {
 
 type At = Path<(String, String)>;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    board_stage: Option<String>,
+    #[serde(default)]
+    waiting: bool,
+    #[serde(default = "default_limit")]
+    limit: i64,
+    cursor: Option<String>,
+}
+
 pub async fn list(
     scope: Scope,
+    headers: HeaderMap,
     Path(id): Path<String>,
-) -> AppResult<Json<ProjectItemListResponse>> {
-    let mut conn = scope.conn().await?;
-    let views = runs::views(&mut conn, &id, None, &scope.config.workspaces).await;
-    Ok(Json(ProjectItemListResponse {
-        items: views.map_err(error)?,
-    }))
+    query: Queried<Wanted>,
+) -> AppResult<Response> {
+    let query = strict_query(query)?;
+    let limit = page_limit(query.limit)?;
+    let within = json!([id, query.board_stage, query.waiting]);
+    let before = cursor_position(&within, query.cursor.as_deref())?;
+    let by = ItemFilter {
+        id: None,
+        board_stage: query.board_stage.as_deref(),
+        waiting: query.waiting,
+    };
+    let mut tx = scope.snapshot().await?;
+    let sources = board::sources(&mut tx, &id, scope.sync_minutes()).await;
+    let sources = sources.map_err(database_unavailable)?;
+    let sources = sources.ok_or_else(|| error(missing("project", &id)))?;
+    let page = board::items(&mut tx, &id, by, before, query.limit + 1).await;
+    let mut rows = page.map_err(database_unavailable)?;
+    let next_cursor = next_cursor(&mut rows, limit, &within, |row| json!(row.0));
+    let page = ProjectItemListResponse {
+        items: rows.into_iter().map(|row| row.1).collect(),
+        sources,
+        next_cursor,
+    };
+    revalidated(&headers, page)
 }
 
-async fn view(scope: &Scope, id: &str, item: &str) -> AppResult<runs::ItemView> {
-    let mut conn = scope.conn().await?;
-    let views = runs::views(&mut conn, id, Some(item), &scope.config.workspaces).await;
-    Ok(views.map_err(error)?.remove(0))
+async fn read(scope: &Scope, conn: &mut PgConnection, id: &str, item: &str) -> AppResult<Value> {
+    let views = runs::views(conn, id, Some(item), &scope.config.workspaces).await;
+    let mut view = json!(views.map_err(error)?.remove(0));
+    let by = ItemFilter {
+        id: Some(item),
+        ..ItemFilter::default()
+    };
+    let cards = board::items(conn, id, by, None, 1).await;
+    let card = cards.map_err(database_unavailable)?.pop();
+    let (_, card) = card.ok_or_else(|| error(missing("item", item)))?;
+    if let (Value::Object(view), Value::Object(card)) = (&mut view, json!(card)) {
+        view.extend(card);
+    }
+    Ok(view)
 }
 
-pub async fn get(scope: Scope, Path((id, item)): At) -> AppResult<Json<ProjectItemResponse>> {
+async fn view(scope: &Scope, id: &str, item: &str) -> AppResult<Value> {
+    read(scope, &mut *scope.conn().await?, id, item).await
+}
+
+async fn uid(scope: &Scope, id: &str, item: &str) -> AppResult<Uuid> {
+    let found = items::uid(&mut *scope.conn().await?, id, item).await;
+    found.map_err(error)
+}
+
+pub async fn get(scope: Scope, headers: HeaderMap, Path((id, item)): At) -> AppResult<Response> {
+    let mut tx = scope.snapshot().await?;
+    let item = read(&scope, &mut tx, &id, &item).await?;
+    revalidated(&headers, ProjectItemResponse { item })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    expected_item_revision: i64,
+    #[serde(deserialize_with = "Option::deserialize")]
+    waiting: Option<Hold>,
+}
+
+pub async fn hold(
+    scope: Scope,
+    Author(actor): Author,
+    Path((id, item)): At,
+    body: Body<Held>,
+) -> AppResult<Json<ProjectItemResponse>> {
+    let body = strict_body(body)?;
+    let (at, expected) = ((&*id, &*item), body.expected_item_revision);
+    let held = waiting::hold(&scope.pool, at, expected, body.waiting, &actor).await;
+    held.map_err(error)?;
     Ok(Json(ProjectItemResponse {
         item: view(&scope, &id, &item).await?,
     }))
@@ -108,9 +194,7 @@ pub async fn transfer(
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
     let moved = moving::transfer(&scope.pool, workspaces, (&id, &item), &body, &actor).await;
-    Ok(Json(ProjectItemMoveResponse {
-        moved: moved.map_err(error)?,
-    }))
+    json_result(moved.map(|moved| ProjectItemMoveResponse { moved }))
 }
 
 pub async fn repin(
@@ -160,12 +244,10 @@ pub async fn start(
     body: Body<Start>,
 ) -> AppResult<Json<ProjectRunResponse>> {
     let at = strict_body(body)?;
-    let uid = view(&scope, &id, &item).await?.item.uid;
+    let uid = uid(&scope, &id, &item).await?;
     let (workspaces, at) = (&scope.config.workspaces, (&*at.stage, &*at.key));
     let run = runs::claim(&scope.pool, workspaces, uid, at, &actor).await;
-    Ok(Json(ProjectRunResponse {
-        run: run.map_err(error)?,
-    }))
+    json_result(run.map(|run| ProjectRunResponse { run }))
 }
 
 pub async fn ask(
@@ -175,9 +257,7 @@ pub async fn ask(
     body: Body<Asked>,
 ) -> AppResult<Json<ProjectRunResponse>> {
     let asked = strict_body(body)?;
-    let uid = view(&scope, &id, &item).await?.item.uid;
+    let uid = uid(&scope, &id, &item).await?;
     let run = runs::ask(&scope.pool, &scope.config.workspaces, uid, asked, &actor).await;
-    Ok(Json(ProjectRunResponse {
-        run: run.map_err(error)?,
-    }))
+    json_result(run.map(|run| ProjectRunResponse { run }))
 }

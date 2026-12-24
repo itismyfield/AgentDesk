@@ -1,3 +1,4 @@
+use crate::domain::fix_safety::FixSafety;
 use crate::services::discord::health;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::health_diagnostics::ChannelSessionState;
@@ -7,9 +8,10 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use serde_json::{Value, json};
 use std::future::Future;
 
-type RepairConflict = (StatusCode, Json<serde_json::Value>);
+type RepairConflict = (StatusCode, Json<Value>);
 
 pub(super) async fn with_session<E, F: Future<Output = Response>>(
     lookup: impl Future<Output = Result<Option<ChannelSessionState>, String>>,
@@ -25,21 +27,15 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
             .as_deref()
             .is_some_and(|dispatch_id| !dispatch_id.trim().is_empty())
     {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "ok": false,
-                "applied": false,
-                "skipped": true,
-                "fix_safety": crate::domain::fix_safety::FixSafety::ExplicitRestartRequired,
-                "safety_gate": "active_dispatch_present",
-                "skipped_reason": "session record still has active dispatch evidence",
-                "pre_repair_session": session,
-                "post_repair_mailbox": before,
-                "post_repair_watcher_inflight": before_watcher_inflight
-            })),
-        )
-            .into_response();
+        let mut body = skipped(
+            FixSafety::ExplicitRestartRequired,
+            "active_dispatch_present",
+            "session record still has active dispatch evidence",
+            before,
+            before_watcher_inflight,
+        );
+        body["pre_repair_session"] = json!(session);
+        return (StatusCode::CONFLICT, Json(body)).into_response();
     }
     // Measured refusals keep their reason and audit record even if session lookup failed.
     let evidence = match measured_gate() {
@@ -49,57 +45,53 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
     let before_session_state = match lookup {
         Ok(session) => session,
         Err(error) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "status": "skipped",
-                    "applied": false,
-                    "skipped": true,
-                    "fix_safety": crate::domain::fix_safety::FixSafety::NotFixable,
-                    "safety_gate": "measurement_unavailable",
-                    "skipped_reason": "session state could not be measured before repair",
-                    "session_lookup_error": error,
-                    "post_repair_mailbox": before,
-                    "post_repair_watcher_inflight": before_watcher_inflight
-                })),
-            )
-                .into_response();
+            let mut body = skipped(
+                FixSafety::NotFixable,
+                "measurement_unavailable",
+                "session state could not be measured before repair",
+                before,
+                before_watcher_inflight,
+            );
+            body["status"] = json!("skipped");
+            body["session_lookup_error"] = json!(error);
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
         }
     };
     repair(before_session_state, evidence).await
 }
 
-fn host_conflict(
+pub(super) fn skipped(
+    fix_safety: FixSafety,
     gate: &str,
     reason: &str,
     before: &impl serde::Serialize,
-    snapshot: &Option<health::WatcherStateSnapshot>,
-) -> RepairConflict {
-    (
-        StatusCode::CONFLICT,
-        Json(serde_json::json!({
-            "ok": false,
-            "applied": false,
-            "skipped": true,
-            "fix_safety": crate::domain::fix_safety::FixSafety::ExplicitRestartRequired,
-            "safety_gate": gate,
-            "skipped_reason": reason,
-            "post_repair_mailbox": before,
-            "post_repair_watcher_inflight": snapshot
-        })),
-    )
+    snapshot: &impl serde::Serialize,
+) -> Value {
+    json!({
+        "ok": false,
+        "applied": false,
+        "skipped": true,
+        "fix_safety": fix_safety,
+        "safety_gate": gate,
+        "skipped_reason": reason,
+        "post_repair_mailbox": before,
+        "post_repair_watcher_inflight": snapshot,
+    })
 }
 
 pub(super) fn unverified_execution(
     before: &impl serde::Serialize,
     before_watcher_inflight: &Option<health::WatcherStateSnapshot>,
 ) -> RepairConflict {
-    host_conflict(
-        "execution_unverified",
-        "the runtime execution is not confirmed ended",
-        before,
-        before_watcher_inflight,
+    (
+        StatusCode::CONFLICT,
+        Json(skipped(
+            FixSafety::ExplicitRestartRequired,
+            "execution_unverified",
+            "the runtime execution is not confirmed ended",
+            before,
+            before_watcher_inflight,
+        )),
     )
 }
 

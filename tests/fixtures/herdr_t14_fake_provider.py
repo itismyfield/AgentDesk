@@ -119,6 +119,7 @@ if PROVIDER == "antigravity":
             result = {"sessionId": session}
         elif method == "session/cancel":
             assert frame["params"]["sessionId"] == session and pending is not None
+            atomic(CASE / "cancelled.json", {"session": session, "prompt": pending})
             print(json.dumps({"jsonrpc": "2.0", "id": pending, "result": {"stopReason": "cancelled"}}), flush=True)
             pending = None
             continue

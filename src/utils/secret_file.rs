@@ -37,9 +37,6 @@ fn ensure_secret_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write a file that stores credential material without inheriting a permissive
-/// process umask. On Unix, parent directories are owner-only and files are
-/// created or rewritten as 0600.
 pub fn write_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     write_secret_file_with_policy(path, contents, SecretFilePolicy::Replace)
 }
@@ -84,8 +81,6 @@ fn write_secret_contents(mut file: fs::File, contents: &[u8]) -> io::Result<()> 
     file.sync_all()
 }
 
-/// The file a rename-replace of `path` writes: the symlink target, or `path` itself when
-/// absent. A symlink whose target is missing is refused rather than turned into a file.
 pub(crate) fn replacement_target(path: &Path) -> io::Result<std::path::PathBuf> {
     match fs::canonicalize(path) {
         Ok(target) => Ok(target),
@@ -101,8 +96,6 @@ pub(crate) fn replacement_target(path: &Path) -> io::Result<std::path::PathBuf> 
     }
 }
 
-/// [`write_secret_file`] by renaming a fully written 0600 sibling over `path` (through a
-/// symlink), so readers never see a truncated file.
 pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
     ensure_secret_parent(path)?;
     let target = replacement_target(path)?;
@@ -120,9 +113,6 @@ pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io:
         .map_err(|failure| failure.error)
 }
 
-/// Write owner-only secret material without changing the parent directory mode.
-/// Use this for root-level artifacts where hardening the containing runtime
-/// directory would have a broader operational effect than intended.
 pub fn write_secret_file_preserving_parent_mode(
     path: &Path,
     contents: impl AsRef<[u8]>,
@@ -160,10 +150,6 @@ fn write_secret_file_after_parent(path: &Path, contents: impl AsRef<[u8]>) -> io
 #[path = "secret_file/fresh_tests.rs"]
 mod fresh_tests;
 
-/// Correct unsafe existing secret-file modes on Unix. Symlinks and non-files
-/// are refused so a read-side audit cannot chmod an arbitrary target. The
-/// warning is path- and label-only; secret contents are never read or logged by
-/// this helper.
 pub fn audit_or_harden_secret_file(path: &Path, label: &str) -> bool {
     #[cfg(unix)]
     {
