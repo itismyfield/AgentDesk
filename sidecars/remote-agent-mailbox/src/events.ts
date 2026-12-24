@@ -171,7 +171,7 @@ export class DotEvents {
     if (secret && this.s.hash('key', sub.id, secret) === sub.ref) return { sub, secret }
   }
   async register(rid: string, service: string, text: string) {
-    const dot = service === this.s.cfg.service && !this.s.box(this.s.dot, rid)
+    const dot = service === this.s.cfg.service && !this.s.box(rid)
     const key = dot ? await this.signingKey() : undefined
     return this.s.register(rid, service, text, this.hooks.now(), key?.sub)
   }
