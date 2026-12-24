@@ -40,11 +40,7 @@ pub struct OnboardingConfig {
 
 impl OnboardingConfig {
     pub fn is_empty(&self) -> bool {
-        self.guild_id.is_none()
-            && self.default_categories.is_empty()
-            && self.provider_suffix_map.is_empty()
-            && self.provider_options.is_empty()
-            && self.default_provider.is_none()
+        *self == Self::default()
     }
 
     /// Derive the built-in suffix table from the provider registry itself.
@@ -121,16 +117,12 @@ impl OnboardingConfig {
     /// Resolve a category label or raw Discord category ID.
     pub fn resolve_category(&self, label_or_id: &str) -> Option<String> {
         let trimmed = label_or_id.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Some(id) = self.default_categories.get(trimmed) {
-            return Some(id.trim().to_string());
-        }
-        if trimmed.chars().all(|c| c.is_ascii_digit()) {
-            return Some(trimmed.to_string());
-        }
-        None
+        let raw_id = trimmed.chars().all(|c| c.is_ascii_digit());
+        let named = self.default_categories.get(trimmed).map(|id| id.trim());
+        named
+            .or(raw_id.then_some(trimmed))
+            .filter(|_| !trimmed.is_empty())
+            .map(str::to_string)
     }
 
     /// Effective guild ID: prefer the onboarding override, fall back to

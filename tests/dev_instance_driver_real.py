@@ -47,6 +47,8 @@ class SentinelDriverRealTests(unittest.TestCase):
                 # This is an explicit synthetic Discord seam, never a live Gateway claim.
                 transport_calls.append({'role':role,'method':method,'path':path})
                 parent=declared['channels'][0]
+                if method=='PATCH':
+                    return {'id':'900008','thread_metadata':body}
                 if path.endswith('/threads'):
                     return {'id':'900008','parent_id':parent,'owner_id':'900006','type':11}
                 if method=='POST':

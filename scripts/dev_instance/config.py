@@ -430,7 +430,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         })
         bots[provider] = {
             "provider": provider,
-            "agent": provider,
             "auth": {
                 "allowed_channel_ids": ids,
                 "require_mention_channel_ids": [],
