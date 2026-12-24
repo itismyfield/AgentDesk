@@ -148,7 +148,8 @@ class CellHelpers(unittest.TestCase):
                                 "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
                                 "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
                             )
-                            text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
+                            quoted = "\n".join("> " + line for line in val("--message").split("\n"))
+                            text = f"↪ codex → claude · 요청\n\n{quoted}\n\n──────────\n{contract}"
                             if fault != "missing-post" or want != "true":
                                 public.append(post(mid, parent, notify if fault == "wrong-bot" else command, text))
                             reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="command",

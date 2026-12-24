@@ -831,10 +831,6 @@ pub async fn agent_handoff(
         },
         None => body.metadata,
     };
-    let prompt = match body.message_kind {
-        Some(kind) => kind.quoted(body.prompt),
-        None => body.prompt,
-    };
     let mut admission = None;
     let caller = body.origin_id.as_deref().map(str::trim);
     if delegates && let Some(id) = caller.filter(|id| !id.is_empty() && !id.contains('\0')) {
@@ -880,14 +876,17 @@ pub async fn agent_handoff(
     )
     .await;
     let terms = terms.with_parent(parent_turn_id.as_deref());
-    let prefix = body.prefix.unwrap_or(true);
+    let header = body
+        .prefix
+        .unwrap_or(true)
+        .then_some(body.message_kind.unwrap_or_default());
     let minted = route.is_none();
     let started = match &delegation {
         Some(delegation) if own_thread => {
             let handoff = ThreadWorkerHandoff {
                 agent_id: &to_agent_id,
-                prompt: &prompt,
-                prefix,
+                prompt: &body.prompt,
+                header,
                 expect_reply: body.expect_reply,
                 source: body.source,
                 metadata,
@@ -905,9 +904,9 @@ pub async fn agent_handoff(
                 pool,
                 &body.from_agent_id,
                 &to_agent_id,
-                &prompt,
+                &body.prompt,
                 channel_kind,
-                prefix,
+                header,
                 body.expect_reply,
                 body.source,
                 metadata,
