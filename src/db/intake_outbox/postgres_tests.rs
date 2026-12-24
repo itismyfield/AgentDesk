@@ -624,7 +624,7 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     .execute(&pool)
     .await
     .expect("seed maintenance workers"); // agentdesk-audit: allow-unwrap — PG production-entry regression
-    let source = insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+    let observed = insert_pending(&pool, &payload("ch-observe", "msg-observe"), 1, None)
         .await
         .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
@@ -649,8 +649,20 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
         None
     );
     let observe: (String, String, i64) = sqlx::query_as("SELECT (SELECT status FROM worker_nodes WHERE instance_id='stale-worker'),status,(SELECT COUNT(*) FROM intake_outbox WHERE parent_outbox_id=$1) FROM intake_outbox WHERE id=$1")
-        .bind(source).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
+        .bind(observed).fetch_one(&pool).await.expect("observe state"); // agentdesk-audit: allow-unwrap — enforce gate regression
     assert_eq!(observe, ("offline".into(), "failed_pre_accept".into(), 0));
+    insert_pending(&pool, &payload("ch-entry", "msg-entry"), 1, None)
+        .await
+        .expect("production insert"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "legacy-worker")
+        .await
+        .expect("legacy claim") // agentdesk-audit: allow-unwrap — PG production-entry regression
+        .expect("claim row"); // agentdesk-audit: allow-unwrap — PG production-entry regression
+    assert!(
+        mark_failed_pre_accept(&pool, claimed.id, "legacy-worker", "retryable")
+            .await
+            .expect("fail pre-accept") // agentdesk-audit: allow-unwrap — PG production-entry regression
+    );
     let outcome =
         crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once(
             &pool,
