@@ -602,8 +602,11 @@ async fn admit_raw(
         Intake::Pending(_) => "pending",
         Intake::Rejected(_) => "rejected",
     });
+    if live && !raw.author_is_bot && intake == Intake::Accepted && queued.is_some() {
+        shared.note_live_history(channel);
+    }
     #[cfg(not(unix))]
-    let _ = (live, mailbox);
+    let _ = mailbox;
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
