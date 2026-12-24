@@ -19,6 +19,7 @@ pub use first_input::{
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::launched_source_for_test;
 
+use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -1008,11 +1009,20 @@ pub(crate) fn is_turn_prompt(line: &str) -> bool {
     serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).human_prompt())
 }
 
+pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> bool {
+    let read = std::fs::File::open(transcript).and_then(|mut file| {
+        file.seek(SeekFrom::Start(before))?;
+        for line in BufReader::new(file).split(b'\n') {
+            if is_turn_prompt(&String::from_utf8_lossy(&line?)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    });
+    read.unwrap_or_else(|error| error.kind() != ErrorKind::NotFound)
+}
+
 fn never_spoke(record: &HostedExecution) -> bool {
-    let unwritten = |path: &str| {
-        std::fs::symlink_metadata(path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    };
     let events = (record.owner.channel_id.parse().ok())
         .filter(|_| record.state == HostedState::Retired)
         .and_then(|channel| binding_events_since(channel, 0).ok());
@@ -1023,11 +1033,13 @@ fn never_spoke(record: &HostedExecution) -> bool {
         });
         own.map(|event| &event.new).all(|target| match target {
             BindingTarget::Rejected { .. } => true,
+            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+                !prompt_recorded(&source.path, 0)
+            }
             BindingTarget::Pending {
-                payload_transcript_path: Some(path),
+                payload_transcript_path: path,
                 ..
-            } => unwritten(path),
-            _ => false,
+            } => (path.as_deref()).is_some_and(|path| !prompt_recorded(path.as_ref(), 0)),
         })
     })
 }

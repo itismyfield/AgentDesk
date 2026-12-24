@@ -63,6 +63,7 @@ pub struct Rig {
     owner: HostedOwner,
     cores: [FakeCore; 2],
     home: PathBuf,
+    opens_early: bool,
     hooks: broadcast::Sender<HookEvent>,
     _endpoint: HookEndpointGuard,
     _forced: (ForcedSessionHosts, ForcedAdmission, Vec<TestEnvVarGuard>),
@@ -136,6 +137,7 @@ impl Rig {
             owner,
             cores,
             home,
+            opens_early: false,
             hooks: broadcast::channel(16).0,
             _endpoint: hook_server::publish_hook_endpoint("http://127.0.0.1:9".into()),
             _forced: forced,
@@ -338,6 +340,7 @@ struct Program {
     channel: u64,
     root: PathBuf,
     home: PathBuf,
+    opens_early: bool,
     hooks: broadcast::Sender<HookEvent>,
 }
 
@@ -348,6 +351,7 @@ impl Program {
             channel: rig.channel,
             root: rig.root.path().to_owned(),
             home: rig.home.clone(),
+            opens_early: rig.opens_early,
             hooks: rig.hooks.clone(),
         }
     }
@@ -370,6 +374,9 @@ impl Program {
             let id = context.expected_native_session_id.clone().unwrap();
             session.conversation.clone_from(&id);
             let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
+            if self.opens_early {
+                append(&path, &[json!({"type": "system", "subtype": "init"})]);
+            }
             let payload = json!({"source": context.launch_mode.replace("fresh", "startup"),
                 "session_id": id, "transcript_path": path});
             let envelope = self.envelope(session).encode().unwrap();
@@ -653,19 +660,47 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
-    for (kind, provider, channel) in [
-        (HostKind::HerdrCore, ProviderKind::Claude, 7_583_111),
-        (HostKind::Rex, ProviderKind::Codex, 7_583_112),
+    let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
+    let parent = Some(7_583_110);
+    for (kind, provider, channel, parent, early) in [
+        (HostKind::HerdrCore, &claude, 7_583_111, None, false),
+        (HostKind::Rex, &codex, 7_583_112, None, false),
+        (HostKind::Rex, &claude, 7_583_113, None, true),
+        (HostKind::HerdrCore, &claude, 7_583_114, parent, true),
     ] {
-        let rig = Rig::start(kind, provider.clone(), channel).await;
+        let case = format!("{provider:?} under {parent:?}, transcript first: {early}");
+        let mut rig = Rig::open(kind, provider.clone(), channel, parent).await;
+        rig.opens_early = early;
         rig.swallows();
-        assert!(rig.turn().is_err(), "{provider:?}: nothing was delivered");
-        assert_eq!(rig.record().state, HostedState::Retired, "{provider:?}");
+        assert!(rig.turn().is_err(), "{case}: nothing was delivered");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
         rig.answers();
-        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
-        assert_eq!(rig.record().state, HostedState::Bound, "{provider:?}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.record().state, HostedState::Bound, "{case}");
         let world = rig.core(kind).world();
-        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{provider:?}");
+        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_conversation_goes_on_after_a_session_that_lost_its_first_prompt() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_161..) {
+        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        rig.swallows();
+        assert!(rig.turn().is_err(), "{kind:?}: nothing was delivered");
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let world = rig.core(kind).world();
+        assert_eq!(
+            taken(&world),
+            [(false, 1), (false, 1), (true, 1)],
+            "{kind:?}"
+        );
     }
 }
 

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
@@ -28,8 +27,8 @@ use crate::services::claude::herdr_turn::first_input::{
     Notice, Written, before_payload, run_input,
 };
 use crate::services::claude::herdr_turn::{
-    Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff,
-    is_turn_prompt, load, retry_probe, start_logged,
+    Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
+    prompt_recorded, retry_probe, start_logged,
 };
 use crate::services::claude_tui::guarded_outcome::SubmissionError;
 use crate::services::claude_tui::host_input::{
@@ -604,18 +603,6 @@ fn undelivered(logical: &str, detail: String) -> SubmissionError {
         modal: false,
         unproven: None,
     })
-}
-
-fn prompt_recorded(transcript: &Path, before: u64) -> bool {
-    let read = std::fs::File::open(transcript).and_then(|mut file| {
-        let mut added = Vec::new();
-        file.seek(SeekFrom::Start(before))?;
-        file.read_to_end(&mut added).map(|_| added)
-    });
-    match read {
-        Ok(added) => String::from_utf8_lossy(&added).lines().any(is_turn_prompt),
-        Err(error) => error.kind() != ErrorKind::NotFound,
-    }
 }
 
 #[cfg(test)]

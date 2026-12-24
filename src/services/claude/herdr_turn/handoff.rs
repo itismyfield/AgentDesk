@@ -656,6 +656,17 @@ fn select_session(
     });
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
+    let unprompted = |refused: &str| match prior.row {
+        Some(HostedRecord::Known(record))
+            if nonce.is_some_and(|nonce| prior.retired(nonce)) && never_spoke(record) =>
+        {
+            Ok(Selection {
+                binding: Some(latest.clone()),
+                ..Selection::default()
+            })
+        }
+        _ => Err(refused.to_string()),
+    };
     if history.awaiting.is_some() {
         if let (Some(nonce), Some((missing, _))) = (nonce, pin)
             && prior.retired(nonce)
@@ -667,16 +678,7 @@ fn select_session(
                 ..Selection::default()
             });
         }
-        if let Some(HostedRecord::Known(record)) = prior.row
-            && nonce.is_some_and(|nonce| prior.retired(nonce))
-            && never_spoke(record)
-        {
-            return Ok(Selection {
-                binding: Some(latest.clone()),
-                ..Selection::default()
-            });
-        }
-        return Err("handoff native session is still Pending".into());
+        return unprompted("handoff native session is still Pending");
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -684,17 +686,17 @@ fn select_session(
         None => pin_retired_resume(channel, logical, latest, prior)?,
     };
     let legacy = pin.is_none();
-    let (source, pinned_at) = pin
-        .or_else(|| match &latest.new {
-            events::BindingTarget::Source(source)
-            | events::BindingTarget::Resolved { source, .. }
-                if latest.evidence.hook_event.is_none() =>
-            {
-                Some((source.clone(), Some(latest.committed_at)))
-            }
-            _ => None,
-        })
-        .ok_or("handoff native session has no verified durable binding")?;
+    let found = pin.or_else(|| match &latest.new {
+        events::BindingTarget::Source(source) | events::BindingTarget::Resolved { source, .. }
+            if latest.evidence.hook_event.is_none() =>
+        {
+            Some((source.clone(), Some(latest.committed_at)))
+        }
+        _ => None,
+    });
+    let Some((source, pinned_at)) = found else {
+        return unprompted("handoff native session has no verified durable binding");
+    };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,
