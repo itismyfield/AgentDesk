@@ -818,10 +818,10 @@ pub async fn agent_handoff(
     };
     use super::agents_turn_target::{delegation_requester, delegation_worker};
     let requested = body.requester_channel_id.as_deref();
-    let (requester_parent, reply_to) =
+    let requester =
         match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested).await
         {
-            Ok(requester) => requester.unzip(),
+            Ok(requester) => requester,
             Err(refused) => return refused,
         };
     let metadata = match body.interrupt_policy {
@@ -847,7 +847,9 @@ pub async fn agent_handoff(
         delegates,
         body.origin_id.as_deref(),
         metadata,
-        reply_to,
+        requester
+            .as_ref()
+            .map(|target| (target.channel_id, target.provider.clone())),
     )
     .await
     {
@@ -867,14 +869,24 @@ pub async fn agent_handoff(
         accept_card_message_id: card_id,
         mut route,
     } = prepared;
-    let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
-        pool,
-        registry,
-        requester_bindings.as_ref(),
-        &body.from_agent_id,
-        body.parent_turn_id.as_deref(),
-    )
-    .await;
+    let requested_parent = body.parent_turn_id.as_deref();
+    let parent_turn_id = match &requester {
+        Some(target) => {
+            target
+                .handoff_parent_turn_id(pool, registry, &body.from_agent_id, requested_parent)
+                .await
+        }
+        None => {
+            super::agents_turn_target::handoff_parent_turn_id(
+                pool,
+                registry,
+                requester_bindings.as_ref(),
+                &body.from_agent_id,
+                requested_parent,
+            )
+            .await
+        }
+    };
     let terms = terms.with_parent(parent_turn_id.as_deref());
     let header = body
         .prefix
@@ -892,8 +904,12 @@ pub async fn agent_handoff(
                 metadata,
                 terms,
                 delegation,
-                parent: requester_parent.map_or(delegation.origin.requester_channel, |(id, _)| id),
-                private: requester_parent.is_some_and(|(_, private)| private),
+                parent: requester
+                    .as_ref()
+                    .map_or(delegation.origin.requester_channel, |target| {
+                        target.logical_channel()
+                    }),
+                private: requester.as_ref().is_some_and(|target| target.private()),
                 reused,
             };
             Box::pin(handoff.start(registry, pool, route.take())).await
