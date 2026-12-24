@@ -618,6 +618,7 @@ async fn a_session_of_another_runtime_stops_before_the_transition_and_the_pane()
 
 impl InjectPane {
     pub(crate) fn hold_composer(&self) -> std::sync::mpsc::Sender<()> {
+        use crate::test_support::wait::{WAIT_CAP, recv_within};
         let session = self.session();
         let (held, ready) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -626,11 +627,11 @@ impl InjectPane {
                 &session,
                 || {
                     held.send(()).unwrap();
-                    let _ = released.recv();
+                    let _ = released.recv_timeout(WAIT_CAP * 2);
                 },
             );
         });
-        ready.recv().unwrap();
+        recv_within(&ready, WAIT_CAP);
         release
     }
 }
