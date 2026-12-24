@@ -60,7 +60,7 @@ pub(super) async fn routine_upkeep_loop(
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
-        if let Err(error) = store.expire_screen_waits().await {
+        if let Err(error) = store.expire_screen_waits(None).await {
             tracing::warn!(target: TRACING_TARGET, %error, "routine screen waits not settled");
         }
         if let Err(error) = store.settle_decision_waits().await {

@@ -144,7 +144,6 @@ mod hook;
 pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]
 mod helpers;
-pub(super) use helpers::routine_store;
 #[path = "routines/responses.rs"]
 mod responses;
 

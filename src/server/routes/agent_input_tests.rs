@@ -1135,12 +1135,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .unwrap();
         assert_eq!(skipped, 0);
         owner.rollback().await.unwrap();
-        assert_eq!(
-            fx.store.expire_screen_waits(Some(due))
-                .await
-                .unwrap(),
-            1
-        );
+        assert_eq!(fx.store.expire_screen_waits(Some(due)).await.unwrap(), 1);
         let closed = fx.store.list_runs(&fx.id, 1).await.unwrap().pop().unwrap();
         assert_eq!(closed.status, "skipped");
         assert_eq!(closed.result_json.unwrap()["reason"], "screen_expired");
@@ -1170,12 +1165,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         assert_eq!((first.generation, second.generation), (1, 2));
         assert_ne!(first.handoff_ref, second.handoff_ref);
         let (done, cookie) = fx.link(&second).await;
-        assert!(
-            !first
-                .complete(&fx.pool, "handoff-agent")
-                .await
-                .unwrap()
-        );
+        assert!(!first.complete(&fx.pool, "handoff-agent").await.unwrap());
         assert!(fx.store.claim_due_runs(1).await.unwrap().is_empty());
         assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
         let outcome = fx.tick().await;
