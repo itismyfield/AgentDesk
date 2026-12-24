@@ -190,10 +190,6 @@ fn codex_session_flag_hook_state_key(event: &str, matcher_index: usize) -> Strin
 }
 
 /// One row of the AgentDesk-computed Codex hook trust state.
-///
-/// Used by `codex_hook_self_check_failures` to verify the AgentDesk-side
-/// canonicalization is internally consistent and never produces an empty or
-/// placeholder hash on startup (issue #2210 item 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexHookStateEntry {
     pub event: &'static str,
@@ -273,125 +269,6 @@ fn codex_hook_trust_hash_with_matcher(
     format!("sha256:{hex}")
 }
 
-/// Reasons the AgentDesk-side Codex hook trust hash self-check can fail.
-///
-/// Emitted by `codex_hook_self_check_failures` at startup so the operator sees
-/// a clear breadcrumb if AgentDesk's canonicalization drifts away from a
-/// healthy baseline. None of these block startup — Codex CLI is the final
-/// arbiter at runtime — but they make the silent-feature-off failure mode in
-/// issue #2210 visible.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CodexHookSelfCheckFailure {
-    EmptyHash {
-        event: &'static str,
-        matcher: Option<&'static str>,
-    },
-    DuplicateStateKey {
-        state_key: String,
-    },
-    MissingExpectedEvent {
-        event: &'static str,
-    },
-    UnexpectedMatcherCount {
-        event: &'static str,
-        expected: usize,
-        actual: usize,
-    },
-}
-
-/// AgentDesk-side ground-truth for the matcher contract per Codex hook event.
-///
-/// If this disagrees with the rendered bundle, AgentDesk has silently regressed
-/// the contract internally — surface a warning at startup.
-fn expected_matcher_counts() -> &'static [(&'static str, usize)] {
-    &[
-        ("SessionStart", 3),
-        ("UserPromptSubmit", 1),
-        ("Stop", 1),
-        ("PreToolUse", 1),
-        ("PermissionRequest", 1),
-        ("PostToolUse", 1),
-        ("PreCompact", 1),
-        ("PostCompact", 1),
-    ]
-}
-
-/// Runs an in-process self-check on the AgentDesk-computed Codex hook trust
-/// hashes for a synthetic config. Returns the list of detected failures so
-/// callers can decide how loudly to log.
-///
-/// This does NOT call the Codex CLI — it only verifies that AgentDesk's own
-/// canonicalization is structurally sane and matches the matcher contract
-/// AgentDesk advertises. A real Codex-CLI cross-check lives in the
-/// `rendered_hook_override_is_accepted_by_real_codex_cli` integration test
-/// (gated on `AGENTDESK_CODEX_CLI`); it confirms Codex's config parser
-/// accepts AgentDesk's rendered override end-to-end so a canonicalisation
-/// drift fails loud on the next Codex CLI bump.
-pub fn codex_hook_self_check_failures(config: &HookBundleConfig) -> Vec<CodexHookSelfCheckFailure> {
-    let mut failures = Vec::new();
-    let entries = codex_hook_state_entries(config);
-
-    // 1. No empty / placeholder hashes leak into the trust state.
-    for entry in &entries {
-        if entry.trusted_hash.trim() == "sha256:" || !entry.trusted_hash.starts_with("sha256:") {
-            failures.push(CodexHookSelfCheckFailure::EmptyHash {
-                event: entry.event,
-                matcher: entry.matcher,
-            });
-        }
-    }
-
-    // 2. State keys are unique across the entire bundle (Codex collapses
-    //    duplicates silently, which would silently disable a hook).
-    let mut seen = std::collections::HashSet::new();
-    for entry in &entries {
-        if !seen.insert(entry.state_key.clone()) {
-            failures.push(CodexHookSelfCheckFailure::DuplicateStateKey {
-                state_key: entry.state_key.clone(),
-            });
-        }
-    }
-
-    // 3. Matcher count per event matches the AgentDesk-side ground truth.
-    for (event, expected) in expected_matcher_counts() {
-        let actual = entries.iter().filter(|entry| entry.event == *event).count();
-        if actual == 0 {
-            failures.push(CodexHookSelfCheckFailure::MissingExpectedEvent { event });
-        } else if actual != *expected {
-            failures.push(CodexHookSelfCheckFailure::UnexpectedMatcherCount {
-                event,
-                expected: *expected,
-                actual,
-            });
-        }
-    }
-
-    failures
-}
-
-/// Synthetic config used by the startup self-check. Independent from any real
-/// session so the computed hashes are deterministic and reproducible.
-fn synthetic_self_check_config() -> HookBundleConfig {
-    HookBundleConfig {
-        endpoint: "http://127.0.0.1:0".to_string(),
-        provider: "codex".to_string(),
-        session_id: "self-check-synthetic-session".to_string(),
-        agentdesk_exe: "agentdesk".to_string(),
-    }
-}
-
-/// Codex CLI versions whose hook trust-hash canonicalization AgentDesk has
-/// been audited against. When the detected CLI version is in this list, the
-/// startup self-check can confidently report the in-process invariants align
-/// with the real CLI's contract. For any other version we emit a warning even
-/// when the in-process invariants pass, because AgentDesk has no way to know
-/// (until #2259 lands) whether Codex changed its canonicalization upstream.
-const VERIFIED_CODEX_CLI_VERSIONS: &[&str] = &[
-    "codex-cli 0.130.0",
-    "codex-cli 0.142.5",
-    "codex-cli 0.144.1",
-];
-
 /// Versions whose captured run fired no AgentDesk hook with session-flag trust hashes alone.
 const CODEX_TRUST_HASH_INACTIVE_VERSIONS: &[&str] = &["codex-cli 0.157.1"];
 
@@ -442,211 +319,6 @@ pub fn codex_hook_capability(
     }
 }
 
-/// One-shot startup self-check (issue #2210 item 2).
-///
-/// If the Codex CLI is present on `PATH`, recompute the AgentDesk trust hash
-/// bundle for a synthetic event and warn the operator if AgentDesk's own
-/// invariants don't hold. The warning includes the offending hash and an
-/// actionable hint so an operator can investigate before SessionStart silently
-/// stops firing on a Codex CLI bump.
-///
-/// The self-check is intentionally in-process: it verifies AgentDesk's own
-/// canonicalization is structurally sane and pins the matcher contract.
-/// It does NOT call the Codex CLI to recompute and compare hashes — that
-/// cross-CLI verification is tracked in #2259 (and requires a Codex CLI
-/// binary in CI). To surface the cross-CLI drift risk anyway, the check also
-/// warns when the detected Codex CLI version isn't in `VERIFIED_CODEX_CLI_VERSIONS`.
-///
-/// Returns `true` when the in-process check passed AND the Codex CLI version
-/// is on the verified allowlist, `false` otherwise (a warning is logged).
-pub fn run_codex_hook_startup_self_check(
-    codex_cli_present: bool,
-    codex_cli_version: Option<&str>,
-    codex_cli_path: Option<&str>,
-) -> bool {
-    if !codex_cli_present {
-        tracing::debug!("codex_tui hook self-check skipped: codex CLI not detected on PATH");
-        return true;
-    }
-
-    let config = synthetic_self_check_config();
-    let failures = codex_hook_self_check_failures(&config);
-    let entries = codex_hook_state_entries(&config);
-    let session_start_hashes: Vec<String> = entries
-        .iter()
-        .filter(|entry| entry.event == "SessionStart")
-        .map(|entry| {
-            format!(
-                "{}={}",
-                entry.matcher.unwrap_or("(none)"),
-                entry.trusted_hash
-            )
-        })
-        .collect();
-    let version_display = codex_cli_version.unwrap_or("unknown");
-    let path_display = codex_cli_path.unwrap_or("unknown");
-
-    if failures.is_empty() {
-        let version_verified = codex_cli_version
-            .map(|version| VERIFIED_CODEX_CLI_VERSIONS.iter().any(|v| *v == version))
-            .unwrap_or(false);
-        if version_verified {
-            tracing::info!(
-                codex_cli_version = version_display,
-                codex_cli_path = path_display,
-                session_start_trust_hashes = session_start_hashes.join(","),
-                "codex_tui hook trust hash self-check passed (in-process invariants ok, \
-                 Codex CLI version is on the verified allowlist)"
-            );
-            return true;
-        } else {
-            tracing::warn!(
-                codex_cli_version = version_display,
-                codex_cli_path = path_display,
-                verified_versions = VERIFIED_CODEX_CLI_VERSIONS.join(","),
-                session_start_trust_hashes = session_start_hashes.join(","),
-                "codex_tui hook trust hash self-check PARTIAL: in-process invariants hold, \
-                 but the detected Codex CLI version is NOT on the AgentDesk-verified \
-                 allowlist. AgentDesk cannot cross-check its computed trust hashes \
-                 against this Codex CLI in-process (cross-CLI verification is tracked in \
-                 #2259). The feature will silently break on Codex CLI upgrade if Codex \
-                 changes its canonicalization. Update VERIFIED_CODEX_CLI_VERSIONS in \
-                 src/services/claude_tui/hook_bundle.rs after auditing this version."
-            );
-            return false;
-        }
-    }
-
-    for failure in &failures {
-        match failure {
-            CodexHookSelfCheckFailure::EmptyHash { event, matcher } => {
-                tracing::warn!(
-                    codex_cli_version = version_display,
-                    codex_cli_path = path_display,
-                    event = *event,
-                    matcher = matcher.unwrap_or("(none)"),
-                    "codex_tui hook trust hash self-check FAILED: empty or malformed hash. \
-                     Codex CLI is on PATH but AgentDesk computed an unusable trust hash for \
-                     this event. The SessionStart / Stop / etc. relay will silently fail \
-                     on Codex CLI; the feature will silently break on Codex CLI upgrade. \
-                     Investigate src/services/claude_tui/hook_bundle.rs canonicalization."
-                );
-            }
-            CodexHookSelfCheckFailure::DuplicateStateKey { state_key } => {
-                tracing::warn!(
-                    codex_cli_version = version_display,
-                    codex_cli_path = path_display,
-                    state_key = state_key.as_str(),
-                    "codex_tui hook trust hash self-check FAILED: duplicate state key. \
-                     Codex CLI is on PATH but AgentDesk emits two hook entries that collide \
-                     on the same trust-state slot; only one will be honored and the rest \
-                     will silently fail on Codex CLI. The feature will silently break on \
-                     Codex CLI upgrade. Investigate the state-key derivation in \
-                     src/services/claude_tui/hook_bundle.rs."
-                );
-            }
-            CodexHookSelfCheckFailure::MissingExpectedEvent { event } => {
-                tracing::warn!(
-                    codex_cli_version = version_display,
-                    codex_cli_path = path_display,
-                    event = *event,
-                    "codex_tui hook trust hash self-check FAILED: expected event not advertised. \
-                     Codex CLI is on PATH but AgentDesk no longer emits this hook event; \
-                     the feature will silently break on Codex CLI upgrade. Re-check \
-                     CODEX_HOOK_EVENTS in src/services/claude_tui/hook_bundle.rs."
-                );
-            }
-            CodexHookSelfCheckFailure::UnexpectedMatcherCount {
-                event,
-                expected,
-                actual,
-            } => {
-                tracing::warn!(
-                    codex_cli_version = version_display,
-                    codex_cli_path = path_display,
-                    event = *event,
-                    expected = *expected,
-                    actual = *actual,
-                    "codex_tui hook trust hash self-check FAILED: matcher count drift. \
-                     Codex CLI is on PATH but AgentDesk advertises a different number of \
-                     matcher groups for this event than the pinned ground truth; \
-                     the feature will silently break on Codex CLI upgrade. \
-                     Re-check codex_event_matchers in src/services/claude_tui/hook_bundle.rs."
-                );
-            }
-        }
-    }
-
-    false
-}
-
-/// Per-launch deduplication cache for the Codex hook self-check. Keyed by
-/// `(codex_bin_path, codex_cli_version)` so an operator only sees one warning
-/// per distinct binary across the lifetime of the dcserver process.
-static LAUNCH_SELF_CHECK_SEEN: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<(String, String)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
-/// Per-launch self-check runner. Called each time the Codex TUI launch path
-/// resolves a Codex binary so the operator gets a warning if a session-specific
-/// binary (canary/candidate channel, env override, etc.) doesn't match the
-/// version AgentDesk has been audited against. Dedupes across the dcserver
-/// lifetime so it never spams logs on repeated launches of the same binary.
-///
-/// `exec_path` is the optional PATH augmentation the TUI launch path injects
-/// (e.g. for npm-shim Codex installs that need `node` on PATH to print
-/// `--version`). When provided, the version probe runs with that PATH so the
-/// probe sees what the launch will see.
-///
-/// The dedupe cache key uses (canonical_path, version, mtime_nanos) so an
-/// in-place upgrade at the same path emits a fresh warning. When version
-/// probing fails the mtime still distinguishes binaries, avoiding the
-/// "all-failures-collapse-to-unknown" hole flagged in #2210 review.
-///
-/// Returns `true` if the launch binary passed the check (or was already
-/// reported in this process); `false` if a warning was logged.
-pub fn run_codex_hook_launch_self_check_with_exec_path(
-    codex_bin_path: &str,
-    exec_path: Option<&str>,
-) -> bool {
-    let version = probe_codex_cli_version_with_path(codex_bin_path, exec_path);
-    let canonical_path = std::fs::canonicalize(codex_bin_path)
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| codex_bin_path.to_string());
-    let mtime_nanos = std::fs::metadata(codex_bin_path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().to_string())
-        .unwrap_or_else(|| "<no-mtime>".to_string());
-    let version_or_mtime = version
-        .clone()
-        .unwrap_or_else(|| format!("<unknown>@mtime={mtime_nanos}"));
-    let cache_key = (canonical_path.clone(), version_or_mtime);
-    {
-        let mut seen = LAUNCH_SELF_CHECK_SEEN
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !seen.insert(cache_key.clone()) {
-            return true; // already reported in this process for this binary identity
-        }
-    }
-    run_codex_hook_startup_self_check(true, version.as_deref(), Some(&canonical_path))
-}
-
-/// Probes `codex --version` to obtain the CLI version string for the
-/// startup self-check. Returns `None` if Codex CLI is absent, unreachable,
-/// or doesn't print a parseable version on stdout. The probe is best-effort
-/// and never blocks startup for long: a 2-second hard timeout guards against
-/// a hanging CLI subprocess.
-pub fn probe_codex_cli_version(codex_path: &str) -> Option<String> {
-    probe_codex_cli_version_with_path(codex_path, None)
-}
-
-/// Same as [`probe_codex_cli_version`] but with an optional PATH override.
-/// The launch self-check passes the `BinaryResolution::exec_path` here so
-/// npm-shim Codex installs (which need `node` on PATH to print `--version`)
-/// produce the same version string the launch will observe.
 pub fn probe_codex_cli_version_with_path(
     codex_path: &str,
     exec_path: Option<&str>,
@@ -753,6 +425,44 @@ mod tests {
         }
     }
 
+    fn assert_codex_hook_state_contract(config: &HookBundleConfig) {
+        let entries = codex_hook_state_entries(config);
+        let mut seen = std::collections::HashSet::new();
+        for entry in &entries {
+            assert!(
+                seen.insert(&entry.state_key),
+                "duplicate key: {}",
+                entry.state_key
+            );
+            let digest = entry
+                .trusted_hash
+                .strip_prefix("sha256:")
+                .expect("hash scheme");
+            assert_eq!(digest.len(), 64, "{} hash length", entry.state_key);
+            assert!(
+                digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{} digest",
+                entry.state_key
+            );
+        }
+        for (event, count) in [
+            ("SessionStart", 3),
+            ("UserPromptSubmit", 1),
+            ("Stop", 1),
+            ("PreToolUse", 1),
+            ("PermissionRequest", 1),
+            ("PostToolUse", 1),
+            ("PreCompact", 1),
+            ("PostCompact", 1),
+        ] {
+            assert_eq!(
+                entries.iter().filter(|entry| entry.event == event).count(),
+                count,
+                "{event}"
+            );
+        }
+    }
+
     #[test]
     fn hook_settings_render_all_required_claude_events() {
         let settings = render_claude_hook_settings(&sample_config());
@@ -776,6 +486,7 @@ mod tests {
     fn codex_hook_config_override_renders_all_current_events() {
         let mut config = sample_config();
         config.provider = "codex".to_string();
+        assert_codex_hook_state_contract(&config);
         let settings = render_codex_hook_config_override(&config);
 
         for event in CODEX_HOOK_EVENTS {
@@ -1038,17 +749,6 @@ mod tests {
                 .unwrap_or(""),
         );
 
-        // Cross-checks: the trust-hash bundle the rendered override carries
-        // must satisfy AgentDesk's own self-check invariants for the
-        // synthetic config. This guards against the case where the
-        // renderer accepts a corrupt config but the bundle was never
-        // structurally valid.
-        let failures = codex_hook_self_check_failures(&config);
-        assert!(
-            failures.is_empty(),
-            "AgentDesk-side trust-hash self-check failed under the same config \
-             that Codex CLI accepted; #2259 cross-check requires both to agree. \
-             Failures: {failures:?}"
-        );
+        assert_codex_hook_state_contract(&config);
     }
 }

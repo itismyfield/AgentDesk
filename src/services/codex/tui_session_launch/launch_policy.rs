@@ -214,7 +214,7 @@ pub fn prepare_codex_herdr_launch(
     env_lines.push_str("printf '\\033]0;\\007'\n");
     let mut args = codex_tui_option_args(launch_options);
     args.insert(0, "--no-daemon".to_string());
-    let mut overrides = prepare_codex_tui_hook_overrides(logical, None, codex_bin, exec_path);
+    let mut overrides = prepare_codex_tui_hook_overrides(logical, None);
     if overrides.is_empty() {
         return Err("codex herdr launch: no hook overrides".into());
     }
