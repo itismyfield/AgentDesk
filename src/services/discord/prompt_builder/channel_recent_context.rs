@@ -104,7 +104,6 @@ pub async fn load_channel_recent_context(
     // clear boundary the way `force_fresh_provider_session` does).
     scheduled_snapshot: bool,
     dispatch_profile: DispatchProfile,
-    active_dispatch_id_for_prompt: Option<&str>,
     defer_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
@@ -113,7 +112,6 @@ pub async fn load_channel_recent_context(
         scheduled_snapshot,
         recent_pairs,
         dispatch_profile,
-        active_dispatch_id_for_prompt,
     };
     if let Some(reason) = injection_disabled_reason(&gate) {
         let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
@@ -192,7 +190,6 @@ struct InjectionGateInputs<'a> {
     scheduled_snapshot: bool,
     recent_pairs: u64,
     dispatch_profile: DispatchProfile,
-    active_dispatch_id_for_prompt: Option<&'a str>,
 }
 
 fn injection_disabled_reason(inputs: &InjectionGateInputs<'_>) -> Option<&'static str> {
@@ -204,8 +201,6 @@ fn injection_disabled_reason(inputs: &InjectionGateInputs<'_>) -> Option<&'stati
         Some("configured_pairs_zero")
     } else if inputs.dispatch_profile != DispatchProfile::Full {
         Some("lite_profile")
-    } else if inputs.active_dispatch_id_for_prompt.is_some() {
-        Some("dispatch_context_active")
     } else {
         None
     }
@@ -444,12 +439,11 @@ mod tests {
             session_id: "native-id".into(),
             path: Some(path.clone()),
         };
-        for (snapshot, profile, dispatch, permit) in [
-            (false, DispatchProfile::Full, None, true),
-            (true, DispatchProfile::Full, None, false),
-            (false, DispatchProfile::ReviewLite, None, false),
-            (false, DispatchProfile::Lite, None, false),
-            (false, DispatchProfile::Full, Some("dispatch"), false),
+        for (snapshot, profile, permit) in [
+            (false, DispatchProfile::Full, true),
+            (true, DispatchProfile::Full, false),
+            (false, DispatchProfile::ReviewLite, false),
+            (false, DispatchProfile::Lite, false),
         ] {
             let planned = load_channel_recent_context(
                 None,
@@ -459,7 +453,6 @@ mod tests {
                 false,
                 snapshot,
                 profile,
-                dispatch,
                 false,
             )
             .await
@@ -507,7 +500,6 @@ mod tests {
             scheduled_snapshot: false,
             recent_pairs: 0,
             dispatch_profile: DispatchProfile::Full,
-            active_dispatch_id_for_prompt: None,
         };
         assert_eq!(
             injection_disabled_reason(&disabled),
@@ -577,7 +569,6 @@ mod tests {
                 scheduled_snapshot: true,
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
-                active_dispatch_id_for_prompt: None,
             }),
             Some("scheduled_snapshot_context"),
             "a snapshot turn must disable live-context injection via its own reason"
@@ -589,7 +580,6 @@ mod tests {
                 scheduled_snapshot: false,
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
-                active_dispatch_id_for_prompt: None,
             }),
             None,
         );
@@ -606,9 +596,8 @@ mod tests {
             let pg = Some(pool);
             let id = ChannelId::new(8452);
             let profile = DispatchProfile::Full;
-            let input = load_channel_recent_context(
-                pg, id, None, false, false, false, profile, None, false,
-            );
+            let input =
+                load_channel_recent_context(pg, id, None, false, false, false, profile, false);
             input.await.unwrap()
         }
 
@@ -625,11 +614,10 @@ mod tests {
             .bind("prior question")
             .execute(&pool)
             .await?;
-        for (snapshot, profile, active, pairs) in [
-            (false, DispatchProfile::Full, None, true),
-            (true, DispatchProfile::Full, None, false),
-            (false, DispatchProfile::Lite, None, false),
-            (false, DispatchProfile::Full, Some("job"), false),
+        for (snapshot, profile, pairs) in [
+            (false, DispatchProfile::Full, true),
+            (true, DispatchProfile::Full, false),
+            (false, DispatchProfile::Lite, false),
         ] {
             let planned = load_channel_recent_context(
                 Some(&pool),
@@ -639,7 +627,6 @@ mod tests {
                 false,
                 snapshot,
                 profile,
-                active,
                 true,
             )
             .await

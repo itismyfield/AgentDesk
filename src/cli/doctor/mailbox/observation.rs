@@ -41,22 +41,8 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         } else {
             None
         };
-    let session_dispatch = match snapshot.get("session_active_dispatch_id") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(id)) => !id.trim().is_empty(),
-        value => {
-            return Err(FieldIssue::new(
-                "session_active_dispatch_id",
-                value,
-                "string or null",
-            ));
-        }
-    };
-    let active = session_dispatch;
     // Queued input can outlive its worker, so queue depth is not evidence of live work.
-    let live = if active {
-        Ok(true)
-    } else if let Some((tmux, process)) = legacy_host {
+    let live = if let Some((tmux, process)) = legacy_host {
         Ok(tmux || process)
     } else {
         Err(FieldIssue::new(
@@ -68,11 +54,10 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     let (id, detail) = if cancel && live == Ok(false) {
         (
             "mailbox_busy_without_active_turn",
-            "mailbox cancel token without live tmux/process/dispatch evidence",
+            "mailbox cancel token without live tmux/process evidence",
         )
     } else if queue == 0
         && legacy_host.is_some_and(|(tmux, _)| !tmux)
-        && !active
         && boolean(snapshot, "session_record_present")?
         && matches!(
             read(snapshot, "session_status", "string", Value::as_str)?,
@@ -92,10 +77,9 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         "turn_state_sources": {
             "agent_turn_status": snapshot["agent_turn_status"], "queue_depth": queue,
             "tmux_present": tmux, "process_present": process, "watcher_attached": watcher,
-            "active_dispatch_present": active,
             "session_status": snapshot["session_status"], "session_record_present": snapshot["session_record_present"]
         },
-        "session": {"record_present": snapshot["session_record_present"], "status": snapshot["session_status"], "active_dispatch_present": session_dispatch}
+        "session": {"record_present": snapshot["session_record_present"], "status": snapshot["session_status"]}
     });
     if let Err(issue) = &live {
         evidence["measurement_issue"] = json!(issue);

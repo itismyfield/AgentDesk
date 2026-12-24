@@ -530,7 +530,6 @@ pub(super) async fn list_sessions(
                 status: presence_status(status.as_deref(), busy)
                     .map(Into::into)
                     .or(status),
-                active_dispatch_id: text("active_dispatch_id"),
                 model: text("model"),
                 tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
                 cwd: text("cwd"),

@@ -67,7 +67,7 @@ mod recorded {
               WHERE provider=$12 AND identity_kind='discord_channel'
                 AND channel_id=$1 AND discord_token_hash=$8 AND active_turn_nonce=$9
                 AND hosted_execution->>'execution_nonce'=$10 AND instance_id=$11
-                AND status='turn_active' AND active_dispatch_id IS NULL
+                AND status='turn_active'
              ON CONFLICT (channel_id, message_id) DO NOTHING",
         )
         .bind(&channel)

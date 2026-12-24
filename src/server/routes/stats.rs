@@ -41,21 +41,11 @@ async fn load_agent_stats_pg(pool: &PgPool) -> Result<Vec<AgentStatsRow>, String
 
 async fn load_working_session_rows_pg(
     pool: &PgPool,
-) -> Result<
-    Vec<(
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
-    String,
-> {
+) -> Result<Vec<(Option<String>, String, Option<String>, Option<String>)>, String> {
     let sql = "
         SELECT session_key,
                agent_id,
                status,
-               active_dispatch_id,
                TO_CHAR(last_heartbeat AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
           FROM sessions
          WHERE agent_id IS NOT NULL
@@ -73,7 +63,6 @@ async fn load_working_session_rows_pg(
                 optional_text(&row, "session_key"),
                 row.try_get::<String, _>("agent_id").unwrap_or_default(),
                 optional_text(&row, "status"),
-                optional_text(&row, "active_dispatch_id"),
                 optional_text(&row, "last_heartbeat"),
             )
         })
@@ -107,13 +96,8 @@ async fn get_stats_pg(pool: &PgPool) -> Result<DashboardStats, String> {
     let mut resolver = SessionActivityResolver::new();
     let mut working_session_agents: HashSet<String> = HashSet::new();
     let mut dispatched_count = 0i64;
-    for (session_key, agent_id, status, active_dispatch_id, last_heartbeat) in session_rows {
-        let effective = resolver.resolve_db_only(
-            session_key.as_deref(),
-            status.as_deref(),
-            active_dispatch_id.as_deref(),
-            last_heartbeat.as_deref(),
-        );
+    for (_, agent_id, status, last_heartbeat) in session_rows {
+        let effective = resolver.resolve(status.as_deref(), last_heartbeat.as_deref());
         if effective.is_working {
             working_session_agents.insert(agent_id);
             dispatched_count += 1;
@@ -200,14 +184,14 @@ pub(crate) mod memento_feedback_stats_pg_tests {
         sqlx::raw_sql(
             "INSERT INTO agents (id, name, status) VALUES
                  ('a', 'Fresh', 'idle'), ('b', 'Stale', 'idle');
-             INSERT INTO sessions (session_key, agent_id, status, active_dispatch_id, last_heartbeat)
+             INSERT INTO sessions (session_key, agent_id, status, last_heartbeat)
              VALUES
-                 ('fresh', 'a', 'turn_active', NULL, NOW()),
-                 ('stale', 'b', 'turn_active', NULL, NOW() - INTERVAL '1 hour'),
-                 ('nullable', 'a', NULL, 'dispatch-1', NOW()),
-                 ('unassigned', NULL, 'turn_active', NULL, NOW()),
-                 ('aborted', 'b', 'aborted', NULL, NOW()),
-                 ('disconnected', 'b', 'disconnected', NULL, NOW());
+                 ('fresh', 'a', 'turn_active', NOW()),
+                 ('stale', 'b', 'turn_active', NOW() - INTERVAL '1 hour'),
+                 ('nullable', 'a', NULL, NOW()),
+                 ('unassigned', NULL, 'turn_active', NOW()),
+                 ('aborted', 'b', 'aborted', NOW()),
+                 ('disconnected', 'b', 'disconnected', NOW());
              ALTER TABLE sessions DROP CONSTRAINT sessions_status_known_check;
              INSERT INTO sessions (session_key, agent_id, status, last_heartbeat) VALUES
                  ('legacy-aborted', 'b', ' ABORTED ', NOW()),
@@ -236,7 +220,7 @@ pub(crate) mod memento_feedback_stats_pg_tests {
                     "break": 0,
                     "offline": 0
                 },
-                "dispatched_count": 2
+                "dispatched_count": 1
             })
         );
 

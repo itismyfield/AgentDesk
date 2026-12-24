@@ -13,7 +13,6 @@ struct RowWitness {
     channel: Option<String>,
     status: Option<String>,
     nonce: Option<String>,
-    dispatch: Option<String>,
     thread: Option<String>,
     hosted: Option<serde_json::Value>,
 }
@@ -45,7 +44,7 @@ pub(super) async fn collect(
     }
     let rows = sqlx::query(
         "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id,
-                status, active_turn_nonce, active_dispatch_id, thread_channel_id, hosted_execution
+                status, active_turn_nonce, thread_channel_id, hosted_execution
            FROM sessions WHERE id = ANY($1)",
     )
     .bind([exact.session_id(), canonical.session_id()].as_slice())
@@ -64,7 +63,6 @@ pub(super) async fn collect(
                 channel: row.try_get("channel_id")?,
                 status: row.try_get("status")?,
                 nonce: row.try_get("active_turn_nonce")?,
-                dispatch: row.try_get("active_dispatch_id")?,
                 thread: row.try_get("thread_channel_id")?,
                 hosted: row.try_get("hosted_execution")?,
             })
