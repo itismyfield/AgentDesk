@@ -1327,6 +1327,7 @@ mod tests {
 
         let snapshot = r#"{"type":"file-history-snapshot","messageId":"m","snapshot":{}}"#;
         let tokens = r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#;
+        let question = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_question","delivery":"async","questions":[{"title":"Which scope?"}]}}}"#;
         let ended = r#"{"type":"system","subtype":"turn_duration","uuid":"e"}"#;
         let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
         let refusal = r#"{"type":"assistant","uuid":"r","isApiErrorMessage":true,"message":{"stop_reason":"refusal","content":[]}}"#;
@@ -1341,6 +1342,7 @@ mod tests {
             (true, Claude, refusal, false),
             (true, Claude, typed, false),
             (true, Claude, "torn", false),
+            (true, Codex, question, true),
         ] {
             let fixture = Fixture::new(b"{}\n", None);
             let mut channel = fixture.open().unwrap();
@@ -1359,6 +1361,93 @@ mod tests {
             let settled = OStore::foreign_output_settled(fixture.runtime.path(), 7, Some(provider));
             assert_eq!(settled == Some(true), expected, "proven={proven} {row}");
         }
+    }
+
+    #[test]
+    fn foreign_store_judges_open_cards_delivery_start_and_damage() {
+        use crate::services::tui_o::shadow::ShadowProvider::Claude;
+        use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+        use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink};
+
+        let snapshot = r#"{"type":"file-history-snapshot","messageId":"m","snapshot":{}}"#;
+        let body = r#"{"type":"assistant","uuid":"a","message":{"id":"msg","role":"assistant","content":[{"type":"text","text":"answer"}]},"apiBlockIndex":0}"#;
+        let tool = r#"{"type":"assistant","uuid":"t","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"tool-m1","name":"Bash","input":{"command":"ls"}}]},"apiBlockIndex":0}"#;
+        let settled = |fixture: &Fixture| {
+            OStore::foreign_output_settled(fixture.runtime.path(), 7, Some(Claude)) == Some(true)
+        };
+        let spooled = |first: &str, second: &str| {
+            let fixture = Fixture::new(format!("{first}\n").as_bytes(), None);
+            let mut channel = fixture.open().unwrap();
+            channel.segment_max = 1;
+            channel.attach_source(&fixture.source).unwrap();
+            let mut capture = SourceCapture::open(fixture.source.clone(), 0).unwrap();
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            fixture.grow(format!("{second}\n").as_bytes());
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            (fixture, channel)
+        };
+        let excluded = |native_key: &str, reason: &str| LedgerEntry::Excluded {
+            unit_key: UnitKey {
+                channel_id: 7,
+                provider: Claude,
+                native_key: native_key.into(),
+                kind: UnitKind::Tool,
+            },
+            reason: reason.into(),
+            settled_coord: None,
+        };
+
+        let (fixture, mut channel) = spooled(snapshot, tool);
+        channel
+            .append_ledger(excluded("m1:0", "tool_call_card"))
+            .unwrap();
+        let open_card = settled(&fixture);
+        channel
+            .append_ledger(excluded("m1:0#card", "tool_card_empty"))
+            .unwrap();
+        let closed_card = settled(&fixture);
+
+        let (fixture, mut channel) = spooled(body, snapshot);
+        let link = SourceLink {
+            source: fixture.source.clone(),
+            seq: 1,
+            parent: None,
+            committed_at: Utc::now(),
+            boundary: Boundary::Owed {
+                from: body.len() as u64 + 1,
+            },
+            hot_candidate: None,
+        };
+        let mut rotation = Rotation::default();
+        rotation.links.insert(source_key(&fixture.source), link);
+        channel.write_rotation(&rotation).unwrap();
+        let before_delivery_start = settled(&fixture);
+
+        let (fixture, _channel) = spooled("{}", "{}");
+        let intact = settled(&fixture);
+        let segments = fixture.segments();
+        set_version(&segments[0], 3);
+        set_version(&segments[1], 2);
+        let regressed = settled(&fixture);
+
+        assert_eq!(
+            [
+                ("open card", open_card),
+                ("closed card", closed_card),
+                ("body before the delivery start", before_delivery_start),
+                ("intact segments", intact),
+                ("regressing segment versions", regressed),
+            ],
+            [
+                ("open card", false),
+                ("closed card", true),
+                ("body before the delivery start", true),
+                ("intact segments", true),
+                ("regressing segment versions", false),
+            ]
+        );
     }
 
     #[test]
