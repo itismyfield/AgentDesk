@@ -112,8 +112,9 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
     }
     let (first, then) = (refused("first").await, refused("then").await);
 
-    let after = json!({"expected_revision": 1, "depends_on": ["first"]});
     let path = "/projects/code/items/then";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let after = json!({"expected_revision": revision, "depends_on": ["first"]});
     world.site.done("PATCH", path, after).await;
     ended(&then, "cancelled").await;
 
@@ -255,6 +256,30 @@ async fn the_reason_a_check_failed_reaches_the_next_attempt_pg() {
     assert_eq!(given, [vec![], vec![WHY]]);
     let earlier = &lane[1]["runs"][0]["previous"];
     assert_eq!(earlier["handle"], json!({"session": "headless"}));
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn the_third_attempt_still_sees_why_the_first_one_failed_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(FALLBACK);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "제목").await;
+    for text in ["빈 글", "초안"] {
+        let turn = world.turn().await;
+        let report = json!({"status": "ok", "outputs": {"doc": {"text": text}}});
+        world.report(&turn, report).await;
+    }
+    let turn = world.turn().await;
+    let work = world.write(&turn).await;
+    assert_eq!(reasons(&work), ["제목이 빠졌습니다"]);
+    let earlier = work["earlier"].as_array().unwrap().iter();
+    let earlier: Vec<_> = earlier
+        .map(|by| (&by["attempt"], &by["failures"][0]["reasons"][0]))
+        .collect();
+    let (first, second) = (json!("초안이 빠졌습니다"), json!("제목이 빠졌습니다"));
+    assert_eq!(earlier, [(&json!(1), &first), (&json!(2), &second)]);
+    world.steps("code", "fix").await;
     world.close(server).await;
 }
 
@@ -472,7 +497,10 @@ async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
     for id in ["code", "tools"] {
         world.project(id, headless()).await;
     }
-    let bare = |body: &mut Value| body["project"]["umbrella_issue"] = Value::Null;
+    let bare = |body: &mut Value| {
+        body["project"]["repo"] = Value::Null;
+        body["project"]["umbrella_issue"] = Value::Null;
+    };
     world.shaped("alone", headless(), bare).await;
     assert!(world.sync("OPEN", "", "").await.is_empty());
     for (from, to, parent, changed) in [

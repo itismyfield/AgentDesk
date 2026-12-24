@@ -147,7 +147,7 @@ const ENTRIES: &str = concat!(
      ORDER BY q.created_at DESC, q.request_id DESC LIMIT $5"
 );
 
-const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+pub const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 pub async fn page(
     pool: &PgPool,

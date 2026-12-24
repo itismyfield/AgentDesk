@@ -77,7 +77,7 @@ pub async fn stop_active_turn_with_outcome(
     cleanup_policy: TmuxCleanupPolicy,
     reason: &str,
 ) -> StopOutcome {
-    let target = StopTarget::for_token(token);
+    let target = StopTarget::for_token(provider, token);
     stop_active_turn_on(&target, provider, token, cleanup_policy, reason).await
 }
 
@@ -89,9 +89,12 @@ pub async fn stop_active_turn_on(
     reason: &str,
 ) -> StopOutcome {
     let interrupt_outcome = match target {
-        StopTarget::Process => {
-            interrupt_process_backend_turn(provider, token.child_pid_value(), reason)
-        }
+        StopTarget::Process => Some(interrupt_process_backend_turn(
+            provider,
+            token.child_pid_value(),
+            reason,
+        )),
+        StopTarget::Recorded => None,
         StopTarget::Refused { name, refusal } => {
             tracing::warn!(
                 %name,
@@ -100,11 +103,13 @@ pub async fn stop_active_turn_on(
                 reason,
                 "stop interrupt refused: no owned execution target"
             );
-            stop_host::not_sent()
+            None
         }
     };
     let cleanup = cancel_active_token_on(Some(target), token, cleanup_policy, reason);
-    if matches!(target, StopTarget::Process) && !cleanup_policy.should_cleanup_tmux() {
+    if let Some(interrupt_outcome) = interrupt_outcome
+        && !cleanup_policy.should_cleanup_tmux()
+    {
         hard_stop_unresponsive_process_backend_turn(provider, token, &interrupt_outcome, reason)
             .await;
     }
@@ -127,7 +132,7 @@ fn cancel_active_token_on(
     let child_pid = token.child_pid_value();
     let has_tmux_session = target.map_or_else(
         || token.tmux_session_name().is_some(),
-        |target| !matches!(target, StopTarget::Process),
+        |target| !target.reaches_legacy_host(),
     );
     if !has_tmux_session
         && cleanup_policy.should_cleanup_tmux()

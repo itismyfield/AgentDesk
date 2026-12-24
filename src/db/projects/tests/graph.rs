@@ -84,11 +84,12 @@ async fn a_running_item_moves_whole_or_not_at_all_pg() {
     lab.add("from", "second", &["first"]).await.unwrap();
     lab.add("from", "third", &["second"]).await.unwrap();
     let running = lab.start(first.uid, "check", "").await;
+    let revision = lab.view("from", "first").await.item.revision;
     let go = |with: &[&str], dry_run| {
         let wanted = Move {
             to_project: "to".to_owned(),
             with: with.iter().map(|id| id.to_string()).collect(),
-            expected_revision: Some(1),
+            expected_revision: Some(revision),
             reason: "시험".to_owned(),
             dry_run,
             ..Move::default()
@@ -116,7 +117,7 @@ async fn a_running_item_moves_whole_or_not_at_all_pg() {
     let pass = json!({"status": "ok", "measures": {"score": 9}});
     assert!(lab.report(&running, pass).await.0);
     let moved = lab.view("to", "first").await;
-    assert_eq!(moved.board_stage.as_deref(), Some("ship"));
+    assert_eq!(moved.item.board_stage, "ship");
     assert_eq!(
         lab.view("to", "second").await.item.status,
         ItemStatus::Ready
@@ -141,7 +142,7 @@ async fn an_item_leaves_ended_followers_behind_and_both_histories_say_so_pg() {
     }
     let wanted = Move {
         to_project: "to".to_owned(),
-        expected_revision: Some(1),
+        expected_revision: Some(lab.view("from", "first").await.item.revision),
         reason: "시험".to_owned(),
         ..Move::default()
     };
@@ -168,7 +169,8 @@ async fn a_started_item_keeps_what_it_started_with_until_repinned_pg() {
         .await
         .unwrap();
     let body = json!({"body": "새 본문"}).as_object().unwrap().clone();
-    control::patch(&lab.pool, &lab.workspaces, ("doc", "a"), 1, body, ME)
+    let revision = lab.view("doc", "a").await.item.revision;
+    control::patch(&lab.pool, &lab.workspaces, ("doc", "a"), revision, body, ME)
         .await
         .unwrap();
     let old = lab.view("doc", "a").await.item;
@@ -253,9 +255,17 @@ async fn a_new_unmet_predecessor_takes_back_a_reservation_but_not_a_running_run_
             .as_object()
             .unwrap()
             .clone();
-        control::patch(&lab.pool, &lab.workspaces, ("film", id), 1, needs, ME)
-            .await
-            .unwrap();
+        let revision = lab.view("film", id).await.item.revision;
+        control::patch(
+            &lab.pool,
+            &lab.workspaces,
+            ("film", id),
+            revision,
+            needs,
+            ME,
+        )
+        .await
+        .unwrap();
     }
     let taken = get(&lab.pool, reserved.id).await.unwrap().outcome;
     assert_eq!(taken, Some(Outcome::NotStarted));

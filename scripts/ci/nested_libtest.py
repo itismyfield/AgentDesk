@@ -19,6 +19,8 @@ import rust_test_sources as sources
 
 MODES = {"inherited", "null", "captured", "file", "piped"}
 ID = re.compile(r"\w+(?:::\w+)+\Z")
+MODULE_EDGE = re.compile(r"(?<![A-Za-z_])(?:mod(?=\s|/[/*])(?!\s+[A-Za-z_][A-Za-z0-9_]*\s*\{)"
+                         r"(?:\s+[A-Za-z_][A-Za-z0-9_]*\s*;)?|include\s*[!/])")
 
 
 def _object(pairs):
@@ -226,9 +228,22 @@ def names_child(compact: str, text: str, name: str) -> bool:
                                + re.escape(json.dumps("::" + leaf)) + r'\);', text)))
 
 
+def through_last_module_edge(text: str) -> str:
+    end = 0
+    for edge in MODULE_EDGE.finditer(text):
+        if not edge.group().endswith(";"):
+            return text
+        end = edge.end()
+    return text[:end]
+
+
 class _Library:
-    def __init__(self, root: Path, manifest: Path, lib_root: Path):
-        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent)
+    def __init__(self, root: Path, manifest: Path, lib_root: Path, declared: frozenset[Path]):
+        def read(path):
+            text = path.read_text("utf-8")
+            return text if path in declared else through_last_module_edge(text)
+
+        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent, read=read)
         self.linux = sources.platform_split(inventory, "linux", sources.default_features(manifest.parent))[0]
         self.tests = inventory.tests
 
@@ -243,11 +258,12 @@ class _Library:
 
 def check(root: Path, path: Path | None = None) -> list[str]:
     children = declarations(root, path)
-    libraries = [_Library(root, manifest, lib_root)
+    retain = frozenset(item["source"] for child in children for item in (child, *child["calls"]))
+    declared_files = frozenset((root / rel).resolve() for rel in retain)
+    libraries = [_Library(root, manifest, lib_root, declared_files)
                  for manifest, lib_root in sources.workspace_lib_roots(root).values()]
     errors = []
     cache = SourceCache(root)
-    retain = frozenset(item["source"] for child in children for item in (child, *child["calls"]))
     calls, declared = source_calls(root, cache, retain=retain), {}
     for child in children:
         name = child["id"]

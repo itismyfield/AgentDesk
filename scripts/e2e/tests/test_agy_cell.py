@@ -63,9 +63,10 @@ class Cell:
         index = next(i for i, row in enumerate(self.inputs) if row[0] == after)
         sent = self.inputs[index][1]
         rows = []
-        for delay, offset, content in self.replies(index, self.inputs[index][2]):
+        for delay, offset, content, *edited in self.replies(index, self.inputs[index][2]):
             if self.now >= sent + delay:
-                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content})
+                rows.append({"id": str(int(after) + offset), "channel_id": channel, "author": {"id": BOT}, "content": content,
+                             "edited_timestamp": edited[0] if edited else None})
         return rows
 
     def local(self, url, deadline):
@@ -98,9 +99,11 @@ def good(index, prompt):
 
 class E65Verdict(unittest.TestCase):
     def test_recorded_short_long_short_sequence_passes_with_every_evidence(self):
-        result = Cell(good).run()
-        self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
-        self.assertEqual(result["tool_observation"], "unobserved")
+        one_poll = lambda i, p: [(1, n, part) for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
+        for replies in (good, one_poll):
+            result = Cell(replies).run()
+            self.assertEqual((result["status"], result["transmissions"], result["reasons"]), ("PASS", 3, {}))
+            self.assertEqual(result["tool_observation"], "unobserved")
 
     def test_false_pass_paths_are_reasons(self):
         lost = lambda i, p: [good(i, p)[0], good(i, p)[2]] if i == 1 else good(i, p)
@@ -108,11 +111,12 @@ class E65Verdict(unittest.TestCase):
         two = lambda i, p: [(1, 1, "\n".join(long_parts("r1")[:2])), (3, 3, long_parts("r1")[2])] if i == 1 else good(i, p)
         late = lambda i, p: good(i, p) + [(5, 7, p.rsplit(" ", 1)[-1])] if i == 2 else good(i, p)
         unfixed = lambda i, p: good(i, p) + [(4, 1, long_parts("r1")[0] + " ")] if i == 1 else good(i, p)
+        edited = lambda i, p: [(1, n, part, "2026-12-24T06:42:01.100000+00:00") for n, part in enumerate(long_parts("r1"), 1)] if i == 1 else good(i, p)
         no_footer = lambda i, p: [(1, 1, p.rsplit(" ", 1)[-1])] if i == 0 else good(i, p)
         cases = [(Cell(lost), "L", "reassembly_mismatch"), (Cell(duplicated), "L", "duplicate_body"),
                  (Cell(two), "L", "not_split_into_three"), (Cell(late), "T2", "late_body"),
                  (Cell(unfixed, busy=6), "L", "early_fragments_not_fixed"), (Cell(no_footer), "T1", "timeout"),
-                 (Cell(good, busy=99), "T1", "mailbox_not_idle"),
+                 (Cell(edited), "L", "early_fragments_not_fixed"), (Cell(good, busy=99), "T1", "mailbox_not_idle"),
                  (Cell(good, session=lambda i: f"s{i}"), "scenario", "conversation_not_continued"),
                  (Cell(good, session=lambda i: None), "scenario", "conversation_not_continued"),
                  (Cell(good, nonce_after="n2"), "scenario", "instance_restarted_or_unobserved")]
