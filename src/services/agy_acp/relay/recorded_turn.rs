@@ -926,8 +926,8 @@ impl super::Spec {
     }
 }
 
-pub fn last_model_options() -> Option<ModelOptions> {
-    let relays = std::fs::read_dir(crate::config::runtime_root()?.join("ar")).ok()?;
+pub fn last_model_options(runtime_root: &Path) -> Option<ModelOptions> {
+    let relays = std::fs::read_dir(runtime_root.join("ar")).ok()?;
     let mut specs: Vec<_> = relays
         .flatten()
         .filter_map(|relay| {

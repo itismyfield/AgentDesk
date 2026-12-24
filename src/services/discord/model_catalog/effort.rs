@@ -43,7 +43,8 @@ pub(in crate::services::discord) fn codex_supported_efforts(
 pub(in crate::services::discord) fn agy_supported_efforts(
     model: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let options = crate::services::agy_acp::relay::launch::last_model_options()
+    let options = crate::config::runtime_root()
+        .and_then(|root| crate::services::agy_acp::relay::launch::last_model_options(&root))
         .ok_or("agy가 알려 온 모델 목록이 아직 없습니다. 대화를 한 번 한 뒤 다시 골라 주세요.")?;
     let offered = options.efforts(model);
     if offered.is_empty() {
