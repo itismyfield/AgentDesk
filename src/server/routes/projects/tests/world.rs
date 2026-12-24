@@ -30,7 +30,7 @@ use crate::db::decisions::requests::{
 use crate::db::postgres::connect_test_pool_with_max_connections;
 use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
 use crate::github::GitHubAdapter;
-use crate::github::sync::sync_github_issues_for_repo_pg_with_adapter;
+use crate::github::sync::sync_projects_with_adapter;
 use crate::server::routes::queue_api;
 use crate::services::discord::decisions::{ask_for_run, followup};
 use crate::services::discord::internal_api::with_scoped_for_tests;
@@ -202,9 +202,10 @@ impl GitHubAdapter for GitHub {
                 }
             }
         }
+        let children = json!({"pageInfo": {"hasNextPage": false}, "nodes": [child]});
         let issue = json!({
-            "id": format!("I{}", field("number=")), "parent": parent,
-            "subIssues": {"nodes": [child]}});
+            "id": format!("I{}", field("number=")), "parent": parent, "title": "묶음",
+            "state": "OPEN", "subIssues": children});
         let reply = json!({"data": {"repository": {"issue": issue}}});
         Box::pin(async move { Ok(reply.to_string()) })
     }
@@ -237,6 +238,7 @@ pub(super) struct World {
     turns: UnboundedReceiver<Turn>,
     port: u16,
     _root: TestEnvVarGuard,
+    _gh: TestEnvVarGuard,
     _live: TestLiveGuard,
 }
 
@@ -288,6 +290,8 @@ impl World {
         let tools = tempfile::tempdir().unwrap();
         let root = "AGENTDESK_ROOT_DIR";
         let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
+        let gh = tools.path().join("no-gh");
+        let gh = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_GH_PATH", &gh);
         let worker = tools.path().join("worker.py");
         std::fs::write(&worker, WORKER).unwrap();
         std::fs::set_permissions(&worker, Permissions::from_mode(0o755)).unwrap();
@@ -352,6 +356,7 @@ impl World {
             turns,
             port,
             _root: root,
+            _gh: gh,
             _live: live,
         }
     }
@@ -683,7 +688,8 @@ impl World {
         let child = json!({
             "number": 7, "title": "초안", "body": self.body, "state": state,
             "repository": {"nameWithOwner": REPO},
-            "labels": {"nodes": [{"name": "priority:P1"}]},
+            "labels": {"nodes": [{"name": "priority:P1"}]}, "assignees": {"nodes": []},
+            "closedByPullRequestsReferences": {"nodes": []}, "mentions": {"nodes": []},
             "comments": {"nodes": comments},
             "timelineItems": {"nodes": [
                 {"__typename": event, "createdAt": at, "closer": self.closer}]}});
@@ -692,9 +698,8 @@ impl World {
             parent: self.parent,
             changed: Mutex::default(),
         };
-        let synced =
-            sync_github_issues_for_repo_pg_with_adapter(&self.site.pool, REPO, &[], &github);
-        synced.await.unwrap();
+        let workspaces = &self.site.config.workspaces;
+        sync_projects_with_adapter(&self.site.pool, workspaces, None, &github).await;
         github.changed.into_inner().unwrap()
     }
 }
