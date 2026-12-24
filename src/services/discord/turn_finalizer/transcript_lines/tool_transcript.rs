@@ -76,6 +76,37 @@ impl AgentCall {
     }
 }
 
+#[derive(Clone, Default)]
+struct ToolTimes(BTreeMap<String, (Option<DateTime<Utc>>, Option<u64>)>);
+
+impl ToolTimes {
+    fn observe(&mut self, record: &Value) {
+        for block in blocks(record).filter(|block| block["type"] == "tool_use") {
+            if let Some(span) = tool_id(&block["id"]) {
+                self.0
+                    .entry(span.to_owned())
+                    .and_modify(|times| *times = (None, None))
+                    .or_insert_with(|| (claude_transcript_line_timestamp(record), None));
+            }
+        }
+        for (span, _) in tool_results(record) {
+            if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
+                *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
+            }
+        }
+    }
+
+    fn apply(&self, events: &mut [SessionTranscriptEvent]) {
+        for event in events {
+            if !matches!(event.tool_name.as_deref(), Some("Agent" | "Task"))
+                && let Some((_, ran)) = event.span_id.as_ref().and_then(|span| self.0.get(span))
+            {
+                event.exec_ms = *ran;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ClaudeTools {
     session: String,
@@ -83,6 +114,7 @@ struct ClaudeTools {
     through: Option<DateTime<Utc>>,
     calls: BTreeMap<String, AgentCall>,
     other_origins: BTreeMap<String, Option<String>>,
+    times: ToolTimes,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
@@ -341,6 +373,7 @@ impl ClaudeTools {
             return true;
         }
         self.through = self.through.max(claude_transcript_line_timestamp(record));
+        self.times.observe(record);
         if record["type"] == "user" {
             self.observe_results(record);
         }
@@ -366,6 +399,7 @@ impl ClaudeTools {
         *remaining -= limit;
         let mut read = BufReader::new(file.take(limit));
         let mut events = Vec::new();
+        let mut times = ToolTimes::default();
         let mut seen = BTreeSet::new();
         let mut first = true;
         let mut line = Vec::new();
@@ -384,11 +418,12 @@ impl ClaudeTools {
                 return None;
             }
             first = false;
-            if row["type"] == "assistant"
+            if (row["type"] == "assistant" || row["type"] == "user")
                 && child_parent(&row).is_ok_and(|id| id.is_none_or(|span| span == parent))
                 && claude_transcript_line_timestamp(&row)
                     .is_some_and(|at| (launched..=through).contains(&at))
             {
+                times.observe(&row);
                 let room = MAX_CHILD_TOOLS.saturating_sub(events.len());
                 events.extend(
                     Self::child_tools(self.started_at, parent, &row, false)
@@ -397,6 +432,7 @@ impl ClaudeTools {
                 );
             }
         }
+        times.apply(&mut events);
         let now = open_child(&path)?;
         let after = now.metadata().ok()?;
         let after_identity =
@@ -410,6 +446,7 @@ impl ClaudeTools {
     }
 
     fn attach(mut self, transcript: &Path, events: &mut Vec<SessionTranscriptEvent>) {
+        self.times.apply(events);
         if self.calls.is_empty() {
             return;
         }
@@ -449,6 +486,7 @@ impl ClaudeTools {
                 if old.parent_span_id != event.parent_span_id {
                     old.parent_span_id = None;
                 }
+                old.exec_ms = old.exec_ms.or(event.exec_ms);
             } else if unique.len() < MAX_CHILD_TOOLS {
                 positions.insert(span.clone(), unique.len());
                 unique.push(event);
@@ -547,6 +585,7 @@ impl WatcherToolState {
             through: None,
             calls: BTreeMap::new(),
             other_origins: BTreeMap::new(),
+            times: ToolTimes::default(),
             inline: Vec::new(),
         };
         Self {
