@@ -975,26 +975,75 @@ async fn tool_only_turn_is_not_sealed_as_failed() {
 #[tokio::test]
 async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     within(async {
+        let compact = |stream: &Stream| RecordedRequest {
+            prompt: "/compact",
+            ..stream.next()
+        };
         let mut stream = Stream::settled(Dialect::Agy).await;
-        let mut request = stream.next();
-        request.prompt = "/compact";
-        let key = request.key;
-        let (done, _) = stream
-            .turn(request, async |agent: &mut Agent| {
-                let id = agent.peer.request("session/prompt").await;
-                agent.end(id).await;
-            })
-            .await;
-        done.unwrap();
-        let params = stream.relay.params("session/prompt");
-        assert_eq!(
-            params[1],
-            json!({"sessionId": SESSION, "prompt": [{"type":"text","text":"/compact"}]})
+        let request = compact(&stream);
+        let steer = SteerRequest {
+            header: stream.source().1,
+            epoch: 0,
+            key: request.key,
+            message: 404,
+            original: "later input".into(),
+        };
+        let mut seen = Seen(|_: &output::RecordedPrompt| {});
+        let authority = (stream.gate.as_ref(), stream.epoch);
+        let joined = tokio::select! {
+            done = prompt_recorded(&stream.relay.launch, request, authority, &mut seen) =>
+                panic!("the open compaction ended: {done:?}"),
+            joined = async {
+                stream.agent.peer.request("session/prompt").await;
+                let epoch = records(&stream.relay)
+                    .into_iter()
+                    .filter_map(|entry| match entry.record {
+                        Record::Barrier { epoch, .. } => Some(epoch),
+                        _ => None,
+                    })
+                    .last()
+                    .unwrap();
+                let steer = SteerRequest { epoch, ..steer };
+                submit_steering(stream.relay.launch.dir(), steer, &AtomicBool::new(false))
+                    .await
+                    .unwrap()
+            } => joined,
+        };
+
+        let mut answers = Vec::new();
+        for log in [
+            None,
+            Some("[System Message]: compacting\n[End System Message]\n"),
+        ] {
+            let mut stream = Stream::settled(Dialect::Agy).await;
+            let request = compact(&stream);
+            let key = request.key;
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    let id = agent.peer.request("session/prompt").await;
+                    if let Some(log) = log {
+                        agent.say(log).await;
+                    }
+                    agent.end(id).await;
+                })
+                .await;
+            done.unwrap();
+            assert_eq!(
+                stream.relay.params("session/prompt")[1],
+                json!({"sessionId": SESSION, "prompt": [{"type":"text","text":"/compact"}]})
+            );
+            let prompt = snapshot(&stream.relay, key);
+            let (outcome, _, posts) = seal(stream.root.path(), &prompt);
+            answers.push((outcome, posts));
+        }
+        let confirmed = (
+            TerminalOutcome::Completed,
+            vec!["대화를 줄였어요".to_owned()],
         );
-        let prompt = snapshot(&stream.relay, key);
-        let (outcome, _, posts) = seal(stream.root.path(), &prompt);
-        assert_eq!(outcome, TerminalOutcome::Completed);
-        assert_eq!(posts, ["대화를 줄였어요"]);
+        assert_eq!(
+            (joined, answers),
+            (false, vec![confirmed.clone(), confirmed])
+        );
     })
     .await;
 }

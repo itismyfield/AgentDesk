@@ -321,10 +321,6 @@ mod tests {
         let compact = HeadlessTurnReservation::agy_compact(&shared, channel)
             .await
             .unwrap();
-        assert_eq!(
-            compact.recorded_input("[User: Alice (ID: 7)] /compact".into(), || "policy".into()),
-            ("/compact".to_string(), String::new())
-        );
         let ordinary = router::reserve_headless_turn();
         let (guard, _token) =
             router::claim_reserved_headless_turn(&shared, channel, owner, &ordinary, None)

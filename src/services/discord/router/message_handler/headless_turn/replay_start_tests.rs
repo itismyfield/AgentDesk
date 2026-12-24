@@ -280,6 +280,77 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
     });
 }
 
+#[test]
+fn agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::agy_compact_without_a_conversation_keeps_waiting_files_and_the_clear_mark_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::services::tui_o::{ownership, writer::agy_delivery::record_custody_scan};
+        let channel = ChannelId::new(1_090_702);
+        let provider = ProviderKind::Antigravity;
+        let host = Host::with_provider(&[channel], provider.clone()).await;
+        let boot = crate::services::discord::catch_up::classification_order_tests::agy_boot(
+            channel.get(),
+            "book",
+        );
+        let hosts =
+            crate::config::session_hosts::force_for_test(Some("book"), &[(channel.get(), "book")]);
+        ownership::gate(provider.as_str()).acquired();
+        record_custody_scan(host.root.path(), [channel.get()]);
+        host.shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        let waiting = vec!["waiting-file".to_owned()];
+        {
+            let mut core = host.shared.core.lock().await;
+            let session = core.sessions.get_mut(&channel).unwrap();
+            session.pending_uploads = waiting.clone();
+            session.cleared = true;
+        }
+        let compact = HeadlessTurnReservation::agy_compact(&host.shared, channel)
+            .await
+            .unwrap();
+        let result = start_reserved_headless_turn_with_owner(
+            host.shared.http.cached_serenity_ctx.get().unwrap(),
+            channel,
+            "/compact",
+            "caller",
+            UserId::new(7),
+            &host.shared,
+            "test-token",
+            None,
+            None,
+            None,
+            None,
+            compact,
+        )
+        .await;
+        {
+            let core = host.shared.core.lock().await;
+            let session = &core.sessions[&channel];
+            assert_eq!(
+                (&session.pending_uploads, session.cleared),
+                (&waiting, true),
+                "{result:?}"
+            );
+        }
+        assert!(
+            matches!(&result, Err(HeadlessTurnStartError::InvalidTarget(reason))
+                if reason.contains("no conversation")),
+            "{result:?}"
+        );
+        let mailbox = crate::services::discord::mailbox_snapshot(&host.shared, channel).await;
+        assert!(mailbox.cancel_token.is_none());
+        drop((hosts, boot));
+        host.close().await;
+    });
+}
+
 #[tokio::test]
 async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks() {
     use crate::services::discord::test_fixtures::{self, discord_http::MockDiscord};
