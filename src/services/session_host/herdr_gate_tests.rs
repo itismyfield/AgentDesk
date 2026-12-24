@@ -1579,6 +1579,87 @@ fn an_idle_claude_session_expires_on_the_records_claude_really_writes() {
 }
 
 #[test]
+fn idle_cleanup_catches_up_a_long_claude_transcript_in_one_proof() {
+    use crate::services::claude_tui::activity::{self, Background};
+
+    let claude = idle_claude();
+    let target = herdr_registry::registry().target(&claude.row).unwrap();
+    let channel = claude.row.owner.channel_id.parse().unwrap();
+    let initial = std::fs::read_to_string(&claude.path).unwrap();
+    let line = |row: Value| format!("{row}\n");
+    let padding = line(
+        json!({"type":"attachment","attachment":{"type":"file","content":"x".repeat(256 * 1024)}}),
+    )
+    .repeat(18);
+    let launch = |name: &str, ack: Value| {
+        line(
+            json!({"type":"assistant","timestamp":claude.at,"message":{"content":[
+            {"type":"tool_use","id":"tool","name":name,"input":{"run_in_background":true}}]}}),
+        ) + &line(
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool"}]},"toolUseResult":ack}),
+        )
+    };
+    let notice = |id: &str| {
+        line(
+            json!({"type":"user","isMeta":true,"message":{"content":format!(
+                "<task-notification><tool-use-id>tool</tool-use-id><task-id>{id}</task-id><status>completed</status></task-notification>"
+            )}}),
+        )
+    };
+    let bash = launch("Bash", json!({"backgroundTaskId":"task"}));
+    let agent = launch(
+        "Agent",
+        json!({"status":"async_launched","agentId":"worker"}),
+    );
+    let done_bash = notice("task");
+    let done_agent = notice("worker");
+    let result = line(json!({"type":"result","timestamp":claude.at,"sessionId":IDLE_CLAUDE_SID}));
+    let pending = Err("claude_child_pending");
+    let unknown = Err("claude_background_unknown");
+    for (name, prefix, suffix, expected) in [
+        ("clean", "", "", Ok(())),
+        ("late Bash", "", bash.as_str(), pending),
+        ("unfinished Bash", &bash, "", pending),
+        ("finished Bash", &bash, done_bash.as_str(), Ok(())),
+        ("finished Agent", &agent, done_agent.as_str(), Ok(())),
+        ("unreadable Agent transcript", &agent, "", unknown),
+        ("invalid record", "", "invalid\n", unknown),
+        (
+            "foreign session",
+            "",
+            "{\"sessionId\":\"other\"}\n",
+            unknown,
+        ),
+    ] {
+        activity::forget_for_tests(IDLE_CLAUDE);
+        std::fs::write(
+            &claude.path,
+            format!("{initial}{prefix}{padding}{suffix}{result}"),
+        )
+        .unwrap();
+        assert_eq!(
+            target
+                .idle_cleanup_proven(&claude.row, 360)
+                .map_err(|why| why.as_str()),
+            expected,
+            "{name}"
+        );
+        if expected != unknown {
+            let cached = activity::cached_for_channel(channel).map(|s| s.background);
+            assert_eq!(
+                cached,
+                Some(if expected.is_ok() {
+                    Background::Clear
+                } else {
+                    Background::ChildPending
+                }),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn idle_cleanup_rejects_a_runtime_id_missing_from_the_pinned_path() {
     use crate::services::tui_prompt_dedupe::{
         register_tmux_runtime_binding, runtime_binding_for_tmux_session,
