@@ -79,7 +79,9 @@ macro_rules! runs {
 macro_rules! due {
     () => {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
-         AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch)"
+         AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
+              OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
+                 AND r.evidence->'cancel' = 'true')"
     };
 }
 
@@ -813,7 +815,11 @@ pub async fn consume(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    if !lead.resource_held {
+    let cancelling_lane = lead.state != State::Reserved
+        && lead.node_id.as_deref() == Some(node)
+        && lead.agent().is_some_and(|by| by.lane.is_some())
+        && lead.evidence["cancel"] == true;
+    if !lead.resource_held && !cancelling_lane {
         let wait = tool.map_or(0, |tool| tool.batch_wait_s);
         let first = runs.iter().map(|run| run.reserved_at).min();
         let early = first.is_some_and(|first| now < first + Duration::seconds(wait.into()));

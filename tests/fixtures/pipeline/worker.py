@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 import json
+import datetime
 import os
 import pathlib
 import sys
@@ -10,7 +12,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def answer(job: dict, run: dict) -> dict | None:
     if job.get("mode") == "cancel":
-        return {"status": "failed", "reason": "중단"}
+        return {"status": "cancelled" if job["tool"] == "lane" else "failed", "reason": "중단"}
     try:
         given = HERE / f"{job['tool']}-{run['item']['id']}.answer"
         return json.loads(given.read_text(encoding="utf-8"))
@@ -40,7 +42,53 @@ def answer(job: dict, run: dict) -> dict | None:
     return {"status": "ok", "measures": {"score": 0}, "failures": [failure]}
 
 
+def record(name: str, value: dict) -> None:
+    with (HERE / f"{name}.calls").open("a", encoding="utf-8") as calls:
+        calls.write(json.dumps(value) + "\n")
+
+
+def host() -> None:
+    mode = sys.argv[1]
+    if mode == "snapshot":
+        request = json.load(sys.stdin)
+        record("lane-snapshot", request)
+        if (HERE / "host-unavailable").exists():
+            sys.exit(1)
+        next_week = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)).isoformat()
+        accounts = [dict(id=account, enabled=True, relogin=False, kind="subscription",
+                         work=False, weekly_pct=i, session_pct=0,
+                         weekly_reset_at=next_week, session_reset_at=None)
+                    for i, account in enumerate(("first", "second"))]
+        if (HERE / "host-no-accounts").exists():
+            accounts = []
+        json.dump({"order": [a["id"] for a in accounts], "accounts": accounts}, sys.stdout)
+        return
+    args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+    assert mode in ("start", "resume", "ask"), mode
+    call = {"action": mode, "args": args, "cwd": str(pathlib.Path.cwd()),
+            "pid": os.getpid(), "parent": os.getppid(),
+            "input": json.loads(pathlib.Path("input.json").read_text(encoding="utf-8"))}
+    record("lane-host", call)
+    while (HERE / "host-hold").exists():
+        time.sleep(0.01)
+    plan = json.loads((HERE / "host-plan").read_text(encoding="utf-8"))
+    if plan.get("quota") == args["--account"]:
+        sys.exit(75)
+    if mode != "ask" and plan.get("omit"):
+        return
+    if mode != "ask" and plan.get("nonfinite"):
+        pathlib.Path("result.json").write_text('{"status":"ok","outputs":{"doc":1e400}}', encoding="utf-8")
+        return
+    result = plan.get("report", {"status": "ok", "outputs": {"doc": {"text": "초안"}}})
+    if mode != "ask" and plan.get("invalid"):
+        result = {"status": "ok", "outputs": {"missing": "invalid"}}
+    pathlib.Path("result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
 def main() -> None:
+    if len(sys.argv) > 1:
+        host()
+        return
     job = json.load(sys.stdin)
     results = {}
     for run in job["runs"]:
@@ -55,6 +103,8 @@ def main() -> None:
             sys.exit(broken.read_text(encoding="utf-8"))
         result = answer(job, run)
         if result is not None:
+            if job["tool"] == "lane" and job.get("mode") == "ask":
+                result["ask_id"] = job.get("ask_id")
             results[run["run_id"]] = result
     json.dump({"results": results}, sys.stdout)
 
