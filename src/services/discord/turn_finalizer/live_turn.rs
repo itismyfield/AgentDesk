@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -31,6 +32,8 @@ type SharedSlot = Arc<Mutex<Option<Slot>>>;
 type States = HashMap<(usize, u64), State>;
 
 static LIVE: LazyLock<Mutex<States>> = LazyLock::new(Mutex::default);
+static NEXT_REVISION: LazyLock<AtomicU64> =
+    LazyLock::new(|| AtomicU64::new(chrono::Utc::now().timestamp_micros().unsigned_abs()));
 
 #[derive(Default)]
 struct State {
@@ -228,7 +231,7 @@ impl Run {
             Some(slot) => slot,
             None => {
                 let range = (self.start, self.end);
-                let revision = chrono::Utc::now().timestamp_micros().unsigned_abs();
+                let revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
                 Slot {
                     seen: seen.clone(),
                     run: Run {
@@ -248,7 +251,7 @@ impl Run {
             return Err("running turn source changed".into());
         }
         if slot.fold.size() != size {
-            slot.revision += 1;
+            slot.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
             slot.marks.push((slot.revision, slot.fold.size().0));
         }
         slot.run.end = end;
