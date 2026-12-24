@@ -137,21 +137,12 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     };
     let barrier = open_barriers.get(&channel_id).map(|r| r.barrier);
     let frontier = Phase2Frontier::new(barrier, last_bot_response_id);
-    let mut phase2_checkpoint = frontier.scan_checkpoint(live_checkpoint);
-    let phase2_prior = catch_up_retry_prior(
-        shared,
-        channel_id,
-        consumed_retry_states_this_cycle.get(&channel_id).copied(),
-    );
-    if let Some(hold) = phase2_prior.filter(|state| state.is_exhausted_hold()) {
-        phase2_checkpoint = Some(hold.checkpoint);
-    }
-    let phase2_checkpoint_start = phase2_checkpoint;
+    let phase2_checkpoint = frontier.scan_checkpoint(live_checkpoint);
     let mut progress = recovery::Unanswered {
         frontier,
         checkpoint: phase2_checkpoint,
         read_through: phase1_read_through.get(&channel_id).copied(),
-        consumed_retry: consumed_retry_states_this_cycle.get(&channel_id).copied(),
+        checkpoint_start: phase2_checkpoint,
         retry_after: None,
         stats: Phase2RecoveryStats {
             returned: recent.len(),
@@ -159,7 +150,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             ..Default::default()
         },
     };
-    recovery::recover_messages(
+    let phase2_prior = recovery::recover_messages(
         context,
         channel_id,
         &mut channel_scan,
@@ -167,7 +158,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         recovery::History {
             scanned: &recent,
             delivered: shared_delivered_ids,
-            retry: phase2_prior,
+            consumed_retry: consumed_retry_states_this_cycle.get(&channel_id).copied(),
         },
         unanswered_slice.iter().rev(),
         recovery::Phase::Unanswered(&mut progress),
@@ -176,6 +167,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     let recovery::Unanswered {
         frontier,
         checkpoint: phase2_checkpoint,
+        checkpoint_start: phase2_checkpoint_start,
         retry_after: phase2_retry_after,
         stats,
         ..

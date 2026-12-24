@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct History<'a> {
     pub(super) scanned: &'a [serenity::Message],
     pub(super) delivered: HashSet<u64>,
-    pub(super) retry: Option<CatchUpRetryState>,
+    pub(super) consumed_retry: Option<CatchUpRetryState>,
 }
 
 #[derive(Default)]
@@ -21,7 +21,7 @@ pub(super) struct Unanswered {
     pub(super) frontier: Phase2Frontier,
     pub(super) checkpoint: Option<u64>,
     pub(super) read_through: Option<u64>,
-    pub(super) consumed_retry: Option<CatchUpRetryState>,
+    pub(super) checkpoint_start: Option<u64>,
     pub(super) retry_after: Option<u64>,
     pub(super) stats: Phase2RecoveryStats,
 }
@@ -63,12 +63,12 @@ impl Phase<'_> {
                     p.frontier.seal(mid);
                     p.frontier.retry_after(p.scan_checkpoint, mid)
                 };
-                (cursor, history.retry, "phase1")
+                (cursor, history.consumed_retry, "phase1")
             }
             Self::Unanswered(p) => {
                 p.frontier.seal(mid);
                 let cursor = p.frontier.retry_cursor(p.checkpoint);
-                let mut prior = p.consumed_retry;
+                let mut prior = history.consumed_retry;
                 if reason == Block::Utility && p.read_through.is_none_or(|read| mid > read) {
                     let retry = CatchUpRetryState {
                         phase2_range: Some((mid, history.scanned[0].id.get())),
@@ -199,7 +199,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     history: History<'_>,
     messages: impl Iterator<Item = &'m serenity::Message> + Clone,
     mut phase: Phase<'_>,
-) {
+) -> Option<CatchUpRetryState> {
     let CatchUpDeps {
         api,
         shared,
@@ -233,6 +233,17 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     scan.merge_dispatched(&mut arms, &mut known);
     injected.log_hits(name, channel_id, messages.clone().map(|m| m.id.get()));
     let consumed = consumed_commands::read(provider, channel_id);
+    let retry = match &mut phase {
+        Phase::Checkpoint(_) => history.consumed_retry,
+        Phase::Unanswered(p) => {
+            let prior = catch_up_retry_prior(shared, channel_id, history.consumed_retry);
+            if let Some(hold) = prior.filter(|s| s.is_exhausted_hold()) {
+                p.checkpoint = Some(hold.checkpoint);
+            }
+            p.checkpoint_start = p.checkpoint;
+            prior
+        }
+    };
     let capacity = catch_up_remaining_queue_capacity(match phase {
         Phase::Checkpoint(_) => mailbox_snapshot(shared, channel_id)
             .await
@@ -247,14 +258,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         messages.clone().map(|m| m.id.get()).collect(),
     )
     .await;
-    let reference = catch_up_message_age_reference_time(
-        context.scan_wall_time,
-        context.scan_instant,
-        history.retry,
-    );
-    let hold_expired = history
-        .retry
-        .is_some_and(|s| s.hold_expired_at(context.scan_instant));
+    let reference =
+        catch_up_message_age_reference_time(context.scan_wall_time, context.scan_instant, retry);
+    let hold_expired = retry.is_some_and(|s| s.hold_expired_at(context.scan_instant));
     for msg in messages {
         let mid = msg.id.get();
         if let Phase::Unanswered(p) = &mut phase
@@ -327,8 +333,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     && p.recovery_after.is_some_and(|after| mid > after);
                 let limit = if held {
                     phase1_sweep::RECOVERY_WINDOW
-                } else if history
-                    .retry
+                } else if retry
                     .and_then(|s| s.phase2_range)
                     .is_some_and(|(a, b)| (a..=b).contains(&mid))
                 {
@@ -427,7 +432,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                                 (age_secs, max_age_secs),
                                 notify_if_unrecorded
                                     && command != TextCommandEvidence::ReplierUnknown,
-                                history.retry,
+                                retry,
                             )
                             .await
                     {
@@ -443,7 +448,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 Phase::Unanswered(p) => {
                     if outcome == CatchUpClassification::TooOld {
                         if p.frontier.can_durably_settle(mid)
-                            && record_exhausted_hold_expiry(api, shared, history.retry, msg)
+                            && record_exhausted_hold_expiry(api, shared, retry, msg)
                                 .await
                                 .is_some()
                         {
@@ -537,4 +542,5 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             }
         }
     }
+    retry
 }

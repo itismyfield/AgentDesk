@@ -182,7 +182,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         },
         ..Default::default()
     };
-    recovery::recover_messages(
+    let retry_state = recovery::recover_messages(
         context,
         channel_id,
         &mut channel_scan,
@@ -190,7 +190,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         recovery::History {
             scanned: &messages,
             delivered: shared_delivered_ids,
-            retry: retry_state,
+            consumed_retry: retry_state,
         },
         messages.iter(),
         recovery::Phase::Checkpoint(&mut progress),
