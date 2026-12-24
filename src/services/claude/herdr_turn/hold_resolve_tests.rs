@@ -338,4 +338,14 @@ fn an_expired_hold_ends_only_after_the_composer_was_emptied() {
         InputRun::Applied
     });
     assert_eq!((run, sends.get()), (InputRun::Applied, 1));
+
+    let mut entered = hold("entered", SendOutcome::InFlight, &path);
+    entered.outcome_at = Some(entered.recorded_at.clone());
+    write(&entered).unwrap();
+    let ports = Fake::default();
+    assert_eq!(
+        resolve("hold-session", "entered", &ports),
+        Ok(Verdict::Clear(Some(Disposition::Undelivered)))
+    );
+    assert_eq!(ports.clears.get(), 0);
 }
