@@ -53,6 +53,7 @@ where
         key: request.session_key.clone(),
         nonce: request.execution_nonce.clone(),
         reason: reason.into(),
+        idle: false,
         verify_by_pane: false,
         started: std::time::Instant::now(),
     };
