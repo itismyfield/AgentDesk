@@ -1113,6 +1113,123 @@ mod placement {
         exercise("channel", false, false).await;
     }
 
+    #[tokio::test]
+    async fn routine_unavailable_node_records_disposition() {
+        use crate::server::routine_runtime::is_local_routine;
+        use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let f = Fixture::new("8484031").await;
+        let scripts = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        let bot = register_inject_runtime(&registry, &[8484031], None).await;
+        let mut state = conditional_state(f.pool.clone(), scripts.path());
+        state.health_registry = Some(registry.clone());
+        state.cluster_instance_id = Some("mac-b".into());
+        let config = Arc::make_mut(&mut state.config);
+        config.cluster.enabled = true;
+        config.cluster.instance_id = state.cluster_instance_id.clone();
+        config.cluster.gateway_preferred_instance_id = state.cluster_instance_id.clone();
+        config.agents = serde_json::from_value(json!([{"id":"custody-agent","name":"fixture",
+            "channels":{"claude":{"id":f.channel,"runtime":"tui","o_home":"mac-a"}}}]))
+        .unwrap();
+        config.tui_o = serde_json::from_value(json!({"writer":{"all_tui":true}})).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(config).unwrap());
+        crate::config_live_reload::install(config.clone());
+        sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), capabilities=capabilities-'execution_capacity', effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
+            .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
+        sqlx::query(
+            "UPDATE agents SET discord_channel_cc=discord_channel_id WHERE id='custody-agent'",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let gateway =
+            crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+        let store = super::super::helpers::routine_store(&state).unwrap();
+        let app = conditional_router(state.clone());
+        let peer = "100.64.0.1:1";
+        let (status, _, created) = conditional_request(&app, "POST", "/api/routines", peer,
+            r#"{"agent_id":"custody-agent","execution_mode":"channel","script_ref":"run.js","hook":true,"next_due_at":"2000-01-01T00:00:00Z"}"#).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let hook = created["hook"]["path"].as_str().unwrap();
+        let manual = format!("/api/routines/{id}/run-now");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file.reopen().unwrap()))
+            .finish();
+        let _logs = tracing::subscriber::set_default(subscriber);
+        let events = || {
+            std::fs::read_to_string(file.path())
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains("routine placement disposition"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let cluster = ClusterRuntime::test_node("mac-b", true);
+        let local = |candidate| is_local_routine(&store, &cluster, Some(&registry), candidate);
+        let claim = || store.claim_placed_due_runs(1, local);
+        let worker = ClusterRuntime::test_node("mac-a", false);
+        let on_worker = |candidate| is_local_routine(&store, &worker, Some(&registry), candidate);
+        let agent = Some("custody-agent".into());
+        assert!(
+            on_worker((id.into(), agent, Some("channel".into())))
+                .await
+                .unwrap()
+        );
+        let script = (id.into(), None, Some("script".into()));
+        assert!(!on_worker(script).await.unwrap());
+        assert!(claim().await.unwrap().is_empty());
+        assert!(events().is_empty());
+        sqlx::query("UPDATE worker_nodes SET last_heartbeat_at=NOW()-INTERVAL '10 minutes' WHERE instance_id='mac-a'")
+            .execute(&f.pool).await.unwrap();
+        assert!(claim().await.unwrap().is_empty());
+        for path in [manual.as_str(), hook] {
+            let (status, _, body) =
+                conditional_request(&app, "POST", path, peer, r#"{"body":"private-probe"}"#).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"], "routine execution node unavailable");
+        }
+        state.cluster_instance_id = None;
+        let unconfigured = conditional_router(state);
+        let rejected = conditional_request(&unconfigured, "POST", &manual, peer, "").await;
+        assert_eq!(rejected.0, StatusCode::CONFLICT);
+        let row = store.get_routine(id).await.unwrap().unwrap();
+        assert_eq!(
+            row.next_due_at,
+            Some("2000-01-01T00:00:00Z".parse().unwrap())
+        );
+        assert!(row.in_flight_run_id.is_none() && store.list_runs(id, 1).await.unwrap().is_empty());
+        let actual = events();
+        assert_eq!(actual.len(), 4, "{actual:?}");
+        for (line, (entry, reason, outcome)) in actual.iter().zip([
+            ("scheduled", "execution_target_unavailable", "waiting"),
+            ("manual", "execution_target_unavailable", "rejected"),
+            ("hook", "execution_target_unavailable", "rejected"),
+            ("manual", "local_instance_unconfigured", "rejected"),
+        ]) {
+            let fields = [
+                ("routine_id", id),
+                ("entry_path", entry),
+                ("reason", reason),
+                ("disposition", outcome),
+            ];
+            for (key, value) in fields {
+                let field = format!("{key}={value}");
+                assert!(line.split_whitespace().any(|word| word == field), "{line}");
+            }
+            assert!(
+                !line.contains("private-probe") && !line.contains(hook.rsplit('/').next().unwrap())
+            );
+        }
+        gateway.unlock().await.unwrap();
+        f.finish().await;
+    }
+
     async fn exercise(mode: &str, hook: bool, assigned: bool) {
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
