@@ -269,7 +269,9 @@ def up_status(output):
             continue
         if not isinstance(value, dict):
             break
-        status, reason = value.get("status"), value.get("reason")
+        status, reason, code = value.get("status"), value.get("reason"), value.get("child_exit")
+        if status == "FAILED" and reason is None and type(code) is int:
+            reason = f"child_exit={code}"
         return (status if isinstance(status, str) else None, reason if isinstance(reason, str) else None)
     return None, None
 
@@ -283,6 +285,14 @@ def _send_frame(child, frame, *, admission=False):
             child.stdin.close()
         if not admission or child.poll() is None:
             raise
+
+
+def _keep_exit_evidence(config, instance_id, status, reason):
+    log, results = Path.home() / ".adk/dev/instances" / instance_id / "logs/dcserver.stdout.log", config["state_dir"] / "results"
+    with suppress(OSError):
+        results.mkdir(mode=0o700, exist_ok=True)
+        shutil.copy(log, results / f"{instance_id}.dcserver.log")
+    return up_exit_reason(status, reason)
 
 
 def _start_failure(reason):
@@ -331,7 +341,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
                     result = scenario(instance_id, **options)
                     if child.poll() is not None:
                         status, reason = up_status(output)
-                        result.setdefault("reasons", {})["instance"] = [up_exit_reason(status, reason)]
+                        result.setdefault("reasons", {})["instance"] = [_keep_exit_evidence(config, instance_id, status, reason)]
                         result["status"] = "FAIL"
                     return result
                 if clock() >= deadline:
@@ -340,7 +350,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
             status, reason = up_status(output)
             if status == "DEFERRED_BUSY":
                 return {"status": "DEFERRED_BUSY", "transmissions": 0}
-            return _start_failure(up_exit_reason(status, reason))
+            return _start_failure(_keep_exit_evidence(config, instance_id, status, reason))
         finally:
             if child.poll() is None:
                 child.terminate()
