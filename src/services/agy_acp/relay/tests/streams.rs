@@ -973,6 +973,33 @@ async fn tool_only_turn_is_not_sealed_as_failed() {
 }
 
 #[tokio::test]
+async fn agy_compact_posts_confirmation_after_empty_end_turn() {
+    within(async {
+        let mut stream = Stream::settled(Dialect::Agy).await;
+        let mut request = stream.next();
+        request.prompt = "/compact";
+        let key = request.key;
+        let (done, _) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.peer.request("session/prompt").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        let params = stream.relay.params("session/prompt");
+        assert_eq!(
+            params[1],
+            json!({"sessionId": SESSION, "prompt": [{"type":"text","text":"/compact"}]})
+        );
+        let prompt = snapshot(&stream.relay, key);
+        let (outcome, _, posts) = seal(stream.root.path(), &prompt);
+        assert_eq!(outcome, TerminalOutcome::Completed);
+        assert_eq!(posts, ["대화를 줄였어요"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn agy_does_not_complete_empty_or_refused_tool_turns() {
     for (updates, ending) in [
         (&[][..], json!({"stopReason": "end_turn"})),
