@@ -1,6 +1,11 @@
 # W10e 라이브 pinned 완료 본문 상태 차트 보고서
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/idle_captured_response.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/unadopted_answer.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_locator.rs src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs src/services/discord/turn_bridge/completion_postlude.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/finalize_epilogue.rs src/services/discord/turn_bridge/stream_loop/types.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 
 범위는 `docs/design/i7651/b-plan.md:19`의 W10e 중 라이브 완료 본문이다. 확인된 Claude·Codex TUI 답이 O 게시 권위 없이 `run_terminal_outcome_delivery`에 도달하면 짧은 답과 긴 답 모두 `dispatch_pinned_terminal!`에 들어가지 않고 기존 미정산 보존 경로로 간다. D08 완료 전이 `D08TerminalLong(retired)`을 재사용한다. W10e 게시는 `retired = FALSE`의 `lp' = lp + 1`이고, 제거 뒤(`retired = TRUE`)에는 미채택 답의 완료 전이가 막혀 행이 남는다. 남은 행은 After에만 둔 `D08RetainedRecovery`가 receipt 한 건(`attempts' = 1`)으로 정산한다.
 
@@ -59,7 +64,7 @@ uncaptured admitted Codex 답은 legacy 라이브 게시로 간다. 이 행은 C
 
 | 막힘 | 코드 좌표 | 수리 |
 |---|---|---|
-| Codex idle relay가 보존 행 복구를 부르지 않음 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs:115-134` | Claude(`claude_idle_runtime.rs:110`)와 같은 `recover_idle_partial_response` 호출 |
+| Codex idle relay가 보존 행 복구를 부르지 않음 | `src/services/discord/tui_prompt_relay/codex_idle_rollout.rs` | Claude(`claude_idle_runtime.rs:110`)와 같은 `recover_idle_partial_response` 호출 |
 | 대기 입력 worker가 채널 lock을 쥔 채 앞 턴 정산을 기다림 | `src/services/discord/tui_direct_pending_start.rs`, `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`(`serial.is_none() && !retained`) | 보존된 pinned 행은 채널 lock을 얻지 못해도 복구 |
 | 살아 있는 relay producer, 다른 턴의 external-input lease | `src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs`의 `capture_dormant_partial`(`!retained`·`foreign` 분기) | 보존된 pinned 행은 거부하지 않고, 다른 턴의 lease는 덮어쓰지 않음 |
 | pane 입력 준비 판정 | `src/services/discord/recovery_engine/idle_captured_response.rs:70-76` | 보존된 pinned 행은 완료 범위가 고정돼 있어 판정을 건너뜀 |

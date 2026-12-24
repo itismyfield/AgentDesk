@@ -97,7 +97,7 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
             })).unwrap();
             let ticket = AdmissionTicket::new();
             assert!(matches!(admit(&mailbox, &original, ticket.clone()).await, Admission::Accepted(_)));
-            node.start(51, &format!("restart-refusal-{case}"), Some(DISPATCH)).await;
+            node.start(51, &format!("restart-refusal-{case}")).await;
             let active = test_turn::active(&node.shared, channel()).await.unwrap();
             let previous_wake = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(|| {})));
             let before_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")

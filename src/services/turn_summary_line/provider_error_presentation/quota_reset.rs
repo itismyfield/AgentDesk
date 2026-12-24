@@ -1,4 +1,3 @@
-use crate::domain::provider::ProviderKind;
 use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::{Asia::Seoul, Tz};
 use regex::Regex;
@@ -27,11 +26,7 @@ static CODEX_RESET: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid Codex quota reset pattern")
 });
 
-pub(super) fn from_error(
-    provider_name: &str,
-    error: &str,
-    now: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+pub(super) fn from_error(error: &str, now: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
     let reset = RESET_TIME.captures_iter(error).find_map(|reset| {
         if let Some(remaining) = reset.name("remaining") {
             now?.checked_add_signed(parse_remaining(&remaining.as_str().to_ascii_lowercase())?)
@@ -46,7 +41,7 @@ pub(super) fn from_error(
             next_reset_in_zone(reset.name("clock")?.as_str(), zone, now?)
         }
     });
-    if reset.is_some() || provider_name != ProviderKind::Codex.display_name() {
+    if reset.is_some() {
         return reset;
     }
     CODEX_RESET.captures_iter(error).find_map(|reset| {

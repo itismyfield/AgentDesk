@@ -276,14 +276,13 @@ fn unavailable_herdr_output_keeps_owned_input_in_custody_pg() {
     let intake = Intake::with_parked_writer(&fx, &started);
     intake.runtime.block_on(async {
         http_start::native_busy(&started);
-        intake.install_holder(&fx, &started).await;
+        let key = intake.install_holder(&fx).await;
         let front = intake.front().await;
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).unwrap();
         let host = crate::services::turn_host::for_turn(
             Some(&fx.pool),
             &ProviderKind::Claude,
             CHANNEL,
-            row.session_key.as_deref(),
+            Some(&key),
         )
         .await;
         let read = || {

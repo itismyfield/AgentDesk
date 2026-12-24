@@ -142,15 +142,6 @@ jobs:
                 ".github/actions/nested/action.yml: action descriptors cannot be symlinks"
             ])
 
-    def test_regen_branch_probe_uses_the_same_scoped_credential_helper_as_push(self):
-        root = Path(__file__).resolve().parents[1]
-        workflow = yaml.safe_load((root / ".github/workflows/regen-docs.yml").read_text(encoding="utf-8"))
-        step = next(step for step in workflow["jobs"]["regen"]["steps"]
-                    if step.get("name") == "Open maintenance PR with regenerated docs")
-        helper = "git -c credential.helper= -c 'credential.helper=!gh auth git-credential'"
-        self.assertIn(f'if {helper} ls-remote --exit-code --heads origin "$branch"', step["run"])
-        self.assertIn(f'{helper} push -u origin "$branch"', step["run"])
-
     def test_repository_starts_read_only_and_limits_write_permissions(self):
         workflow_dir = Path(__file__).resolve().parents[1] / ".github/workflows"
         writing_jobs = {}
@@ -168,7 +159,6 @@ jobs:
             ("ci-pr-infra-retry.yml", "retry"): {"actions"},
             ("main-ci-triage.yml", "triage"): {"issues"},
             ("main-ci-triage.yml", "nightly"): {"issues"},
-            ("regen-docs.yml", "regen"): {"contents", "pull-requests"},
             ("release.yml", "publish"): {"contents"},
             ("statecharts-tlc.yml", "report"): {"issues"},
         })

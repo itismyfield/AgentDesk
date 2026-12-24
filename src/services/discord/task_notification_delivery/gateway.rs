@@ -5,9 +5,7 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
-use super::response_chunks::{
-    DiscordResponseChunkTransport, ResponseChunkHistoryError, ResponseChunkTransport,
-};
+use super::response_chunks::{DiscordResponseChunkTransport, ResponseChunkHistoryError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardPostReconcile {
@@ -186,7 +184,7 @@ impl TaskCardTransport for DiscordTaskCardTransport {
     ) -> CardPostReconcile {
         const PAGE_SIZE: usize = 100;
         const MAX_PAGES: usize = 10;
-        let history = DiscordResponseChunkTransport::new(bot.http.as_ref(), &self.shared);
+        let history = DiscordResponseChunkTransport::new(bot.http.as_ref());
         let bot_user_id = match history.bot_user_id().await {
             Ok(bot_user_id) => bot_user_id,
             Err(error) => return CardPostReconcile::Transient(error),

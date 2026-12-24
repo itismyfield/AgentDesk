@@ -1,8 +1,3 @@
-//! Transcript resolution from the watcher registry's `output_path` (never the inflight row), by
-//! file identity; an unresolved path is `Unknown{TranscriptUnresolved}`, never `Reachable`.
-
-use std::path::Path;
-
 /// A transcript file's identity: the file itself, never the path that led to
 /// it (4987 §-1.3 — `transcript_file_id: (dev, ino)`).
 ///
@@ -22,40 +17,4 @@ pub(in crate::services::discord) struct TranscriptFileId {
 pub(in crate::services::discord) struct TranscriptStat {
     pub(in crate::services::discord) file_id: TranscriptFileId,
     pub(in crate::services::discord) len: u64,
-}
-
-/// Stat one candidate path, returning `None` for anything that is not an
-/// existing regular file (missing, a directory, a broken symlink, or a stat
-/// that fails outright — e.g. EACCES from an unsearchable parent directory).
-///
-/// Readability is NOT checked, and nothing downstream may assume it: `metadata`
-/// needs no read permission on the file itself, so a mode-000 transcript stats
-/// clean and comes back `Some` (measured). Whether the tail can actually be
-/// read is the reader's problem, not this ladder's.
-pub(in crate::services::discord) fn stat_transcript(path: &Path) -> Option<TranscriptStat> {
-    // `metadata` follows symlinks on purpose: a transcript reached through a
-    // symlink is the same file, and identity is taken from the target.
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    Some(TranscriptStat {
-        file_id: file_id_of(&meta),
-        len: meta.len(),
-    })
-}
-
-/// Extract `(dev, ino)` from an already-taken `Metadata`.
-///
-/// Unix-only, which is why the whole module is `#[cfg(unix)]` at its
-/// declaration site: Windows exposes no stable file index through
-/// `std::fs::Metadata`, and a synthesized identity would be a lie in exactly
-/// the comparison this file exists to make.
-pub(in crate::services::discord) fn file_id_of(meta: &std::fs::Metadata) -> TranscriptFileId {
-    use std::os::unix::fs::MetadataExt;
-
-    TranscriptFileId {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    }
 }

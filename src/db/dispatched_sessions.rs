@@ -777,26 +777,6 @@ pub async fn load_agent_status_payload_pg(
     }))
 }
 
-pub async fn idle_released_turn_pg(
-    pool: &PgPool,
-    session_key: &str,
-    provider: &str,
-    turn_nonce: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions SET status = 'idle'
-         WHERE session_key = $1 AND provider = $2 AND active_turn_nonce = $3
-           AND status IN ('turn_active', 'working')
-           AND COALESCE(BTRIM(active_dispatch_id), '') = ''",
-    )
-    .bind(session_key)
-    .bind(provider)
-    .bind(turn_nonce)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// `None` when the row is absent or the timestamp cannot be decoded.
 pub async fn session_last_seen_unix_nanos_pg(pool: &PgPool, session_key: &str) -> Option<i64> {
     let resolved_session_key = resolve_session_locator_pg(pool, session_key, "last-seen session")
@@ -1034,47 +1014,6 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
 }
 
 pub use provider_session_selector::SelectorClear;
-
-pub async fn begin_selector_save<'a>(
-    pool: &'a PgPool,
-    key: &str,
-    provider: &str,
-    token_hash: &str,
-    channel: &str,
-    selector: &str,
-    raw: Option<&str>,
-) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, String> {
-    use crate::db::dispatched_session_canonical_identity::{
-        CanonicalSessionIdentity, SessionIdentityKind, begin_hook_session_pg,
-    };
-    let identity = CanonicalSessionIdentity {
-        kind: SessionIdentityKind::DiscordChannel,
-        discord_token_hash: token_hash,
-        channel_id: channel,
-    };
-    let params = HookSessionUpsert {
-        session_key: key,
-        provider,
-        status: crate::db::session_status::normalize_incoming_session_status(None),
-        channel_id: Some(channel),
-        claude_session_id: Some(selector),
-        raw_provider_session_id: raw,
-        instance_id: None,
-        agent_id: None,
-        session_info: None,
-        model: None,
-        tokens: None,
-        cwd: None,
-        active_dispatch_id: None,
-        thread_channel_id: None,
-        turn_start_nonce: None,
-        dispatched_origin: false,
-    };
-    let (tx, _) = begin_hook_session_pg(pool, params, Some(identity), None, None, None)
-        .await
-        .map_err(|error| format!("{error:?}"))?;
-    Ok(tx)
-}
 
 pub async fn reset_provider_session_pg(
     pool: &PgPool,

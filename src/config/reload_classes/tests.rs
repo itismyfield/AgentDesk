@@ -99,7 +99,6 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             fields_of::<ClusterIntakeRoutingConfig>(),
         ),
         ("kanban", fields_of::<KanbanConfig>()),
-        ("placeholder", fields_of::<PlaceholderConfig>()),
         ("runtime", fields_of::<RuntimeSettingsConfig>()),
         ("routines", fields_of::<RoutinesConfig>()),
         ("onboarding", fields_of::<OnboardingConfig>()),

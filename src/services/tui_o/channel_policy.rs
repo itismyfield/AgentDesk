@@ -17,14 +17,11 @@ use crate::services::tui_o::writer::WriterAlarm;
 mod adoption;
 mod agy;
 mod children;
+#[cfg(any(test, feature = "test-support"))]
+pub use adoption::stored;
 pub use adoption::{
     Adoption, BodyClaimed, Candidate, ClaimReason, FirstAdmission, FirstPause, FirstProof,
-    LateBoundary, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use adoption::{
-    body_check::{BodyCheck, SinkOp},
-    stored,
+    LateBoundary, LegacySend, Site, first_prompt_digest,
 };
 pub(crate) use children::RetirementTicket;
 
@@ -287,6 +284,12 @@ impl BootChannels {
     pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
         let remote = &config.remote_agents;
         remote.validate(config.cluster.enabled)?;
+        for caller in remote.callers.values().flatten() {
+            ensure!(
+                config.agents.iter().any(|agent| agent.id == *caller),
+                "remote_agents caller {caller} is not a configured agent"
+            );
+        }
         for binding in &remote.bindings {
             let channel = binding.channel_id;
             let id = channel.to_string();

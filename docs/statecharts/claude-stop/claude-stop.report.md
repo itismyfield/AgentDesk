@@ -7,7 +7,7 @@
 | 모델 | 뜻 | 코드 |
 |---|---|---|
 | `tail` = `idle`/`user_submitted`/`streaming`/`unknown` | transcript 꼬리의 구조화 상태. `unknown`은 세션 메타데이터가 꼬리에 붙은 경우 | `tui_turn_state::runtime_binding_turn_state` (`src/services/tui_turn_state.rs:339`), `claude_meta::past_marker_envelope` |
-| `identity` = `read`/`unread` | 최근 user 행을 꼬리 256 KiB에서 찾았는가 | `ClaudeStopTurnIdentity::capture` (`src/services/discord/turn_stop/claude_stop_identity.rs:146`) |
+| `identity` = `read`/`unread` | 최근 user 행을 꼬리 256 KiB에서 찾았는가 | `ClaudeStopTurnIdentity::capture` (`src/services/discord/turn_stop/claude_stop_identity.rs`) |
 | `screen` = `idle`/`words`/`spinner`/`footer` | 화면 증거. `words`는 실행 표시는 없고 프롬프트나 응답 본문에 chrome 낱말(`current work`, `esc to interrupt`)만 있는 유휴 화면 | `claude_stop_pane::chrome_rows`, `legacy_evidence`, `interrupt_offered` |
 | `Live`/`Offered` | stop 전용 판독: chrome 행의 스피너 프레임·interrupt 표시만 본다 | `turn_stop/claude_stop_pane.rs`의 `chrome_rows`와 `legacy_evidence` |
 | `WideLive`/`WideOffered` | 수리 전 판독: 일반 busy 판독과 문자열 포함 검사라 `words`도 active로 읽는다 | `tmux_common::tmux_capture_indicates_claude_tui_actively_streaming` |
@@ -156,7 +156,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | HTTP agent stop | `src/server/routes/domains/runtime.rs:149` → `src/server/routes/agents_stop.rs:4,41–65,103`; Herdr는 `commands/stop.rs:137` → `turn_stop/judged_stop.rs:321`; 일반 경로는 `src/services/turn_lifecycle.rs:71,333`의 큐 보존 stop. |
 | HTTP queue cancel / Discord `/cancel-queued` | `src/server/routes/domains/runtime.rs:116` → `src/server/routes/queued_inputs_api.rs:172` → `src/services/discord/health/waiting_inputs.rs:152`; Discord `commands/control.rs`의 `cmd_cancel_queued`. 대기 입력만 대상으로 하며 전경 stop이나 키 전달의 우회로가 아니다. |
 | 토큰 없는 관측·세션 stop | `turn_stop/judged_stop.rs` (T3 이전 417–433행) → [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L18-L65) 또는 `session_stop (T3 이전),66`, `turn_stop/mod.rs:94–145` → `turn_stop/claude_stop_delivery.rs (T3 이전 151행),169,186`. 소유 소스와 현재 실행을 대조하며 확정되지 않은 관측은 전달 성공이 아니다. |
-| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L353-L382) 또는 `turn_stop/mod.rs:183` → [T3 이전 Claude 토큰·Native 전달](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/claude_stop_delivery.rs#L133-L148). |
+| Native/토큰 소유 | `turn_stop/judged_stop.rs:192,211,236` → [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L353-L382) 또는 `turn_stop/mod.rs` → [T3 이전 Claude 토큰·Native 전달](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/claude_stop_delivery.rs#L133-L148). |
 | Herdr holder / late delivery | `turn_stop/codex_stop_delivery.rs:378,388,459,493,568,576,701,808–838`; `src/services/session_host/herdr_host.rs:171`과 `herdr_gate.rs:666`의 pinned 키 전달. |
 | 후속 작업 | `commands/stop.rs:203–240` 및 `commands/text_commands.rs:25`. 확인된 publish 뒤 정리, 보존된 대기 입력 재개; stop 키 재전송 경로가 아니다. |
 

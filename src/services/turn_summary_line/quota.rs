@@ -27,11 +27,9 @@ pub struct Quota {
     as_of: DateTime<Utc>,
 }
 
-// Native starts follow launch selection; Legacy intake timestamps precede it.
 #[derive(Clone, Copy)]
 pub enum Selected {
     Before(DateTime<Utc>),
-    Within(DateTime<Utc>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,10 +279,9 @@ pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
 }
 
 impl Selection {
-    fn allows(&self, selection: Selected, now: DateTime<Utc>) -> bool {
+    fn allows(&self, selection: Selected) -> bool {
         match selection {
             Selected::Before(started) => self.at <= started,
-            Selected::Within(started) => (started..=now).contains(&self.at),
         }
     }
 }
@@ -342,7 +339,7 @@ fn cached_codex(
 ) -> Option<Quota> {
     let cache = cache.try_read().ok()?;
     let selected = cache.profiles.get(&("codex".to_string(), channel))?;
-    if !selected.allows(selection, now) {
+    if !selected.allows(selection) {
         return None;
     }
     profile_quota(&cache, "codex", &selected.profile, now)
@@ -370,7 +367,7 @@ fn cached_claude(
         .get(&("claude".to_string(), channel))
         .filter(|selected| {
             selected.profile == profile
-                && selection.is_some_and(|selection| selected.allows(selection, now))
+                && selection.is_some_and(|selection| selected.allows(selection))
         })
         .and_then(|selected| selected.default_claude_account);
     drop(cache);
@@ -490,9 +487,3 @@ pub fn legacy_started(raw: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 #[path = "quota_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn with_locked_quota_cache<T>(run: impl FnOnce() -> T) -> T {
-    let _guard = CACHE.write().unwrap();
-    run()
-}

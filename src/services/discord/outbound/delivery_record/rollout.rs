@@ -1,7 +1,3 @@
-//! Delivery record health reporting and the confirmed-delivery outcome gate.
-
-use super::*;
-
 /// No rollout switch remains; the block keeps its shape for existing dashboards and scripts.
 pub(in crate::services::discord::outbound) fn delivery_record_rollout_health_json()
 -> serde_json::Value {
@@ -18,9 +14,4 @@ pub(in crate::services::discord::outbound) fn delivery_record_rollout_health_jso
         "warning_count": 0,
         "configuration_warnings": [],
     })
-}
-
-/// Only `Delivered` permits the confirmed-delivery funnel to advance durable offsets.
-pub(in crate::services::discord) fn outcome_is_shadow_delivered(outcome: &DeliveryOutcome) -> bool {
-    matches!(outcome, DeliveryOutcome::Delivered { .. })
 }

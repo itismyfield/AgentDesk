@@ -21,6 +21,14 @@ impl InputAttempt {
 }
 
 impl SnapshotV2 {
+    pub(super) fn sent_message(&self, attempt: &AttemptIdentity) -> Option<u64> {
+        let head = (self.head_injection.iter()).filter(|head| head.phase != HeadPhase::Reserved);
+        let held = (self.retained_inputs.iter()).filter(|entry| entry.native_held());
+        head.chain(held.map(|entry| &entry.input))
+            .find(|input| input.attempt.as_ref() == Some(attempt))
+            .map(|input| input.original.message_id)
+    }
+
     fn retain_unconfirmed(&mut self) -> Result<(), String> {
         let input = self
             .head_injection
@@ -38,43 +46,11 @@ impl SnapshotV2 {
         });
         Ok(())
     }
-
-    #[cfg(unix)]
-    pub(crate) fn legacy_followers(&self, key: &AttemptRef) -> Option<Vec<QueueIdentity>> {
-        let mut inputs = self
-            .head_injection
-            .iter()
-            .chain(
-                self.retained_inputs
-                    .iter()
-                    .filter(|r| {
-                        matches!(r.reason, RetainedReason::Unconfirmed)
-                            && (r.native_held() || r.disposition.is_none() && !r.notice.enqueued)
-                    })
-                    .map(|r| &r.input),
-            )
-            .filter(|input| input.has_native_intent() && key.matches(input));
-        let mut terminals = self.closed.terminals().filter(|t| {
-            t.identity == key.identity || t.native_attempt.as_ref() == Some(&key.attempt.nonce)
-        });
-        if let Some(input) = inputs.next() {
-            return (inputs.next().is_none() && terminals.next().is_none())
-                .then(|| input.members().skip(1).map(sources::identity).collect());
-        }
-        let terminal = terminals.next()?;
-        (terminal.identity == key.identity
-            && terminal
-                .native_attempt
-                .as_ref()
-                .is_none_or(|n| n == &key.attempt.nonce)
-            && terminals.next().is_none())
-        .then(Vec::new)
-    }
 }
 
 impl Owner {
     #[cfg(unix)]
-    pub(crate) fn adopt_legacy(&mut self, adopted: Option<&AttemptRef>) -> Result<(), String> {
+    pub(crate) fn adopt_legacy(&mut self) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         next.source_bindings.clear();
         if next
@@ -83,23 +59,6 @@ impl Owner {
             .is_some_and(|head| head.phase != HeadPhase::Reserved && head.has_native_intent())
         {
             next.retain_unconfirmed()?;
-        }
-        if let Some(key) = adopted {
-            if let Some(held) = next
-                .retained_inputs
-                .iter_mut()
-                .find(|held| key.matches(&held.input))
-            {
-                held.disposition = Some(RetainedDisposition::NativeHeld);
-                held.notice.kind.clear();
-            } else {
-                let terminal = next
-                    .closed
-                    .terminals_mut()
-                    .find(|t| t.identity == key.identity)
-                    .ok_or("legacy terminal missing")?;
-                terminal.native_attempt = Some(key.attempt.nonce.clone());
-            }
         }
         self.commit(next)
     }
@@ -245,6 +204,62 @@ impl Owner {
         self.commit(next)?;
         self.revoke_front();
         Ok(())
+    }
+
+    pub(crate) fn reconcile_restart_keyed_notices(
+        &mut self,
+        groups: &std::collections::BTreeMap<String, (AttemptRef, Vec<QueueIdentity>)>,
+    ) -> Result<(), String> {
+        self.recover()?;
+        let mut next = None;
+        for (index, entry) in self.snapshot.retained_inputs.iter().enumerate() {
+            if !entry.native_held() || entry.notice.enqueued {
+                continue;
+            }
+            let owed = !entry.input.original.author_is_bot
+                && crate::services::tui_input::input_key::is_real_discord_message_id_value(
+                    entry.input.original.message_id,
+                )
+                && entry
+                    .input
+                    .attempt
+                    .as_ref()
+                    .and_then(|attempt| groups.get(&attempt.nonce))
+                    .is_some_and(|(key, originals)| {
+                        key.matches(&entry.input) && entry.input.same_members(originals)
+                    });
+            let kind = if owed { RESTART_KEYED_NOTICE } else { "" };
+            if kind != entry.notice.kind {
+                next.get_or_insert_with(|| self.snapshot.clone())
+                    .retained_inputs[index]
+                    .notice
+                    .kind = kind.into();
+            }
+        }
+        match next {
+            Some(next) => self.commit(next),
+            None => Ok(()),
+        }
+    }
+
+    pub fn owes_restart_notice(&self) -> bool {
+        self.snapshot.retained_inputs.iter().any(|entry| {
+            entry.native_held()
+                && !entry.notice.enqueued
+                && entry.notice.kind == RESTART_KEYED_NOTICE
+        })
+    }
+
+    pub fn restart_notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
+        if self.snapshot.retained_inputs.iter().any(|entry| {
+            key.matches(&entry.input)
+                && entry.native_held()
+                && entry.notice.kind == RESTART_KEYED_NOTICE
+        }) {
+            self.notice_enqueued(key)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn settle_native(

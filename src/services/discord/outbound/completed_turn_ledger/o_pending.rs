@@ -6,9 +6,8 @@ use super::super::{
     o_writer_io::GatewayPort,
 };
 use super::*;
-use crate::services::discord::{SharedData, inflight::InflightTurnState, serenity};
-use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_evidence};
-use std::sync::Arc;
+use crate::services::discord::SharedData;
+use crate::services::tui_o::{shadow::IDENTITY_VERSION, store::delivery_evidence};
 use tokio::time::Instant;
 
 const PENDING_BYTES: usize = 8 * 1024 * 1024;
@@ -77,22 +76,6 @@ fn load(path: &Path) -> Option<Vec<Pending>> {
     })
 }
 
-fn publish(path: &Path, mut pending: Vec<Pending>, captured: Pending) -> Option<()> {
-    let now = now_epoch_ms();
-    pending.retain(|p| {
-        !p.origins.is_empty() || now.saturating_sub(p.captured_ms) <= LEDGER_RETENTION_MS
-    });
-    pending.push(captured);
-    let mut bytes = serde_json::to_vec(&pending).ok()?.len();
-    while pending.len() > LEDGER_ENTRY_CAP || bytes > PENDING_BYTES {
-        let oldest = pending[..pending.len() - 1]
-            .iter()
-            .position(|entry| entry.origins.is_empty())?;
-        bytes -= serde_json::to_vec(&pending.remove(oldest)).ok()?.len() + 1;
-    }
-    save(path, &pending)
-}
-
 fn save(path: &Path, pending: &[Pending]) -> Option<()> {
     let data = serde_json::to_string(pending).ok()?;
     if data.len() > PENDING_BYTES {
@@ -145,133 +128,6 @@ async fn build_from_source(
         .await
         .ok()
         .flatten()
-}
-
-fn can_mark_input_done(row: &InflightTurnState) -> bool {
-    row.user_msg_id != 0
-        && !row.silent_turn
-        && !crate::services::discord::is_synthetic_headless_message_id_raw(row.user_msg_id)
-}
-
-pub(in crate::services::discord) fn requires_delivery_context(row: &InflightTurnState) -> bool {
-    can_mark_input_done(row)
-        && row.tui_terminal_kind
-            != Some(crate::services::agent_protocol::NativeTerminalKind::Aborted)
-}
-
-fn o_answers_input(row: &InflightTurnState) -> bool {
-    requires_delivery_context(row)
-        && cutover::peek_o_owns_tui_output_for_channel_quiet(
-            row.channel_id,
-            row.body_runtime_kind(),
-        ) == Ok(true)
-}
-
-/// The bridge marks the input here when it deferred the answer to O.
-pub(in crate::services::discord) async fn mark_o_done(
-    shared: &Arc<SharedData>,
-    row: &InflightTurnState,
-    message: serenity::MessageId,
-) {
-    if o_answers_input(row) {
-        mark_done(shared, row, message, "bridge_o_turn_done").await;
-    }
-}
-
-/// Mark the input of a proven turn. Native restore already holds durable execution evidence.
-pub(in crate::services::discord) async fn mark_done(
-    shared: &Arc<SharedData>,
-    row: &InflightTurnState,
-    message: serenity::MessageId,
-    source: &'static str,
-) {
-    if !can_mark_input_done(row) {
-        return;
-    }
-    let done =
-        crate::services::discord::turn_view_reconciler::note_intake_turn_completed_via_shared;
-    let channel = serenity::ChannelId::new(row.channel_id);
-    done(shared, channel, message, row.born_generation, source).await;
-}
-
-pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) -> bool {
-    if !o_answers_input(row) {
-        return false;
-    }
-    let (provider, row) = (provider.clone(), row.clone());
-    let deadline = Instant::now() + std::time::Duration::from_millis(250);
-    tokio::task::spawn_blocking(move || capture_blocking(&provider, &row, deadline))
-        .await
-        .unwrap_or(false)
-}
-
-fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: Instant) -> bool {
-    let Some(nonce) = row.turn_nonce.as_ref().filter(|n| !n.is_empty()) else {
-        return false;
-    };
-    let Some(path) = path(provider, row.channel_id) else {
-        return false;
-    };
-    let file = row.tui_terminal_source_file_identity.or_else(|| {
-        let file = std::fs::File::open(row.output_path.as_ref()?).ok()?;
-        Some(crate::services::tui_o::shadow::capture::file_identity(
-            &file.metadata().ok()?,
-        ))
-    });
-    let mut captured = Pending {
-        version: 1,
-        id: row.user_msg_id,
-        source_ids: row.source_message_ids.clone(),
-        origins: row.input_origin_ids.clone(),
-        nonce: nonce.clone(),
-        session: row.session_id.clone(),
-        path: row.output_path.as_ref().map(PathBuf::from),
-        file,
-        start: row.turn_start_offset,
-        input: row.user_text.clone(),
-        body: row.full_response.clone(),
-        captured_ms: now_epoch_ms(),
-        manifest: None,
-    };
-    captured.manifest = build(provider, row.channel_id, &captured, deadline);
-    let publish = || -> Option<()> {
-        fs::create_dir_all(path.parent()?).ok()?;
-        let _lock = delivery_record::lock_record_path(&path).ok()?;
-        let mut pending = load(&path)?;
-        if let Some(index) = pending
-            .iter()
-            .position(|p| p.id == captured.id && p.nonce == captured.nonce)
-        {
-            let mut old = pending.remove(index);
-            if old.session != captured.session
-                || old.body != captured.body
-                || old.path != captured.path
-                || old.file != captured.file
-                || old.start != captured.start
-                || old.input != captured.input
-                || matches!((&old.manifest, &captured.manifest), (Some(a), Some(b)) if a != b)
-            {
-                return None;
-            }
-            old.manifest = old.manifest.or(captured.manifest);
-            old.source_ids.extend(captured.source_ids);
-            old.source_ids.sort_unstable();
-            old.source_ids.dedup();
-            old.origins.extend(captured.origins);
-            old.origins.sort();
-            old.origins.dedup();
-            captured = old;
-        }
-        publish(&path, pending, captured)
-    };
-    if publish().is_none() {
-        tracing::warn!(
-            channel_id = row.channel_id,
-            "O input context capture unconfirmed"
-        );
-        return false;
-    }
-    true
 }
 
 fn insert(ledger: &mut CompletedTurnLedger, pending: &Pending, posted_ms: u64) {
@@ -467,6 +323,33 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
             );
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn store_for_tests(
+    provider: &ProviderKind,
+    turn: &o_delivery_evidence::tests::RecordedTurn,
+) -> Option<()> {
+    let mut captured = Pending {
+        version: 1,
+        id: turn.user_msg_id,
+        source_ids: turn.source_message_ids.clone(),
+        origins: Vec::new(),
+        nonce: turn.turn_nonce.clone()?,
+        session: Some("native-session".into()),
+        path: Some(turn.output_path.clone()),
+        file: Some(turn.file),
+        start: Some(turn.turn_start_offset),
+        input: "input".into(),
+        body: turn.body.clone(),
+        captured_ms: now_epoch_ms(),
+        manifest: None,
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    captured.manifest = build_from_source(provider, turn.channel_id, &captured, deadline).await;
+    let path = path(provider, turn.channel_id)?;
+    fs::create_dir_all(path.parent()?).ok()?;
+    save(&path, &[captured])
 }
 
 #[cfg(test)]

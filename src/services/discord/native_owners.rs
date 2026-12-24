@@ -15,11 +15,21 @@ type Channel = Arc<ChannelOwner>;
 pub struct ChannelOwner {
     store: tokio::sync::Mutex<ChannelStore>,
     pub clear_driver: tokio::sync::Mutex<()>,
+    restart_notice_retry: Arc<tokio::sync::Mutex<()>>,
     pub(in crate::services::discord) reactions: tokio::sync::Mutex<()>,
     pub(in crate::services::discord) drive: tokio::sync::Mutex<()>,
 }
 
 impl ChannelOwner {
+    pub fn claim_restart_notice_retry(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.restart_notice_retry.clone().try_lock_owned().ok()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn wait_for_restart_notice_retry_for_tests(&self) {
+        let _guard = self.restart_notice_retry.lock().await;
+    }
+
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ChannelStore> {
         self.store.lock().await
     }
@@ -46,29 +56,25 @@ pub struct NativeClearPorts<C> {
 type Drive<C> =
     for<'a> fn(&'a Arc<C>, &'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<bool, String>>;
 
-type Cancel<R> = for<'a> fn(
-    &'a ChannelOwner,
-    &'a AttemptId,
-    Option<&'a R>,
-) -> PortFuture<'a, Result<(), String>>;
+type Cancel = for<'a> fn(&'a ChannelOwner, &'a AttemptId) -> PortFuture<'a, Result<(), String>>;
 
-pub(in crate::services::discord) struct Effects<C, R> {
+pub(in crate::services::discord) struct Effects<C> {
     pub(in crate::services::discord) drive: Drive<C>,
-    pub(in crate::services::discord) cancel: Cancel<R>,
+    pub(in crate::services::discord) cancel: Cancel,
 }
 
-pub struct ChannelOwners<C, R> {
+pub struct ChannelOwners<C> {
     root: ActivationRoot,
     channels: dashmap::DashMap<u64, Arc<tokio::sync::OnceCell<Channel>>>,
     recovered: std::collections::BTreeSet<u64>,
     clear_ports: Option<NativeClearPorts<C>>,
-    effects: Effects<C, R>,
+    effects: Effects<C>,
 }
 
-impl<C, R> ChannelOwners<C, R> {
+impl<C> ChannelOwners<C> {
     pub(in crate::services::discord) fn with_effects(
         root: ActivationRoot,
-        effects: Effects<C, R>,
+        effects: Effects<C>,
     ) -> Result<Self, StoreError> {
         let recovered = root.channels()?.into_iter().collect();
         Ok(Self {
@@ -108,7 +114,7 @@ impl<C, R> ChannelOwners<C, R> {
         .await
     }
 
-    pub(in crate::services::discord) fn effects(&self) -> &Effects<C, R> {
+    pub(in crate::services::discord) fn effects(&self) -> &Effects<C> {
         &self.effects
     }
 
@@ -165,6 +171,7 @@ impl<C, R> ChannelOwners<C, R> {
             Ok(Arc::new(ChannelOwner {
                 store: tokio::sync::Mutex::new(store),
                 clear_driver: Default::default(),
+                restart_notice_retry: Default::default(),
                 drive: Default::default(),
                 reactions: Default::default(),
             }))

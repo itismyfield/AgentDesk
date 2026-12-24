@@ -34,10 +34,7 @@ fn channel_owners(shared: &SharedData) -> Result<&ChannelOwners, &'static str> {
         .ok_or("native channel owner inactive")
 }
 
-fn verified_pin<'a>(
-    ticket: &Ticket,
-    events: &'a [BindingEvent],
-) -> Result<(PreKeyPin, &'a BindingEvent), NoKey> {
+fn verified_pin(ticket: &Ticket, events: &[BindingEvent]) -> Result<PreKeyPin, NoKey> {
     let target = ticket.key.target();
     let (event, new) = events
         .iter()
@@ -123,66 +120,7 @@ fn verified_pin<'a>(
     if ticket.source.is_some() {
         verify_source(&bound_source(events, ticket, &pin)?)?;
     }
-    Ok((pin, event))
-}
-
-fn bind_tmux_row(
-    event: &BindingEvent,
-    episode: &crate::services::tui_input::human_frame::history::v2::native::Episode,
-    session: &str,
-    path: &std::path::Path,
-) -> Result<(), NoKey> {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::discord::inflight::{self, GuardedSaveOutcome, InflightTurnIdentity};
-
-    let row =
-        inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, event.channel_id)?
-            .ok_or("native tmux row missing")?;
-    if row.provider != "claude"
-        || row.channel_id != event.channel_id
-        || row.effective_finalizer_turn_id() != episode.user_message_id
-        || row.born_generation != episode.generation
-        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
-        || row.restart_mode.is_some()
-        || row.rebind_origin
-        || row.hosted_execution_nonce.is_some()
-        || row.hosted_record_id.is_some()
-        || row.host_locator.is_some()
-    {
-        return Err("native tmux row episode changed".into());
-    }
-    let path = path.to_str().ok_or("native tmux transcript is not UTF-8")?;
-    if let Some(nonce) = &row.tmux_execution_nonce {
-        return (nonce == &event.execution_nonce
-            && row.tmux_session_name.as_deref() == Some(event.tmux_session.as_str())
-            && row.session_id.as_deref() == Some(session)
-            && row.output_path.as_deref() == Some(path)
-            && row.runtime_kind == Some(RuntimeHandoffKind::ClaudeTui))
-        .then_some(())
-        .ok_or_else(|| "native tmux row execution changed".into());
-    }
-    let mut next = row.clone();
-    next.tmux_execution_nonce = Some(event.execution_nonce.clone());
-    next.tmux_session_name = Some(event.tmux_session.clone());
-    next.session_id = Some(session.into());
-    next.output_path = Some(path.into());
-    next.input_fifo_path = None;
-    next.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-    let outcome = inflight::stamp_runtime_handoff_if_matches_identity(
-        (&row, &mut next),
-        &InflightTurnIdentity::from_state(&row),
-        "native_binding::bind_tmux_row",
-    );
-    (outcome == GuardedSaveOutcome::Saved)
-        .then_some(())
-        .ok_or_else(|| format!("native tmux row CAS refused: {outcome:?}").into())
-}
-
-pub(in crate::services::discord::turn_finalizer) fn legacy_ordinal(ticket: &Ticket) -> Option<u64> {
-    let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
-    let events = bindings.binding_history(ticket.channel_id).ok()?;
-    let (pin, _) = verified_pin(ticket, &events).ok()?;
-    Some(pin.binding_seq)
+    Ok(pin)
 }
 
 pub(in crate::services::discord) async fn pin_channel_source(
@@ -210,14 +148,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
     let pin = {
         let events = bindings.binding_history(ticket.channel_id)?;
-        let (pin, event) = verified_pin(ticket, &events)?;
-        if ticket.key.host() == Some("tmux")
-            && !crate::services::tui_o::cutover::owns_output(ticket.channel_id)
-            && let Some(episode) = &ticket.owning_episode
-        {
-            bind_tmux_row(event, episode, &pin.session_id, &pin.transcript)?;
-        }
-        pin
+        verified_pin(ticket, &events)?
     };
     let Some(source) = ticket.source.as_ref() else {
         let mailbox = shared.mailbox(ChannelId::new(ticket.channel_id));

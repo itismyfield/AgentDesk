@@ -19,7 +19,6 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 &provider,
                 channel,
                 Some(logical),
-                true,
                 ExecutionMode::Interactive
             )
             .await,
@@ -31,7 +30,6 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 &provider,
                 channel,
                 key,
-                true,
                 ExecutionMode::Interactive
             )
             .await,
@@ -43,23 +41,21 @@ async fn s1_unconfigured_tui_refuses_and_process_remains_nonterminal_pg() {
                 &provider,
                 channel,
                 Some(logical),
-                true,
                 ExecutionMode::NonTerminal
             )
             .await,
             TurnHost::NonTerminal
         ));
-        assert!(
+        assert_eq!(
             refusal_before_turn(
                 Some(&pool),
                 &provider,
                 channel,
                 key,
-                true,
                 ExecutionMode::NonTerminal
             )
-            .await
-            .is_none()
+            .await,
+            Some(crate::services::turn_host::HerdrRefusal::HostUnconfigured)
         );
     }
     pool.close().await;

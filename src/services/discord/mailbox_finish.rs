@@ -145,6 +145,7 @@ pub async fn mailbox_finish_cancelled_turn_on(
     result
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_finish_turn(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -172,16 +173,7 @@ pub async fn mailbox_finish_turn(
     result
 }
 
-/// #3016 — identity-guarded variant of [`mailbox_finish_turn`]. Finalizes the
-/// channel's active turn ONLY when the mailbox's current
-/// `active_user_message_id` still matches `expected_user_message_id`. Used by
-/// the `TurnFinalizer` when the terminal carries a real `user_msg_id` so a
-/// stale / channel-only terminal arriving in the narrow window between one
-/// turn finalizing and the next turn's `try_start_turn` (or after ledger GC)
-/// cannot release the WRONG (newer) turn's token or decrement `global_active`.
-/// On mismatch it returns `removed_token = None`, exactly like an idempotent
-/// second `mailbox_finish_turn`, so the finalizer's counter-decrement gate is
-/// a no-op.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn mailbox_finish_turn_if_matches(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -315,26 +307,6 @@ pub async fn mailbox_finish_turn_if_matches_episode_started_before(
     result
 }
 
-pub(in crate::services::discord) async fn mailbox_finish_turn_if_matches_episode_started_before_without_completion(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    expected_user_message_id: serenity::model::id::MessageId,
-    expected_turn_nonce: Option<String>,
-    active_started_before: std::time::Instant,
-) -> FinishTurnResult {
-    mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-        shared,
-        provider,
-        channel_id,
-        expected_user_message_id,
-        expected_turn_nonce,
-        active_started_before,
-        None,
-    )
-    .await
-}
-
 pub async fn mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -446,6 +418,8 @@ mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
         let _ = super::mailbox_finish_turn_if_matches_episode_started_before;
+        let _ = super::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion;
+        let _ = super::unwind_unstarted_turn;
         let _ = crate::services::provider::CancelToken::turn_nonce;
         let _ = |snapshot: &crate::services::turn_orchestrator::ChannelMailboxSnapshot| {
             let _ = &snapshot.active_turn_nonce;

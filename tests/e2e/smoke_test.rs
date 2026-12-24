@@ -1019,7 +1019,6 @@ mod fake_discord {
                 .await;
                 let first = t.send("first8705");
                 t.visible("working8705").await;
-                assert!(!t.inflight_path().try_exists().unwrap());
                 let pid = t.receipts("inputs")[0]["pid"].clone();
                 t.drain().await;
                 t.restart().await;
@@ -1038,7 +1037,6 @@ mod fake_discord {
                 })
                 .await;
                 t.assert_injection_delay(&user, "user8705");
-                assert!(!t.inflight_path().try_exists().unwrap());
                 t.release();
                 t.visible("finished8705").await;
                 t.upgrade_completed(&first).await;
@@ -1127,6 +1125,46 @@ mod fake_discord {
                 }
                 assert_eq!(test.summaries(), test.receipts("inputs").len());
                 test.assert_handled();
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_sigterm_keeps_queued_grant_until_restart_pg() {
+        await_within(
+            async {
+                let first = "warm-shutdown8487";
+                let next = "next-shutdown8487";
+                let mut test = Scenario::start_for(
+                    "codex",
+                    "dialog",
+                    json!({
+                        "warm-shutdown8487":{"answer":"old-finished8487","events":["user",{"hook":"UserPromptSubmit"},{"stream":"working8487","modal":true},{"wait":"release","modal":true},"answer",{"hook":"Stop"},"ready"]},
+                        "next-shutdown8487":{"answer":"new-finished8487"}
+                    }),
+                )
+                .await;
+                test.send(first);
+                test.visible("working8487").await;
+                let queued = test.send(next);
+                test.queued(&queued).await;
+                test.assert_inputs(&[first]);
+                test.drain_releasing_held_input().await;
+                test.assert_inputs(&[first]);
+                assert!(test.reactions(&queued).contains("📬"));
+
+                let restarted = chrono::Utc::now();
+                test.restart().await;
+                test.visible("new-finished8487").await;
+                test.completed(&queued).await;
+                test.assert_inputs(&[first, next]);
+                let inputs = test.receipts("inputs");
+                let sent: chrono::DateTime<chrono::Utc> =
+                    serde_json::from_value(inputs[1]["at"].clone()).unwrap();
+                assert!(sent >= restarted, "queue was granted before new dcserver");
+                assert_eq!(test.count("new-finished8487"), 1);
             },
             WAIT_CAP,
         )
@@ -1744,6 +1782,60 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_restart_keyed_input_notifies_once_without_replay_pg() {
+        await_within(async {
+            use crate::discord_mock::CHANNEL_ID;
+            use adk_runtime::utils::discord::discord_token_hash;
+
+            let marker = "before-restart8487";
+            let answer = "late-receipt8487";
+            let mut t = Scenario::start(
+                "keyed-restart",
+                json!({(marker):{"answer":answer,"events":["dialog",{"wait":"release","modal":true},"user",{"hook":"UserPromptSubmit"},"answer",{"hook":"Stop"},"ready"]}}),
+            ).await;
+            let event = t.send(marker);
+            let id = event["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            t.blocked().await;
+            let hash = discord_token_hash("fake-claude");
+            let path = t.root.path().join(format!("runtime/discord_pending_queue/claude/{hash}/{CHANNEL_ID}.json"));
+            let snapshot = || -> Value {
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+            };
+            let held = || snapshot()["retained_inputs"].as_array().unwrap().iter().any(|entry| {
+                entry["input"]["identity"]["primary"] == id && entry["input"]["phase"] == "may_have_sent"
+                    && entry["reason"]["kind"] == "unconfirmed" && entry["disposition"] == "native_held"
+            });
+            t.until("native custody before user receipt", || held()).await;
+            let settlement = t.root.path().join(format!("runtime/native-settlement/claude~{hash}/{CHANNEL_ID}.json"));
+            let nonce = snapshot()["retained_inputs"][0]["input"]["attempt"]["nonce"].clone();
+            let state: Value = serde_json::from_slice(&std::fs::read(settlement).unwrap()).unwrap();
+            assert!(state["state"]["attempts"].as_array().unwrap().iter().any(|attempt| {
+                attempt[0]["key"] == nonce && attempt[1]["phase"].get("Keyed").is_some()
+            }), "{state}");
+            let notice = "자동으로 다시 보내지 않습니다";
+            assert_eq!(t.count(notice), 0);
+            t.assert_inputs(&[marker]);
+            assert!(t.reactions(&event).contains("⏳"));
+
+            t.restart().await;
+            t.visible(notice).await;
+            assert!(held());
+            assert_eq!(t.count(notice), 1);
+            assert!(t.reactions(&event).contains("⏳"));
+            t.assert_inputs(&[marker]);
+
+            t.release();
+            t.visible(answer).await;
+            t.completed(&event).await;
+            t.until("late receipt removed retained original", || !held()).await;
+            assert_eq!(t.count(answer), 1);
+            assert_eq!(t.count(notice), 1);
+            t.assert_inputs(&[marker]);
+            assert!(!t.reactions(&event).contains("⏳"));
+        }, WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_delivery_retires_held_input_pg() {
         await_within(native_delivery_retires_held_input("claude"), WAIT_CAP).await;
     }
@@ -2094,12 +2186,12 @@ mod fake_discord {
                 t.release();
                 t.visible("first-ok9379").await;
                 t.completed(&first).await;
-                t.until("timed-out turn settled", || t.summaries() == 1 && !t.inflight_path().exists()).await;
+                t.until("timed-out turn settled", || t.summaries() == 1).await;
                 assert_eq!(t.receipts("starts").len(), 1);
                 let next = t.send("next9379");
                 t.visible("next-ok9379").await;
                 t.completed(&next).await;
-                t.until("follow-up settled", || t.summaries() == 2 && !t.inflight_path().exists()).await;
+                t.until("follow-up settled", || t.summaries() == 2).await;
                 t.assert_inputs_due(&["first9379", "next9379"], Some(released));
                 assert_eq!((t.count("first-ok9379"), t.count("next-ok9379")), (1, 1));
             },
@@ -2322,10 +2414,6 @@ mod fake_discord {
                 t.visible("out2-9969").await;
                 t.completed(&inputs[1]).await;
                 t.assert_injection_delay(&inputs[1], "in2-9969");
-                t.until("settled without inflight", || {
-                    !t.inflight_path().try_exists().unwrap()
-                })
-                .await;
                 t.assert_inputs(&["in1-9969", "in2-9969"]);
                 let receipts = t.receipts("inputs");
                 for key in ["session_id", "source"] {

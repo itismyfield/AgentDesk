@@ -62,9 +62,7 @@ export interface CatalogItem {
   draft: string | null;
   baseline: string | null;
   baselineSource: string | null;
-  /** Value "되돌리기" writes: the baseline, or "" for a key that then inherits another. */
   resetTo?: string | null;
-  inherits?: boolean;
   overridden: boolean;
   restartNeeded: boolean;
   /** Server restart_behavior, or "config-file" for a config-file value that reloads live. */
@@ -111,8 +109,6 @@ export function configItems(entries: ConfigEntry[], edits: Record<string, Config
     const readOnly = entry.editable === false;
     const saved = entry.value ?? "";
     const baseline = entry.baseline ?? entry.default ?? null;
-    // An inheriting key stores "" to fall back: to its config-file value when there is one, else to the shared key.
-    const inherits = Boolean(meta?.inherits);
     return {
       key: entry.key,
       source: "config",
@@ -124,9 +120,8 @@ export function configItems(entries: ConfigEntry[], edits: Record<string, Config
       draft: entry.key in edits ? String(edits[entry.key]) : null,
       baseline,
       baselineSource: entry.baseline_source ?? null,
-      resetTo: inherits ? "" : baseline,
-      inherits,
-      overridden: Boolean(entry.override_active) && !(inherits && saved === ""),
+      resetTo: baseline,
+      overridden: Boolean(entry.override_active),
       restartNeeded: entry.restart_behavior === "config-only",
       applies: entry.restart_behavior ?? "persist-live-override",
       min: meta?.min,
@@ -246,13 +241,11 @@ export function catalogCounts(items: CatalogItem[]) {
   };
 }
 
-/** Whether a value already equals what reset writes, compared as stored text: an explicit "70" still resets to "". */
 export function isResetValue(item: CatalogItem, value: string): boolean {
   return item.resetTo != null && value === item.resetTo;
 }
 
-export function formatSettingValue(value: string, item: Pick<CatalogItem, "input" | "options" | "inherits" | "baseline">, tr: Tr): string {
-  if (value === "" && item.inherits) return item.baseline != null ? tr(`설정 파일 기본값 ${item.baseline}`, `Config file default ${item.baseline}`) : tr("공통 값 따름", "Follows the shared value");
+export function formatSettingValue(value: string, item: Pick<CatalogItem, "input" | "options">, tr: Tr): string {
   if (value === "") return tr("없음", "None");
   const option = item.options?.find((candidate) => candidate.value === value);
   if (option) return option.label;

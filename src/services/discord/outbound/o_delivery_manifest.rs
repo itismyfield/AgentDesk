@@ -1,5 +1,3 @@
-//! Immutable source-to-body manifests. A query never borrows the current inflight row.
-
 use crate::services::tui_o::shadow::identity::UnitContent::{Payload, Progress, Thinking};
 use crate::services::tui_o::writer::reply_anchor::ReplyRef;
 use crate::services::{

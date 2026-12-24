@@ -1,7 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
-use crate::services::discord::inflight;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use std::{
@@ -17,39 +16,8 @@ enum Order {
     BindFromPendingRead,
 }
 
-fn primary_row(f: &Fixture) -> inflight::InflightTurnState {
-    let episode = f.ticket.owning_episode.as_ref().unwrap();
-    let channel = f.ticket.channel_id;
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel,
-        None,
-        7,
-        episode.user_message_id,
-        episode.user_message_id,
-        "cold request".into(),
-        f.ticket.key.session().map(str::to_owned),
-        Some(f.logical.clone()),
-        Some(f.path.display().to_string()),
-        None,
-        0,
-    );
-    row.born_generation = episode.generation;
-    row.turn_nonce = Some(episode.turn_nonce.clone());
-    row
-}
-
 pub(super) async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
     let episode = f.ticket.owning_episode.as_ref().unwrap();
-    let mut row = primary_row(f);
-    if f.key.attempt.target.host == "herdr" {
-        row.hosted_execution_nonce = Some(f.nonce.clone());
-    } else {
-        row.session_id = None;
-        row.output_path = None;
-        row.input_fifo_path = Some(f.path.with_extension("fifo").display().to_string());
-    }
-    inflight::save_inflight_state_create_new(&row).unwrap();
     let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         episode.turn_nonce.clone(),
     )));
@@ -62,71 +30,6 @@ pub(super) async fn start_primary(f: &Fixture) -> Arc<CancelToken> {
         .await;
     f.shared.restart.global_active.store(1, Ordering::SeqCst);
     actor
-}
-
-#[tokio::test]
-async fn native_projection_protects_only_its_execution_from_clear_and_archive() {
-    use inflight::{GuardedClearOutcome, InflightTurnIdentity};
-    for (host, binding, protected) in [
-        ("tmux", "tmux", true),
-        ("tmux", "unbound", true),
-        ("herdr", "herdr", true),
-        ("tmux", "foreign", false),
-        ("tmux", "moved", false),
-        ("tmux", "herdr", false),
-        ("herdr", "tmux", false),
-    ] {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let f = Fixture::for_host(root, None, host).await;
-        let mut row = primary_row(&f);
-        row.session_key = Some(format!("{}/test-host:recorded", f.id.namespace));
-        match binding {
-            "unbound" => {}
-            "herdr" => row.hosted_execution_nonce = Some(f.nonce.clone()),
-            "foreign" => row.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string()),
-            _ => {
-                row.tmux_execution_nonce = Some(f.nonce.clone());
-                if binding == "moved" {
-                    row.tmux_session_name = Some("other-pane".into());
-                }
-            }
-        }
-        for archive in [false, true] {
-            if !archive || !protected {
-                inflight::save_inflight_state_create_new(&row).unwrap();
-            }
-            let current = || {
-                inflight::load_inflight_state_read_only_result(
-                    &ProviderKind::Claude,
-                    row.channel_id,
-                )
-                .unwrap()
-            };
-            let saved = current().unwrap();
-            let result = if archive {
-                inflight::archive_inflight_state_if_matches_identity_generation(
-                    &ProviderKind::Claude,
-                    saved.channel_id,
-                    &InflightTurnIdentity::from_state(&saved),
-                    &saved.updated_at,
-                    saved.save_generation,
-                    "native-execution",
-                )
-            } else {
-                inflight::clear_inflight_state_for_snapshot(&ProviderKind::Claude, &saved)
-            };
-            assert_eq!(
-                result,
-                if protected {
-                    GuardedClearOutcome::IoError
-                } else {
-                    GuardedClearOutcome::Cleared
-                },
-                "{host} {binding} archive={archive}"
-            );
-            assert_eq!(current().is_some(), protected);
-        }
-    }
 }
 
 #[tokio::test]
@@ -163,49 +66,17 @@ async fn tmux_cancel_retires_only_the_execution_pinned_before_the_first_key_pg()
     std::fs::write(&marker, uuid::Uuid::new_v4().simple().to_string()).unwrap();
     assert!(prepare().await.is_err());
     std::fs::write(marker, &f.nonce).unwrap();
-    let current =
-        || inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel).unwrap();
-    let before = current().unwrap();
     prepare().await.unwrap();
     f.keyed().await;
-    let mut ready = before.clone();
-    ready.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-    ready.output_path = Some(f.path.display().to_string());
-    ready.input_fifo_path = None;
-    ready.last_offset = 512;
-    assert_eq!(
-        inflight::stamp_runtime_handoff_if_matches_identity(
-            (&before, &mut ready),
-            &inflight::InflightTurnIdentity::from_state(&before),
-            "test::runtime_ready",
-        ),
-        inflight::GuardedSaveOutcome::Saved
-    );
-    let row = current().unwrap();
-    assert_eq!(row.session_id.as_deref(), f.ticket.key.session());
-    assert_eq!(row.tmux_execution_nonce.as_deref(), Some(f.nonce.as_str()));
-    assert_eq!(row.last_offset, 512);
-    assert!(row.input_fifo_path.is_none());
-    let mut foreign = row.clone();
-    foreign.tmux_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
-    assert!(cancel_owned(&f.owner, &f.id, &foreign).await.is_err());
-    let mut other_host = row.clone();
-    other_host.hosted_execution_nonce = other_host.tmux_execution_nonce.take();
-    assert!(cancel_owned(&f.owner, &f.id, &other_host).await.is_err());
-    let mut moved = row.clone();
-    moved.tmux_session_name = Some("another-pane".into());
-    assert!(cancel_owned(&f.owner, &f.id, &moved).await.is_err());
-    assert!(current().is_some());
     assert!(f.mailbox().snapshot().await.cancel_token.is_some());
 
-    cancel_owned(&f.owner, &f.id, &row).await.unwrap();
+    cancel_owned(&f.owner, &f.id).await.unwrap();
     let effects = NativeEffectPorts::new(&f.shared);
     assert!(
         await_within(effects.drive(&f.owner, &f.id), WAIT_CAP)
             .await
             .unwrap()
     );
-    assert!(current().is_none());
     assert!(f.mailbox().snapshot().await.cancel_token.is_none());
     pool.close().await;
     db.drop().await;

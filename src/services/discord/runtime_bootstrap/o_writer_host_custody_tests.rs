@@ -83,8 +83,6 @@ async fn fenced(host: &impl HostIo, channel: u64, provider: ShadowProvider) -> F
         .unwrap()
 }
 
-/// Legacy's open intake row and pending start stop only the strict entry; terminal custody, a
-/// queued body or another node's session still stop the Codex entry.
 #[test]
 fn codex_takeover_passes_open_intake_and_a_pending_start_the_strict_entry_refuses_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -106,9 +104,9 @@ async fn takeover() {
     let stores = tempfile::tempdir().unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, stores.path());
     let store = store.unwrap().unwrap();
-    let (codex, claude, terminal, queued) = (64_700_401, 64_700_402, 64_700_403, 64_700_404);
+    let (codex, claude, queued) = (64_700_401, 64_700_402, 64_700_404);
     let (held, foreign) = (64_700_405, 64_700_406);
-    for (channel, provider) in [(codex, Codex), (claude, Claude), (terminal, Codex)] {
+    for (channel, provider) in [(codex, Codex), (claude, Claude)] {
         open_intake(
             &pool,
             channel,
@@ -121,27 +119,6 @@ async fn takeover() {
             Ok(Custody::PendingStart(None))
         );
     }
-    let path = stores.path().join("pending-source.jsonl");
-    let mut row = crate::services::discord::inflight::InflightTurnState::new(
-        crate::services::provider::ProviderKind::Claude,
-        claude,
-        None,
-        1,
-        10,
-        0,
-        "hi".into(),
-        Some("pending-source".into()),
-        Some("takeover-custody".into()),
-        Some(path.to_str().unwrap().into()),
-        None,
-        55,
-    );
-    row.turn_start_offset = Some(41);
-    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
-    assert_eq!(
-        host.local_custody(claude, Claude),
-        Ok(Custody::PendingStart(None)),
-    );
     persist(&pending(Codex, queued)).unwrap();
     persist(&pending(Claude, held)).unwrap();
     open_intake(&pool, foreign, "codex").await;
@@ -164,13 +141,6 @@ async fn takeover() {
         .await
         .unwrap()
         .unwrap();
-    let key = format!("takeover-custody-{terminal}");
-    let payload = json!({"channel_id": terminal});
-    crate::services::discord::terminal_delivery_custody::persist(&key, &payload)
-        .await
-        .unwrap();
-    assert_eq!(host.local_custody(terminal, Codex), Ok(Custody::Active));
-
     for (channel, provider) in [(codex, Codex), (claude, Claude)] {
         let FencedFacts { hold, facts, .. } = fenced(&host, channel, provider).await;
         hold.release().await.unwrap();
@@ -200,7 +170,6 @@ async fn takeover() {
     );
 
     let refusals = [
-        (terminal, "Legacy retains delivery custody"),
         (queued, "1 queued Legacy bodies"),
         (foreign, "1 sessions on another node"),
     ];
@@ -212,13 +181,12 @@ async fn takeover() {
         } = fenced(&host, channel, Codex).await;
         hold.release().await.unwrap();
         let candidate = Candidate::new(Adoption::Deferred);
-        let custody = || Ok(host.local_custody(channel, Codex)?.blocks_takeover());
         let codex_entry = activate_codex_takeover(
             &store,
             channel,
             facts,
             queued_bodies,
-            custody,
+            || Ok(false),
             &candidate,
             || Ok(Vec::new()),
         );
@@ -236,13 +204,12 @@ async fn takeover() {
     } = fenced(&host, codex, Codex).await;
     hold.release().await.unwrap();
     let candidate = Candidate::new(Adoption::Deferred);
-    let custody = || Ok(host.local_custody(codex, Codex)?.blocks_takeover());
     let codex_entry = activate_codex_takeover(
         &store,
         codex,
         facts,
         queued_bodies,
-        custody,
+        || Ok(false),
         &candidate,
         || Ok(Vec::new()),
     );
@@ -254,12 +221,7 @@ async fn takeover() {
         Ok(Custody::PendingStart(None))
     );
 
-    for (channel, provider) in [
-        (codex, Codex),
-        (claude, Claude),
-        (terminal, Codex),
-        (queued, Codex),
-    ] {
+    for (channel, provider) in [(codex, Codex), (claude, Claude), (queued, Codex)] {
         delete(&pending(provider, channel));
     }
     pool.close().await;

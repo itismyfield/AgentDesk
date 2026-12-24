@@ -145,13 +145,9 @@ RETAIN_ARGUMENTS = {
 RELEASES = {
     "collect_and_clear_thread_parents": {
         "turn_finalizer/cleanup.rs": 1,
-        "turn_finalizer/policy_commit.rs": 1,
     },
     "kick_thread_parents_after_turn_release": {
-        "turn_finalizer/finalize.rs": 1,
         "health/recovery.rs": 1,
-        "turn_finalizer/guarded_finish_residue.rs": 1,
-        "turn_finalizer/cleanup/already_finalized.rs": 1,
     },
 }
 

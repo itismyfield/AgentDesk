@@ -24,5 +24,3 @@ pub use dump_tool::capture_process_dump;
 mod instance_identity;
 pub use instance_identity::{SELF_INSTANCE_ID, resolve_self_instance_id_without_config};
 pub use shell::hostname_short;
-
-pub use crate::services::git::git_head_commit;

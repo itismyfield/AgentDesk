@@ -114,6 +114,9 @@ pub async fn enqueue(
         _ if identity["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
         }
+        Some(crate::services::turn_orchestrator::queued_head::v2_types::RESTART_KEYED_NOTICE) => {
+            "⚠️ 재시작 시 이 입력의 전달 여부를 확인하지 못해 원문을 보관했습니다. 중복 실행을 막기 위해 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."
+        }
         Some("retained_retry_required") => {
             "⚠️ 이 입력은 전달되지 않은 것을 확인해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 필요하면 같은 내용을 다시 보내 주세요."
         }
@@ -153,42 +156,6 @@ pub async fn provider_exit(
     let key = format!("provider-exit:{nonce}");
     let body = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답이 끝났습니다. 이어서 진행하려면 새 메시지를 보내 주세요.";
     enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
-}
-
-#[cfg(unix)]
-pub fn hold_bound_notice_dir(provider: &str, token_hash: &str) -> Option<std::path::PathBuf> {
-    Some(
-        crate::services::discord::runtime_store::runtime_root()?
-            .join("discord_hold_bound_notices")
-            .join(provider)
-            .join(token_hash),
-    )
-}
-
-#[cfg(unix)]
-pub fn confirm_native_hold_bound(token_hash: &str, id: uuid::Uuid) -> Result<(), String> {
-    use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
-
-    let dir =
-        hold_bound_notice_dir("claude", token_hash).ok_or("hold bound notice root unavailable")?;
-    let pending = dir.join(format!("{id}.pending"));
-    if pending
-        .with_extension("released")
-        .try_exists()
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(());
-    }
-    let receipt = pending.with_extension("json");
-    let root = runtime_store::runtime_root().ok_or("hold bound notice root unavailable")?;
-    match std::fs::rename(&pending, &receipt) {
-        Ok(()) => {
-            sync_moved(&root, &pending, &receipt);
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
 }
 
 #[cfg(unix)]

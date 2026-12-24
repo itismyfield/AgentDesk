@@ -86,8 +86,8 @@ The smoke passes only when all of these are true:
 - `E-19` records the same Herdr pane ID and execution nonce across the restart
   boundary.
 - The post-restart prompt relays to Discord.
-- The target mailbox drains to idle with no cancel token, queue, inflight row,
-  stale thread proof, relay-dead state, desync, or orphaned callback target.
+- The target mailbox drains to idle with no cancel token, queue, stale thread
+  proof, relay-dead state, desync, or orphaned callback target.
 - The wrapped driver exits cleanly and reports zero failed scenarios.
 
 During the first post-deploy validation, save the continuity reports and run

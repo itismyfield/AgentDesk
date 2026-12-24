@@ -14,10 +14,6 @@ pub fn normalize_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn floor_char_boundary(s: &str, index: usize) -> usize {
-    s.floor_char_boundary(index)
-}
-
 pub fn safe_suffix(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;

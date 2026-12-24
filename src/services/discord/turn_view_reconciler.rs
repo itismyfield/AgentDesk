@@ -173,17 +173,6 @@ impl TurnViewTarget {
             message_id,
         }
     }
-
-    pub(in crate::services::discord) fn tui_direct_bot_anchor(
-        channel_id: ChannelId,
-        message_id: MessageId,
-    ) -> Self {
-        Self {
-            kind: TurnViewTargetKind::TuiDirectBotAnchor,
-            channel_id,
-            message_id,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,7 +226,6 @@ impl TurnViewStartRecord {
 pub enum TurnViewIdentity {
     IntakeHttp(Arc<serenity::http::Http>),
     IntakeShared,
-    ProviderBot,
     #[cfg(any(test, feature = "test-support"))]
     Test(&'static str),
 }
@@ -363,6 +351,7 @@ pub struct TurnViewReconciler {
 }
 
 impl TurnViewReconciler {
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn note_turn_started(
         &self,
         shared: &SharedData,

@@ -1,5 +1,6 @@
 # design-4712 — [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs) 분해 슬라이스 (릴레이 안정화 병목 해소)
 <!-- doc-path-refs: removed src/services/discord/health/relay_auto_heal.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink.rs -->
 
 <!-- doc-path-refs: removed scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt -->
 <!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->
@@ -103,7 +104,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 
 | 주장 | 확인 결과 |
 |---|---|
-| `tmux_watcher/**` 네임스페이스 캡 = **700** (1000 아님) | ✅ `scripts/audit_maintainability_config.toml:35` |
+| `tmux_watcher/**` 네임스페이스 캡 = **700** (1000 아님) | ✅ `scripts/audit_maintainability_config.toml` |
 | hotfile cap 3571 / giant baseline 3571 / 실제 3569 → **여유 2** | ✅ `hotfile_ratchet.toml`, 당시 giant 기준선 비교, `wc -l` |
 | #4712가 tmux_watcher.rs를 #4229에 위임 | ✅ 댓글 본문 직접 확인 |
 | registry는 `#4712`로 태그 | ✅ `giant_file_registry.toml:279` |
@@ -123,7 +124,7 @@ if false && pct >= ctx_cfg.compact_pct && !is_prompt_too_long && compact_cooldow
 [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs)                     3569 raw
 scripts/hotfile_ratchet.toml                         3571  (raw cap)   → 여유 2
 당시 giant 기준선 비교                                  3571  (prod cap)  → 여유 2
-scripts/audit_maintainability_config.toml:35             tmux_watcher/** = 700
+scripts/audit_maintainability_config.toml             tmux_watcher/** = 700
 ```
 
 이 파일은 **prod == raw**다. 모든 `#[cfg(test)]`가 자식 파일에 있다(`#[path = "tmux_watcher/tests.rs"] mod tests;` @ `:3567-3569`). 따라서 **두 매니페스트가 항상 같은 delta로 함께 움직여야 한다.**

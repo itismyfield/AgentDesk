@@ -247,7 +247,6 @@ mod tests {
                 true,
                 false,
                 None,
-                None,
                 Some("fixture-turn"),
             )
         };
@@ -263,15 +262,10 @@ mod tests {
                 fresh,
             })
             .await;
-        let system_prompt = crate::services::provider::system_prompt_for_provider_turn(
-            &provider,
-            session_id,
-            &built.system_prompt,
-        );
         agy::build_argv(&ProviderTurnRequest {
             provider: provider.clone(),
             prompt: "fixture question".into(),
-            system_prompt: system_prompt.map(str::to_owned),
+            system_prompt: Some(built.system_prompt),
             tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
             model: None,
             working_directory: workspace.to_owned(),
@@ -346,15 +340,6 @@ mod tests {
             );
             assert_eq!(args.last().unwrap(), "user task");
         }
-        assert!(
-            crate::services::provider::system_prompt_for_provider_turn(
-                &ProviderKind::Claude,
-                Some("after-compact"),
-                &built.system_prompt,
-            )
-            .unwrap()
-            .contains("persistent preference")
-        );
     }
 
     #[test]

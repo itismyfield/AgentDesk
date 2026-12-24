@@ -23,8 +23,8 @@ provider error so the operator can configure an appropriately scoped project
 permission rule.
 
 Antigravity is registered as `antigravity` with alias `agy` and channel suffix
-`-ag`. Both headless and intake turns use the shared provider dispatch boundary;
-one-shot execution also selects the AGY dialect through the registry. Session,
+`-ag`. Channel turns use the recorded ACP relay (`src/services/agy_acp/`);
+one-shot execution selects the AGY dialect through the registry. Session,
 model, system-prompt envelope, tool policy and cancellation identity are preserved.
 Restricted tool policies and remote execution remain explicitly unsupported.
 No credential location or permission capability is inferred.
@@ -44,12 +44,11 @@ capped at 86,400 seconds. New launches read the live configuration snapshot.
 The existing zero-caller-timeout handshake remains 90 seconds. This setting
 does not impose a total duration limit after the first non-blank stdout line.
 
-AgentDesk does not pass `--print-timeout` to Antigravity. Unlimited headless turns
-require Antigravity CLI 1.2.6 or newer, whose
+AgentDesk does not pass `--print-timeout` to Antigravity. Unlimited `--print`
+runs require Antigravity CLI 1.2.6 or newer, whose
 [versioned release notes](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.6)
 changed the CLI default from five minutes to unlimited. Older CLI versions retain
 their own default timeout.
 
-Regression coverage: `cargo test --lib stream_json_cli`,
-`cargo test --lib services::provider::`, and
-`cargo test --lib agy_discord_dispatch`.
+Regression coverage: `cargo test --lib stream_json_cli` and
+`cargo test --lib services::provider::`.

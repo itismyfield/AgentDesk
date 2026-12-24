@@ -2,8 +2,6 @@
 //!
 //! A session-turn lock serializes full hosted turns, while the composer lock
 //! protects only the short snapshot → key mutation → confirmation interval.
-//! Keeping them distinct lets an auto `/compact` steer a busy pane without
-//! waiting behind a normal turn's readiness phase.
 
 #[cfg(unix)]
 static COMPOSER_MUTATION_LOCKS: crate::services::tui_input::locks::KeyedMutexTable =
@@ -36,41 +34,6 @@ pub fn try_with_composer_mutation_lock<R>(
     _operation: impl FnOnce() -> R,
 ) -> Option<R> {
     None
-}
-
-mod permit {
-    /// A private, non-sendable witness exists only while the actual composer lock is held.
-    pub struct ComposerPermit<'a> {
-        pub(super) _local: std::marker::PhantomData<(&'a str, std::rc::Rc<()>)>,
-    }
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use permit::ComposerPermit;
-#[cfg(any(test, feature = "test-support"))]
-pub use permit::ComposerPermit;
-
-/// Passes a witness only while the same blocking composer fence is held.
-pub(crate) fn with_composer_permit<R>(
-    session: &str,
-    operation: impl for<'a> FnOnce(ComposerPermit<'a>) -> R,
-) -> R {
-    with_composer_mutation_lock(session, || {
-        operation(ComposerPermit {
-            _local: std::marker::PhantomData,
-        })
-    })
-}
-
-pub(crate) fn try_with_composer_permit<R>(
-    session: &str,
-    operation: impl for<'a> FnOnce(ComposerPermit<'a>) -> R,
-) -> Option<R> {
-    try_with_composer_mutation_lock(session, || {
-        operation(ComposerPermit {
-            _local: std::marker::PhantomData,
-        })
-    })
 }
 
 #[cfg(all(test, unix))]

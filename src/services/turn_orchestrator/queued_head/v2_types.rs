@@ -34,7 +34,6 @@ pub mod rotation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
     HeadInjection,
-    StartClosing,
     EffortRestart,
     #[cfg(unix)]
     OutstandingClaim,
@@ -294,6 +293,8 @@ impl RefusedInput {
         self.members.iter().any(|member| named(&member.identity))
     }
 }
+
+pub const RESTART_KEYED_NOTICE: &str = "restart_keyed";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct NoticeIntent {

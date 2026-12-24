@@ -1,10 +1,6 @@
 use super::*;
 use crate::services::session_backend::StreamLineState;
 
-mod provider_output_guard_tests {
-    include!("provider_output_guard_tests.rs");
-}
-
 fn parse_lines(
     input: &str,
 ) -> (
@@ -615,7 +611,6 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
         process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
     assert!(!outcome.soft_terminal_candidate && buffer.is_empty());
     assert_eq!(full_response, "relay survived");
-    assert!(tool_state.placeholder_events.is_empty());
 }
 
 #[test]
@@ -696,8 +691,7 @@ fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
 }
 
 #[test]
-fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_turns() {
-    use crate::services::session_backend::extract_turn_analytics_from_output_range as reparse;
+fn claude_output_counts_one_latest_snapshot_per_request() {
     let row = |id: &str, message_id: &str, count: u64| {
         let mut row = serde_json::json!({"type":"assistant","message":{"model":"fixture","usage":{
             "input_tokens":count+1,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":count
@@ -710,8 +704,7 @@ fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_tur
         }
         format!("{row}\n")
     };
-    let mut log = row("previous", "", 80);
-    let start = log.len();
+    let mut log = String::new();
     for (request, message, count) in [
         ("a", "first", 4),
         ("b", "", 5),
@@ -726,15 +719,17 @@ fn claude_output_counts_one_latest_snapshot_per_request_in_live_and_reparsed_tur
         log.push_str(&row(request, message, count));
     }
     log.push_str("{\"type\":\"result\",\"usage\":{\"output_tokens\":500}}\n");
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), &log).unwrap();
-    let path = file.path().to_str().unwrap();
-    let usage = reparse(path, start as u64, None).1.unwrap();
-    let (outcome, _, _, state) = parse_lines(&log[start..]);
+    let (outcome, _, _, state) = parse_lines(&log);
     assert!(outcome.found_result);
-    assert_eq!((state.accum_output_tokens, usage.output_tokens), (34, 34));
-    assert_eq!(usage.input_tokens, 7);
-    assert_eq!((usage.cache_read_tokens, usage.cache_create_tokens), (3, 2));
+    assert_eq!(state.accum_output_tokens, 34);
+    assert_eq!(state.accum_input_tokens, 7);
+    assert_eq!(
+        (
+            state.accum_cache_read_tokens,
+            state.accum_cache_create_tokens
+        ),
+        (3, 2)
+    );
 }
 
 #[test]
@@ -992,26 +987,24 @@ fn i9075_native_codex_error_leaves_successor_unread() {
 }
 
 #[test]
-fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix() {
-    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
-
+fn native_codex_transcript_uses_only_its_own_context() {
     let start = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}"#;
     let own = r#"{"type":"turn_context","payload":{"turn_id":"ours","model":"gpt-native"}}"#;
     let other = r#"{"type":"turn_context","payload":{"turn_id":"next","model":"other"}}"#;
     let terminal = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours","last_agent_message":"answer"}}"#;
     let prefix = format!("{start}\n{own}\n");
-    for (prefix, tail, expected) in [
-        ("", format!("{prefix}{other}"), Some("gpt-native")),
-        (prefix.as_str(), other.to_string(), Some("gpt-native")),
-        ("", format!("{start}\n{other}"), None),
-        (prefix.as_str(), own.replace("gpt-native", "changed"), None),
+    for (context, expected) in [
+        (format!("{prefix}{other}"), Some("gpt-native")),
+        (format!("{start}\n{other}"), None),
+        (
+            format!("{prefix}{}", own.replace("gpt-native", "changed")),
+            None,
+        ),
     ] {
         let mut tools = WatcherToolState::new();
         tools.set_provider(&ProviderKind::Codex);
         let mut response = String::new();
-        let decoder = RolloutRecordDecoder::from_reader(prefix.as_bytes()).unwrap();
-        tools.restore_native_codex(decoder, &mut response);
-        let mut buffer = format!("{tail}\n{terminal}\n");
+        let mut buffer = format!("{context}\n{terminal}\n");
         process_watcher_lines(
             &mut buffer,
             &mut StreamLineState::new(),

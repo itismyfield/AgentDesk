@@ -1,10 +1,9 @@
-use super::super::{turn_lifecycle::token_released, writer_turn};
+use super::super::turn_lifecycle::token_released;
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
@@ -87,9 +86,7 @@ pub(super) async fn greeting_permit(
     };
     let detail = format!("restart greeting refused: {reason}");
     let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));
-    failed
-        .commit(kind, detail, Ok(None), shared, channel, None)
-        .await?;
+    failed.commit(kind, detail, shared, channel, None).await?;
     Err(EffectFailure::start_failed())
 }
 
@@ -257,7 +254,6 @@ impl Failure {
         self,
         kind: Kind,
         detail: String,
-        watch: Result<Option<row_removed::Watch>, String>,
         shared: Option<Shared>,
         channel: poise::serenity_prelude::ChannelId,
         token: Option<Arc<CancelToken>>,
@@ -265,50 +261,17 @@ impl Failure {
         if self.recovery.repaired() {
             return self.discard(shared, channel, detail).await;
         }
-        let (watch, unreadable) = match watch {
-            Ok(watch) => (watch, None),
-            Err(error) => (None, Some(error)),
-        };
-        let pin = watch.as_ref().map(row_removed::Watch::key);
-        let provider = shared.as_ref().map(|shared| shared.provider.clone());
-        let missing_row = token.is_some()
-            && pin.is_none()
-            && !provider
-                .as_ref()
-                .is_some_and(|provider| writer_turn::owns(provider, channel));
-        let proof_token = token.clone();
         let mailbox = self.mailbox.clone();
         let members = self.members.clone();
         let decision = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("missing owner")?;
-                // A reserve owns every result, even when no failed-wrapper row proof can be read.
                 if !owner.owns_claim(&self.front, self.number) {
                     return Ok(None);
                 }
                 tracing::warn!(channel_id=channel.get(), front_id=self.front.1.message_id,
                     stage="provider_start", error=%detail, "owner launch failed before reserve");
-                if let Some(error) = unreadable {
-                    return Err(format!("failure row cannot be captured: {error}"));
-                }
-                if missing_row {
-                    return Err("wrapper failure lacks its fresh row identity".into());
-                }
-                if let Some(pin) = &pin {
-                    let token = proof_token
-                        .as_ref()
-                        .ok_or("wrapper failure lacks its token")?;
-                    if pin["anchor"] != self.front.1.message_id
-                        || pin["channel"] != channel.get()
-                        || provider
-                            .as_ref()
-                            .is_some_and(|provider| pin["provider"] != provider.as_str())
-                        || pin["nonce"].as_str() != token.turn_nonce()
-                    {
-                        return Err("failure row does not name the producer episode".into());
-                    }
-                }
-                owner.start_failed(&self.front, self.number, &self.members, pin, kind, &detail)
+                owner.start_failed(&self.front, self.number, &self.members, kind, &detail)
             })
             .await?;
         if decision == Some(true)
@@ -345,31 +308,11 @@ impl Failure {
             && let Some(shared) = shared
         {
             tokio::spawn(async move {
-                if let Some(token) = token {
-                    let row = async {
-                        let watch = watch?;
-                        let pin = watch.key();
-                        watch.removed().await;
-                        Some(pin)
-                    };
-                    let released = token_released(&shared, channel, &mailbox, &token);
-                    let (pin, released) = tokio::join!(row, released);
-                    if let Err(error) = released {
-                        tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
-                        return;
-                    }
-                    if let Some(pin) = pin
-                        && !mailbox
-                            .v2_request(move |slot| {
-                                Ok(slot
-                                    .as_mut()
-                                    .is_some_and(|owner| owner.start_cleanup_completed(&pin)))
-                            })
-                            .await
-                            .unwrap_or(false)
-                    {
-                        return;
-                    }
+                if let Some(token) = token
+                    && let Err(error) = token_released(&shared, channel, &mailbox, &token).await
+                {
+                    tracing::warn!(channel_id=channel.get(),%error,"failed episode remains closing");
+                    return;
                 }
                 super::owner_input::wake(&shared, channel);
             });
@@ -394,7 +337,6 @@ impl Failure {
     pub(super) fn finish_attempt(
         self,
         turn: &StreamingTurn<'_>,
-        watch: Result<Option<row_removed::Watch>, String>,
         result: Attempt,
         pending: Option<RetryObservation>,
     ) -> Attempt {
@@ -406,7 +348,7 @@ impl Failure {
             .cancel
             .cancelled
             .load(std::sync::atomic::Ordering::Acquire);
-        let before_key = turn.cancel.native_stop.receipt_sink().stopped_before_key();
+        let before_key = turn.cancel.native_stop.first_key().stopped_before_key();
         let stopped = cancelled || before_key;
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
@@ -436,7 +378,9 @@ impl Failure {
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                crate::services::provider::herdr_before_start::seal_untouched_exit(&turn.cancel);
+                crate::services::provider::herdr_before_start::ended_untouched_without_stop(
+                    &turn.cancel,
+                );
             }
             return Err(error);
         }
@@ -452,7 +396,6 @@ impl Failure {
         match tokio::runtime::Handle::current().block_on(self.commit(
             kind,
             error.as_str().to_owned(),
-            watch,
             shared,
             poise::serenity_prelude::ChannelId::new(turn.channel_id),
             Some(turn.cancel.clone()),
@@ -529,19 +472,17 @@ fn released(
 
 pub(super) fn run(
     turn: StreamingTurn<'_>,
-    start: ReplayStart,
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
 ) -> Result<(), String> {
     let failure = owner.as_ref().map(Failure::owner);
     if failure.is_none() {
-        return super::execute_inner(turn, start, sender, owner).map_err(String::from);
+        return super::execute_inner(turn, sender, owner).map_err(String::from);
     }
     crate::services::claude::herdr_turn::take_owner_bound_failure();
-    let watch = row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        super::execute_inner(turn, start, sender, owner)
+        super::execute_inner(turn, sender, owner)
     }));
     let result = match result {
         Ok(result) => result,
@@ -572,7 +513,7 @@ pub(super) fn run(
     }
     failure
         .expect("owner failure context")
-        .finish_attempt(&context, watch, result, None)
+        .finish_attempt(&context, result, None)
         .map_err(String::from)
 }
 

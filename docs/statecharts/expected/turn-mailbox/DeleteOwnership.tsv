@@ -3,4 +3,4 @@ turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableN
 turn-mailbox/DeleteOwnershipFailedAsAbsent.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
 turn-mailbox/DeleteOwnershipKnownLegacyAsOReach.cfg	DeleteOwnership	LegacyUnchanged	-
 turn-mailbox/DeleteOwnershipLastRecheckDropped.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
-turn-mailbox/DeleteOwnershipSequentialReadWindow.cfg	DeleteOwnership	NoOwnedDelete	-
+turn-mailbox/DeleteOwnershipSequentialReadWindow.cfg	DeleteOwnership	-	-

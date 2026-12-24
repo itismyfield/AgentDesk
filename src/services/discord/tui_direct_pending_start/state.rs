@@ -27,7 +27,6 @@ pub struct TuiDirectPendingStart {
     pub tmux_session_name: String,
     pub prompt_text: String,
     pub anchor_message_id: u64,
-    /// Lease owner (`ExternalInputRelayOwner::as_str`) captured at persist time.
     pub lease_relay_owner: String,
     /// Lease runtime kind (`RuntimeHandoffKind::as_str`), if known.
     pub lease_runtime_kind: Option<String>,

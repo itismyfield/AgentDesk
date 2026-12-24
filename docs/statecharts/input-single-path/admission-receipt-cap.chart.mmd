@@ -1,0 +1,33 @@
+---
+title: "Admission receipt of a queued input when the receipt budget is full"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: Done
+    lg1: Held
+  }
+  class lg0 teal
+  class lg1 blue
+  state "At the same time" as all {
+    state "Input" as r0 {
+      s0: waiting in the queue
+      s1: delivered
+      s2: sent, delivery not confirmed
+      [*] --> s0
+      s0 --> s1: delivery is confirmed
+      s0 --> s2: the attempt ends without proof
+      s2 --> s1: delivery is confirmed
+    }
+    --
+    state "Receipt" as r1 {
+      s3: kept
+      s4: evicted
+      [*] --> s3
+      s3 --> s4: the budget overflows [when delivered]
+    }
+  }
+  class s0 blue
+  class s1 teal
+  class s2 blue
+  class s4 teal

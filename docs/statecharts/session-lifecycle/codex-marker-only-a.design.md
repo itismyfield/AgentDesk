@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/recovery_engine/manual_rebind_override.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/rebind_runtime.rs -->
 <!-- doc-path-refs: proposed live/codex_marker_absence.rs src/services/codex/legacy_hint.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/legacy_hint.rs src/services/discord/turn_presence/activity/unbound/live/codex_marker_absence.rs src/services/turn_orchestrator/queued_head/v2/legacy_hint.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/storage_failure.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_recovery_guard.rs src/services/turn_orchestrator/policy_close.rs -->
 
 상태: 구현 전 PLAN. **운영 코드 변경 0**. 코드 정본은 `289f41b1d0f48fab0dc426e652308eced4326fce`, 모델/문서 입력은 `89a8ea63c4b86c79247f1d68118815b1e3ce7a3f`다. 두 SHA 사이 `src/` 차이는 없다. 이 문서는 r3의 A를 대체한다. r3의 Legacy admission·물리 fence·boot discovery 계약은 유지하고, 일시 실패를 구동할 controller 수명을 보완한다. B(HandoffWaiting·넘김 journal)와 C(종료 포트)는 보류하며, #8077 착지 뒤 공유 계약으로 다시 설계한다. 이 A에는 `/exit`, 화면 판독, pane close, kill, provider 종료 판정 기능이 없다. 아래 CleanupIntent는 파일 정리의 복구 기록이며 predecessor 종료 attempt가 아니다.
 
@@ -319,7 +320,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `stale_turn_reconciler.rs` | independent_tmux_liveness | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tmux_common.rs:5,6,1045,1213` | (module) / cleanup_session_temp_files_under_source_authority / tmux_exact_target | AFenceContender; publisher fence |
 | `tmux_common/session_markers.rs:125,129,134,137` | resolve_tmux_runtime_kind_marker / write_tmux_runtime_kind_marker | AFenceContender; publisher fence |
-| `tui_o/cutover/channel_gate.rs:372` | session_kind | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `tui_o/cutover/channel_gate.rs` | session_kind | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `tui_prompt_dedupe/runtime_binding.rs` (T3 이전 927행) | clear_tmux_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |
 | `absent_open (T3 이전),99` | runtime_markers_match / target_absent | AObserve registry guard; 기존 process 효과 별도 |
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L119) | dead | AObserve registry guard; 기존 process 효과 별도 |

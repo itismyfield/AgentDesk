@@ -1,12 +1,5 @@
 //! #3003: durable retry store for orphaned status-panel-v2 message deletes.
 //!
-//! The watcher reclaims a TUI-direct status panel inline when its turn ends, and
-//! the placeholder sweeper reclaims panels left on lingering inflight rows. Both
-//! fast paths can fail transiently (Discord 5xx / rate-limit / transport), and
-//! when the owning inflight row has *already been cleared* — e.g. a
-//! stopped/cancelled turn — there is no per-turn handle left to retry from, so
-//! the panel would stay stuck at "계속 처리 중".
-//!
 //! This store records `(channel_id, panel_msg_id)` durably, independent of the
 //! inflight lifecycle, so [`drain`] can retry the delete across sweeps and
 //! restarts until it commits or the message is permanently gone (404/403/410).
@@ -33,7 +26,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::services::discord::a2ui::DiscordMessage;
-use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::runtime_store;
 use crate::services::discord::runtime_store::channel_store_path::{
     channel_file_path_in_root, provider_dir_in_root,
@@ -48,8 +40,6 @@ use crate::services::provider::ProviderKind;
 /// keeps individual writes crash-safe; this lock keeps two concurrent
 /// read-modify-write cycles from clobbering each other.
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
-
-const PENDING_BIND_GRACE_DRAIN_CYCLES: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -133,10 +123,6 @@ struct StatusPanelOrphanEntry {
     id: u64,
     #[serde(default)]
     kind: StatusPanelOrphanKind,
-    #[serde(default)]
-    turn_identity: Option<InflightTurnIdentity>,
-    #[serde(default)]
-    pending_bind_drain_cycles: u8,
 }
 
 impl StatusPanelOrphanEntry {
@@ -144,20 +130,8 @@ impl StatusPanelOrphanEntry {
         Self {
             id,
             kind: StatusPanelOrphanKind::Stranded,
-            turn_identity: None,
-            pending_bind_drain_cycles: 0,
             subagent: None,
         }
-    }
-
-    fn is_pending_bind(&self) -> bool {
-        self.kind == StatusPanelOrphanKind::PendingBind
-    }
-
-    fn reclassify_to_stranded(&mut self) {
-        self.kind = StatusPanelOrphanKind::Stranded;
-        self.turn_identity = None;
-        self.pending_bind_drain_cycles = 0;
     }
 }
 
@@ -178,13 +152,6 @@ impl StatusPanelOrphanChannelFile {
                 .collect(),
         }
     }
-}
-
-fn identity_matches_state(identity: &InflightTurnIdentity, state: &InflightTurnState) -> bool {
-    identity.user_msg_id == state.user_msg_id
-        && identity.started_at == state.started_at
-        && identity.tmux_session_name == state.tmux_session_name
-        && identity.turn_start_offset == state.turn_start_offset
 }
 
 fn load_channel_in_root(
@@ -212,62 +179,24 @@ fn upsert_entry_in_root(
     token_hash: &str,
     channel_id: u64,
     entry: StatusPanelOrphanEntry,
-) -> Result<(), PendingBindCheckError> {
+) -> Result<(), OrphanStoreError> {
     if channel_id == 0 || entry.id == 0 {
-        return Err(PendingBindCheckError::Write);
+        return Err(OrphanStoreError::Write);
     }
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = load_channel_checked_in_root(root, provider, token_hash, channel_id)?;
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
             (StatusPanelOrphanKind::SubagentCard, StatusPanelOrphanKind::Stranded) => {
-                return Err(PendingBindCheckError::DeleteQueued);
+                return Err(OrphanStoreError::DeleteQueued);
             }
-            (StatusPanelOrphanKind::SubagentCard, _) => {}
-            (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
-            (
-                StatusPanelOrphanKind::NativePlaceholder,
-                StatusPanelOrphanKind::NativePlaceholder,
-            ) => return Ok(()),
-            (StatusPanelOrphanKind::NativePlaceholder, _) => {
-                return Err(PendingBindCheckError::DeleteQueued);
-            }
-            (_, StatusPanelOrphanKind::NativePlaceholder) => *existing = entry,
-            // A duplicate panel that failed to bind/delete must become an ordinary
-            // stranded orphan immediately; otherwise the pending-bind live-panel
-            // protection would delay self-heal for a panel no inflight row owns.
-            (_, StatusPanelOrphanKind::Stranded) => {
-                *existing = StatusPanelOrphanEntry::stranded(entry.id);
-            }
-            // Never downgrade an already-stranded delete retry back into a
-            // pending bind. A stranded entry is an explicit delete intent.
-            (StatusPanelOrphanKind::Stranded, StatusPanelOrphanKind::PendingBind) => {}
-            (StatusPanelOrphanKind::PendingBind, StatusPanelOrphanKind::PendingBind) => {
-                if existing.turn_identity.is_none() {
-                    existing.turn_identity = entry.turn_identity;
-                }
-            }
+            (old, new) if old != new => *existing = entry,
+            _ => {}
         }
     } else {
         entries.push(entry);
     }
     save_channel_checked_in_root(root, provider, token_hash, channel_id, &entries)
-}
-
-fn enqueue_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
-    let _ = upsert_entry_in_root(
-        root,
-        provider,
-        token_hash,
-        channel_id,
-        StatusPanelOrphanEntry::stranded(panel_msg_id),
-    );
 }
 
 fn remove_in_root(
@@ -286,29 +215,11 @@ fn remove_in_root(
     }
 }
 
-fn remove_pending_bind_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
-    let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
-    let before = entries.len();
-    entries.retain(|entry| !(entry.id == panel_msg_id && entry.is_pending_bind()));
-    if entries.len() != before {
-        save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-    }
-}
-
-/// Why the store cannot prove a panel free of pending-bind and delete records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum PendingBindCheckError {
+pub(in crate::services::discord) enum OrphanStoreError {
     Read,
     Parse,
     Write,
-    /// A stranded delete for the panel is queued; unbinding would let drain delete it.
     DeleteQueued,
 }
 
@@ -317,16 +228,16 @@ fn load_channel_checked_in_root(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
-) -> Result<Vec<StatusPanelOrphanEntry>, PendingBindCheckError> {
+) -> Result<Vec<StatusPanelOrphanEntry>, OrphanStoreError> {
     let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err(PendingBindCheckError::Read),
+        Err(_) => return Err(OrphanStoreError::Read),
     };
     serde_json::from_str::<StatusPanelOrphanChannelFile>(&raw)
         .map(StatusPanelOrphanChannelFile::into_entries)
-        .map_err(|_| PendingBindCheckError::Parse)
+        .map_err(|_| OrphanStoreError::Parse)
 }
 
 fn save_channel_checked_in_root(
@@ -335,7 +246,7 @@ fn save_channel_checked_in_root(
     token_hash: &str,
     channel_id: u64,
     entries: &[StatusPanelOrphanEntry],
-) -> Result<(), PendingBindCheckError> {
+) -> Result<(), OrphanStoreError> {
     let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
     let saved = if entries.is_empty() {
         fs::remove_file(&path).or_else(|error| match error.kind() {
@@ -347,7 +258,7 @@ fn save_channel_checked_in_root(
             .map_err(|error| error.to_string())
             .and_then(|json| runtime_store::atomic_write(&path, &json))
     };
-    saved.map_err(|_| PendingBindCheckError::Write)
+    saved.map_err(|_| OrphanStoreError::Write)
 }
 
 fn is_queued_in_root(
@@ -381,25 +292,13 @@ fn load_pending_entries_in_root(
     })
 }
 
-/// Record a panel id for durable delete-retry. Idempotent (set semantics) so a
-/// sweeper that re-observes the same orphan every pass does not grow the file.
-/// #3351: also accepts watcher relay-placeholder ids (not only v2 panel ids) —
-/// the drain semantics (delete or forget) are identical for both.
-pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel_msg_id: u64) {
-    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-        return;
-    };
-    enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
-}
-
 pub(in crate::services::discord) fn enqueue_retired_singleton(
     provider: &ProviderKind,
     token_hash: &str,
     channel_id: u64,
     panel_msg_id: u64,
-) -> Result<(), PendingBindCheckError> {
-    let root =
-        runtime_store::discord_status_panel_orphans_root().ok_or(PendingBindCheckError::Write)?;
+) -> Result<(), OrphanStoreError> {
+    let root = runtime_store::discord_status_panel_orphans_root().ok_or(OrphanStoreError::Write)?;
     upsert_entry_in_root(
         &root,
         provider,
@@ -410,54 +309,7 @@ pub(in crate::services::discord) fn enqueue_retired_singleton(
     runtime_store::fsync_parent_and_ancestors(&channel_file_path_in_root(
         &root, provider, token_hash, channel_id,
     ))
-    .map_err(|_| PendingBindCheckError::Write)
-}
-
-pub(in crate::services::discord) const INTAKE_ANCHOR: &str = "⠋ 계속 처리 중";
-
-#[cfg(unix)]
-impl super::SharedData {
-    pub(in crate::services::discord) fn enqueue_native_placeholder(
-        &self,
-        channel: u64,
-        id: u64,
-    ) -> bool {
-        let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-            return false;
-        };
-        let mut entry = StatusPanelOrphanEntry::stranded(id);
-        entry.kind = StatusPanelOrphanKind::NativePlaceholder;
-        upsert_entry_in_root(
-            &root,
-            &ProviderKind::Claude,
-            &self.token_hash,
-            channel,
-            entry,
-        )
-        .is_ok()
-    }
-
-    pub(in crate::services::discord) fn retry_native_placeholder(
-        self: &Arc<Self>,
-        channel: u64,
-        id: u64,
-    ) {
-        let Some(http) = self.serenity_http_or_token_fallback() else {
-            return;
-        };
-        let shared = self.clone();
-        tokio::spawn(async move {
-            drain_one(
-                &http,
-                &shared,
-                &ProviderKind::Claude,
-                &shared.token_hash,
-                channel,
-                id,
-            )
-            .await;
-        });
-    }
+    .map_err(|_| OrphanStoreError::Write)
 }
 
 pub const SUBAGENT_WAITING: &str = "기다리는 중";
@@ -536,7 +388,7 @@ async fn reclaim_subagent_card(
         let body = subagent_message(&text, target, parts.get(1).cloned());
         super::http::dispatch_channel_edit(http, channel, id, body).await
     } else {
-        super::http::edit_channel_message(http, channel, id, &text, false).await
+        super::http::edit_channel_message(http, channel, id, &text).await
     };
     edit.map_or_else(|error| super::http::is_unknown_message(&error), |_| closed)
 }
@@ -573,10 +425,7 @@ pub fn forget_subagent_card(token_hash: &str, channel: u64, message: u64) {
 
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) fn load_pending(
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> Vec<(u64, u64)> {
+pub fn load_pending(provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
         return Vec::new();
     };
@@ -597,20 +446,6 @@ pub(in crate::services::discord) fn remove(
     remove_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
 }
 
-/// Drop only pending-bind records for a completed live panel. Stranded delete
-/// retries keep their original semantics.
-pub(in crate::services::discord) fn remove_pending_bind(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) {
-    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-        return;
-    };
-    remove_pending_bind_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
-}
-
 /// Is this panel still queued for deletion? Used by [`drain`] to re-validate a
 /// record immediately before deleting it, so a record the completion path
 /// removed (the panel became valid) after the drain's snapshot is not deleted.
@@ -626,10 +461,7 @@ pub fn is_queued(
     is_queued_in_root(&root, provider, token_hash, channel_id, panel_msg_id)
 }
 
-fn terminal_delete_outcome(
-    result: &Result<(), serenity::Error>,
-    native: bool,
-) -> Option<&'static str> {
+fn terminal_delete_outcome(result: &Result<(), serenity::Error>) -> Option<&'static str> {
     let Err(error) = result else {
         return Some("committed");
     };
@@ -639,7 +471,6 @@ fn terminal_delete_outcome(
     };
     match (response.status_code.as_u16(), response.error.code) {
         (400, 50083) => Some("thread_archived"),
-        _ if native => super::http::is_unknown_message(error).then_some("already_gone"),
         (403 | 404 | 410, _) => Some("already_gone"),
         _ => None,
     }
@@ -660,109 +491,10 @@ fn emit_orphan_drain_delete(
         None,
         None,
         "status_panel_orphan_store_drain",
-        super::placeholder_cleanup::PlaceholderCleanupOperation::DeleteNonterminal.as_str(),
+        "delete_nonterminal",
         outcome,
         detail.as_deref(),
     );
-}
-
-/// #3351: pure drain-defer decision for relay-placeholder records — `true` when
-/// the live inflight row still anchors `candidate` as its `current_msg_id`.
-fn orphan_drain_placeholder_is_live(current_msg_id: Option<u64>, candidate: u64) -> bool {
-    candidate != 0 && current_msg_id == Some(candidate)
-}
-
-fn stranded_orphan_drain_should_delete(
-    inflight_state: Option<&InflightTurnState>,
-    candidate: u64,
-) -> bool {
-    if candidate == 0 {
-        return false;
-    }
-    let legacy_owns = inflight_state.and_then(|state| state.status_message_id) == Some(candidate);
-    let live_placeholder_owns = orphan_drain_placeholder_is_live(
-        inflight_state.map(|state| state.current_msg_id),
-        candidate,
-    );
-    !legacy_owns && !live_placeholder_owns
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingBindDrainOutcome {
-    Missing,
-    RemovedBoundPanel,
-    Deferred,
-    ReclassifiedToStranded,
-    AlreadyStranded,
-}
-
-fn pending_bind_same_turn_window(
-    entry: &StatusPanelOrphanEntry,
-    inflight: Option<&InflightTurnState>,
-) -> bool {
-    let (Some(identity), Some(inflight)) = (entry.turn_identity.as_ref(), inflight) else {
-        return false;
-    };
-    identity_matches_state(identity, inflight)
-}
-
-fn prepare_pending_bind_for_drain_in_root(
-    root: &Path,
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    inflight: Option<&InflightTurnState>,
-) -> PendingBindDrainOutcome {
-    let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
-    let Some(index) = entries.iter().position(|entry| entry.id == panel_msg_id) else {
-        return PendingBindDrainOutcome::Missing;
-    };
-    if !entries[index].is_pending_bind() {
-        return PendingBindDrainOutcome::AlreadyStranded;
-    }
-
-    if inflight.and_then(|state| state.status_message_id) == Some(panel_msg_id) {
-        entries.remove(index);
-        save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-        return PendingBindDrainOutcome::RemovedBoundPanel;
-    }
-
-    if pending_bind_same_turn_window(&entries[index], inflight) {
-        return PendingBindDrainOutcome::Deferred;
-    }
-
-    if entries[index].pending_bind_drain_cycles >= PENDING_BIND_GRACE_DRAIN_CYCLES {
-        entries[index].reclassify_to_stranded();
-        save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-        return PendingBindDrainOutcome::ReclassifiedToStranded;
-    }
-
-    entries[index].pending_bind_drain_cycles =
-        entries[index].pending_bind_drain_cycles.saturating_add(1);
-    save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-    PendingBindDrainOutcome::Deferred
-}
-
-fn prepare_pending_bind_for_drain(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-    inflight: Option<&InflightTurnState>,
-) -> PendingBindDrainOutcome {
-    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
-        return PendingBindDrainOutcome::Missing;
-    };
-    prepare_pending_bind_for_drain_in_root(
-        &root,
-        provider,
-        token_hash,
-        channel_id,
-        panel_msg_id,
-        inflight,
-    )
 }
 
 /// Retry every pending panel delete once. A committed delete, or a permanent
@@ -773,18 +505,6 @@ pub async fn drain(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     token_hash: &str,
-) -> usize {
-    drain_with(http, shared, provider, token_hash, |_| {}).await
-}
-
-/// `drain` with `before_last_check` run for each candidate between its first inflight read and
-/// the last ownership check, where a late owner can appear.
-async fn drain_with(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<crate::services::discord::SharedData>,
-    provider: &ProviderKind,
-    token_hash: &str,
-    mut before_last_check: impl FnMut(u64),
 ) -> usize {
     let pending = {
         let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
@@ -814,59 +534,9 @@ async fn drain_with(
         // before deleting. Between `load_pending` and here, the completion path may
         // have removed this record (the panel was completed and is now valid);
         // deleting from a stale snapshot would skip a record already cleaned up.
-        // NOTE: this narrows but does not by itself close the check→delete gap — the
-        // inflight gate below is what closes the TOCTOU against an in-flight
-        // completion (see #3003 workflow r27).
-        if !is_queued(provider, token_hash, channel_id, panel_msg_id) {
+        if panel_msg_id == 0 || !is_queued(provider, token_hash, channel_id, panel_msg_id) {
             continue;
         }
-        // Pending-bind entries are crash-window protection for a just-sent live
-        // panel. They are not delete intents until the bind window is conclusively
-        // gone for at least two drain passes.
-        let mut inflight_state =
-            crate::services::discord::inflight::load_inflight_state(provider, channel_id);
-        if entry.is_pending_bind() {
-            match prepare_pending_bind_for_drain(
-                provider,
-                token_hash,
-                channel_id,
-                panel_msg_id,
-                inflight_state.as_ref(),
-            ) {
-                PendingBindDrainOutcome::Missing => continue,
-                PendingBindDrainOutcome::RemovedBoundPanel => {
-                    cleared += 1;
-                    continue;
-                }
-                PendingBindDrainOutcome::Deferred => continue,
-                PendingBindDrainOutcome::ReclassifiedToStranded
-                | PendingBindDrainOutcome::AlreadyStranded => {
-                    inflight_state = crate::services::discord::inflight::load_inflight_state(
-                        provider, channel_id,
-                    );
-                }
-            }
-        }
-        if !is_queued(provider, token_hash, channel_id, panel_msg_id) {
-            continue;
-        }
-        // #3003 (workflow r28): defer the delete only while the live inflight row
-        // still owns THIS EXACT panel (`status_message_id == panel_msg_id`). In that
-        // window the turn's completion/reclaim path may be editing the panel into its
-        // final state, and the unlocked `delete_message` round-trip below would race
-        // that completion and erase a freshly-finalized valid panel — the residual
-        // TOCTOU the r26 `is_queued` recheck only narrows.
-        //
-        // Keying on turn identity (not bare channel presence, as r27 did) is required:
-        // a channel-coarse gate deferred whenever ANY inflight existed, so a newer
-        // turn re-occupying the channel — or a stale row pinned alive by a long-lived
-        // tmux pane — would defer an OLD turn's orphan forever (the store is its only
-        // reclaim path). A different/absent `status_message_id` means the live turn
-        // does not own this orphan, so it is safe to delete now.
-        if !stranded_orphan_drain_should_delete(inflight_state.as_ref(), panel_msg_id) {
-            continue;
-        }
-        before_last_check(panel_msg_id);
         if drain_one(http, shared, provider, token_hash, channel_id, panel_msg_id).await {
             cleared += 1;
         }
@@ -891,35 +561,7 @@ async fn drain_one(
         .map(|entry| entry.kind);
     let channel = serenity::ChannelId::new(channel_id);
     let message = serenity::MessageId::new(panel_msg_id);
-    let native = kind == Some(StatusPanelOrphanKind::NativePlaceholder);
-    if native {
-        if provider != &ProviderKind::Claude || token_hash != shared.token_hash {
-            return false;
-        }
-        let Some(bot) = bot_id(http, shared).await else {
-            return false;
-        };
-        let msg = match channel.message(http, message).await {
-            Ok(msg) if msg.channel_id == channel && msg.id == message => msg,
-            Err(err) if super::http::is_unknown_message(&err) => {
-                remove(provider, token_hash, channel_id, panel_msg_id);
-                return true;
-            }
-            _ => return false,
-        };
-        if msg.author.id != bot
-            || msg.content != INTAKE_ANCHOR
-            || !msg.attachments.is_empty()
-            || !msg.embeds.is_empty()
-            || !msg.components.is_empty()
-        {
-            remove(provider, token_hash, channel_id, panel_msg_id);
-            return true;
-        }
-        if !is_queued(provider, token_hash, channel_id, panel_msg_id) {
-            return false;
-        }
-    } else if kind != Some(StatusPanelOrphanKind::Stranded) {
+    if kind != Some(StatusPanelOrphanKind::Stranded) {
         return false;
     }
     let target = super::delete_ownership::DeleteTarget {
@@ -928,17 +570,12 @@ async fn drain_one(
         channel_id,
         message_id: panel_msg_id,
     };
-    let extent = native.then_some(super::delete_ownership::Extent::OReach);
-    if !super::delete_ownership::delete_permitted(
-        shared,
-        target,
-        extent,
-        "status_panel_orphan_store_drain",
-    ) {
+    if !super::delete_ownership::delete_permitted(shared, target, "status_panel_orphan_store_drain")
+    {
         return false;
     }
     let delete_result = channel.delete_message(http, message).await;
-    let terminal = terminal_delete_outcome(&delete_result, native);
+    let terminal = terminal_delete_outcome(&delete_result);
     emit_orphan_drain_delete(
         provider,
         channel_id,

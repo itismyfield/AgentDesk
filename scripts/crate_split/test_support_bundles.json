@@ -24,11 +24,6 @@
    {"file": "src/services/claude/herdr_turn.rs", "item": "fn observe_cold_prompt_for_tests", "cfg": "all(test, unix)"},
    {"file": "src/services/claude/herdr_turn/first_input.rs", "item": "fn observe_cold_for_tests", "cfg": "all(test, unix)"}
   ]},
-  {"name": "STATE_TEST_LOCK", "class": "A", "why": "step-e errors: src/services/claude_compact_trigger.rs:497 E0425; src/services/claude_compact_trigger.rs:500 E0425", "items": [
-   {"file": "src/services/claude_compact_trigger.rs", "item": "fn reset_for_test", "cfg": "test"},
-   {"file": "src/services/claude_compact_trigger.rs", "item": "fn state_test_guard", "cfg": "test"},
-   {"file": "src/services/claude_compact_trigger.rs", "item": "static STATE_TEST_LOCK", "cfg": "test"}
-  ]},
   {"name": "OBSERVED", "class": "A", "why": "step-e errors: src/services/claude_tui/host_input/busy.rs:279 E0425", "items": [
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "fn observed", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input/busy.rs", "item": "static OBSERVED", "cfg": "test"}
@@ -36,12 +31,6 @@
   {"name": "INJECTED", "class": "A", "why": "step-e errors: src/services/claude_tui/host_input.rs:1131 E0425; src/services/claude_tui/host_input.rs:1142 E0425", "items": [
    {"file": "src/services/claude_tui/host_input.rs", "item": "mod spy", "cfg": "test"},
    {"file": "src/services/claude_tui/host_input.rs", "item": "thread_local!{INJECTED}", "cfg": "test"}
-  ]},
-  {"name": "NATIVE_READ_BYTES", "class": "A", "why": "step-e errors: src/services/claude_tui/input/user_receipt.rs:525 E0425", "items": [
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "fn native_read_byte_total", "cfg": "all(test, unix)"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "impl UserReceipt > fn native_pin_before_tail > stmt NATIVE_READ_BYTES.with(|total| total.set(total.get() + (cursor - next) as u64));", "cfg": "test"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "impl UserReceipt > fn try_pin_native_user > stmt { NATIVE_READ_BYTES.with(|total| total.set(total.get() + size as u64));", "cfg": "test"},
-   {"file": "src/services/claude_tui/input/user_receipt.rs", "item": "thread_local!{NATIVE_READ_BYTES}", "cfg": "all(test, unix)"}
   ]},
   {"name": "Injected", "class": "A", "why": "step-e errors: src/services/codex_tui/host_input.rs:1033 E0425; src/services/codex_tui/host_input.rs:1037 E0425; src/services/codex_tui/host_input.rs:1048 E0425", "items": [
    {"file": "src/services/codex_tui/host_input.rs", "item": "mod spy", "cfg": "test"},
