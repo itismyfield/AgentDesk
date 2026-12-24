@@ -199,8 +199,6 @@ pub(super) fn submit(
 #[cfg(test)]
 pub(super) mod tests;
 
-/// A restarted owner re-adopts the channel's V2 queue, settles a head whose window passed,
-/// posts owed notices, then wakes its drive.
 pub(super) async fn recover(shared: &Shared, channel: ChannelId) -> bool {
     use crate::services::discord::queue_io::input_owner::{notice::HttpSource, recovery};
     let persistence = crate::services::discord::queue_dispatch::persistence_context;

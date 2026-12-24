@@ -1,8 +1,5 @@
-//! A restarted owner settles a head whose window passed, requeues proven-unsent retained inputs,
-//! then posts the notices it owes.
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-/// Adopts the channel's queue file unless its owner already holds it, then settles and notifies.
 pub async fn recover_owner(
     handle: &ChannelMailboxHandle,
     (path, namespace): (std::path::PathBuf, String),

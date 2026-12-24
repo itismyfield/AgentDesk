@@ -146,7 +146,6 @@ impl Registry {
                     .as_array()
                     .and_then(|xs| xs.iter().find(|x| same(&x["input"])))
                 {
-                    // Only the queue's exact not-sent proof on a Reserved input frees the candidate.
                     let abandoned = retained["disposition"] == "known_not_sent"
                         && retained["input"]["phase"] == "reserved";
                     return Some(if abandoned {
@@ -155,7 +154,6 @@ impl Registry {
                         "retained"
                     });
                 }
-                // A refusal for good proved no paste, so its candidate is free as well.
                 if snapshot["refused_inputs"]
                     .as_array()
                     .is_some_and(|xs| xs.iter().any(|x| same(&x["input"])))
@@ -202,7 +200,6 @@ impl Registry {
                 passive.compact();
                 state.passive.push(passive.into());
             }
-            // Evidence only advances: retained to abandoned or settled, abandoned to settled.
             let rank = |state: &str| {
                 ["retained", collision::ABANDONED, "settled"]
                     .iter()
