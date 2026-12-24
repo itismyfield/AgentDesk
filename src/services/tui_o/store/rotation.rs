@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::ledger::{self, LedgerEntry};
 use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::{ChannelStore, LEDGER_FILE, OStore, StoreError, damage, durable};
-use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,
@@ -291,7 +291,7 @@ impl ChannelStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error.into()),
         };
-        let metadata = file.metadata()?;
+        let metadata = stat::file(&file)?;
         if !metadata.is_file() {
             return Err(damage("rotation is not a regular file"));
         }
@@ -301,7 +301,7 @@ impl ChannelStore {
         let generation = self.spool_generation();
         let stable = |file: &File| -> Result<(), StoreError> {
             if let Some(before) = &fingerprint
-                && Fingerprint::of(&file.metadata()?)?.ne(before)
+                && Fingerprint::of(&stat::file(&file)?)?.ne(before)
             {
                 return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
             }

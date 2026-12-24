@@ -1,4 +1,4 @@
-use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fs;
@@ -19,7 +19,7 @@ fn reads() -> MutexGuard<'static, Reads> {
 }
 
 fn stamp(path: &Path) -> io::Result<Option<Fingerprint>> {
-    match fs::metadata(path) {
+    match stat::path(path) {
         Ok(meta) => Fingerprint::of(&meta).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

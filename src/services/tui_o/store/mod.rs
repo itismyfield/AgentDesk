@@ -342,7 +342,7 @@ impl OStore {
         if !cfg!(unix) {
             return None;
         }
-        let meta = std::fs::metadata(self.channel_dir(channel).join(INIT_FILE)).ok()?;
+        let meta = crate::services::tui_o::shadow::capture::stat::path(self.channel_dir(channel).join(INIT_FILE)).ok()?;
         if !meta.is_file() {
             return None;
         }

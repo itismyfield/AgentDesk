@@ -20,7 +20,7 @@ use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
 pub use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{stat, file_identity};
 pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
 pub use herdr_resume::{latest_logged_read, start_log_read};
@@ -520,7 +520,7 @@ pub fn record_verified(proposal: &Proposal, source: &SourceId) -> io::Result<Com
 /// anomaly, or a recheck while unreadable; otherwise the check is stale and waits.
 pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
     let committed = commit_with(proposal.channel_id, |writer| {
-        let stat = fs::metadata(proposal.path).map(|meta| file_identity(&meta));
+        let stat = stat::path(proposal.path).map(|meta| file_identity(&meta));
         Planned::Keep(
             match writer.pin_judgment(proposal, Observation::Stat(stat)) {
                 PinJudgment::Anomaly => Committed::Anomaly,
@@ -892,7 +892,7 @@ impl Writer {
             mode => mode,
         };
         let stat =
-            matches!(mode, Plan::Stat).then(|| fs::metadata(p.path).map(|m| file_identity(&m)));
+            matches!(mode, Plan::Stat).then(|| stat::path(p.path).map(|m| file_identity(&m)));
         // Only a stat reads the file; a Pending judgment has none and a verified one brings its own.
         let file = match mode {
             Plan::Stat => stat.as_ref().and_then(|stat| stat.as_ref().ok().copied()),
@@ -926,7 +926,7 @@ impl Writer {
             *path != p.path || id.zip(session).is_some_and(|(a, b)| a != b)
         });
         let replaced = replaced.and_then(|(path, id)| {
-            let meta = fs::metadata(path).ok()?;
+            let meta = stat::path(path).ok()?;
             Some(source_id(id, path, file_identity(&meta)))
         });
         let old = pane.current.clone().or(replaced);

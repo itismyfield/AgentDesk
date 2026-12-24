@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_match};
+use crate::services::tui_o::shadow::capture::{stat, FileMatch, Fingerprint, file_match};
 use crate::services::tui_o::store::spool::Cursor;
 
 pub(in crate::services::tui_o::writer) const MAX_BYTES: u64 = 32 << 20;
@@ -29,7 +29,7 @@ pub(super) fn last_dialogue(cursor: &Cursor) -> Option<SystemTime> {
 
 fn open_cursor(cursor: &Cursor) -> Option<(File, Fingerprint)> {
     let file = File::open(&cursor.source.path).ok()?;
-    let before = Fingerprint::of(&file.metadata().ok()?).ok()?;
+    let before = Fingerprint::of(&stat::file(&file).ok()?).ok()?;
     (before.len == cursor.captured_through
         && file_match(&cursor.source, (before.dev, before.ino)) != FileMatch::Other)
         .then_some((file, before))
@@ -37,8 +37,7 @@ fn open_cursor(cursor: &Cursor) -> Option<(File, Fingerprint)> {
 
 fn verified(cursor: &Cursor, file: &File, before: &Fingerprint, digest: impl AsRef<[u8]>) -> bool {
     hex::encode(digest) == cursor.prefix_hash
-        && file
-            .metadata()
+        && stat::file(file)
             .and_then(|meta| Fingerprint::of(&meta))
             .ok()
             .as_ref()

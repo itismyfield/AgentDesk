@@ -301,7 +301,7 @@ fn source_matches(
         return false;
     }
     let identity = |path: &Path| {
-        std::fs::metadata(path)
+        crate::services::tui_o::shadow::capture::stat::path(path)
             .ok()
             .map(|metadata| crate::services::tui_o::shadow::capture::file_identity(&metadata))
     };

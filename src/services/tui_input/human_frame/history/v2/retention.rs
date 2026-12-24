@@ -115,7 +115,7 @@ fn protection(paths: &HashSet<PathBuf>) -> Option<(HashSet<PathBuf>, HashSet<[u6
     readers.extend(paths.iter().cloned());
     let mut identities = HashSet::new();
     for path in &readers {
-        match std::fs::metadata(path) {
+        match crate::services::tui_o::shadow::capture::stat::path(path) {
             Ok(metadata) if metadata.is_file() => {
                 identities.insert(file_id(&metadata));
             }
@@ -210,7 +210,7 @@ impl Snapshot {
                         Ok(None) => missing(),
                         Ok(Some((metadata, _, expired))) => {
                             *expired
-                                && (cfg!(not(unix)) || file[1] != 0 && file_id(metadata) == file)
+                                && file[1] != 0 && file_id(metadata) == file
                         }
                         Err(_) => false,
                     };

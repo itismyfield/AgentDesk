@@ -118,7 +118,7 @@ pub fn source_ahead(
 
 /// Whether the recorded source's file is still the one the hook verified.
 pub fn source_file_matches(source: &SourceId) -> bool {
-    fs::metadata(&source.path).is_ok_and(|meta| file_identity(&meta) == (source.dev, source.ino))
+    crate::services::tui_o::shadow::capture::stat::path(&source.path).is_ok_and(|meta| file_identity(&meta) == (source.dev, source.ino))
 }
 
 pub(crate) fn record(

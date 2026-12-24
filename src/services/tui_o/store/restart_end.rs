@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::ChannelStore;
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::shadow::capture::{self, Fingerprint, PrefixConsumer};
+use crate::services::tui_o::shadow::capture::{stat, self, Fingerprint, PrefixConsumer};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
 
 pub(crate) const DIR_NAME: &str = "o_restart_ends";
@@ -245,7 +245,7 @@ pub(crate) fn checked_snapshot(
     previous: u64,
 ) -> io::Result<(Fingerprint, Option<CapturedRecord>)> {
     let file = fs::File::open(&end.source.path)?;
-    let snapshot = || Fingerprint::of(&file.metadata()?);
+    let snapshot = || Fingerprint::of(&stat::file(&file)?);
     let before = snapshot()?;
     if capture::file_match(&end.source, (before.dev, before.ino)) == capture::FileMatch::Other
         || before.len < end.cutoff

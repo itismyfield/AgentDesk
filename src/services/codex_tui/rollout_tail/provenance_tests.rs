@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{stat, file_identity};
 use std::io::Write;
 
 struct Fixture {
@@ -18,7 +18,7 @@ impl Fixture {
         .to_string()
             + "\n";
         std::fs::write(&path, &header).unwrap();
-        let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
+        let (dev, ino) = file_identity(&stat::path(&path).unwrap());
         Self {
             _dir: dir,
             source: SourceId {

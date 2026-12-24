@@ -1,4 +1,5 @@
 //! Durable identities for frames whose visible bytes are the ordinary user prompt.
+use crate::services::tui_o::shadow::capture::{file_identity, stat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -107,14 +108,8 @@ fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, S
     v2::keyless::update(&path()?, apply)
 }
 
-fn file_id(_meta: &std::fs::Metadata) -> [u64; 2] {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        [_meta.dev(), _meta.ino()]
-    }
-    #[cfg(not(unix))]
-    [0, 0]
+fn file_id(meta: &stat::Metadata) -> [u64; 2] {
+    file_identity(meta).into()
 }
 
 pub fn register(
@@ -144,7 +139,7 @@ fn register_inner(
     frame: &str,
     append: Option<append::State>,
 ) -> Result<(), String> {
-    let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
+    let file = file_id(&stat::path(transcript).map_err(|error| error.to_string())?);
     v2::keyless::register(
         &path()?,
         Entry {
@@ -200,7 +195,7 @@ pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
     if let Some(registered) = v2::scoped_registered(id, transcript, frame) {
         return registered;
     }
-    let Ok(meta) = std::fs::metadata(transcript) else {
+    let Ok(meta) = stat::path(transcript) else {
         return false;
     };
     // A V2 history's owned entries keep the attempt it recorded while V1.
@@ -246,7 +241,7 @@ pub fn receipt(
     if let Some(receipt) = v2::scoped_receipt(id, transcript, offset, kind, row, frame) {
         return receipt;
     }
-    let file = file_id(&std::fs::metadata(transcript).ok()?);
+    let file = file_id(&stat::path(transcript).ok()?);
     update(|store| {
         let Some(target) = store.entries.iter().position(|entry| {
             entry.id == id
@@ -415,7 +410,7 @@ struct Taken {
 fn taken_rows(path: &Path, file: [u64; 2], from: u64) -> Option<Vec<Taken>> {
     use std::io::{BufRead, Seek, SeekFrom};
     let mut handle = std::fs::File::open(path).ok()?;
-    same_file_at_path(file_id(&handle.metadata().ok()?), file).then_some(())?;
+    same_file_at_path(file_id(&stat::file(&handle).ok()?), file).then_some(())?;
     handle.seek(SeekFrom::Start(from)).ok()?;
     let mut reader = std::io::BufReader::new(handle);
     let (mut rows, mut line, mut at) = (Vec::new(), Vec::new(), from);

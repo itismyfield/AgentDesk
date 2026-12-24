@@ -1,4 +1,5 @@
 //! Queue-owned frame registrations; passive evidence never consumes a live slot.
+use crate::services::tui_o::shadow::capture::stat;
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
@@ -541,7 +542,7 @@ impl Registry {
                 r.frame.hash == hash(frame)
                     && e.is_some_and(|e| {
                         e.path == path
-                            && std::fs::metadata(path).is_ok_and(|m| file_id(&m) == e.file)
+                            && stat::path(path).is_ok_and(|m| file_id(&m) == e.file)
                     })
             }))
         })
@@ -554,7 +555,7 @@ impl Registry {
         (path, offset, kind, row, frame): (&Path, u64, &str, Option<&str>, &str),
     ) -> Option<bool> {
         let key = &key.into();
-        let file = file_id(&std::fs::metadata(path).ok()?);
+        let file = file_id(&stat::path(path).ok()?);
         self.transaction(|state| {
             let Some((registration, Some(entry))) = state.locate(namespace, key) else {
                 return Ok(None);

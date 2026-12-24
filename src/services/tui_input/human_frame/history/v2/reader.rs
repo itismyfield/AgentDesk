@@ -1,4 +1,5 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
+use crate::services::tui_o::shadow::capture::stat;
 use super::*;
 
 pub(in super::super) struct NoticeRegistration<'a> {
@@ -167,7 +168,7 @@ pub(in super::super) fn discord_stop_entries(
         let Some(state) = state else {
             return Ok(Vec::new());
         };
-        let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
+        let file = file_id(&stat::path(transcript).map_err(|error| error.to_string())?);
         let live = state.live.iter().map(|b| (&b.entry, &b.registration));
         let passive = (state.passive.iter())
             .filter(|p| p.state != collision::ABANDONED)

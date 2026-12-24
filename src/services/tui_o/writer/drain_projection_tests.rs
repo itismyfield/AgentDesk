@@ -99,7 +99,7 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
         })
     );
     let file =
-        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
+        crate::services::tui_o::shadow::capture::file_identity(&crate::services::tui_o::shadow::capture::stat::path(&path).unwrap());
     assert_eq!(
         drained.captured,
         vec![(path.clone(), file, len)],

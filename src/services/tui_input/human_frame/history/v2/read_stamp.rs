@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::process_boot::{Gauge, cache};
-use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
 use std::io::Read;
 use std::time::{Duration, SystemTime};
 
@@ -161,7 +161,7 @@ impl Cache {
         }
         let stamp = self.kept.as_ref().and_then(|kept| kept.stamp.as_ref());
         if let Some(stamp) = stamp
-            && std::fs::metadata(path)
+            && stat::path(path)
                 .is_ok_and(|meta| Fingerprint::of(&meta).ok().as_ref() == Some(stamp))
         {
             check(&self.digest().ok_or("history cache missing")?)?;
@@ -316,7 +316,7 @@ impl Registry {
 
 /// The stamp of an open history file.
 pub(super) fn fstat(file: &std::fs::File) -> std::io::Result<Fingerprint> {
-    Fingerprint::of(&file.metadata()?)
+    Fingerprint::of(&stat::file(file)?)
 }
 
 /// The file's bytes and the stamp of the descriptor they came from: no stamp when it could not be

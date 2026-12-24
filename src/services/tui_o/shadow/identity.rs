@@ -555,7 +555,7 @@ mod tests {
         let path = root.path().join("parent.jsonl");
         let header = json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}});
         std::fs::write(&path, format!("{header}\n")).unwrap();
-        let (dev, ino) = file_identity(&std::fs::metadata(&path).unwrap());
+        let (dev, ino) = file_identity(&crate::services::tui_o::shadow::capture::stat::path(&path).unwrap());
         let session_id = "parent".to_string();
         let source = SourceId {
             session_id,

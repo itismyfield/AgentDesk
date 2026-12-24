@@ -1,6 +1,8 @@
 //! Read-only transcript capture: complete lines only, identity and prefix checked each poll.
 
-use std::fs::{File, Metadata};
+pub mod stat;
+use stat::Metadata;
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
@@ -49,10 +51,9 @@ pub fn file_identity(meta: &Metadata) -> (u64, u64) {
     (dev, ino)
 }
 
-/// Without dev/ino the identity is zero, so replacement is not detectable there.
-#[cfg(not(unix))]
-pub fn file_identity(_meta: &Metadata) -> (u64, u64) {
-    (0, 0)
+#[cfg(windows)]
+pub fn file_identity(meta: &Metadata) -> (u64, u64) {
+    meta.identity
 }
 
 /// How a live file compares with a stored source: a reboot may renumber the volume's dev while
@@ -67,9 +68,9 @@ pub enum FileMatch {
 impl FileMatch {
     pub(crate) fn between(recorded: (u64, u64), live: (u64, u64)) -> Self {
         match (recorded.1 == live.1, recorded.0 == live.0) {
-            (true, true) => Self::Exact,
-            (true, false) => Self::Renumbered,
-            (false, _) => Self::Other,
+            (true, true) if cfg!(unix) || live != (0, 0) => Self::Exact,
+            (true, false) if cfg!(unix) => Self::Renumbered,
+            _ => Self::Other,
         }
     }
 }
@@ -108,7 +109,7 @@ impl Fingerprint {
 
     pub fn path(source: &SourceId) -> Result<Self, (Kind, String)> {
         let unreadable = |e: io::Error| (Kind::Unreadable, e.to_string());
-        let meta = match std::fs::metadata(&source.path) {
+        let meta = match stat::path(&source.path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(match std::fs::symlink_metadata(&source.path) {
@@ -133,7 +134,7 @@ impl Fingerprint {
 
 /// Whether two sources name one file, the volume's dev aside.
 pub fn same_file(a: &SourceId, b: &SourceId) -> bool {
-    (&a.session_id, &a.path, a.ino) == (&b.session_id, &b.path, b.ino)
+    a.session_id == b.session_id && a.path == b.path && file_match(a, (b.dev, b.ino)) != FileMatch::Other
 }
 
 /// Renumbers chosen files' dev as a reboot would, keyed by their real (dev, ino).
@@ -290,7 +291,7 @@ pub(super) fn take_tail(
     if partial.is_empty()
         || end > snapshot.len
         || read_at(file, *start, partial.len() as u64)? != *partial
-        || Fingerprint::of(&file.metadata()?)? != *snapshot
+        || Fingerprint::of(&stat::file(file)?)? != *snapshot
     {
         return Err(io::Error::other("physical transcript range changed"));
     }
@@ -306,7 +307,7 @@ impl SourceCapture {
     /// dev passes, as in each poll's `Fingerprint::path`; the capture keeps the stored source.
     pub fn open(source: SourceId, start_offset: u64) -> io::Result<Self> {
         let file = File::open(&source.path)?;
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         let replaced = file_match(&source, file_identity(&meta)) == FileMatch::Other;
         if replaced || start_offset > meta.len() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -316,7 +317,7 @@ impl SourceCapture {
 
     /// Starts at zero on an open file that still matches the selected snapshot.
     pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         if !meta.is_file()
             || file_match(&source, file_identity(&meta)) != FileMatch::Exact
             || meta.len() < end
@@ -341,7 +342,7 @@ impl SourceCapture {
     ) -> io::Result<(Self, T)> {
         let invalid = |detail: String| io::Error::new(io::ErrorKind::InvalidInput, detail);
         let file = File::open(&source.path)?;
-        let meta = file.metadata()?;
+        let meta = stat::file(&file)?;
         let (dev, ino) = file_identity(&meta);
         if file_match(&source, (dev, ino)) == FileMatch::Other {
             let detail = format!("source replaced: inode {ino}, cursor names {}", source.ino);
@@ -446,7 +447,7 @@ impl SourceCapture {
     }
 
     pub fn fingerprint(&self) -> io::Result<Fingerprint> {
-        Fingerprint::of(&self.file.metadata()?)
+        Fingerprint::of(&stat::file(&self.file)?)
     }
 
     pub(crate) fn validate_retained_prefix(&self, through: u64, hash: &str) -> io::Result<u64> {
@@ -548,7 +549,7 @@ impl SourceCapture {
         let io_err = |error: io::Error| (Kind::Unreadable, error.to_string());
         let len = self.file.metadata().map_err(io_err)?.len();
         let path = if retained {
-            Fingerprint::of(&self.file.metadata().map_err(io_err)?).map_err(io_err)?
+            Fingerprint::of(&stat::file(&self.file).map_err(io_err)?).map_err(io_err)?
         } else {
             Fingerprint::path(&self.source)?
         };

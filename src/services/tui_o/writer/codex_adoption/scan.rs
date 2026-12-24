@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Closed, Parse, Suffix};
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{stat, file_identity};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 
 /// One record as adoption reads it; only `Quiet` may sit past Legacy's checkpoint.
@@ -55,7 +55,7 @@ pub fn scan(path: &Path, budget: u64) -> Result<Scanned, String> {
     let shown = path.display();
     let io = |error: std::io::Error| format!("source {shown}: {error}");
     let file = File::open(path).map_err(io)?;
-    let meta = file.metadata().map_err(io)?;
+    let meta = stat::file(&file).map_err(io)?;
     let len = meta.len();
     if len > budget {
         return Err(format!(

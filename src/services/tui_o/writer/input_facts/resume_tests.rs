@@ -4,10 +4,10 @@ use serde_json::json;
 
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::tui_o::shadow::capture::{stat, file_identity};
 
 pub(super) fn bind(path: &std::path::Path, provider: ShadowProvider) -> SourceBinding {
-    let (dev, ino) = file_identity(&std::fs::metadata(path).unwrap());
+    let (dev, ino) = file_identity(&stat::path(path).unwrap());
     let session_id = "parent".into();
     let source = SourceId {
         session_id,

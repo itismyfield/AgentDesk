@@ -1,4 +1,5 @@
 //! Codex append receipts extend the existing frame entry without changing exact-frame readers.
+use crate::services::tui_o::shadow::capture::stat;
 use super::*;
 use crate::services::session_host::resolve_session_temp_path;
 
@@ -29,7 +30,7 @@ struct Incarnation {
 fn incarnation(session: &str, transcript: &Path) -> Incarnation {
     let temp = resolve_session_temp_path;
     let generation = temp(session, "generation").and_then(|p| {
-        let meta = std::fs::metadata(p).ok()?;
+        let meta = stat::path(p).ok()?;
         let modified = meta
             .modified()
             .ok()?
@@ -119,7 +120,7 @@ pub(super) fn unbound(entry: &Entry) -> bool {
 
 fn current(entry: &Entry) -> bool {
     let Some(a) = &entry.append else { return false };
-    std::fs::metadata(&entry.path).is_ok_and(|meta| {
+    stat::path(&entry.path).is_ok_and(|meta| {
         file_id(&meta) == entry.file
             && meta.len() >= entry.offset
             && incarnation(&entry.session, &entry.path) == a.incarnation
@@ -263,7 +264,7 @@ pub(crate) fn bind_record(
     record: &serde_json::Value,
 ) -> Option<Receipt> {
     let (prompt, row, turn) = complete(record)?;
-    let meta = std::fs::metadata(transcript).ok()?;
+    let meta = stat::path(transcript).ok()?;
     if start >= meta.len() {
         return None;
     }
@@ -374,7 +375,7 @@ pub(crate) fn bind_open_record(
     {
         return None;
     }
-    let source = file_id(&file.metadata().ok()?);
+    let source = file_id(&stat::file(file).ok()?);
     let (session, transcript) = {
         let store = super::readable_append(&path().ok()?).ok()?;
         let mut owners = store

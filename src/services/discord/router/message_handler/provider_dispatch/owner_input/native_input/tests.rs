@@ -218,7 +218,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
         let item = serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":"our input"})).unwrap();
         let _ = admit(&mailbox, &item, AdmissionTicket::new()).await;
         let (mut attempt, transcript, session_id) = cold_attempt(&root, channel.get());
-        let meta = std::fs::metadata(&transcript).unwrap();
+        let meta = crate::services::tui_o::shadow::capture::stat::path(&transcript).unwrap();
         let file = crate::services::tui_o::shadow::capture::file_identity(&meta);
         attempt["source"] = json!({
             "kind": "existing", "session_id": session_id, "transcript": transcript,

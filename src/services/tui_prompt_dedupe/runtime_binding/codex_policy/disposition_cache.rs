@@ -3,7 +3,7 @@
 
 use super::SourcePolicyState;
 use crate::services::session_host::{self, TmuxSourceAuthority};
-use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::shadow::capture::{stat, Fingerprint};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -118,7 +118,7 @@ fn inputs(
     let mut settled = true;
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let stamp = match std::fs::metadata(&path) {
+        let stamp = match stat::path(&path) {
             Ok(meta) => Some(Fingerprint::of(&meta).ok()?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return None,
