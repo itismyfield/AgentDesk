@@ -661,9 +661,23 @@ pub async fn card_handler(
         let error = serde_json::json!({"error":"invalid_channel"});
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     };
-    match crate::services::discord::chat_cards::post(registry, pool, id, &body["card"]).await {
+    card_response(
+        crate::services::discord::chat_cards::post(registry, pool, id, &body["card"]).await,
+    )
+}
+
+fn card_response(
+    result: Result<serde_json::Value, crate::services::discord::chat_cards::PostError>,
+) -> Response {
+    use crate::services::discord::chat_cards::PostError;
+    match result {
         Ok(receipt) => Json(receipt).into_response(),
-        Err(status) => {
+        Err(PostError::Invalid(reason)) => {
+            let body =
+                serde_json::json!({"ok":false,"error":"invalid_card","detail":reason.to_string()});
+            (StatusCode::BAD_REQUEST, Json(body)).into_response()
+        }
+        Err(PostError::Status(status)) => {
             let error = match status {
                 StatusCode::FORBIDDEN => "card_channel_disabled",
                 StatusCode::BAD_REQUEST => "invalid_card",
@@ -672,4 +686,21 @@ pub async fn card_handler(
             (status, Json(serde_json::json!({"ok":false,"error":error}))).into_response()
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn invalid_card_response_preserves_surface_error() {
+    use adk_discord::services::discord::a2ui::Surface;
+    let result = Surface::publication(&serde_json::json!({"version":"1.0"}))
+        .map(|surface| surface.snapshot())
+        .map_err(crate::services::discord::chat_cards::PostError::Invalid);
+    let response = card_response(result);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "invalid_card");
+    assert_eq!(json["detail"], "missing required field");
 }
