@@ -10,8 +10,6 @@ use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, Cswap
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 
 const MAX_AGE_SECONDS: i64 = 15 * 60;
-/// The status line re-renders every few seconds, so the record a live summary reads was usually
-/// written just after the turn ended; a replay long after the turn still gets no model.
 const STATUSLINE_SETTLE: chrono::Duration = chrono::Duration::seconds(60);
 
 pub mod antigravity;
@@ -23,7 +21,6 @@ pub struct Quota {
     seven_day: Option<Window>,
     fable_seven_day: Option<Window>,
     codex_blocked_until: Option<DateTime<Utc>>,
-    /// When the windows were last checked as current; remaining time is counted from it.
     as_of: DateTime<Utc>,
 }
 
@@ -59,12 +56,10 @@ impl Quota {
         .into_iter()
         .filter_map(|(label, window, format)| Some((label, window?, format)))
         .collect::<Vec<_>>();
-        // KST is a whole-hour offset, so equal UTC minutes are equal KST minutes.
         let minute = |window: &Window| window.reset.timestamp().div_euclid(60);
         for (index, (label, window, format)) in windows.iter().enumerate() {
             line.push_str(if index == 0 { "\n-# " } else { " · " });
             line.push_str(&format!("{label} {}%", window.percent));
-            // Neighbours resetting in the same minute share one reset after the last of them.
             if windows
                 .get(index + 1)
                 .is_some_and(|(_, next, _)| minute(next) == minute(window))
@@ -353,7 +348,6 @@ fn cached_claude(
     session: Option<Quota>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    // The binding names the wrapper, and its auth marker must name this native session.
     let profile =
         crate::services::tmux_common::claude_session_auth(logical_session, session_id).ok()??;
     let cache = CACHE.try_read().ok()?;
@@ -379,8 +373,6 @@ fn cached_claude(
         .or(witnessed)
 }
 
-/// The default home's usage counts only when the session's own 7d window resets with it, since
-/// that window is per account and a switched account would show another reset.
 fn same_account(session: Option<Quota>, account: &Quota) -> bool {
     session
         .and_then(|session| session.seven_day)
