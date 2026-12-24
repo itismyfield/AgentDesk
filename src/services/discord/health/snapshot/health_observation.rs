@@ -183,12 +183,15 @@ pub(super) async fn channel_entries<'s>(
     if let Some(held) = &held {
         persisted_queues.insert(entry.name.clone(), held.clone());
     }
-    let mut loaded = Vec::new();
-    for (channel_id, snapshot) in observed_mailboxes {
-        let channel = *channel_id;
-        let session = SessionEnrichment::load(&entry.shared, provider_kind.as_ref(), channel).await;
-        loaded.push((channel, snapshot, session));
-    }
+    let observed: Vec<_> = observed_mailboxes.collect();
+    let channels: Vec<ChannelId> = observed.iter().map(|(channel, _)| **channel).collect();
+    let sessions =
+        SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
+    let loaded: Vec<_> = observed
+        .into_iter()
+        .zip(sessions)
+        .map(|((channel, snapshot), session)| (*channel, snapshot, session))
+        .collect();
     let reads = join_all(loaded.iter().map(|(channel, snapshot, session)| {
         relay_thread_proof_for_channel(
             &entry.shared,
