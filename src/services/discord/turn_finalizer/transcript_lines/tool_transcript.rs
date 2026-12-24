@@ -14,6 +14,7 @@ use std::{
 };
 
 const MAX_AGENTS: usize = 64;
+const MAX_ORIGIN_ID_BYTES: usize = 128;
 const CHILD_READ_BYTES: u64 = 256 * 1024;
 const TURN_CHILD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHILD_TOOLS: usize = 512;
@@ -43,9 +44,8 @@ fn offset_ms(start: Option<DateTime<Utc>>, record: &Value) -> Option<i64> {
     (called_at >= start).then_some((called_at - start).num_milliseconds())
 }
 
-#[derive(Clone)]
-struct ToolCall {
-    agent: bool,
+#[derive(Clone, Default)]
+struct AgentCall {
     projected: bool,
     uuid: Option<String>,
     at: Option<DateTime<Utc>>,
@@ -55,7 +55,11 @@ struct ToolCall {
     conflicting_usage: bool,
 }
 
-impl ToolCall {
+impl AgentCall {
+    fn can_project(&self) -> bool {
+        self.projected && !self.ambiguous
+    }
+
     fn associate(&mut self, child: String) {
         if self.child.as_ref().is_some_and(|old| old != &child) {
             self.ambiguous = true;
@@ -70,8 +74,8 @@ struct ClaudeTools {
     session: String,
     started_at: Option<DateTime<Utc>>,
     through: Option<DateTime<Utc>>,
-    calls: BTreeMap<String, ToolCall>,
-    agents: usize,
+    calls: BTreeMap<String, AgentCall>,
+    other_origins: BTreeMap<String, Option<String>>,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
@@ -124,23 +128,25 @@ impl ClaudeTools {
     fn observe_call(&mut self, span: &str, record: &Value, agent: bool) {
         if let Some(existing) = self.calls.get_mut(span) {
             existing.ambiguous = true;
-            existing.agent |= agent;
-            return;
+        } else if agent {
+            let duplicate = self.other_origins.remove(span).is_some();
+            self.calls.insert(
+                span.into(),
+                AgentCall {
+                    projected: self.calls.len() < MAX_AGENTS,
+                    uuid: tool_id(&record["uuid"]).map(str::to_owned),
+                    at: claude_transcript_line_timestamp(record),
+                    ambiguous: duplicate,
+                    ..AgentCall::default()
+                },
+            );
+        } else if let Some(origin) = self.other_origins.get_mut(span) {
+            *origin = None;
+        } else if span.len() <= MAX_ORIGIN_ID_BYTES {
+            let origin = tool_id(&record["uuid"]).filter(|id| id.len() <= MAX_ORIGIN_ID_BYTES);
+            self.other_origins
+                .insert(span.to_owned(), origin.map(str::to_owned));
         }
-        self.calls.insert(
-            span.into(),
-            ToolCall {
-                agent,
-                projected: agent && self.agents < MAX_AGENTS,
-                uuid: tool_id(&record["uuid"]).map(str::to_owned),
-                at: claude_transcript_line_timestamp(record),
-                child: None,
-                ambiguous: false,
-                usage: None,
-                conflicting_usage: false,
-            },
-        );
-        self.agents += usize::from(agent);
     }
 
     fn record_result_span<'a>(&self, record: &'a Value) -> Option<&'a str> {
@@ -157,8 +163,12 @@ impl ClaudeTools {
         for (span, block) in tool_results(record) {
             if let Some(uuid) = origin {
                 let block_uuid = tool_id(&block["sourceToolAssistantUUID"]);
-                let call = self.calls.get(span).filter(|call| !call.ambiguous);
-                match call.and_then(|call| call.uuid.as_deref()) {
+                let call_uuid = match self.calls.get(span) {
+                    Some(call) if !call.ambiguous => call.uuid.as_deref(),
+                    None => self.other_origins.get(span).and_then(Option::as_deref),
+                    _ => None,
+                };
+                match call_uuid {
                     Some(known) if known == uuid => {}
                     Some(_) if block_uuid != Some(uuid) => continue,
                     None if block_uuid.is_some_and(|other| other != uuid) => continue,
@@ -179,7 +189,7 @@ impl ClaudeTools {
 
         let shared = self.record_result_span(record);
         for (span, block) in tool_results(record) {
-            let Some(call) = self.calls.get_mut(span).filter(|call| call.agent) else {
+            let Some(call) = self.calls.get_mut(span) else {
                 continue;
             };
             let origin = &block["sourceToolAssistantUUID"];
@@ -264,10 +274,7 @@ impl ClaudeTools {
             || child_id(record).is_some()
         {
             if let Some(parent) = parent
-                && self
-                    .calls
-                    .get(parent)
-                    .is_some_and(|call| call.projected && !call.ambiguous)
+                && self.calls.get(parent).is_some_and(AgentCall::can_project)
             {
                 let row = if progress {
                     &record["data"]["message"]
@@ -309,7 +316,7 @@ impl ClaudeTools {
         &self,
         transcript: &Path,
         parent: &str,
-        call: &ToolCall,
+        call: &AgentCall,
         agent: &str,
         remaining: &mut u64,
     ) -> Option<Vec<SessionTranscriptEvent>> {
@@ -383,8 +390,7 @@ impl ClaudeTools {
         let matches = |parent: &str, child: Option<&str>| {
             self.calls.get(parent).is_some_and(|call| {
                 let known = call.child.as_deref();
-                call.projected
-                    && !call.ambiguous
+                call.can_project()
                     && known.zip(child).is_none_or(|(a, b)| a == b)
                     && known
                         .or(child)
@@ -504,7 +510,7 @@ impl WatcherToolState {
             started_at,
             through: None,
             calls: BTreeMap::new(),
-            agents: 0,
+            other_origins: BTreeMap::new(),
             inline: Vec::new(),
         };
         Self {
