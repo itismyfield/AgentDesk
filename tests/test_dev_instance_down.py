@@ -854,7 +854,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
 
 class FakeDiscord:
     def __init__(self):
-        self.threads, self.messages, self.requests, self.limited = {}, {}, [], False
+        self.threads, self.messages, self.requests, self.limited, self.unreadable = {}, {}, [], False, False
 
     def __enter__(self): return self
 
@@ -872,6 +872,7 @@ class FakeDiscord:
         if method == 'POST':
             thread = str(910000 + len(self.threads))
             result = self.threads[thread] = {'id':thread, 'type':11, 'parent_id':target, 'owner_id':'900003',
+                                            'name':json.loads(request.data)['name'],
                                             'thread_metadata':{'archived':False}}
             self.messages[thread] = [{'id':'920000', 'channel_id':thread, 'author':{'id':'900003', 'bot':True}}]
         elif method == 'PATCH':
@@ -880,9 +881,11 @@ class FakeDiscord:
             result['thread_metadata']['archived'] = True
         elif rest:
             before = rest.partition('before=')[2]
-            result = [row for row in self.messages[target] if not before or int(row['id']) < int(before)][:100]
+            result = [] if self.unreadable else [row for row in self.messages[target] if not before or int(row['id']) < int(before)][:100]
         else:
-            result = self.threads[target]
+            rows = self.messages.get(target, [])
+            result = {**self.threads[target], 'message_count':len(rows),
+                      'last_message_id':max((row['id'] for row in rows), default=None)}
         response = io.BytesIO(json.dumps(result).encode())
         response.status = 200
         return response
@@ -907,10 +910,11 @@ class CreatedThreadArchiveTests(unittest.TestCase):
         transport.start()
         self.addCleanup(transport.stop)
 
-    def create_threads(self, count):
-        admitted = SimpleNamespace(manifest=self.manifest, observed=self.observed)
+    def create_threads(self, count, manifest=None):
+        manifest = manifest or self.manifest
+        admitted = SimpleNamespace(manifest=manifest, observed=self.observed)
         client = discord_rest.Client(admitted, time.monotonic()+10)
-        return [client.create_thread('900004', 'adk-test-'+self.root.name) for _ in range(count)]
+        return [client.create_thread('900004', 'adk-test-'+manifest['instance_id']) for _ in range(count)]
 
     def record_run(self):
         dead = subprocess.Popen([sys.executable, '-c', 'pass'])
@@ -935,6 +939,32 @@ class CreatedThreadArchiveTests(unittest.TestCase):
         self.assertEqual(self.discord.archived(), [own])
         self.assertEqual([row for row in self.discord.requests if row[0] not in ('GET', 'POST')], [('PATCH', own)])
         self.assertEqual(result['threads'], {'archived':[own], 'kept':{human:'human_message', foreign:'not_owned'}})
+
+    def test_unreadable_history_is_not_empty_history(self):
+        thread, = self.create_threads(1)
+        self.discord.messages[thread].append({'id':'920001', 'channel_id':thread, 'author':{'id':'930000'}})
+        self.discord.unreadable = True
+        self.record_run()
+        result = self.down()[1]
+        self.assertEqual(self.discord.archived(), [])
+        self.assertEqual(result['threads'], {'archived':[], 'kept':{thread:'unconfirmed'}})
+
+    def test_foreign_instance_record_cannot_authorize_archive(self):
+        foreign, = self.create_threads(1, {**self.manifest, 'instance_id':'other-instance'})
+        own, = self.create_threads(1)
+        self.discord.threads['940000'] = {**self.discord.threads[own], 'id':'940000', 'thread_metadata':{'archived':False}}
+        self.discord.messages['940000'] = []
+        (self.root/'outputs/created-thread-940000').write_text('940000\n')
+        self.record_run()
+        self.assertEqual(self.down()[0], 0)
+        self.assertEqual(self.discord.archived(), [own])
+        self.assertNotIn(('PATCH', foreign), self.discord.requests)
+
+    def test_unrecordable_thread_is_never_created(self):
+        (self.root/'outputs').chmod(0o755)
+        with contextlib.suppress(discord_rest.InstanceError):
+            self.create_threads(1)
+        self.assertEqual(self.discord.threads, {})
 
     def test_unconfirmed_shutdown_still_archives_the_threads(self):
         own, = self.create_threads(1)
