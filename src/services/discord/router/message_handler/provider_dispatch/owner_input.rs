@@ -11,7 +11,6 @@ use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
 use crate::services::codex_tui::input::submission::owned_prompt_frame as codex_herdr_frame;
-use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::queue_io::decision_drain;
 use crate::services::discord::queue_io::input_owner::claude_handoff::bound_herdr;
 use crate::services::discord::queue_io::input_owner::drive::{
@@ -61,8 +60,6 @@ pub(super) struct Registration {
     clock: Clock,
     /// The provider's observer of the AI turn an idle submit starts; returns once that turn ends.
     until_done: Option<UntilDone>,
-    /// Only a successfully settled write may attach its native input to this birth episode.
-    native_pin_submitted: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     observation: Option<BusyObservation>,
     recovery: super::start_failure::MissingRecovery,
 }
@@ -138,7 +135,6 @@ impl Registration {
             name: format!("discord:{}", original.author_id),
             clock: std::sync::Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
             until_done,
-            native_pin_submitted: None,
             observation: None,
             recovery: Default::default(),
         })
@@ -388,8 +384,6 @@ async fn front_context(
     }
 }
 
-/// A front into the running turn whose inflight row names the pane; the grant is spent only for a
-/// live busy pane, and the drive waits for the input's settlement, not the AI turn.
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn hand_busy(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
@@ -399,7 +393,7 @@ pub(in crate::services::discord) async fn hand_busy(
 ) -> Attempt {
     let kept = front_context(&mailbox, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
-    let row = busy_target(
+    let target = busy_target(
         runtime.as_ref(),
         &mailbox,
         &provider,
@@ -408,7 +402,7 @@ pub(in crate::services::discord) async fn hand_busy(
         kept.as_ref(),
     )
     .await?;
-    hand_running((mailbox, pool, provider, runtime), row, (front, origin)).await
+    hand_running((mailbox, pool, provider, runtime), target, (front, origin)).await
 }
 
 #[derive(Clone)]
@@ -417,7 +411,6 @@ struct RunningTarget {
     session: String,
     key: Option<String>,
     token: Option<Arc<CancelToken>>,
-    row: Option<InflightTurnState>,
 }
 
 async fn busy_target(
@@ -437,53 +430,35 @@ async fn busy_target(
             "frame_mismatch",
         )));
     }
-    let target = if crate::services::tui_o::cutover::owns_output(channel) {
-        let shared = shared.ok_or_else(unobserved)?;
-        let token = mailbox
-            .cancel_token()
-            .await
-            .map_err(|_| unobserved())?
-            .ok_or_else(unobserved)?;
-        let key =
-            crate::services::discord::adk_session::turn_session_key(shared, id, provider).await;
-        let session = token
-            .tmux_session_name()
-            .or_else(|| {
-                key.as_deref().and_then(
-                    crate::services::discord::session_identity::tmux_name_from_session_key,
-                )
-            })
-            .ok_or_else(unobserved)?;
-        RunningTarget {
-            channel,
-            session,
-            key,
-            token: Some(token),
-            row: None,
-        }
-    } else {
-        let row =
-            crate::services::discord::inflight::load_inflight_state_read_only(provider, channel)
-                .ok_or_else(unobserved)?;
-        RunningTarget {
-            channel,
-            session: row.tmux_session_name.clone().ok_or_else(unobserved)?,
-            key: row.session_key.clone(),
-            token: None,
-            row: Some(row),
-        }
-    };
-    if let Some(shared) = shared {
-        let origin = InputOrigin::from_context(kept);
-
-        if origin == InputOrigin::Routine {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .ok_or_else(|| Failure::before_key("discord_unavailable"))?;
-            start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
-        }
+    if !crate::services::tui_o::cutover::owns_output(channel) {
+        return Err(unobserved());
     }
-    Ok(target)
+    let shared = shared.ok_or_else(unobserved)?;
+    let token = mailbox
+        .cancel_token()
+        .await
+        .map_err(|_| unobserved())?
+        .ok_or_else(unobserved)?;
+    let key = crate::services::discord::adk_session::turn_session_key(shared, id, provider).await;
+    let session = token
+        .tmux_session_name()
+        .or_else(|| {
+            key.as_deref()
+                .and_then(crate::services::discord::session_identity::tmux_name_from_session_key)
+        })
+        .ok_or_else(unobserved)?;
+    if InputOrigin::from_context(kept) == InputOrigin::Routine {
+        let http = shared
+            .serenity_http_or_token_fallback()
+            .ok_or_else(|| Failure::before_key("discord_unavailable"))?;
+        start_wait::checked_context(shared, (id, &http), mailbox, front).await?;
+    }
+    Ok(RunningTarget {
+        channel,
+        session,
+        key,
+        token: Some(token),
+    })
 }
 
 fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
@@ -507,24 +482,20 @@ async fn hand_running(
         session,
         key,
         token,
-        row,
     } = target;
     let host =
         crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel, key.as_deref())
             .await;
-    let live = match row.as_ref() {
-        Some(row) => busy_source::live_source(&provider, &host, &session, row),
-        None => match &host {
-            TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
-            _ => return Err(unobserved()),
-        },
+    let live = match &host {
+        TurnHost::Herdr(_) => busy_source::bound_codex_herdr(&provider, &host, &session),
+        _ => return Err(unobserved()),
     };
     submit_busy_front(
         (mailbox, pool, provider, runtime),
         (channel, session, host),
         (front, origin),
         live,
-        (row, token),
+        token,
     )
     .await
 }
@@ -539,7 +510,7 @@ async fn submit_busy_front(
     (channel, session, host): (u64, String, TurnHost),
     (front, origin): (Front, InputOrigin),
     live: Option<(String, Option<String>)>,
-    (row, expected): (Option<InflightTurnState>, Option<Arc<CancelToken>>),
+    expected: Option<Arc<CancelToken>>,
 ) -> Attempt {
     let observed = owned_busy::running(
         runtime.as_ref(),
@@ -571,47 +542,21 @@ async fn submit_busy_front(
         return Err(unobserved());
     }
     let active = mailbox.cancel_token().await.map_err(|_| unobserved())?;
-    let holder = if let Some(expected) = expected {
-        if !active.as_ref().is_some_and(|token| {
-            Arc::ptr_eq(token, &expected)
+    let channel_owned = channel_input(origin, None);
+    let current = match expected.as_ref() {
+        Some(expected) => active.as_ref().is_some_and(|token| {
+            Arc::ptr_eq(token, expected)
                 && token.tmux_session_name().is_none_or(|name| name == session)
-        }) {
-            return Err(unobserved());
-        }
-        (!channel_input(origin, None)).then_some(expected)
-    } else if channel_input(origin, None) {
-        None
-    } else {
-        match (active.as_ref(), row.as_ref()) {
-            (Some(token), Some(row))
-                if busy_holder_open(token)
-                    && token
-                        .turn_nonce()
-                        .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce)) =>
-            {
-                Some(token.clone())
-            }
-            _ => return Err(unobserved()),
-        }
+        }),
+        None => channel_owned,
     };
+    if !current {
+        return Err(unobserved());
+    }
+    let holder = expected.filter(|_| !channel_owned);
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
-    // The running turn's token learns the attempt before its paste can land a row.
-    if let (None, Some(token), Some(attempt)) = (&row, &active, owner.attempt["nonce"].as_str()) {
-        token.native_stop.register_busy_child(attempt);
-    }
-    if let (Some(row), Some(active), Some(attempt)) = (row, active, owner.attempt["nonce"].as_str())
-        && owner.observation.as_ref().is_none_or(|source| {
-            source.state() != crate::services::claude_tui::host_input::busy::BusyState::Idle
-        })
-        && active
-            .turn_nonce()
-            .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce))
-        && !active.native_stop.is_completed()
-    {
-        crate::services::discord::inflight::record_native_busy_child(&row, &active, attempt);
-    }
     let (settled, answer) = tokio::sync::oneshot::channel();
     let thread = paste_busy(
         (pool, provider, runtime),
@@ -629,10 +574,6 @@ async fn submit_busy_front(
         (Err(_), Some(thread)) => thread.await.map_err(|error| error.to_string())?,
         (Err(_), None) => Err(unobserved()),
     }
-}
-
-fn busy_holder_open(token: &CancelToken) -> bool {
-    !token.cancelled.load(std::sync::atomic::Ordering::Acquire) && !token.native_stop.is_completed()
 }
 
 fn unobserved() -> Failure {
@@ -702,7 +643,7 @@ async fn paste_busy(
         let _timing = timing.entered();
         if holder
             .as_ref()
-            .is_some_and(|token| !busy_holder_open(token))
+            .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Acquire))
         {
             let refusal = unobserved();
             let _ = settled.send(Err(refusal.clone()));
@@ -1065,14 +1006,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     };
     if let Some((kind, reason)) = confirmed {
         if failed
-            .commit(
-                kind,
-                reason.to_owned(),
-                Ok(None),
-                Some(shared.clone()),
-                channel,
-                None,
-            )
+            .commit(kind, reason.to_owned(), Some(shared.clone()), channel, None)
             .await?
             .is_some()
         {
@@ -1391,8 +1325,6 @@ pub(super) fn execute_front<'a>(
     let reply = reply_once(Some(settled));
     let failure = super::start_failure::Failure::claimed(&owner.mailbox, &claim)
         .with_recovery(owner.recovery.clone());
-    let watch =
-        crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
     let (result, pending) = match take_owned(&turn, Some(claim), owner, inside) {
@@ -1400,7 +1332,7 @@ pub(super) fn execute_front<'a>(
         Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
         None => (Err(Failure::before_key("not_owned")), None),
     };
-    let result = failure.finish_attempt(&context, watch, result, pending);
+    let result = failure.finish_attempt(&context, result, pending);
     reply(&result);
     result
 }
@@ -1412,7 +1344,7 @@ fn take_owned(
     reply: Reply,
 ) -> Option<Taken> {
     let host = match turn.host {
-        TurnHost::NonTerminal | TurnHost::StreamJson => return None,
+        TurnHost::NonTerminal => return None,
         TurnHost::Herdr(_) => "herdr",
         TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
     };
@@ -1476,8 +1408,7 @@ fn take_owned(
     };
     // Only adapters that consume the first-key gate can supply its stopped-before-key proof.
     let gate =
-        matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.receipt_sink());
-    let native_pin_submitted = registration.native_pin_submitted.clone();
+        matches!(route, target::Route::ClaudeBusy).then(|| turn.cancel.native_stop.first_key());
     let busy = matches!(
         route,
         target::Route::ClaudeBusy | target::Route::CodexHerdrBusy
@@ -1509,11 +1440,6 @@ fn take_owned(
             &fallback,
             &result,
         ));
-    }
-    if result.is_ok()
-        && let Some(submitted) = native_pin_submitted
-    {
-        submitted.store(true, std::sync::atomic::Ordering::Release);
     }
     reply(&result);
     let result = match (result, until_done) {

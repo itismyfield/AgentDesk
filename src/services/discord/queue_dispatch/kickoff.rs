@@ -61,7 +61,46 @@ pub async fn leave_queue_idle(
         );
         return;
     }
-    turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, snapshot).await;
+    if !idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel_id, snapshot) {
+        tracing::debug!(
+            channel_id = channel_id.get(),
+            provider = provider.as_str(),
+            "KICKOFF: stale channel selection had no queued backlog after fresh mailbox/TUI guard"
+        );
+        return;
+    }
+
+    let slow_backstop_armed = queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
+        shared,
+        provider,
+        channel_id,
+        "fresh_mailbox_tui_guard_skip",
+    )
+    .await;
+    let head = snapshot
+        .intervention_queue
+        .first()
+        .map(|item| item.message_id);
+    tracing::warn!(
+        channel_id = channel_id.get(),
+        provider = provider.as_str(),
+        active_user_message_id = snapshot
+            .active_user_message_id
+            .map(|id| id.get())
+            .unwrap_or(0),
+        queue_depth = snapshot.intervention_queue.len(),
+        head_message_id = head.map_or(0, |id| id.get()),
+        head_created_at = %head.map(|id| id.created_at().to_string()).unwrap_or_default(),
+        slow_backstop_armed,
+        recovery_owner = if snapshot.cancel_token.as_ref().is_some_and(|token| {
+            token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+        }) {
+            "idle_queue_backstop_cancelled_anchor"
+        } else {
+            "active_turn_completion"
+        },
+        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard; recovery remains armed"
+    );
 }
 
 async fn kickoff_queue_channel_inner(
@@ -403,4 +442,72 @@ fn restore_rejection_is_benign(
 ) -> bool {
     use crate::services::turn_orchestrator::EnqueueRefusalReason as R;
     persistence_error.is_none() && matches!(reason, Some(R::SourceIdPendingOrActive))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+    use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
+    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude::{MessageId, UserId};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
+        with_isolated_runtime_root(|| async move {
+            let shared = make_shared_data_for_tests_with_storage(None);
+            let channel_id = ChannelId::new(5_068_050);
+            let queued = MessageId::new(5_068_052);
+            let started = mailbox_try_start_turn(
+                &shared,
+                channel_id,
+                Arc::new(CancelToken::new()),
+                UserId::new(7),
+                MessageId::new(5_068_051),
+            )
+            .await;
+            assert!(started);
+            shared
+                .mailbox(channel_id)
+                .replace_queue(
+                    vec![Intervention {
+                        author_id: UserId::new(7),
+                        author_is_bot: false,
+                        message_id: queued,
+                        queued_generation: runtime_store::load_generation(),
+                        source_message_ids: vec![queued],
+                        source_message_queued_generations: Vec::new(),
+                        source_text_segments: Vec::new(),
+                        text: "queued behind the active turn".to_string(),
+                        mode: InterventionMode::Soft,
+                        created_at: std::time::Instant::now(),
+                        reply_context: None,
+                        has_reply_boundary: false,
+                        merge_consecutive: false,
+                        pending_uploads: Vec::new(),
+                    }],
+                    queue_persistence_context(&shared, &ProviderKind::Claude, channel_id),
+                )
+                .await;
+
+            let snapshot = mailbox_snapshot(&shared, channel_id).await;
+            leave_queue_idle(&shared, &ProviderKind::Claude, channel_id, &snapshot).await;
+
+            let after = mailbox_snapshot(&shared, channel_id).await;
+            assert_eq!(
+                after.intervention_queue.len(),
+                1,
+                "guard skip must not dequeue"
+            );
+            assert_eq!(after.intervention_queue[0].message_id, queued);
+            assert!(
+                shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel_id),
+                "guard skip with preserved backlog must leave a retry owner"
+            );
+        })
+        .await;
+    }
 }

@@ -129,6 +129,60 @@ impl HostedObservation {
     }
 }
 
+pub async fn seed_session_row_keyed(
+    pool: &sqlx::PgPool,
+    key: &str,
+    channel_id: u64,
+    raw: Option<Value>,
+) {
+    seed_session_row_hashed(pool, key, channel_id, TOKEN, raw).await;
+}
+
+pub async fn seed_session_row_hashed(
+    pool: &sqlx::PgPool,
+    key: &str,
+    channel_id: u64,
+    hash: &str,
+    raw: Option<Value>,
+) {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    let channel = channel_id.to_string();
+    let params = crate::db::dispatched_sessions::HookSessionUpsert {
+        session_key: key,
+        instance_id: Some("test-node"),
+        agent_id: None,
+        provider: "claude",
+        status: "idle",
+        session_info: None,
+        model: None,
+        tokens: None,
+        cwd: None,
+        active_dispatch_id: None,
+        thread_channel_id: None,
+        channel_id: Some(&channel),
+        claude_session_id: None,
+        raw_provider_session_id: None,
+        turn_start_nonce: None,
+        dispatched_origin: false,
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: hash,
+        channel_id: &channel,
+    };
+    upsert_hook_session_with_identity_pg(pool, params, Some(identity))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
+        .bind(key)
+        .bind(raw)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 pub fn externally_owned(
     record: &HostedExecution,
     transcript: &std::path::Path,

@@ -11,8 +11,9 @@ the historical adoption checks in §3.1. Writer activation and turn-mode confirm
 separate gates. Historical code coordinates below refer to
 `945aac2668ce010b92053fdb39f541ae51629e20`; recheck them for the deployed build.
 
-Managed drain and handback to Legacy are not implemented. The canary is one way: a canary channel
-is never removed from the list and never added again. The next canary uses a different new channel.
+Managed drain is not implemented, and #7651 removed the older relay (called Legacy in log lines), so
+there is nothing to hand a channel back to. The canary is one way: a canary channel is never removed
+from the list and never added again. The next canary uses a different new channel.
 
 ## 1. Pick the channel
 
@@ -33,10 +34,8 @@ channel is not adopted:
 - `sessions` has no live row for it owned by another node (`status` other than `disconnected` or
   `aborted` with a different `instance_id`).
 - There is no `/node` override for the channel and its agent has no `default_execution_node_id`.
-- There is no Legacy inflight state for the channel, no pending TUI-direct start for it
-  (`<runtime_root>/discord_tui_direct_pending_start`) and no retained terminal delivery custody
-  record naming it (`<runtime_root>/discord_terminal_delivery_custody`). A custody record that does
-  not parse also blocks adoption.
+- There is no pending TUI-direct start for the channel
+  (`<runtime_root>/discord_tui_direct_pending_start`).
 - `<runtime_root>/o_store/<channel>` does not exist.
 
 For the fresh Claude canary, start with no transcript bound to the channel. Keep it quiet while
@@ -55,8 +54,8 @@ applying the configuration. Other channels may keep working through the managed 
 2. Restart the gateway node through the managed restart path. The new list applies at boot only.
 3. Restart any standby or runner node the same way, so no node keeps the old list.
 4. Verify the O home owns the gateway lease, then send one marked Discord prompt (§5). The first
-   prompt creates the transcript binding. The writer can adopt the new binding before any Legacy
-   body send. Confirm the binding and the writer's `init` (§3) before sending another prompt.
+   prompt creates the transcript binding. The writer can adopt the new binding before any
+   body is sent. Confirm the binding and the writer's `init` (§3) before sending another prompt.
 
 Every TUI channel is selected by default: `tui_o.writer.all_tui` unset with `tui_o.writer.channels`
 empty or absent selects them all, as does `all_tui: true`; a file with `all_tui: true` and a list
@@ -87,10 +86,8 @@ channel lost its TUI binding. Restore the binding; do not delete the store to ge
 
 ## 3. Confirm activation
 
-These checks establish writer activation. Turn mode also requires effective turn selection
-and successful retirement of the channel's synthetic population. A failed or partial
-retirement leaves Legacy turn mode active. Check the ordinary retirement logs and the
-channel's `turn_presence` status; an `init` alone does not confirm turn mode.
+These checks establish writer activation. Turn mode also requires effective turn selection.
+Check the channel's `turn_presence` status; an `init` alone does not confirm turn mode.
 
 - The release log has `[tui_o] writer host created the channel's init` for the channel, once.
 - `<runtime_root>/o_store/o_era` exists (first canary only) and
@@ -111,12 +108,12 @@ published id and stops with `this node's instance id is not published yet` other
 When activation stops, the log line and the health reason name why, for example
 `first activation: 1 open intake rows`, `adoption held: <reason>` (§3.1) or, for Codex,
 `first activation: source ... already holds N bytes`.
-A stop before any store write releases the channel as `tui_o:released:<channel>`: Legacy keeps
-its output for this process and the deploy health gate does not block on it. A stop after a store
-write holds it as `tui_o:halted:<channel>`: output stays withheld, Legacy does not take it over,
-and deploys block. Do not delete store files or edit the list to retry. Leave the channel in the
-list. A Claude channel released before any store write is judged again at the next restart (§3.1);
-otherwise start again with another new channel.
+A stop before any store write releases the channel as `tui_o:released:<channel>`: it has no writer
+in this process, nothing else posts for it, new input is refused or kept queued with
+`o_writer_not_ready`, and the deploy health gate does not block on it. A stop after a store write
+holds it as `tui_o:halted:<channel>`: output stays withheld and deploys block. Do not delete store
+files or edit the list to retry. Leave the channel in the list. A Claude channel released before any
+store write is judged again at the next restart (§3.1); otherwise start again with another new channel.
 
 A held store is never initialized again: an era channel whose `init` is missing or damaged, an
 `init` without `o_era`, or a channel directory without `init` all hold.
@@ -135,8 +132,8 @@ cursor, frontier or delivery history.
   through its own closed turn. A fresh admitted rollout takes its existing first-input path instead.
   Verified Claude child launch and explicit resume proofs retain their own start position.
 - Before writing `init`, the writer rechecks the binding and pinned file and requires its gateway
-  ownership, intake, real delivery custody, and send fence. A source that is still open, changed or
-  not verified is held. A different node or node override is a final blocker.
+  ownership, intake, no pending TUI-direct start, and send fence. A source that is still open,
+  changed or not verified is held. A different node or node override is a final blocker.
 - A deferred host wakes on binding changes or the existing five-second check. Elapsed time does not
   settle a turn or authorize adoption. The old rehydrate, quiet-window, and 40/80-minute stall
   handoff rules no longer apply.
@@ -167,10 +164,9 @@ POST starts; in-flight results are settled from the O ledger on the next start.
 
 - Keep the channel selected on every node and do not change the selection (the list or `all_tui`)
   while stopped. An omitted channel can block startup even on its configured home (§2).
-- Do not start Legacy delivery for the channel by any other means.
 - A node other than the canary's O home cannot adopt it. If it takes the gateway lease it holds new messages
   for the canary with `served only on O home <id>`; keep no TUI session for the canary there,
-  since such a session's output would go through Legacy.
+  since nothing posts such a session's output.
 
 ## 5. Observe
 

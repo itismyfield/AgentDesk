@@ -29,8 +29,7 @@ pub(super) fn pristine_child_init(
     parent: u64,
 ) -> Option<crate::services::tui_o::store::Initialized> {
     use crate::services::discord::{
-        outbound::completed_turn_ledger::o_pending, terminal_delivery_custody,
-        tui_direct_pending_start,
+        outbound::completed_turn_ledger::o_pending, tui_direct_pending_start,
     };
     use crate::services::tui_o::store::OStore;
     use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
@@ -40,7 +39,6 @@ pub(super) fn pristine_child_init(
     ((*provider != ProviderKind::Claude
         || claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty()))
         && tui_direct_pending_start::no_pending_channel_start(provider.as_str(), channel)
-        && terminal_delivery_custody::retains_channel(channel) == Ok(false)
         && o_pending::no_pending(provider, channel))
     .then_some(init)
 }

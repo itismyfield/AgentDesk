@@ -304,11 +304,8 @@ pub(super) fn snapshot_rows(runtime: &Arc<ObservabilityRuntime>) -> Vec<Snapshot
         .collect::<Vec<_>>();
 
     rows.sort_by(|left, right| {
-        right
-            .values
-            .turn_attempts
-            .cmp(&left.values.turn_attempts)
-            .then_with(|| left.provider.cmp(&right.provider))
+        left.provider
+            .cmp(&right.provider)
             .then_with(|| left.channel_id.cmp(&right.channel_id))
     });
     rows

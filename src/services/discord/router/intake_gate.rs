@@ -46,7 +46,6 @@ async fn report_queue_save_failure(
         &ctx.http,
         commit.channel_id,
         "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
-        false,
     )
     .await;
     Err(format!(

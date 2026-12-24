@@ -376,6 +376,7 @@ fn queued_herdr_head_stays_queued_when_the_execution_changes_before_the_paste_pg
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let pane = herdr_channel(&rig, &pool, &shared.token_hash, channel).await;
         let _gate = router::busy_inject_support::open_gate(channel);
+        let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
         test_hook::set_queued_head(channel, true);
         enqueue(&registry, &shared, channel, &["status?", "tail B"]).await;
 
@@ -443,6 +444,7 @@ fn queued_herdr_head_without_the_exact_receipt_stays_unknown_and_holds_the_tail_
                 claude_logs(&rig, &pane, logged);
             }
             let _gate = router::busy_inject_support::open_gate(channel);
+            let _turns = crate::services::tui_o::turn_mode::TestConfirmation::new(channel);
             test_hook::set_queued_head(channel, true);
             enqueue(&registry, &shared, channel, &["status?", "tail B"]).await;
 

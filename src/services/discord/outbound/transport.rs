@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::services::discord::http::link_preview_flags;
-use adk_runtime::services::discord_http::{Edit, HttpOutbound};
+use adk_runtime::services::discord_http::{Edit, HttpOutbound, admitted};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
@@ -43,20 +43,14 @@ pub(in crate::services::discord) fn parse_channel_id(
 pub(in crate::services::discord) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
     shared: Arc<SharedData>,
-    agent_text: bool,
 }
 
 impl SerenityOutboundClient {
     pub(in crate::services::discord) fn new(
         http: Arc<serenity::Http>,
         shared: Arc<SharedData>,
-        agent_text: bool,
     ) -> Self {
-        Self {
-            http,
-            shared,
-            agent_text,
-        }
+        Self { http, shared }
     }
 
     async fn post(
@@ -70,12 +64,9 @@ impl SerenityOutboundClient {
         let reference = reference
             .map(|(channel, message)| parse_reference(channel, message))
             .transpose()?;
-        let mut message =
-            crate::services::discord::http::text_message(self.agent_text.then_some(channel_id))
-                .content(content)
-                .allowed_mentions(
-                    crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                );
+        let mut message = crate::services::discord::http::text_message(None)
+            .content(content)
+            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
         if let Some(nonce) = nonce {
             message = message
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -88,7 +79,7 @@ impl SerenityOutboundClient {
             );
         }
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(channel_id, channel_id.send_message(&self.http, message))
+        admitted(channel_id.send_message(&self.http, message))
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
@@ -157,13 +148,12 @@ impl DiscordOutboundClient for SerenityOutboundClient {
             DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
         })?;
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
+        admitted(
             channel_id.edit_message(
                 &self.http,
                 message_id,
                 serenity::EditMessage::new()
-                    .flags(link_preview_flags(self.agent_text.then_some(channel_id)))
+                    .suppress_embeds(true)
                     .content(content)
                     .allowed_mentions(
                         crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -444,16 +434,13 @@ impl DiscordOutboundClient for HttpOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
+        adk_runtime::services::discord_http::raw_message::post_raw_message_once(
+            &self.client,
+            &self.token,
+            &self.discord_api_base,
             target_channel,
-            adk_runtime::services::discord_http::raw_message::post_raw_message_once(
-                &self.client,
-                &self.token,
-                &self.discord_api_base,
-                target_channel,
-                content,
-                link_preview_flags(self.agent_channel),
-            ),
+            content,
+            link_preview_flags(self.agent_channel),
         )
         .await
     }
@@ -464,17 +451,14 @@ impl DiscordOutboundClient for HttpOutboundClient {
         message_id: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        super::raw_output::request_for_channel(
+        adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
+            &self.client,
+            &self.token,
+            &self.discord_api_base,
             target_channel,
-            adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
-                &self.client,
-                &self.token,
-                &self.discord_api_base,
-                target_channel,
-                message_id,
-                content,
-                link_preview_flags(self.agent_channel),
-            ),
+            message_id,
+            content,
+            link_preview_flags(self.agent_channel),
         )
         .await
     }

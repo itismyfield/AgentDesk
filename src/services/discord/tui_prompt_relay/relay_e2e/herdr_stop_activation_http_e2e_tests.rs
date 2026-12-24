@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use super::registered_bootstrap_e2e::{FALLBACK, recent_message_id, register_channel};
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::inflight;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -157,10 +156,9 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     .await;
     let database = database.expect("an isolated PostgreSQL database");
     let pool = harness.shared.pg_pool.clone().expect("PG-backed runtime");
-    let (shared, channel) = (harness.shared.clone(), harness.channel_id);
+    let shared = harness.shared.clone();
     register_channel(&harness);
     harness.cache_relay_transport();
-    harness.answer_placeholders_immediately();
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;
     let _tmux = fake_tmux(harness.root.path());
     let o_store = crate::services::herdr_launch::o_store_for_test;
@@ -352,11 +350,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     assert_eq!(claims, stopping);
 
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(
-        inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .is_none()
-    );
     let current = harness.mailbox().await.cancel_token;
     assert!(current.is_some_and(|current| std::sync::Arc::ptr_eq(&current, &live)));
     assert_eq!(prompts_of(SENTINEL), 0, "{:?}", sends());
@@ -381,11 +374,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         Box::pin(async move { done })
     })
     .await;
-    assert!(
-        inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .is_none()
-    );
     assert!(next, "the sentinel did not enter and settle: {:?}", sends());
     assert_eq!(prompts_of(SENTINEL), 1, "{:?}", sends());
     assert_eq!(prompts_of(FIRST), 1, "{:?}", sends());

@@ -1,14 +1,15 @@
 //! Closes background children from the native completion records in a Claude
 //! transcript, whether or not a turn was running when each record was written.
 
-use super::super::subagent_events::read_complete_lines;
+use super::super::subagent_events::{
+    notification_is_error, notification_is_terminal, read_complete_lines,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::super::SharedData;
-use super::super::inflight::InflightTurnState;
 use super::super::session_notice::injected_prompt_policy;
 use crate::db::session_observability::{
     close_background_child_for_tool_use_pg, has_open_background_children_pg,
@@ -149,84 +150,8 @@ async fn close_children_finished_in_transcript(
     }
 }
 
-/// Closes a child the bridge just registered when the turn's transcript already
-/// holds its terminal completion; returns whether the child is now closed.
-pub(in crate::services::discord) async fn registered_child_already_finished(
-    pool: &sqlx::PgPool,
-    parent_session_key: &str,
-    tool_use_id: Option<&str>,
-    turn: &InflightTurnState,
-) -> bool {
-    let (Some(RuntimeHandoffKind::ClaudeTui), Some(tool_use_id), Some(path)) = (
-        turn.runtime_kind,
-        tool_use_id.map(str::trim).filter(|id| !id.is_empty()),
-        turn.output_path.clone(),
-    ) else {
-        return false;
-    };
-    // Old restored turns without a start offset require a full transcript read.
-    let from = turn
-        .turn_start_offset
-        .map_or(0, |offset| offset.min(turn.last_offset));
-    let scan_path = path.clone();
-    let Ok(Ok((completions, _))) = tokio::task::spawn_blocking(move || {
-        let len = std::fs::metadata(&scan_path)?.len();
-        read_child_completions(Path::new(&scan_path), if from > len { 0 } else { from })
-    })
-    .await
-    else {
-        schedule_registration_retry(turn, Path::new(&path), from);
-        return false;
-    };
-    let Some(completion) = completions
-        .into_iter()
-        .find(|completion| completion.tool_use_id == tool_use_id)
-    else {
-        // A pre-registration scan may have sampled EOF inside this record.
-        schedule_registration_retry(turn, Path::new(&path), from);
-        return false;
-    };
-    match close_background_child_for_tool_use_pg(
-        pool,
-        parent_session_key,
-        tool_use_id,
-        close_status_for(&completion.status),
-    )
-    .await
-    {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::warn!(
-                target: "agentdesk::services::discord::tui_prompt_relay::background_child_completion",
-                parent_session_key, tool_use_id, %error,
-                "background child finished before registration but its close failed");
-            schedule_registration_retry(turn, Path::new(&path), from);
-            false
-        }
-    }
-}
-
-fn schedule_registration_retry(turn: &InflightTurnState, path: &Path, from: u64) {
-    let Some(tmux) = turn.tmux_session_name.as_deref() else {
-        return;
-    };
-    let mut cursors = completion_cursors();
-    let cursor = cursors.entry(tmux.to_owned()).or_insert(CompletionCursor {
-        path: path.to_path_buf(),
-        offset: from,
-        revision: 0,
-    });
-    cursor.offset = if cursor.path == path {
-        cursor.offset.min(from)
-    } else {
-        from
-    };
-    cursor.path = path.to_path_buf();
-    cursor.revision = cursor.revision.wrapping_add(1);
-}
-
 fn close_status_for(notification_status: &str) -> &'static str {
-    if super::super::placeholder_live_events::notification_is_error(notification_status) {
+    if notification_is_error(notification_status) {
         "aborted"
     } else {
         "completed"
@@ -292,7 +217,7 @@ fn child_completion_from_record(line: &str) -> Option<(String, String)> {
     }
     let notification = super::super::tui_task_card::parse_task_notification(text);
     let status = notification.status?;
-    if !super::super::placeholder_live_events::notification_is_terminal(&status) {
+    if !notification_is_terminal(&status) {
         return None;
     }
     Some((notification.tool_use_id?, status))

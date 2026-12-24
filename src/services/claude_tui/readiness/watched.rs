@@ -22,7 +22,6 @@ pub enum WaitCause {
     Running,
     Fenced,
     Pending,
-    Compact,
     OwnTurn,
     Dialog,
 }
@@ -195,11 +194,5 @@ impl Watched {
 /// What of ours is still open on a source. No entry after a look's own observation is nothing.
 pub(super) fn open_cause(entry: Option<&super::Entry>) -> Option<WaitCause> {
     let entry = entry?;
-    if entry.pending.is_some() {
-        Some(WaitCause::Pending)
-    } else if entry.compact_ticket.is_some() || entry.compact_done.is_some() {
-        Some(WaitCause::Compact)
-    } else {
-        None
-    }
+    entry.pending.is_some().then_some(WaitCause::Pending)
 }

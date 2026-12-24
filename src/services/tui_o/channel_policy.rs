@@ -17,14 +17,11 @@ use crate::services::tui_o::writer::WriterAlarm;
 mod adoption;
 mod agy;
 mod children;
+#[cfg(any(test, feature = "test-support"))]
+pub use adoption::stored;
 pub use adoption::{
     Adoption, BodyClaimed, Candidate, ClaimReason, FirstAdmission, FirstPause, FirstProof,
-    LateBoundary, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use adoption::{
-    body_check::{BodyCheck, SinkOp},
-    stored,
+    LateBoundary, LegacySend, Site, first_prompt_digest,
 };
 pub(crate) use children::RetirementTicket;
 

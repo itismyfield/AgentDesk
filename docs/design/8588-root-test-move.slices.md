@@ -1,6 +1,7 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks_pg_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/session_relay_sink/idle_jsonl.rs -->
 # #8588 루트 lib 시험 → 상위 시험 크레이트 이동: 무게 순 조각표
 
 Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `2240535c50` · 문서만(코드 변경 0)

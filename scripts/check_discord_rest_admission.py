@@ -12,7 +12,7 @@ import check_durable_frontier_writer_call_sites as rust
 from test_input_mapping_census import cfg_test_files
 
 ROOT = Path(__file__).resolve().parents[1]
-WRAPPERS = {"admitted", "request"}
+WRAPPERS = {"admitted"}
 HTTP_CALL = re.compile(
     r"\b(?:http|rest)(?:\(\))?\s*\.\s*((?:get|create|edit|delete|send|add|remove|start|execute|broadcast|"
     r"follow|crosspost|join|leave|kick|ban|pin|unpin|modify)_\w+|request|fire)\s*(?:::<[^()]*>)?\("
@@ -83,7 +83,6 @@ class Admission(unittest.TestCase):
                 "    channel.say(&ctx.http, text).await;\n"
                 '    client.get(url).header("Authorization", format!("Bot {token}")).send().await;\n'
                 "    admitted(http.get_channels(guild)).await;\n"
-                "    request(channel, channel.say(http, text)).await;\n"
                 "    ctx.http.create_interaction_response(id, token, &body, files).await;\n"
                 "}\n"
                 "#[cfg(test)]\nmod tests { fn b() { http.get_guild(id); } }\n"

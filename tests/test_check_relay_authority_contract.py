@@ -246,19 +246,13 @@ class ManifestContract(unittest.TestCase):
             REPO_ROOT,
         )
         self.assertEqual([lane.name for lane in lanes], [
-            "t1-sink-terminal-handoff",
-            "t5-s4-missing-row-cohort-lifecycle",
-            "t5-s4-same-authority-watcher-epoch",
-            "t5-s7a-entry-outcome-matrix",
-            "t5-s7a-no-anchor-no-visible-mutation",
-            "t5-s7a-detached-rowless-state-preserved",
-            "t5-c1-rowless-terminal-receipt",
-            "t5-native-recovered-terminal-once",
-            "t5-dormant-exact-episode",
+            "t1-writer-post-outcome",
+            "t1-writer-lost-response",
+            "t5-writer-restart-delivery-once",
             "relay-e2e-local-model-queue-wake",
             "relay-e2e-scenario-census",
         ])
-        self.assertEqual({gap["boundary"] for gap in gaps}, {"T2", "T3", "T5"})
+        self.assertEqual({gap["boundary"] for gap in gaps}, {"T2", "T3"})
         self.assertTrue(all(lane.minimum > 0 for lane in lanes))
 
     def test_omitting_any_checked_in_witness_from_the_run_is_rejected(self) -> None:
@@ -266,10 +260,9 @@ class ManifestContract(unittest.TestCase):
             REPO_ROOT / "scripts" / "relay_authority_contract_targets.json",
             REPO_ROOT,
         )
-        selected = [lane for lane in lanes if lane.name.startswith(("t5-s4-", "t5-s7a-", "t5-c1-", "t5-native-", "t5-dormant-"))]
-        self.assertEqual(len(selected), 8)
-        self.assertEqual([lane.minimum for lane in selected], [1, 1, 1, 1, 1, 4, 1, 1])
-        self.assertIn("t5-structural-signal-authority-teardown", {gap["name"] for gap in gaps})
+        selected = [lane for lane in lanes if lane.name.startswith(("t1-writer-", "t5-writer-"))]
+        self.assertEqual([lane.minimum for lane in selected], [2, 2, 12])
+        self.assertIn("t3-execution-registry-nonce", {gap["name"] for gap in gaps})
         # One listed test per declared floor unit, so dropping a lane's tests drops it below its floor.
         names = [(lane.binary, f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
         self.assertEqual([contract.failures_for(contract.select_lane(lane, names)) for lane in lanes], [[]] * len(lanes))
@@ -442,9 +435,6 @@ class ManifestContract(unittest.TestCase):
                 contract.load_active_lanes(path)
 
 
-RELAY_C1_LANE = "t5-c1-rowless-terminal-receipt"
-
-
 def replace_once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding="utf-8")
     assert text.count(old) == 1, f"{old!r} occurs {text.count(old)} times in {path}"
@@ -457,20 +447,20 @@ def entry(payload: dict, path: str) -> dict:
 
 def add_undeclared_row(payload: dict, root: Path) -> None:
     payload["condition3_mutations"].append({
-        "name": "new-row", "file": "src/services/discord/inflight.rs",
-        "target": "services::discord::inflight::tests::x", "judge": "src/services/discord/inflight.rs",
+        "name": "new-row", "file": "src/services/discord/mailbox_finish.rs",
+        "target": "services::discord::mailbox_finish::tests::x", "judge": "src/services/discord/mailbox_finish.rs",
     })
 
 
 def add_script_only_file(payload: dict, root: Path) -> None:
     script = root / contract.CONDITION3_MUTATION_SCRIPT
-    replace_once(script, '  "$SESSION_RELAY_SINK"\n', '  "$SESSION_RELAY_SINK"\n  "$NEW_AUTHORITY"\n')
+    replace_once(script, '  "$TURN_CLAIM"\n', '  "$TURN_CLAIM"\n  "$NEW_AUTHORITY"\n')
     replace_once(script, "readonly -a MUTATION_FILES=(", 'readonly NEW_AUTHORITY="src/new_authority.rs"\nreadonly -a MUTATION_FILES=(')
 
 
 def add_undeclared_lane(payload: dict, root: Path) -> None:
     payload["lanes"].append(active_lane(
-        command=["cargo", "test", "--lib", "services::discord::inflight"], minimum=1,
+        command=["cargo", "test", "--lib", "services::discord::catch_up"], minimum=1,
     ) | {"name": "new-lane"})
 
 
@@ -483,12 +473,12 @@ def set_field(path: str, key: str, value: object):
 
 
 def move_row_guard(payload: dict, root: Path) -> None:
-    entry(payload, "src/services/discord/session_relay_sink/terminal_handoff.rs")["guards"].remove("mutation_row:M10")
-    entry(payload, "src/services/discord/session_relay_sink/routing.rs")["guards"].append("mutation_row:M10")
+    entry(payload, "src/services/discord/health/relay_state/lease.rs")["guards"].remove("mutation_row:lease-held")
+    entry(payload, "src/services/discord/mailbox_finish.rs")["guards"].append("mutation_row:lease-held")
 
 
 def drop_filter_judge(payload: dict, root: Path) -> None:
-    replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'\n", "")
+    replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/tui_o/writer/actor_tests.rs'\n", "")
 
 
 @functools.cache
@@ -613,27 +603,27 @@ class AuthoritySurfaceContract(unittest.TestCase):
         self.assertRegex(output, r"surface=[1-9][0-9]* ")
 
     def test_an_undeclared_or_unresolvable_authority_declaration_fails(self) -> None:
-        rowless = "src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt.rs"
+        deliver = "src/services/tui_o/writer/deliver.rs"
         cases = (
             ("new mutation row not declared", add_undeclared_row, "declare every condition3 mutation row"),
             ("new file in the script array only", add_script_only_file, "MUTATION_FILES must equal"),
             ("new active lane not declared", add_undeclared_lane, "does not declare active lanes ['new-lane']"),
-            ("mutation row declaration deleted", drop_entry("src/services/discord/session_relay_sink/terminal_handoff.rs"),
+            ("mutation row declaration deleted", drop_entry("src/services/discord/health/relay_state/lease.rs"),
              "declare every condition3 mutation row"),
             ("named target declaration deleted", drop_entry("src/services/discord/tui_prompt_relay.rs"),
              "does not declare active lanes ['relay-e2e-scenario-census']"),
             ("surface section deleted", lambda payload, root: payload.pop("authority_surface"),
              "non-empty authority_surface"),
-            ("declared path moved", set_field(rowless, "path", rowless.replace(".rs", "_moved.rs")),
+            ("declared path moved", set_field(deliver, "path", deliver.replace(".rs", "_moved.rs")),
              "is not a regular file"),
             ("entry test renamed", set_field("src/services/discord/catch_up.rs", "guards",
                                              ["entry_test:services::discord::catch_up::no_such_test"]),
              "is not a linux lib test"),
             ("known gap without an issue", set_field("src/server/routes/health_api.rs", "guards", ["known_gap:5996"]),
              "must cite an issue"),
-            ("unknown guard kind", set_field(rowless, "guards", ["reviewed:yes"]), "unknown guard"),
+            ("unknown guard kind", set_field(deliver, "guards", ["reviewed:yes"]), "unknown guard"),
             ("mutation row moved to a file it does not mutate", move_row_guard,
-             "mutation row M10 does not mutate it"),
+             "mutation row lease-held does not mutate it"),
             ("row without a judge", lambda payload, root: payload["condition3_mutations"][0].pop("judge"),
              "must name an existing judge file"),
             ("path filter drops a judge", drop_filter_judge, "mutation path filter must select"),
@@ -651,19 +641,6 @@ class AuthoritySurfaceContract(unittest.TestCase):
                     self.assertIn(message, output)
         calls = copy_file.call_args_list + read.call_args_list
         self.assertEqual(sum(call.args[0] == script for call in calls), 1)
-
-    def test_checked_in_surface_states_why_rowless_delivery_is_not_a_mutation_row(self) -> None:
-        """Exact receipt authority sits outside MUTATION_FILES; its files must stay
-        declared under the named target that guards them, with the reason recorded."""
-        payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
-        for path in (
-            "src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt.rs",
-            "src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs",
-            "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs",
-        ):
-            with self.subTest(path=path):
-                self.assertIn(f"named_target:{RELAY_C1_LANE}", entry(payload, path)["guards"])
-        self.assertTrue(entry(payload, "src/services/discord/turn_bridge/terminal_outcome_delivery/rowless_receipt.rs")["note"])
 
 
 class SelectionContract(unittest.TestCase):

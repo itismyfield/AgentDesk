@@ -8,7 +8,7 @@ mod storage_stats;
 #[cfg(test)]
 mod tests;
 
-pub use builder::{PromptManifestBuilder, estimate_tokens_from_chars};
+pub use builder::PromptManifestBuilder;
 pub use model::{PromptContentVisibility, PromptManifest, PromptManifestLayer};
 pub use repository::{fetch_prompt_manifest, save_prompt_manifest, spawn_save_prompt_manifest};
 pub use retention::{

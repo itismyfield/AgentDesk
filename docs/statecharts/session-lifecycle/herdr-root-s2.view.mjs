@@ -39,7 +39,6 @@ const labels = {
   StrictEndProof: "verify policy, original processes and lone shell",
   QuietHeld: "current inflight prevents retirement",
   RetryReader: "next reader pass retries the retained candidate",
-  SettleRestartedInflight: "eligible older-generation inflight settles",
   AwaitWake: "owner awaits the completion signal",
   OtherOwner: "the existing owner retains control",
   Done: "complete",

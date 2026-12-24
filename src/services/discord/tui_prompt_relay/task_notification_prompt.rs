@@ -11,16 +11,11 @@ use super::*;
 /// outage therefore cannot erase the durable event/context that the sink can
 /// promote on response delivery.
 pub(super) fn observe(
-    shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
 ) -> Option<TaskCardEvent> {
     if matches!(injected_class, InjectedPromptClass::TaskNotificationEvent) {
-        shared
-            .ui
-            .placeholder_live_events
-            .bridge_task_notification_xml(channel_id, &prompt.prompt);
         Some(TaskCardEvent::from_task_prompt_with_source_event_id(
             channel_id.get(),
             &prompt.provider,
@@ -46,28 +41,16 @@ pub(super) async fn resolve_gate(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
     injected_class: InjectedPromptClass,
-    lease: &ExternalInputRelayLease,
     event: Option<&TaskCardEvent>,
 ) -> Option<Arc<serenity::Http>> {
     let Some(event) = event else {
-        return legacy_notify_gate(shared, prompt, channel_id, lease).await;
+        return legacy_notify_gate(shared, prompt, channel_id).await;
     };
 
     let footer_only = matches!(injected_class, InjectedPromptClass::TaskNotificationEvent)
         && event.supports_footer_deferral()
-        && matches!(
-            shared
-                .ui
-                .placeholder_live_events
-                .task_notification_display_policy_for_mode(
-                    channel_id,
-                    &prompt.prompt,
-                    super::super::single_message_panel::footer_mode_enabled(
-                        super::super::single_message_panel::enabled(),
-                    ),
-                ),
-            super::super::placeholder_live_events::TaskCompletionDisplayPolicy::FooterOnly
-        );
+        && adk_runtime::services::discord::tui_task_card::parse_task_notification(&prompt.prompt)
+            .is_background_status();
     if footer_only {
         if let Err(error) = super::super::task_notification_delivery::record_footer_only(
             shared.pg_pool.as_ref(),
@@ -133,7 +116,6 @@ pub(super) async fn resolve_gate(
         &clients,
         &transport,
         event,
-        super::super::task_notification_delivery::EnsureIntent::Observation,
     )
     .await
     {
@@ -148,10 +130,6 @@ pub(super) async fn resolve_gate(
             return None;
         }
     };
-    shared
-        .ui
-        .placeholder_live_events
-        .claim_terminal_slot_for_card(channel_id, event.kind(), event.tool_use_id());
     if injected_class.is_subagent_notification_event()
         || outcome.disposition != super::super::task_notification_delivery::CardDisposition::Created
     {
@@ -173,16 +151,11 @@ async fn legacy_notify_gate(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
-    lease: &ExternalInputRelayLease,
 ) -> Option<Arc<serenity::Http>> {
     let Some(result) = channel_provider_http(shared, &prompt.provider, channel_id).await else {
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
-            turn_id = lease.turn_id.as_deref().unwrap_or(""),
-            session_key = lease.session_key.as_deref().unwrap_or(""),
-            relay_owner = lease.relay_owner.as_str(),
-            runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
             "skipping SSH-direct TUI prompt notify; health registry unavailable"
         );
         return None;

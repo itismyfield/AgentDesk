@@ -932,7 +932,7 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         std::fs::write(&queue_path, &original).unwrap();
         let read_busy = || {
             ActivationRoot::activate_with(&root, runtime, namespace, |active| {
-                active.adopt_legacy_queues(|_| true, |_| None)
+                active.adopt_legacy_queues(|_| true)
             })
         };
         assert!(matches!(read_busy(), Err(StoreError::Unconfirmed(_))));

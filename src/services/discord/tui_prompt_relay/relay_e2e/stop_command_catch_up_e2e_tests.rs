@@ -4,8 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{AbortOnDrop, RelayE2eHarness};
-use crate::services::discord::Error;
+use super::RelayE2eHarness;
 use crate::services::provider::CancelToken;
 
 /// A snowflake base minted 30s ago, inside both catch-up age windows.
@@ -30,22 +29,6 @@ pub(super) async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
     ids.sort_unstable();
     ids.dedup();
     ids
-}
-
-/// Holds a live turn on `active` at its placeholder POST, leaving the mailbox busy.
-pub(super) async fn hold_a_turn(
-    harness: &RelayE2eHarness,
-    active: u64,
-) -> (AbortOnDrop<Result<(), Error>>, Arc<CancelToken>) {
-    let held = harness
-        .spawn_turn_held_at_placeholder(active, "long running work", super::PLACEHOLDER_HOLD_LIMIT)
-        .await;
-    let token = harness
-        .mailbox()
-        .await
-        .cancel_token
-        .expect("an active turn");
-    (held, token)
 }
 
 /// Interrupts the held turn with a live `!stop`, which posts no reply.
@@ -84,12 +67,7 @@ pub(super) fn assert_no_unhandled(harness: &RelayE2eHarness) {
 }
 
 /// Ids `answered < active < stop < missed`, history without any reply to the stop.
-async fn stop_before_a_dropped_question() -> (
-    RelayE2eHarness,
-    AbortOnDrop<Result<(), Error>>,
-    Arc<CancelToken>,
-    [u64; 3],
-) {
+async fn stop_before_a_dropped_question() -> (RelayE2eHarness, Arc<CancelToken>, [u64; 3]) {
     let harness = RelayE2eHarness::start().await;
     harness.register_channel_in_role_map();
     let base = recent_snowflake_base();
@@ -99,13 +77,13 @@ async fn stop_before_a_dropped_question() -> (
         (stop, "!stop", false),
         (missed, "question the gateway dropped", false),
     ]);
-    let (held, token) = hold_a_turn(&harness, active).await;
-    (harness, held, token, [active, stop, missed])
+    let token = harness.hold_turn(active).await;
+    (harness, token, [active, stop, missed])
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_that_interrupts_a_turn_is_not_replayed_by_catch_up() {
-    let (harness, _held, token, [_, stop, missed]) = stop_before_a_dropped_question().await;
+    let (harness, token, [_, stop, missed]) = stop_before_a_dropped_question().await;
     stop_the_turn(&harness, &token, stop).await;
 
     harness.run_catch_up().await;
@@ -133,7 +111,7 @@ async fn a_stop_keeps_earlier_dropped_input_recoverable() {
             (missed, dropped, false),
             (stop, "!stop", false),
         ]);
-        let (_held, token) = hold_a_turn(&harness, active).await;
+        let token = harness.hold_turn(active).await;
         stop_the_turn(&harness, &token, stop).await;
 
         harness.run_catch_up().await;

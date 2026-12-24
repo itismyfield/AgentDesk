@@ -52,12 +52,6 @@ fn guard_keeps_approval_debug_and_children_in_tmp_and_restores_fallback_after_dr
                         root.join("managed").to_str().unwrap()
                     );
                 }
-                crate::services::claude::debug_log_to("claude_tui.log", "guarded fixture");
-                assert!(
-                    std::fs::read_to_string(root.join("debug/claude_tui.log"))
-                        .unwrap()
-                        .contains("guarded fixture")
-                );
                 let output = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
                     .env(CELL, "inherited")

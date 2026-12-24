@@ -343,3 +343,12 @@ mod recovery_known_message_ids_tests {
         assert!(!known.contains(&MERGED_SOURCE));
     }
 }
+
+#[cfg(test)]
+mod relay_state_contract_refs {
+    #[test]
+    fn contract_symbols_exist() {
+        let _ = super::recovery_known_arms_and_ids;
+        let _ = super::live_pending_dispatch_message_ids;
+    }
+}

@@ -85,7 +85,7 @@ impl Fixture {
 
 #[test]
 fn same_frame_rows_keep_their_owners_across_a_device_renumber() {
-    use super::super::{RowOwner, discord_owner_attempt, row_owner};
+    use super::super::{RowOwner, row_owner};
     let f = Fixture::new();
     f.register(100);
     f.append(&f.user("actual-a"));
@@ -100,8 +100,6 @@ fn same_frame_rows_keep_their_owners_across_a_device_renumber() {
             row,
         );
         assert_eq!(owner, RowOwner::User(nonce.into()));
-        let ours = discord_owner_attempt("carried-pane", "native", &f.transcript, nonce);
-        assert_eq!(ours, Ok(true), "{nonce}");
     }
 }
 

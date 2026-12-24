@@ -181,6 +181,52 @@ fn attempt(nonce: &str) -> AttemptIdentity {
     }
 }
 
+#[tokio::test]
+async fn a_sent_input_reads_running_until_its_attempt_settles() {
+    let _root = TestRuntimeRootGuard::new();
+    let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_341);
+    let (handle, _) = owner(&registry, channel).await;
+    admit(&handle, channel, 41, Some("o-41")).await;
+    admit(&handle, channel, 42, Some("o-42")).await;
+    let reserved = handle.v2_request(|slot| {
+        let payload = PreparedPayload {
+            frame: "frame".into(),
+            digest: "digest".into(),
+            attribution: json!({}),
+            followers: Vec::new(),
+        };
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.reserve(attempt("nonce-41"), payload)
+    });
+    let key = reserved.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), Some(Waiting::Accepted));
+
+    let running = Some(Waiting::Running { message_id: 41 });
+    let sent = key.clone();
+    let armed = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.arm(&sent, 0).map(drop)
+    });
+    armed.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), running);
+
+    let held = key.clone();
+    let retained = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.retain_native_custody(&held, std::slice::from_ref(&held.identity))
+    });
+    retained.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), running);
+
+    let settled = handle.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("no owner")?;
+        owner.settle_native(&key, std::slice::from_ref(&key.identity), 0)
+    });
+    settled.await.unwrap();
+    assert_eq!(waiting(channel, "o-41"), None);
+    assert_eq!(waiting(channel, "o-42"), Some(Waiting::Accepted));
+}
+
 /// Reserves the head under `nonce` and returns the owner's refusal of it as proven unsent.
 async fn refuse_head(
     handle: &ChannelMailboxHandle,

@@ -47,7 +47,10 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use crate::server::routes::{AppState, agents::agent_handoff};
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
-    use crate::services::discord::{mailbox_finish_turn, mailbox_try_start_turn};
+    use crate::services::discord::{
+        OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test, mailbox_finish_turn, mailbox_try_start_turn,
+        runtime_store,
+    };
     use crate::services::provider::CancelToken;
     use axum::Json;
     use axum::extract::{Path, State};
@@ -64,6 +67,10 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let parent = ChannelId::new(7_336_001);
     let thread = ChannelId::new(7_336_002);
     let host = HeadlessHost::with_thread(parent, thread, ProviderKind::Claude).await;
+    host.hold_owner_wakes();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
     let hosts = crate::config::session_hosts::force_for_test(
         Some("test-node"),
         &[(parent.get(), "test-node")],
@@ -98,8 +105,8 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
         }))
         .unwrap();
-        let (status, Json(value)) =
-            Box::pin(agent_handoff(State(state), Path(to.into()), Json(body))).await;
+        let handoff = Box::pin(agent_handoff(State(state), Path(to.into()), Json(body)));
+        let (status, Json(value)) = OWNER_ADOPTS_FOR_TEST.scope(true, handoff).await;
         (status.as_u16(), value)
     };
 
@@ -109,8 +116,13 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(status, 503, "{unstarted}");
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
 
-    HeadlessHost::count_dispatches(thread);
-    let capture = host.capture_turn(thread, "worker");
+    let busy = async |channel: ChannelId, message: u64| {
+        let token = Arc::new(CancelToken::new());
+        let (user, message) = (UserId::new(1), MessageId::new(message));
+        mailbox_try_start_turn(&host.shared, channel, token, user, message).await
+    };
+    assert!(busy(thread, 7_336_101).await);
+
     host.mock.hold_accept.store(true, Ordering::SeqCst);
     let ((status, first), (retry_status, retry), ()) = {
         let first = delegate(AGENT, "G-1", Some(requester), Some("worker_direct"));
@@ -127,28 +139,24 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     };
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["channel_id"], thread.to_string());
-    assert_eq!(first["status"], "started");
+    assert_eq!(first["status"], "accepted");
     assert_eq!(retry_status, 200, "{retry}");
     let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
     assert_eq!(status, 403, "{refused}");
     assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
-    assert!(
-        mailbox_try_start_turn(
-            &host.shared,
-            parent,
-            Arc::new(CancelToken::new()),
-            UserId::new(1),
-            MessageId::new(7_336_100),
-        )
-        .await
-    );
+    assert!(busy(parent, 7_336_100).await);
     let beside_worker = delegate("expert", "G-3", Some(parent.get()), None).await;
     mailbox_finish_turn(&host.shared, &ProviderKind::Claude, parent).await;
-    let (submitted, _) = capture.await;
+    let state = input_mailbox_for_test(&host.shared, thread.get())
+        .v2_request(|owner| owner.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let items = state["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{state}");
+    let submitted = items[0]["text"].as_str().unwrap();
     assert_eq!(retry["turn_id"], first["turn_id"]);
     assert!(first["accept_card"]["message_id"].is_string(), "{first}");
     assert_eq!(retry["accept_card"], first["accept_card"]);
-    assert_eq!(HeadlessHost::dispatches(thread), 1);
     assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
     let created = host.mock.thread_creates.lock().unwrap()[0].clone();
     assert_eq!(created["type"], 12);
@@ -172,6 +180,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         assert!(card.contains("origin `G-1`"));
         assert!(cards.next().is_none());
     }
+    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, thread).await;
     let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs

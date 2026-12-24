@@ -132,12 +132,6 @@ pub fn codex_verified_source_allowed_under_source_authority(
     codex_verified::consumer_allowed(authority, &binding)
 }
 
-pub fn codex_verified_source_allowed(tmux: &str, path: &str, session_id: Option<&str>) -> bool {
-    session_host::with_tmux_source_authority(tmux, |a| {
-        codex_verified_source_allowed_under_source_authority(a, path, session_id)
-    })
-}
-
 pub fn codex_verified_input_blocked(tmux: &str) -> bool {
     session_host::with_tmux_source_authority(tmux, |authority| match disposition(authority) {
         SourcePolicyState::Legacy => false,

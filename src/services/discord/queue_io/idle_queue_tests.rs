@@ -667,12 +667,6 @@ async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
     );
 }
 
-/// #4270 pin #2 — the busy-defer edge-trigger helper arms ONLY the slow
-/// (60s) fail-open backstop for a non-empty queue and fires NO fast kickoff;
-/// the fast wakeup is delegated to the watcher-idle re-drain. This is the
-/// arm that both `release_mailbox_after_hosted_tui_busy_pre_submit`
-/// (post-claim busy defer, turn_start.rs) and the `dispatch_queued_turn`
-/// promote gate call instead of the fixed-delay kickoff.
 #[tokio::test(flavor = "current_thread")]
 async fn busy_defer_arms_slow_backstop_not_fast_kickoff_4270() {
     let _root = scoped_runtime_root();

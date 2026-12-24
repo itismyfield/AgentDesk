@@ -1,5 +1,5 @@
 # Daemon restart over an idle herdr Claude pane (#8161, 3rd leg)
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
+<!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 Base: `land/batch-1115c` 9b42e53297. Model: `ClaudeReadiness.tla` through `InputPath.tla` (`ReadinessSpec`), N = 2.
 Design: [restart-idle-readiness.design.md](restart-idle-readiness.design.md). View: [restart-idle-readiness.view.mjs](restart-idle-readiness.view.mjs).
@@ -16,7 +16,7 @@ Design: [restart-idle-readiness.design.md](restart-idle-readiness.design.md). Vi
 |---|---|---|
 | `Restart` in `ready-restart-*` modes | the ledger empties; the first look sets the restart floor (`restored = "floor"`) | `readiness/mod.rs:136-142`, `:517-520` |
 | `oldIncarnation` | the pane's incarnation was launched before this daemon run; a handoff mode's restart makes a new one (`Booting`, `needsStart`) | T4: `execution_context.created_at < STARTED` |
-| `PreRestartSend`, `lag = "transcript"`, `inflight` | keys reached the provider before the restart; the transcript does not show the turn yet; the durable in-flight record survives | herdr hold `claude/herdr_turn.rs:575`/`:264`, V2 `head_injection`, prior-process row `provider_dispatch/owner_input.rs:207`, `herdr_row_end/owner.rs:105`/`:111` |
+| `PreRestartSend`, `lag = "transcript"`, `inflight` | keys reached the provider before the restart; the transcript does not show the turn yet; the durable in-flight record survives | herdr hold `claude/herdr_turn.rs:575`/`:264`, V2 `head_injection`, `provider_dispatch/owner_input.rs:207` |
 | `WatchHeld` (restart-draft modes) | the held-front watch wakes a front held by a person's draft once the draft clears, on restored evidence + screen; `HumanClears` and `Observe` alone never wake it | `herdr_turn/first_input.rs:153-171` |
 | `Unproven` | what `Watched::unproven` reads: not Booting, shared Idle, current source, no continuation/compact fence, no current evidence; never the screen, the restored proof or the provider phase | `readiness/mod.rs` `Watched::unproven` |
 | Retained input notice | an expired unproven original owes one persistent resend notice; replay keeps its outbox identity | `src/services/turn_orchestrator/queued_head/v2/retained.rs:185`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:308`, `src/services/discord/queue_io/input_owner/notice.rs:68`, `src/services/discord/queue_io/retained_notice.rs:39` |
@@ -41,7 +41,9 @@ Implementation leg (this model revision): every restart config run directly with
 | `InputPathReadyRestartHandoffAfter.cfg` | fixed, new incarnation | GREEN 2,334 | GREEN 2,334 | all hold |
 | `InputPathReadyRestartHandoffIgnoreIncarnation.cfg` | mutant: no incarnation check | RED `ReadyNoEarlyInput`, 614 | RED `ReadyNoEarlyInput`, 614 | breaks |
 
-State counts are distinct states from TLC. `DraftAfter` shrank because a restart-draft front no longer wakes on
+State counts are distinct states from TLC. The implementation leg also had a `RowEnd` action: the recovery row
+end read an idle screen and freed the in-flight record. #7651 deleted the row and that action, so only the turn's
+own end frees the durable record. `DraftAfter` shrank because a restart-draft front no longer wakes on
 `Observe`/`HumanClears` or idle wakes; it is reached only through `WatchHeld`, and `DraftNoWatch` proves that path is
 needed.
 

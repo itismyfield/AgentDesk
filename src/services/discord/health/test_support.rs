@@ -1,5 +1,3 @@
-//! Durable-record fingerprints and runtime port installation for health tests.
-
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -75,10 +73,6 @@ pub(in crate::services::discord) fn tree_fingerprint(
     out
 }
 
-pub(in crate::services::discord) fn install_runtime_ports_for_tests() {
-    crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
-}
-
 #[cfg(unix)]
 pub(crate) struct ReadyGatewayForTests {
     server: tokio::task::JoinHandle<()>,
@@ -148,13 +142,6 @@ impl Drop for WakeHook {
     }
 }
 
-/// The liveness evidence path reaches `latest_runtime_activity_unix_nanos`,
-/// which resolves the runtime-store root. Under a live release
-/// `AGENTDESK_ROOT_DIR` (the normal dev-machine env) the #3293 guard now
-/// falls back to a shared throwaway tempdir instead of the live root (#4514).
-/// Point it at a per-test throwaway root so these tests stay isolated and run
-/// anywhere, not just under CI's temp root.
-///
 /// `AGENTDESK_ROOT_DIR` is process-global, so we hold the shared test env lock
 /// (same as the sibling `recovery.rs` tests) for the whole test — otherwise a
 /// parallel test's `Drop` could restore the live root mid-run. Hold the

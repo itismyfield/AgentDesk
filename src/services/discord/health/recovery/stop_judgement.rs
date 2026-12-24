@@ -71,7 +71,7 @@ pub(crate) async fn judge_provider_channel_stop(
         let provider = ProviderKind::from_str(provider_name)?;
         let shared = shared_for_provider(registry, &provider, channel).await?;
         let stop = ChannelStop::offline_if_closed(
-            ChannelStop::judge(&shared, &provider, channel, None, false).await,
+            ChannelStop::judge(&shared, &provider, channel, None).await,
         );
         Some(JudgedChannel {
             shared,
@@ -116,7 +116,7 @@ pub(crate) async fn stop_channel_runtime(
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     (approved, execution): (Option<Option<&str>>, Option<&KillExecution>),
 ) -> RuntimeTurnStopResult {
-    let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;
+    let stop = ChannelStop::judge(shared, provider, channel_id, approved).await;
     if let Some(execution) = execution {
         let actor = stop.as_ref().ok().and_then(|stop| stop.as_ref());
         let same = actor.is_some_and(|actor| {

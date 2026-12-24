@@ -78,10 +78,6 @@ impl HostIo for BindingLogHost {
     fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 
 #[derive(Default)]
@@ -209,9 +205,7 @@ pub struct TestHost {
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    /// Legacy's mailbox work and watcher emission for every channel; idle by default.
     pub(crate) busy: std::sync::atomic::AtomicBool,
-    pub(crate) relaying: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
@@ -233,7 +227,6 @@ impl TestHost {
             sessions: Mutex::default(),
             custody: Mutex::default(),
             busy: Default::default(),
-            relaying: Default::default(),
             permit: Mutex::default(),
         })
     }
@@ -333,10 +326,6 @@ impl HostIo for TestHost {
 
     fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
-    }
-
-    fn relaying(&self, _: u64) -> bool {
-        self.relaying.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

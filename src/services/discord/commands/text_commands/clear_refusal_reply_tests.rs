@@ -10,7 +10,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::Value;
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::session_transcripts::{ChannelClearFence, observe_channel_clear_fence_once};
+use crate::db::session_transcripts::{ChannelClearFence, capture_channel_clear_fence_for_test};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::discord::admin_host_guard::tests::{Recorder, process};
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
@@ -110,10 +110,7 @@ impl Rig {
 
     /// The channel's transcript clear generation as PostgreSQL holds it now.
     async fn clear_fence(&self, channel: ChannelId) -> ChannelClearFence {
-        let slot = tokio::sync::OnceCell::new();
-        let channel = channel.get().to_string();
-        observe_channel_clear_fence_once(&slot, Some(&self.pool), &channel).await;
-        slot.into_inner().expect("an observed fence")
+        capture_channel_clear_fence_for_test(Some(&self.pool), &channel.get().to_string()).await
     }
 
     /// Sends `!clear` on `channel` through the dispatcher: its result and the replies it posted,

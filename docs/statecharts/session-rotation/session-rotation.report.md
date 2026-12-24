@@ -1,5 +1,6 @@
 <!-- doc-path-refs: removed src/db/dispatched_sessions/rebind_override.rs -->
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs -->
+<!-- doc-path-refs: removed src/services/claude/tui_session_launch/prepared.rs src/services/claude_compact_trigger.rs -->
 # #8472 세션 회전 모형 검증
 <!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs -->
