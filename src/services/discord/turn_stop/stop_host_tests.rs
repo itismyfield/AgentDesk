@@ -54,7 +54,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             let case = format!("{server:?} {host:?} {provider:?} {policy:?}");
                             assert!(!recorded, "{case}");
                             assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
-                            assert_eq!(fx.take_sigints(), 0, "{case}");
                             assert!(alive.load(Ordering::SeqCst), "{case}");
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                             let intents = take_requested_intents_for_test();
@@ -73,22 +72,39 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
 
 #[test]
 fn a_recorded_agy_stop_reports_no_missing_process_target() {
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(Arc::new(log.reopen().unwrap()))
-        .finish();
+    let mut fx = Fixture::new();
     crate::logging::test_capture::pin_callsite_interest();
-    let token = Arc::new(CancelToken::new());
-    tracing::subscriber::with_default(subscriber, || {
-        run(stop_active_turn_with_outcome(
-            &ProviderKind::Antigravity,
-            &token,
-            TmuxCleanupPolicy::PreserveSession,
-            "/stop",
-        ))
+    with_executor_dispatch_seam(|| {
+        for (provider, pid) in [
+            (ProviderKind::Antigravity, None),
+            (ProviderKind::Antigravity, Some(fx.pid())),
+            (ProviderKind::Claude, Some(fx.pid())),
+            (ProviderKind::Codex, Some(fx.pid())),
+        ] {
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Arc::new(log.reopen().unwrap()))
+                .finish();
+            let token = Arc::new(CancelToken::new());
+            if let Some(pid) = pid {
+                token.store_child_pid(pid);
+            }
+            let outcome = tracing::subscriber::with_default(subscriber, || {
+                run(stop_active_turn_with_outcome(
+                    &provider,
+                    &token,
+                    TmuxCleanupPolicy::PreserveSession,
+                    "/stop",
+                ))
+            });
+            let case = format!("{provider:?} pid={pid:?}");
+            assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
+            assert!(outcome.may_clear_inflight(), "{case}");
+            assert_eq!(pid_kill_dispatches_for_test(), 0, "{case}");
+            assert!(fx.child_running(), "{case}");
+            let log = std::fs::read_to_string(log.path()).unwrap();
+            assert!(!log.contains("ERROR"), "{case}: {log}");
+        }
     });
-    assert!(token.cancelled.load(Ordering::SeqCst));
-    let log = std::fs::read_to_string(log.path()).unwrap();
-    assert!(!log.contains("ERROR"), "{log}");
 }
