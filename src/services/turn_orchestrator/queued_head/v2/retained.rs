@@ -247,6 +247,62 @@ impl Owner {
         Ok(())
     }
 
+    pub(crate) fn reconcile_restart_keyed_notices(
+        &mut self,
+        groups: &std::collections::BTreeMap<String, (AttemptRef, Vec<QueueIdentity>)>,
+    ) -> Result<(), String> {
+        self.recover()?;
+        let mut next = None;
+        for (index, entry) in self.snapshot.retained_inputs.iter().enumerate() {
+            if !entry.native_held() || entry.notice.enqueued {
+                continue;
+            }
+            let owed = !entry.input.original.author_is_bot
+                && crate::services::tui_input::input_key::is_real_discord_message_id_value(
+                    entry.input.original.message_id,
+                )
+                && entry
+                    .input
+                    .attempt
+                    .as_ref()
+                    .and_then(|attempt| groups.get(&attempt.nonce))
+                    .is_some_and(|(key, originals)| {
+                        key.matches(&entry.input) && entry.input.same_members(originals)
+                    });
+            let kind = if owed { RESTART_KEYED_NOTICE } else { "" };
+            if kind != entry.notice.kind {
+                next.get_or_insert_with(|| self.snapshot.clone())
+                    .retained_inputs[index]
+                    .notice
+                    .kind = kind.into();
+            }
+        }
+        match next {
+            Some(next) => self.commit(next),
+            None => Ok(()),
+        }
+    }
+
+    pub fn owes_restart_notice(&self) -> bool {
+        self.snapshot.retained_inputs.iter().any(|entry| {
+            entry.native_held()
+                && !entry.notice.enqueued
+                && entry.notice.kind == RESTART_KEYED_NOTICE
+        })
+    }
+
+    pub fn restart_notice_enqueued(&mut self, key: &AttemptRef) -> Result<(), String> {
+        if self.snapshot.retained_inputs.iter().any(|entry| {
+            key.matches(&entry.input)
+                && entry.native_held()
+                && entry.notice.kind == RESTART_KEYED_NOTICE
+        }) {
+            self.notice_enqueued(key)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn settle_native(
         &mut self,
         key: &AttemptRef,
