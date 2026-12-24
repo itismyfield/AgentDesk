@@ -67,14 +67,11 @@ impl DiscordOutboundClient for MonitoringOutboundClient {
                 )
             })?;
         wait_if_shared(self.shared.as_ref(), channel_id).await;
-        admitted(
-            channel_id.edit_message(
-                &self.http,
-                message_id,
-                serenity::EditMessage::new()
-                    .suppress_embeds(true)
-                    .content(content),
-            ),
+        super::http::dispatch_channel_edit(
+            &self.http,
+            channel_id,
+            message_id,
+            serenity::EditMessage::new().content(content),
         )
         .await
         .map(|message| message.id.get().to_string())
