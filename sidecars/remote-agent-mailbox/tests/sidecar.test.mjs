@@ -79,6 +79,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     ADK_MAILBOX_CLIENT: 'test-client',
     ADK_MAILBOX_CLIENT_SECRET: randomUUID(),
     ADK_MAILBOX_OWNER: 'test-subject',
+    ADK_MAILBOX_DOT_CLIENT_ID: 'dot-client',
     ADK_MAILBOX_CALLBACK_ORIGIN: 'https://events.example.invalid',
   }
   const cfg = config(env)
@@ -87,6 +88,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     active: true,
     iss: cfg.issuer,
     sub: cfg.owner,
+    client_id: 'dot-client',
     aud: cfg.resource,
     exp: Math.floor(now / 1000) + 3600,
     scope: 'mailbox:read mailbox:write mailbox:events',
@@ -338,8 +340,10 @@ test('only the fixed owner with current resource, issuer, grant and tool scope c
     assert.equal((await f.rpc('tools/call', { name: 'read_request', arguments: { request_id: id } })).status, 401)
     for (const k in mutate) if (!(k in original)) delete f.claims[k]
   }
-  Object.assign(f.claims, original, { sub: 'another-owner' })
-  assert.equal((await f.rpc('tools/list')).status, 403)
+  for (const denied of [{ sub: 'another-owner' }, { client_id: 'other-client' }, { client_id: undefined }]) {
+    Object.assign(f.claims, original, denied)
+    assert.equal((await f.rpc('events/list')).status, 403)
+  }
   Object.assign(f.claims, original, { scope: 'mailbox:read' })
   assert.equal((await f.call('reply', { request_id: id, text: 'no' })).isError, true)
   assert.equal((await f.rpc('tools/list')).status, 200)
@@ -861,7 +865,9 @@ test('changing the service label or the OAuth issuer cannot inherit a former acc
   }
   assert.equal(f.events.length, 1)
   assert.equal(f.wire.length, 0)
-  assert.throws(() => config({ ...f.env, ADK_MAILBOX_SERVICE: 'muse' }))
+  for (const service of ['grokbot', 'pickle', 'muse'])
+    assert.throws(() => config({ ...f.env, ADK_MAILBOX_SERVICE: service }))
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_DOT_CLIENT_ID: undefined }))
 })
 
 test('real loopback replies bypass an explicitly enabled ambient proxy and never forward credentials', async (t) => {
@@ -947,7 +953,7 @@ test(
     import {config} from './dist/config.js'
     import {launch} from './dist/server.js'
     const c=config(process.env),now=Number(process.env.TEST_NOW)
-    const app=await launch(c,{now:()=>now,introspect:async token=>({active:token===process.env.TEST_TOKEN,iss:c.issuer,sub:c.owner,aud:c.resource,scope:'mailbox:read mailbox:write mailbox:events',exp:now/1000+3600}),
+    const app=await launch(c,{now:()=>now,introspect:async token=>({active:token===process.env.TEST_TOKEN,iss:c.issuer,sub:c.owner,client_id:'dot-client',aud:c.resource,scope:'mailbox:read mailbox:write mailbox:events',exp:now/1000+3600}),
       secrets:{get:async()=>process.env.TEST_SECRET,set:async()=>{},remove:async()=>{}},
       callback:async(url,body)=>({status:200,body:JSON.stringify({challenge:JSON.parse(body).challenge})})})
     process.on('message',async x=>{if(x==='stop'){await app.close();process.disconnect()}})
