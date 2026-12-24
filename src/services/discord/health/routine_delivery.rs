@@ -138,31 +138,13 @@ async fn start_routine_turn(
     let provider = ProviderKind::from_str(&request.provider)
         .ok_or_else(|| anyhow!("unknown routine channel provider"))?;
     let thread = if channel != parent {
-        let prepare = async {
-            let (observed, mut thread) =
-                ThreadTurnRuntime::read(registry, parent, &provider, channel)
-                    .await
-                    .map_err(anyhow::Error::msg)?;
-            if observed != Some(parent.get())
-                || thread.archived_or_locked
-                || !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http)
-            {
-                bail!("routine thread ownership could not be verified");
-            }
-            if thread.start_allowed().await != Ok(true) {
-                bail!("routine thread start not permitted");
-            }
-            thread
-                .wait_start_ready()
-                .await
-                .map_err(anyhow::Error::msg)?;
-            Ok(thread)
-        };
-        Some(
-            tokio::time::timeout(std::time::Duration::from_secs(5), prepare)
-                .await
-                .context("routine thread readiness timed out")??,
-        )
+        let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if !Arc::ptr_eq(&ready_owner(&thread.shared)?.0, &target.owner_http) {
+            bail!("routine thread ownership could not be verified");
+        }
+        Some(thread)
     } else {
         None
     };

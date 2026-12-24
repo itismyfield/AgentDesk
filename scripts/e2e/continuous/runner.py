@@ -24,7 +24,7 @@ from ..agy_cell import is_startup_reason
 from ..tui_relay import preflight_evidence
 
 RESULTS = {"PASS", "FAIL", "UNEVALUABLE"}
-AGY_DEFERRALS = {"DEFERRED_BUSY", "DEFERRED_DEPLOY"}
+AGY_DEFERRALS = {"DEFERRED_BUSY", "DEFERRED_DEPLOY", "SKIPPED_BUILD"}
 
 
 def load_config(path):
