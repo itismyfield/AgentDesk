@@ -218,6 +218,159 @@ async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_histo
     fixture.drop().await;
 }
 
+#[tokio::test]
+async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconnect_pg() {
+    use crate::db::decisions::{discussion, requests};
+    use crate::domain::decision_options::OptionRow;
+    use serde_json::json;
+    use stale::StaleReason::{WaitRejected, WaitSatisfied};
+
+    const CAMPAIGN: &str = "decision-replay";
+    const OWNER: u64 = 17;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let sha = "ab".repeat(20);
+    let now = Utc::now();
+    let options: Vec<OptionRow> = serde_json::from_value(json!([
+        {"label": "Hold", "key": "hold"}, {"label": "Proceed", "key": "go"}
+    ]))
+    .unwrap();
+    let mut ids = HashMap::new();
+    let mut nodes = Vec::new();
+    for node in ["approved", "rejected", "expired", "open"] {
+        let wait = requests::CampaignWait {
+            campaign_id: CAMPAIGN.into(),
+            node_id: node.into(),
+            phase: NodePhase::LandingPrep,
+            head_sha: sha.clone(),
+            attempt: 0,
+            approve: "go".into(),
+        };
+        let ask = requests::NewRequest {
+            agent_id: "asker",
+            logical_channel_id: 71,
+            target_channel_id: 71,
+            request_ref: node,
+            idempotency_key: node,
+            payload_sha256: "payload",
+            capability_sha256: "capability",
+            title: node,
+            context: "",
+            images: &[],
+            uploads: &[],
+            options: &options,
+            multiple: false,
+            record_only: true,
+            expires_at: (node == "expired").then_some(now - chrono::Duration::days(1)),
+            campaign_wait: Some(&wait),
+            recipient: None,
+            stage_run_id: None,
+        };
+        let requests::Stored::Created(id) = requests::create_once(&pool, &ask).await.unwrap()
+        else {
+            panic!("expected a new request for {node}");
+        };
+        ids.insert(node, id);
+        nodes.push(
+            json!({"id": node, "title": node, "status": "blocked", "stage": "gate",
+            "phase": "landing_prep", "round": 1, "head_sha": sha,
+            "due_at": now + chrono::Duration::days(1), "wait": {"kind": "decision", "ref": id}}),
+        );
+    }
+    let input = serde_json::from_value(json!({"title": "Decision replay", "status": "active",
+        "round": 1, "nodes": nodes}))
+    .unwrap();
+    let initial = create(&pool, CAMPAIGN.into(), input).await.unwrap();
+    let judged = stale::judged_waits(&pool, &[initial], Some(OWNER))
+        .await
+        .unwrap();
+    assert!(judged.is_empty());
+
+    for (node, ordinal, post) in [("approved", 2, 81), ("rejected", 1, 82)] {
+        let id = ids[node];
+        assert!(
+            requests::begin_publication(&pool, id, 31, 32, 33, &[])
+                .await
+                .unwrap()
+        );
+        let posted = requests::PublicationOutcome::Disabled {
+            thread_id: post,
+            message_id: post,
+        };
+        assert!(
+            requests::settle_publication(&pool, id, posted)
+                .await
+                .unwrap()
+        );
+        let request = requests::load(&pool, id).await.unwrap().unwrap();
+        let by = (
+            OWNER,
+            discussion::Source::Dashboard {
+                idempotency_key: None,
+            },
+        );
+        assert!(matches!(
+            discussion::admit(&pool, &request, by, Some(&[ordinal]), "choice")
+                .await
+                .unwrap(),
+            discussion::Admission::Recorded(_)
+        ));
+    }
+    pool.close().await;
+
+    let reopened = db.connect_and_migrate().await;
+    let restored = get(&reopened, CAMPAIGN).await.unwrap();
+    let campaigns = std::slice::from_ref(&restored);
+    let replayed = stale::judged_waits(&reopened, campaigns, Some(OWNER))
+        .await
+        .unwrap();
+    assert_eq!(
+        replayed[CAMPAIGN],
+        HashMap::from([
+            ("approved".into(), WaitSatisfied),
+            ("rejected".into(), WaitRejected),
+        ])
+    );
+    let expired_node = restored
+        .nodes
+        .iter()
+        .find(|node| node.input.id == "expired")
+        .unwrap();
+    let expired =
+        uuid::Uuid::parse_str(&expired_node.input.wait.as_ref().unwrap().reference).unwrap();
+    let mut tx = reopened.begin().await.unwrap();
+    assert!(matches!(
+        discussion::end_if_decided(&mut tx, expired).await.unwrap(),
+        Some(discussion::Ending::Expired)
+    ));
+    tx.commit().await.unwrap();
+    let judged = stale::judged_waits(&reopened, campaigns, Some(OWNER))
+        .await
+        .unwrap();
+    let stale = stale::stale_nodes(&restored, now, &judged);
+    let gates = serde_json::to_value(priority::gates(&restored, &stale)).unwrap();
+    assert_eq!(gates.as_array().unwrap().len(), 1);
+    assert_eq!(gates[0]["node_id"], "open");
+    assert_eq!(gates[0]["awaiting_human"], true);
+    let reasons: Vec<_> = stale
+        .iter()
+        .map(|n| (n.node_id.as_str(), n.reasons.clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("approved", vec![WaitSatisfied]),
+            ("rejected", vec![WaitRejected]),
+            ("expired", vec![WaitRejected]),
+        ]
+    );
+    let expiry = requests::load(&reopened, expired).await.unwrap().unwrap();
+    assert!(expiry.closed_at.is_some() && expiry.selected_options.is_none());
+    assert_eq!(expiry.conclusion.as_deref(), Some("기한 만료"));
+    reopened.close().await;
+    db.drop().await;
+}
+
 #[test]
 fn campaign_checkpoint_normalizes_optional_groups_without_inference() {
     let legacy = input();
