@@ -6,7 +6,6 @@ use super::resolve_session_locator_pg;
 use crate::db::agents::resolve_agent_channel_for_provider_pg;
 use crate::db::session_agent_resolution::normalize_thread_channel_id;
 
-/// Agent, runtime channel, stored provider and owner instance of a session.
 type ForceKillSession = (
     Option<String>,
     Option<String>,

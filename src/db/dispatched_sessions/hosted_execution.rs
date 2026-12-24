@@ -387,7 +387,6 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
-/// Locks a channel's current records for an idle workspace close.
 #[cfg(unix)]
 pub async fn lock_idle_workspace_channel(
     connection: &mut sqlx::PgConnection,

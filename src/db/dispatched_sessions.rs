@@ -38,10 +38,6 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
-/// Current provider-binding context for a session row, used by the
-/// `/resume` rebind path: the currently-bound `cwd` and `claude_session_id`
-/// that the rebind will replace.
-/// `Ok(None)` means no session row exists for `session_key`.
 pub struct SessionRebindContext {
     pub resolved_session_key: String,
     pub session_id: i64,

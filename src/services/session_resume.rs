@@ -348,7 +348,6 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         return Err(ResumeRebindError::HostUnsupported(EXTERNAL_OWNED.into()));
     }
 
-    // A live interactive turn is still writing output.
     if let (Some(registry), Some(provider), Some(channel_id)) =
         (registry, provider.as_ref(), channel_id)
         && registry
