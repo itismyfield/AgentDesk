@@ -63,7 +63,7 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
                 seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None)
                     .unwrap()
             };
-            let (evidence, barriers, receipts) = observed();
+            let (evidence, _, barriers, receipts) = observed();
             assert!(
                 evidence.is_empty() && barriers.is_empty(),
                 "{closing:?}, {body:?}"
@@ -80,7 +80,7 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
             );
             f.receipt(&ticket, "own", "old request");
             if command {
-                let (evidence, barriers, receipts) = observed();
+                let (evidence, _, barriers, receipts) = observed();
                 assert!(evidence.is_empty() && barriers.is_empty());
                 let [receipt] = receipts.as_slice() else {
                     panic!("{receipts:?}")
@@ -97,7 +97,7 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
                     )
                     .unwrap();
             }
-            let (evidence, barriers, receipts) = observed();
+            let (evidence, _, barriers, receipts) = observed();
             assert!(receipts.is_empty());
             if closing == MARK {
                 assert!(barriers.is_empty());
