@@ -1,0 +1,40 @@
+---
+title: "Project lane: one detached session through quota and recovery"
+---
+stateDiagram-v2
+    Reserved: Run reserved
+    Ready: Resource held, account check
+    Running: One detached turn running
+    Unknown: Host unknown, ownership kept
+    Deferred: Resource released, same session waits
+    Review: Exit recorded, validate result
+    Stopping: Cancellation awaits proof
+    Fallback: Not started, another candidate may run
+    Passed: Result submitted
+    Errored: Execution error
+    Cancelled: Cancellation confirmed
+    [*] --> Reserved
+    Reserved --> Ready: reserve resource
+    Ready --> Running: launch or resume on same session
+    Ready --> Fallback: no account before start
+    Ready --> Deferred: no account after start
+    Deferred --> Ready: reserve resource again
+    Running --> Ready: quota exit, block account
+    Running --> Unknown: host stops answering
+    Unknown --> Running: observe owner again
+    Running --> Review: process exits
+    Review --> Passed: valid result
+    Review --> Ready: first invalid result, ask once
+    Review --> Errored: second invalid result
+    Running --> Errored: lock released without exit proof
+    Running --> Stopping: cancel requested
+    Stopping --> Unknown: host stops answering
+    Unknown --> Stopping: observe owner after cancel
+    Stopping --> Cancelled: lock proves process stopped
+    Reserved --> Cancelled: cancel without live process
+    Ready --> Cancelled: cancel without live process
+    Deferred --> Cancelled: cancel without live process
+    Review --> Cancelled: cancel without live process
+    class Reserved,Ready,Deferred blue
+    class Running,Unknown,Review,Stopping tan
+    class Fallback,Passed,Errored,Cancelled teal
