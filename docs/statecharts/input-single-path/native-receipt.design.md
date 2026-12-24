@@ -1,4 +1,5 @@
 # Native membership receipt 생산자 — #8148 설계 델타
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/operator_release.rs src/services/turn_orchestrator/policy_close.rs -->
 
 기준: 보존 커밋 `c307ea4d7846d3df09ae472dfdf69ed1d46f8290`(착지 후보 아님).
 상위 계약은 [native attribution 설계](native-attribution.design.md)와

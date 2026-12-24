@@ -1,6 +1,7 @@
 # agy ACP channel session with steering (#8339 design)
 <!-- doc-path-refs: removed src/services/discord/inflight/removal/boot_reaper/recorded_recovery.rs src/services/discord/recovery_engine/restart_notice.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs -->
 
 <!-- doc-path-refs: external AcpSessionRuntime.ts -->
 

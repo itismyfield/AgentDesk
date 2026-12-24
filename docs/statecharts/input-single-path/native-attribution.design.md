@@ -1,5 +1,10 @@
 # Claude TUI 입력 귀속과 native 종결 확정 — #8148 d1
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/guarded_read.rs src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/post_loop_finalize.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop.rs src/services/discord/turn_finalizer/completion_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/episode/row_retirement.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/turn_orchestrator/policy_close.rs -->
 
 기준 코드 `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba` (origin/main·브리프의 운영 배포본).
 설계만 작성했다. 생산 코드·운영 상태 변경 0. 이 문서의 proposed 계약은 구현 완료를 뜻하지 않는다.
@@ -10,7 +15,7 @@
 
 이슈 #7651 본문은 단계 2를 bridge **본문** 삭제, 단계 3을 watcher/session/recovery **본문** 삭제로 정하고 stop·receipt·headless·후처리를 유지한다. 턴 수명 이전은 단계 **4a episode/release → 4b receipt/origin → 4c headless/stop/queue/boot**이며 inflight 전면 삭제는 단계 8이다. 다음 출력 묶음이 lease까지 이전한다는 근거는 없다. `docs/session-host-parity.design.md:144`, `:164`도 #8118 O-b 뒤 P2/P3를 열도록 할 뿐 턴 소유를 바꾸지 않는다. 따라서 단순 SCOPE_DEFER는 두 차례 입력 정체를 그대로 남긴다.
 
-현재 진입은 `router/message_handler/intake_turn.rs`에서 O 채널도 `spawn_turn_bridge`로 보낸다. 다른 세 진입은 `headless_turn.rs`, `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `tui_prompt_relay/claude_idle_bridge.rs:407` (removed)이다(경로 접두사 `src/services/discord/`). `turn_finalizer/finalize.rs:177`이 mailbox를 풀며 `:326`이 QueueEligible 후처리를 맡는다. O `writer/input_facts.rs:355`, `:552`는 순서 있는 native 경계를 알지만 입력별 finalizer 호출은 없다. `health/recovery/carried_turn_close.rs:163`은 현 세대 행을 제외한다. #8148은 현재 세대 입력이므로 이 복구의 세대 조건을 풀어서 고치지 않는다.
+현재 진입은 `router/message_handler/intake_turn.rs`에서 O 채널도 `spawn_turn_bridge`로 보낸다. 다른 세 진입은 `headless_turn.rs`, `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `tui_prompt_relay/claude_idle_bridge.rs:407` (removed)이다(경로 접두사 `src/services/discord/`). `turn_finalizer/finalize.rs`이 mailbox를 풀고 QueueEligible 후처리를 맡는다. O `writer/input_facts.rs:355`, `:552`는 순서 있는 native 경계를 알지만 입력별 finalizer 호출은 없다. `health/recovery/carried_turn_close.rs:163`은 현 세대 행을 제외한다. #8148은 현재 세대 입력이므로 이 복구의 세대 조건을 풀어서 고치지 않는다.
 
 대안 비교:
 
@@ -114,7 +119,7 @@ WARN은 `(ticket, episode, source incarnation)`에 대해 native idle 관측이 
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:602`, `queue_io/input_owner/drive.rs:88` | Kick/InjectHead. wake 병합 후 실제 head와 lease 재검증 |
 | Cancel/stop: `src/services/discord/mailbox_finish.rs:54`, `:72`, `:126`; native stop [T3 이전 owned input stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/owned_input_stop.rs#L102) | AdjacentEnd. 실제 stop receipt/권한을 기존 경로가 확인; native proof와 경쟁해 한 결과만 채택 |
 | Terminate: `src/services/discord/turn_finalizer.rs:276` HostTerminated; `turn_finalizer/episode/row_retirement.rs:55` | AdjacentEnd. exact 물리 실행의 사망 증거는 native 성공과 다름. 새 kill 동작 추가 0 |
-| `/clear`, `!clear`: `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:431` | source/end 검증·기존 teardown 순서 유지. 늦은 input proof는 successor에 무효 |
+| `/clear`, `!clear`: `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs` | source/end 검증·기존 teardown 순서 유지. 늦은 input proof는 successor에 무효 |
 | carried boot close: `src/services/discord/health/recovery/carried_turn_close.rs:146`, `:205`, `:240` | BootRestore. 현 세대 제한은 유지, 공통 귀속 leaf만 재사용. 옛 unverified 입력을 성공 처리하지 않음 |
 | TB entry·tick·postloop: `bridge_entry_persist.rs:14`, `stream_loop.rs:815`, `post_loop_finalize.rs:95` (discord/turn_bridge 아래) | ProjectionSave/compatibility refusal. O ticket은 연결·거절·중립 종료만, late write는 기존 row fence |
 

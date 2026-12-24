@@ -1,6 +1,33 @@
 <!-- doc-path-refs: removed src/dispatch/dispatch_channel.rs src/dispatch/dispatch_status/review_skip.rs src/engine/ops/exec_ops.rs src/engine/transition.rs src/pipeline.rs src/services/auto_queue/phase_gate.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/idle_tmux.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs src/services/discord/tmux_watcher/stall_exit.rs src/services/discord/inflight/clear_store/operator_disposition.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/circuit_removal.rs src/services/discord/inflight/clear_store/identity.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/mod.rs src/services/discord/inflight/clear_store/reconcile_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/snapshot.rs src/services/discord/inflight/episode_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/finalizer_identity.rs src/services/discord/inflight/model.rs src/services/discord/inflight/orphan_relay_reclaim.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/rebind_reap.rs src/services/discord/inflight/removal/boot_custody.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/native_input_custody.rs src/services/discord/inflight/save_store.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/delivery_rewind.rs src/services/discord/inflight/save_store/identity_gate.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/bridge_entry.rs src/services/discord/inflight/save_store/identity_gate/captured_nonce.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/completion_preserve.rs src/services/discord/inflight/save_store/identity_gate/guarded_read.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/heartbeat.rs src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs src/services/discord/inflight/store.rs src/services/discord/live_bridge.rs -->
+<!-- doc-path-refs: removed src/services/discord/placeholder_live_events/mod.rs src/services/discord/placeholder_live_events/panel_cache_invalidation.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs src/services/discord/router/message_handler/intake_turn/inflight_create_log.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/synthetic_start.rs src/services/discord/tui_prompt_relay/synthetic_start/bridge_handoff.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/bridge_entry_persist.rs src/services/discord/turn_bridge/completion_postlude.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/finalize_epilogue.rs src/services/discord/turn_bridge/guards.rs src/services/discord/turn_bridge/mod.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/native_input.rs src/services/discord/turn_bridge/post_loop_finalize.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/retry_state.rs src/services/discord/turn_bridge/retry_state/delivery_rewind.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/tool_arms/authority.rs src/services/discord/turn_bridge/stream_tick/guarded_persist.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_delivery.rs src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs src/services/discord/turn_finalizer/actor_state.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/cleanup/already_finalized.rs src/services/discord/turn_finalizer/completion_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission_actor.rs src/services/discord/turn_finalizer/episode/row_retirement.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/guarded_finish_residue.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/policy_commit.rs src/services/discord/turn_finalizer/reconcile.rs src/services/turn_orchestrator/followup/mod.rs -->
+<!-- doc-path-refs: removed src/services/turn_orchestrator/policy_close.rs -->
 # Native input attribution — 진입점 전수표
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/health/recovery/inflight_repair.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_pass.rs src/services/discord/health/watcher_respawn.rs src/services/discord/inflight/clear_store/abandon.rs -->
@@ -137,8 +164,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_finalizer/cleanup/already_finalized.rs:55` | `already_finalized_active_state` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/turn_finalizer/cleanup/terminal_release.rs:67` (삭제됨) | `release_restored_watcher_active_turn_before_panel_edit` | BootRestore / Reconstruct |
 | `src/services/discord/turn_finalizer/episode.rs:89` | `claim_episode` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/turn_finalizer/finalize.rs:181` | `do_finalize_with_probe` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/turn_finalizer/finalize.rs:189` | `do_finalize_with_probe` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/turn_finalizer/finalize.rs` | `do_finalize_with_probe` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs:164` | `release` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/turn_finalizer/operator_release.rs` | `claim` | OperatorRelease |
 | `src/services/discord/zombie_foreground_release.rs:300` | `release_zombie_foreground_turn_guarded` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
@@ -196,7 +222,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 |---|---|---|
 | `src/server/routes/health_api.rs` | `stale_mailbox_repair_handler` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/commands/control/clear_teardown.rs:229` | `stop_released_turn` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:471` | `archive_completed_identity` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs` | `archive_completed_identity` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | [health/recovery (보고 당시 L845)](https://github.com/itismyfield/AgentDesk/blob/30286d84b379379bb0122f1a93a498727e192813/src/services/discord/health/recovery.rs#L845) | `maybe_recover_completed_stale_leak` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/carried_turn_close.rs:279` | `try_close` | BootRestore / ProjectionSave / ProjectionClear |
 | [inflight_repair.rs · L73](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/health/recovery/inflight_repair.rs#L73) | `clear_idle_tmux_stale_turn_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
@@ -210,7 +236,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/health/recovery/runtime_stop.rs:52` | `clear_persistent_inflight_for_stop` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:57` | `clear_persistent_inflight_for_stop` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs:80` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/health/recovery/runtime_stop.rs:166` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs` | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs` (T3 이전 179행) | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/health/recovery/runtime_stop.rs` (T3 이전 194행) | `stop_judged_channel_runtime` | BootRestore / ProjectionSave / ProjectionClear |
@@ -342,8 +368,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/bot_runtime.rs:61` | `clear_inflight_state_for_channel` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/bot_runtime.rs:62` | `clear_inflight_state_for_channel` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/placeholder_sweeper/abandon_guard.rs:279` | `delete_state_if_allowed` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/receipt_settle.rs:155` | `settle_marked` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
-| `src/services/discord/receipt_settle.rs:323` | `stopped` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/receipt_settle.rs` | `settle_marked` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/services/discord/receipt_settle.rs` | `stopped` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/recovery_engine/completion_delivery.rs:84` | `commit` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/idle_captured_response.rs:438` | `retire_captured_ready_response` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_engine/manual_rebind/coordinate_adoption.rs:86` | `adopt_coordinates` | BootRestore / ProjectionSave / ProjectionClear |
@@ -374,7 +400,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | [구 thread_guard_release · L137](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/thread_guard_release.rs#L137) | `thread_guard_force_clean_stale_thread` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/router/message_handler/foreign_row.rs:21` | `held_by_another_turn` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/foreign_row.rs:47` | `admit_headless` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/services/discord/router/message_handler/headless_turn.rs:942` | `start_reserved_headless_turn_admitted` | ProjectionSave(Inject / native observation, 기존 identity fence) |
+| `src/services/discord/router/message_handler/headless_turn.rs` | `start_reserved_headless_turn_admitted` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/intake_turn.rs` | `handle_text_message` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/intake_turn/inflight_create_log.rs:21` | `log_create_new_inflight_outcome` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/provider_isolation.rs:253` | `save_intake_inflight` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -431,7 +457,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:163` | `handle_cancel_prompt_replace` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:180` | `handle_cancel_prompt_replace` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue.rs:100` | `handle_delivery_epilogue` | ProjectionSave(Inject / native observation, 기존 identity fence) |
-| `src/domain/tmux_cleanup.rs:28` | `should_clear_inflight` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
+| `src/domain/tmux_cleanup.rs` | `should_clear_inflight` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_stop/stop_host.rs:81` | `may_clear_inflight` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_finalizer/cleanup/already_finalized.rs:53` | `already_finalized_active_state` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/turn_finalizer/episode.rs:136` | `claim_episode` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
@@ -533,7 +559,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/mailbox_ops.rs:74` | `cleanup_retry_inflight_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_ops.rs:131` | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_ops.rs:138` | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_exit.rs:343` | `enqueue_internal_followup` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_exit.rs` | `enqueue_internal_followup` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_ops.rs:273` | `maybe_schedule_catch_up_retry_after_queue_drain` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_ops.rs:297` | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_ops.rs:351` | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -633,8 +659,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_completion_events.rs:66` | `queue_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_completion_events.rs:71` | `queue_is_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_completion_events.rs:111` | `publish_queue_eligible_completion_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer.rs:686` | `actor_loop` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer.rs:691` | `actor_loop` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer.rs` | `actor_loop` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/cleanup.rs:102` | `kickoff_thread_parents_after_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/cleanup.rs:108` | `kickoff_thread_parents_after_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/cleanup.rs:130` | `kick_thread_parents_after_turn_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -649,8 +674,7 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_finalizer/completion_admission.rs:98` | `publish_claimed_queue_eligible` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/completion_admission_actor.rs:86` | `update_completion_admission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/completion_admission_actor.rs:151` | `note_mailbox_release_after_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/finalize.rs:319` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/finalize.rs:331` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/turn_finalizer/finalize.rs` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs:44` | `handle_idle_queue_guard_skip` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs` | `release` → `kick_thread_parents_after_turn_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/completion_admission.rs` | `publish_residual_release` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -775,7 +799,7 @@ B1에는 mailbox turn lease acquire/release, inflight create/delete, owner kick�
 | `src/services/discord/turn_presence/activity.rs:885` | `install(watch` |
 | `src/services/discord/turn_presence/activity/native_input.rs:24` | `snapshot` |
 | `src/services/discord/turn_presence/activity/native_input.rs:7` | `prepare` |
-| `src/services/discord/turn_finalizer/terminal_handler.rs:321` | `capture(` |
+| `src/services/discord/turn_finalizer/terminal_handler.rs` | `capture(` |
 
 ## B2b-1 비활성 정리 포트 (기준 8698df14b)
 
@@ -820,7 +844,7 @@ Start의 기존 production wake 호출은 `turn_finalizer.rs::actor_loop`에서 
 | `src/services/discord/turn_finalizer/completion_admission.rs:13,74` `native_input/claimable` | NativePortBarrier. None/Some(false)/Some(true)는 기존 배송 관문과 분리된 입력 준비/정리 상태다. PortRow의 nativeAck bool은 cleanup_complete와 admission의 완료 확정 추상화이며 새 durable flag가 아니다. |
 | `src/services/discord/inflight/clear_store/snapshot.rs:14,131` `for_native_snapshot_with_detail/clear_snapshot_checked` | DebtRow/ProjectionClear. 기존 파일 잠금 아래 nonempty hosted execution nonce의 일치/불일치를 검사한다. row None/own/foreign 값은 기존 inflight snapshot에서만 가져온다. native wrapper는 test-only다. |
 | `src/services/discord/turn_bridge/native_input.rs:19,50,64` `state/reject_legacy_body/neutral_exit` | PortNeutral. exact episode와 보관된 같은 actor Arc에 한해 Legacy/Pending/Settled를 반환한다. review.neutral bool은 중립 stream exit의 실행 여부다. actor 주소는 Arc가 살아 있는 동안의 query 비교에만 사용하며 정리 권한으로 저장하지 않는다. |
-| `src/services/discord/turn_finalizer/terminal_handler.rs:68` `handle_terminal` | NativePortBarrier. 등록된 primary의 legacy Complete/GateTimeout은 Deferred이며 result/cancel로 위조하지 않는다. |
+| `src/services/discord/turn_finalizer/terminal_handler.rs` `handle_terminal` | NativePortBarrier. 등록된 primary의 legacy Complete/GateTimeout은 Deferred이며 result/cancel로 위조하지 않는다. |
 
 PortTransferred는 durable 결과+내 lease 없음+foreign row의 조합에서 debt만 닫는 ② 목표다. 모델은 안전성/진행성 목표를 비교하지만 이 조각의 production drive는 해당 종결을 구현하지 않는다. WARN/새 observer/새 ticket replay/lost wake는 사용자 11-14 범위 축소이며 과거 cfg를 운영 수용 증거로 세지 않는다.
 

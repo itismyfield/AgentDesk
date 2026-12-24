@@ -1,4 +1,5 @@
 # Codex TUI Cancel Boundary and Relay Suppression
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs -->
 
 Issue: #2172
 Related: #2163 (generic tmux stop), #2173 (direct TUI launch parity),
@@ -12,6 +13,13 @@ which side-effects fire exactly once, and what the user sees in Discord.
 It complements `docs/codex-exec-policy.md`: that ADR classifies which
 runtime paths may use `codex exec --json`. This one defines, for the
 Direct TUI path specifically, where cancel terminates.
+
+> **Status (#7651).** The pane launch, the provider PID resolver and the turn bridge
+> that this record names were removed. The rule that still holds is the producer-side
+> cut: `RelaySuppressionSender` in `src/services/codex_tui/rollout_tail.rs` drops every
+> frame once the cancel flag is set. A stop now starts in
+> `src/services/discord/turn_stop/judged_stop.rs`, and the settlement of the input ends
+> the turn once. The other sections are kept as the reason for that rule.
 
 ---
 

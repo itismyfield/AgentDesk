@@ -2,6 +2,11 @@
 <!-- doc-path-refs: removed src/services/discord/health/recovery/carried_turn_close.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/restore_inflight.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/terminal_watcher.rs src/services/discord/router/intake_gate/stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/herdr_turn_evidence.rs src/services/discord/inflight/model.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/removal.rs src/services/discord/turn_bridge/post_loop_finalize.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs src/services/discord/turn_finalizer/completion_admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission_actor.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
 
 기준 코드는 `82702fe252aa8efe01f36d7d066d36a207a4a630`이다. 운영 사례 조사 기준은 배포 `8c8c52bdc850c141cfab36515df39177dbd8d6cc`다. 아래의 Discord 파일 좌표는 `src/services/discord/` 기준의 main 좌표다.
 
@@ -90,7 +95,7 @@ suffix=After
 
 ## native settlement 정체 (#8691)
 
-`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(전환 전 `reconcile`의 [native 정체 분기](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L390-L421)). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
+`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(전환 전 `reconcile`의 [native 정체 분기](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L390-L421)). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
 
 수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs:269–306` `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:110–140`). 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다.
 
@@ -105,7 +110,7 @@ suffix=After
 | --- | --- | --- |
 | `SoftStopHookSummary` 생성 | watcher terminal 후보 | `turn_finalizer/transcript_lines.rs:463–475`(`stop_hook_summary` → `soft_terminal_candidate`) |
 | `SoftStopHookSummary` 확정 | watcher terminal 제출 | [T3 이전 stream chunk](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/stream_chunk.rs#L206-L214), [T3 이전 idle read](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/idle_read.rs#L141-L148)(ready-for-input), [T3 이전 idle read](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/turn_stream_collector/idle_read.rs#L184-L194)(debounce) |
-| watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
+| watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs` |
 | strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | [전환 전 `reconcile.rs`의 `reconcile`](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L314-L421) |
 | 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs`의 `release_stalled`, `operator_release.rs`의 `claim`, [native_policy (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs)의 `reconcile`과 `settle_control` |
 | 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |

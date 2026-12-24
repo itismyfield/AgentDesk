@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/db/dispatches/outbox/claim.rs src/services/dispatches/outbox_claiming.rs src/services/dispatches/outbox_queue.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs -->
 # Intake-Message Routing to Worker Nodes — Design
 
 > Status: **Draft v5** — codex-reviewed (rounds 1 + 2 + 3 + 4),
@@ -1218,7 +1219,7 @@ cwd updates, queue handoff, placeholder ownership, watchdogs,
 inflight persistence, provider spawn, bridge wiring. It also passes
 `LiveDiscordTurnContext { ctx, token, request_owner }` into
 `DiscordGateway` (`router/message_handler/intake_turn.rs`), and
-`gateway.rs:495` recursively calls back into `handle_text_message`
+`gateway.rs` recursively calls back into `handle_text_message`
 for queued-turn dispatch with that same live context.
 
 **This is not a single-PR refactor.** Budget as 3 sequential PRs:
@@ -1240,7 +1241,7 @@ for queued-turn dispatch with that same live context.
     companion call invoked over PG, or (b) declare the dependent
     feature unsupported on forwarded intakes (with proof no current
     agent uses it).
-- Update the recursive callback at `gateway.rs:495` to take
+- Update the recursive callback at `gateway.rs` to take
   `IntakeDeps` instead of `LiveDiscordTurnContext`.
 - Still no behaviour change for the leader; tests must pass.
 
@@ -1542,7 +1543,7 @@ addresses:
    compare-and-set queries, plus a CHECK constraint on `status`.
 
 4. **Phase 2-pre under-scoped**: `handle_text_message` is 2,379
-   lines and has a recursive callback from `gateway.rs:495` that
+   lines and has a recursive callback from `gateway.rs` that
    hard-requires `LiveDiscordTurnContext`. v3 splits Phase 2-pre
    into 3 sub-phases (dependency extraction → REST-only refactor →
    worker-callable surface).
@@ -1613,7 +1614,7 @@ addresses:
 - `updated_at` BEFORE-UPDATE trigger is safe under MVCC + the
   CHECK constraint.
 - The `dispatch_queued_turn` recursive callback at
-  `gateway.rs:495` is the only major hard gateway dependency
+  `gateway.rs` is the only major hard gateway dependency
   found by the audit; Phase 2-pre.2 must replace it. No
   typing/presence-style design breaker exists.
 

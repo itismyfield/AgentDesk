@@ -1,4 +1,5 @@
 # Injected-frame retention and per-channel views
+<!-- doc-path-refs: removed src/services/discord/inflight/removal/native_input_custody.rs -->
 
 Retention code SHA: `32b4097c05a8a2ecab6ea4fc1e9977bb5be05642`.
 

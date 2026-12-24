@@ -1,4 +1,6 @@
 # Claude Idle readiness refinement — implementation A
+<!-- doc-path-refs: removed src/services/claude_compact_trigger.rs src/services/claude_tui/readiness/compact.rs src/services/claude_tui/readiness/compact/completion.rs -->
+<!-- doc-path-refs: removed src/services/discord/compact_turn_authority.rs -->
 
 Implementation source SHA: 664d1589dd99c3d51d9082194e0c09189035b4b1.
 Implementation base: c3b660544bab3971630931b444c67a985f4c9169.
@@ -200,7 +202,7 @@ Implementation source SHA `efe1ba3647bea52f0a6dc19b662eaf17219d3316`. B measure 
 | terminal-only / reserve-current / D / pre-Enter | src/services/claude_tui/readiness/compact.rs:40 |
 | event hint / 250ms timer | src/services/claude_tui/readiness/compact.rs:147 |
 | wake after hook ledger guard release | src/services/claude_tui/readiness/mod.rs:277 |
-| blocking composer witness | src/services/claude_tui/composer_lock.rs:80 |
+| blocking composer witness | src/services/claude_tui/composer_lock.rs |
 | completed absence vs error / successor | src/services/discord/compact_turn_authority.rs:88 |
 
 | Before / after cfg | Actual result | Broken rules |

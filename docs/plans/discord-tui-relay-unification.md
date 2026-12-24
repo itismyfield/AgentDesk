@@ -1,5 +1,6 @@
 # Discord / TUI-direct relay unification — design + open-incident root causes
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/session_relay_sink.rs src/services/discord/turn_bridge/mod.rs -->
 
 Tracking issue: **#2855**. Related incidents: **#2853**, **#2854**.
 Status: design / investigation plus first implementation step. Branch
@@ -168,7 +169,7 @@ causes were confirmed by reading the tree and the live runtime sessions dir.
 
 ### #2853 — adk-cc relay "stuck on missing expected rollout session file"
 
-- `expected_rollout_path_for(session)` (cluster `session_matcher.rs:425`) always
+- `expected_rollout_path_for(session)` (cluster `session_matcher.rs`) always
   returns `session_temp_path(session, "jsonl")` — the **codex-wrapper** rollout
   convention.
 - **claude-TUI sessions never write that `.jsonl`.** On disk the adk-cc session

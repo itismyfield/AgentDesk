@@ -1,5 +1,6 @@
 # Herdr composer wait cause (#8161 S0)
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/herdr_turn_evidence.rs src/services/discord/router/message_handler/foreign_row.rs -->
 
 Model: `HerdrComposerWaitCause.tla`. Code SHA: `a219f6c716` + S0.
 Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness/watched.rs` `expired`.

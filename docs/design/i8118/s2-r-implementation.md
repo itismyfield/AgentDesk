@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/dispatch_runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/host_locator.rs -->
 # #8118 S2-R 구현 대조표
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/manual_rebind/mod.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->

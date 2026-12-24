@@ -50,12 +50,11 @@ tui_o:
 
 ## Claude TUI follow-up retry boundary
 
-Claude TUI warm follow-ups are automatically requeued by default when the
-failure is proven to be a pre-submit busy timeout: the readiness wait timed out
-before AgentDesk sent the prompt into the pane. That path is safe to retry
-because the provider never received the follow-up text. Set
-`AGENTDESK_CLAUDE_TUI_FOLLOWUP_REQUEUE=0` (also accepts `false`, `off`, `no`,
-`disable`, or `disabled`) only as an emergency opt-out.
+A Claude TUI follow-up goes back to the queue when the failure is proven to be a
+pre-submit busy timeout: the readiness wait timed out before AgentDesk sent the
+prompt into the pane. That path is safe to retry because the provider never
+received the follow-up text. There is no switch for it: since #7651 nothing reads
+`AGENTDESK_CLAUDE_TUI_FOLLOWUP_REQUEUE`.
 
 Do not auto-requeue post-submit or ambiguous failures as a fresh prompt. Once
 the prompt may have reached the pane, retrying can double-send user input; those

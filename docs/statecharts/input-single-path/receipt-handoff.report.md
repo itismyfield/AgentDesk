@@ -1,4 +1,5 @@
 # Receipt handoff across restart and same-id retry (#8289)
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/recovery_text.rs -->
 
 Code base: `e1ef00a08500e1e2b4e6b040bdd0446873e4ff06` (first repair) plus the second and third repairs.
 

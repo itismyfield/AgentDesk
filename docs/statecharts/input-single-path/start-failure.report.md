@@ -1,4 +1,7 @@
 <!-- doc-path-refs: removed src/engine/ops/exec_ops.rs src/engine/ops/exec_ops/inflight_remove_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/circuit_removal.rs src/services/discord/inflight/clear_store/identity.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/clear_store/mod.rs src/services/discord/inflight/rebind_reap.rs src/services/discord/inflight/removal.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/content_arms.rs src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 # Owner start failure slice
 <!-- doc-path-refs: removed src/services/discord/inflight/clear_store/abandon.rs src/services/discord/inflight/removal/boot_reaper.rs src/services/discord/inflight/removal/scoped_restore.rs -->
 
@@ -39,7 +42,7 @@ ReserveResetsFailures exit 12; repository model bytes remain unchanged during th
 Historical RED replay at the historical SHA above:
 ingress admits A/B (`input_owner/ingress.rs:400–463`); wake grants A (`drive.rs:96–123,168–180`,
 `v2.rs:300–313`); wrapper fails before reserve (`owner_input.rs:510–571,702–735`). The bound refusal
-is now `provider_dispatch.rs:725–758`, through `claude/herdr_turn.rs:288–287` before its hook.
+is now `provider_dispatch.rs`, through `claude/herdr_turn.rs:288–287` before its hook.
 Generic Error renders the placeholder (`content_arms.rs:437` onward). QueueEligible completion
 (`queue_io/backstop.rs:689–723`, `queue_dispatch/kickoff.rs:126`) opens a fresh pass with
 `stalled=false`, regranting A for a second and third start. NotSent-only suppression

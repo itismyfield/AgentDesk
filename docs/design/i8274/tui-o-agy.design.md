@@ -1,5 +1,12 @@
 # #8274 Antigravity 채널의 tui_o 출력 설계
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/completion_delivery.rs src/services/discord/recovery_engine/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/completion_postlude.rs src/services/discord/turn_bridge/finalize_epilogue.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/headless_delivery.rs src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/retry_state/replay.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stale_resume.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_loop/message_conversion.rs src/services/discord/turn_bridge/stream_tick/guarded_persist.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/output.rs src/services/discord/turn_bridge/stream_tick/rollover_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/stream_tick/runtime.rs src/services/discord/turn_bridge/terminal_controller_cutover/o_body.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery.rs -->
 
 저장소 기준은 `881cc5c5d5933cdffc7db87eeb35075d846064a9`다. 스레드 계약과 관련 좌표는 #8118 리뷰 head `78353d7d49e94b088f5e2ee344739bdeeb0dffb8`에서 읽었다. #8291 착지 후에는 아래 전수표의 [8118] 행에서 실제 계약 차이를 확인하고 델타를 남긴다.
 
@@ -19,7 +26,7 @@
 | 6 | `src/services/stream_json_cli/dialects/agy.rs:15,27,65`; `src/services/stream_json_cli/runner.rs:47,76,79` | 정책 검증, 한 턴 argv, spawn과 취소 토큰 등록. spawn 전 실패도 `AgyChildFailed`로 전달한다. |
 | 7 | `src/services/stream_json_cli/runner.rs:97,121,130,143,159,173,196,207` | stdout 큐, cancel, startup timeout, 파서 실패, 수신자 종료, wait 및 codec finish. `AgyAppendDelta`, `AgyAppendDone`, `AgyChildFailed`. |
 | 8 | `src/services/stream_json_cli/codec.rs:139,159,172,196,241,263,323` | flat/nested init, delta, result, 종료 판정. 채널 전용 canonical 결과를 `AgyAppendDone`으로 전달한다. |
-| 9 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:420,439,469`; `src/services/discord/turn_bridge/retry_state/replay.rs:5`; `src/services/discord/router/message_handler/headless_turn/replay_start.rs:551,582`; `src/services/discord/turn_bridge/stale_resume.rs:132,141` | stale resume·no-output 판정 및 재입장. `AgyChildFailed` 또는 실행이 시작되지 않았다는 증거를 확인한 뒤 같은 입장 키를 재사용한다. |
+| 9 | `src/services/discord/turn_bridge/stream_loop/content_arms.rs:420,439,469`; `src/services/discord/turn_bridge/retry_state/replay.rs:5`; `src/services/discord/router/message_handler/headless_turn/replay_start.rs`; `src/services/discord/turn_bridge/stale_resume.rs:132,141` | stale resume·no-output 판정 및 재입장. `AgyChildFailed` 또는 실행이 시작되지 않았다는 증거를 확인한 뒤 같은 입장 키를 재사용한다. |
 | 10 | `src/services/discord/recovery_engine/restore_inflight.rs:98,120,1620,2385`; `src/services/discord/recovery_engine/completion_delivery.rs:265,275,447,599` | 부팅 스캔에서 spool custody를 기존 일반 복구보다 먼저 본다. `AgyRestore` 또는 증거를 갖춘 `AgyChildFailed`. |
 | 11 | `src/services/tui_o/channel_policy.rs:97,124,184,224,286` [8118] | 선택·별칭·부팅 seed에서 agy writer의 대상 여부를 판단한다. `AgyAdopt`. |
 | 12 | `src/services/tui_o/channel_policy/children.rs:154,188,205,421,432,456,470,476` [8118] | 검증된 부모/자식, 중복 candidate 차단, boot reservation, 부모 정책/자식 호스팅. `AgyAdopt`, `AgyReserve`. |

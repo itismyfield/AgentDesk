@@ -1,6 +1,11 @@
 # #8430 사람 입력 보류 상한 설계 w2 (T0)
 <!-- doc-path-refs: removed src/services/discord/inflight_heartbeat_sweeper.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/owner.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs src/services/discord/router/intake_gate/stale_turn.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/clear_store/mod.rs src/services/discord/inflight/model.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight/removal.rs src/services/discord/inflight/save_store.rs src/services/discord/live_bridge.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/foreign_row.rs src/services/discord/turn_bridge/terminal_outcome_delivery/contracts.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission.rs src/services/discord/turn_finalizer/operator_release.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_finalizer/reconcile.rs -->
 
 기준 코드 `a53f299560`. 이번 레그는 설계만 한다(prod 코드 변경 0, cargo 0).
 이후 #8705에서 보류 상한 구현과 상태 차트를 제거했다. 아래는 당시 설계이며, 삭제 전 [HumanHoldBound 모델](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/docs/statecharts/input-single-path/HumanHoldBound.tla)과 [검증 보고서](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/docs/statecharts/input-single-path/human-hold-bound.report.md)를 함께 참조한다.
@@ -17,10 +22,10 @@ w2: pro 리뷰 review-design-1 반영. P1-1 Codex 화면 근거(§4), P2-1 모�
 |---|---|---|---|
 | owned_busy 보류 | OI:249-259 → OI:282 `hand_busy` :407-426 → OB:33-96 `running` | drive는 `has_active_turn()`만 본다. `running`은 `state == Busy`일 때만 주입한다(OB:52-53). Idle을 포함한 나머지는 모두 `decided("hold", SOURCE_HELD)`(OB:70) 뒤 `Err(unsent)`(OB:95)로 간다. `early`는 Herdr Idle을 idle 전달로 넘기지만(OB:139-141) `running`에는 그 분기가 없다. Idle이면 `source_hold`가 Observe다(OB:24-30). 그래서 10초 Readiness 기한도 걸리지 않는다. | `02:48:17.79 herdr busy entry decision … decision="hold" reason="busy_source_unavailable" screen=Idle`, 02:57:39까지 분당 약 56줄 |
 | 2초 반복 | src/services/discord/queue_io/input_owner/held_watch.rs:18 `LOOK=2s`, :65-71; src/services/claude_tui/host_input/busy.rs:206-214 | Idle 화면은 probe에서 `idle_verified` → `Screen::Ready`로 읽혀 Wake가 된다. drive가 다시 돌아도 토큰이 그대로라 같은 보류에 다시 걸린다. 무한 livelock이다. | `drive: owner front not delivered … NotSent("busy_source_unavailable")` |
-| finalizer #3277 | src/services/discord/turn_finalizer/reconcile.rs(:310-312에서 기한을 `now+GATE_BACKSTOP`으로 당김, src/services/discord/turn_finalizer.rs:110 = 8초) → watcher_due :329-360 | 기한 재확인은 엄격 모드다(:350, `at_deadline=false`). 이 뒤에 finalize를 막는 조용한 출구가 셋 있고, 셋 다 로그를 남기지 않는다. (i) 엄격 재확인이 false면 :352-358이 기한을 `WATCHER_REGISTER_BACKSTOP`(약 1800초, turn_finalizer.rs:118-119)으로 되돌린다. (ii) `generic_backstop_allowed`(reconcile.rs:16-18, 39-44)가 막히면 entry가 Pending으로 남는다. 기한은 이미 지나 probe 필터(:289)에도 다시 걸리지 않는다. (iii) `claim_episode`가 Err이면(finalize.rs:88-99; episode.rs:82-89) AlreadyFinalized를 돌려준다. 그러면 reconcile.rs:90-95가 토큰을 풀지 않은 채 entry를 Finalized로 바꾼다. | `02:47:50.40 WARN #3277 … pulling the far-backstop deadline in … streak=2` 뒤 10분 동안 finalize 흔적 0 |
+| finalizer #3277 | src/services/discord/turn_finalizer/reconcile.rs(:310-312에서 기한을 `now+GATE_BACKSTOP`으로 당김, src/services/discord/turn_finalizer.rs:110 = 8초) → watcher_due :329-360 | 기한 재확인은 엄격 모드다(:350, `at_deadline=false`). 이 뒤에 finalize를 막는 조용한 출구가 셋 있고, 셋 다 로그를 남기지 않는다. (i) 엄격 재확인이 false면 :352-358이 기한을 `WATCHER_REGISTER_BACKSTOP`(약 1800초, turn_finalizer.rs:118-119)으로 되돌린다. (ii) `generic_backstop_allowed`(reconcile.rs:16-18, 39-44)가 막히면 entry가 Pending으로 남는다. 기한은 이미 지나 probe 필터(:289)에도 다시 걸리지 않는다. (iii) `claim_episode`가 Err이면(finalize.rs; episode.rs:82-89) AlreadyFinalized를 돌려준다. 그러면 reconcile.rs:90-95가 토큰을 풀지 않은 채 entry를 Finalized로 바꾼다. | `02:47:50.40 WARN #3277 … pulling the far-backstop deadline in … streak=2` 뒤 10분 동안 finalize 흔적 0 |
 | turn-lease release | `src/services/discord/turn_finalizer/operator_release.rs`의 `release_on`·`identity`, [당시 HTTP 라우트](https://github.com/itismyfield/AgentDesk/blob/a53f29956036f50970adf1a8e9a47f940748e06e/src/server/routes/turn_lease.rs)의 `inspect`·`release` | GET과 POST는 같은 `identity()`(메일박스 snapshot의 `cancel_token`)를 읽는다. `generation`은 부트 세대라 이 프로세스의 모든 턴에서 같다. 턴을 가르는 값은 `user_message_id`·`turn_nonce`·`started_at`이다. `already_released`는 `release_on_actor`에서 처음 활성 lease를 찾지 못했거나, CAS가 실패한 뒤 `identity()`가 None일 때 나온다. CAS가 성공하면 남는 `operator_turn_lease_released` 로그는 0건이다. 그러니 POST는 drive가 보던 메일박스를 보지 못했다(다른 프로세스·포트로 요청이 갔을 가능성이 가장 높다). release 경로에 로그가 없어 확정은 못 한다. | turn-lease 관련 로그 0건 |
 | `!stop` | src/services/discord/turn_stop/judged_stop.rs (T3 이전 402–408행) → codex_stop_delivery.rs:417-496(:415-416 주석 "never cancels or cleans up") | `running == false`면 `Err(Idle)`이다(:841-852). NotSent는 무엇이든 `settlement="host_owned"`로 매핑된다(:359-364). `terminal_confirmed`는 false로 고정이다(:491). 호스트의 종료 기록은 이미 지나가서 다시 오지 않는다. 결과적으로 아무 일도 하지 않는다. | `02:52:47.98 herdr user stop … delivery="not_sent" reason="idle" settlement="host_owned" terminal_confirmed=false` |
-| inflight stale-age | src/services/discord/inflight/removal.rs, :417-421; host_liveness.rs:22-38; 호출 removal.rs,656; src/services/discord/inflight.rs:356(300초) | `tmux_pane_alive_for_stale_check`는 로컬 tmux가 아니면 true를 돌려준다. 그래서 Herdr 행은 늘 "not confirmed dead"다. 설령 행을 지웠더라도 메일박스 토큰은 남았을 것이다. | `02:52:54 ⚠ inflight stale-age (303s > 300s) overridden — … not confirmed dead`, 약 5초마다 |
+| inflight stale-age | src/services/discord/inflight/removal.rs, :417-421; host_liveness.rs; 호출 removal.rs,656; src/services/discord/inflight.rs:356(300초) | `tmux_pane_alive_for_stale_check`는 로컬 tmux가 아니면 true를 돌려준다. 그래서 Herdr 행은 늘 "not confirmed dead"다. 설령 행을 지웠더라도 메일박스 토큰은 남았을 것이다. | `02:52:54 ⚠ inflight stale-age (303s > 300s) overridden — … not confirmed dead`, 약 5초마다 |
 | (추가) stale-turn release | [stale_turn.rs · L186-L196](https://github.com/itismyfield/AgentDesk/blob/a53f29956036f50970adf1a8e9a47f940748e06e/src/services/discord/router/intake_gate/stale_turn.rs#L186-L196) | Herdr 호스트라 거부됐다. | `02:48:17.68 stale turn release refused … (Herdr·미확인·충돌)` |
 | (추가) #4030 FOREIGN demotion | [T3 이전 destructive cancel gate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/destructive_cancel_gate.rs#L245-L279) | watcher heartbeat가 살아 있어 거부됐다. | `02:50:06 … denied_reason="fresh_watcher_heartbeat"` |
 
@@ -90,9 +95,9 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | C11 | TO:1827-1939; src/services/discord/mailbox_stop.rs:5 | CancelActiveTurn | token cancel 표시(해제 아님) | `!stop` 전제 |
 | C12 | turn_orchestrator/herdr_user_stop.rs:14-55 | admit_herdr_user_stop_if_current | Herdr stop은 의도만 기록 | 11:48의 `!stop` 무효 |
 | C13 | src/services/discord/turn_finalizer.rs:259-282, 408-445 | TerminalEvent / **submit_terminal** | 정식 finalizer(OperatorRelease, Complete, HostTerminated, Cancel, GateTimeout) | ledger가 정확히 한 번을 보장한다 |
-| C14 | src/services/discord/turn_finalizer/terminal_handler.rs:39-46, 106-117 | handler | OperatorRelease는 먼저 `claim`(CAS)하고, 성공하면 Finalized entry를 Pending으로 다시 연다 | **이미 Finalized인 entry도 푸는 유일한 경로**(재발 (b)) |
-| C15 | src/services/discord/turn_finalizer/finalize.rs:167-191 | do_finalize_with_probe | 캡처한 episode로 행 정리 + `mailbox_finish_turn_if_matches` | – |
-| C16 | src/services/discord/turn_finalizer/cleanup.rs:276-278 | status panel | OperatorRelease/HostTerminated는 완료 반응 생략 | 상한 정리도 mute settlement |
+| C14 | src/services/discord/turn_finalizer/terminal_handler.rs | handler | OperatorRelease는 먼저 `claim`(CAS)하고, 성공하면 Finalized entry를 Pending으로 다시 연다 | **이미 Finalized인 entry도 푸는 유일한 경로**(재발 (b)) |
+| C15 | src/services/discord/turn_finalizer/finalize.rs | do_finalize_with_probe | 캡처한 episode로 행 정리 + `mailbox_finish_turn_if_matches` | – |
+| C16 | src/services/discord/turn_finalizer/cleanup.rs | status panel | OperatorRelease/HostTerminated는 완료 반응 생략 | 상한 정리도 mute settlement |
 | C17 | `src/services/discord/turn_finalizer/operator_release.rs` | identity / matching_inflight | lease 식별자. restart_mode·rebind_origin이면 거부 | 상한도 같은 거부를 상속한다 |
 | C18 | `src/services/discord/turn_finalizer/operator_release.rs` | release_on / OperatorRelease::claim | CAS 뒤 `clear_inflight_state_for_captured_episode`, 행이 없으면 late projection sweep. id 0이면 거부 | **상한이 그대로 재사용한다** |
 | C19 | [운영자 라우트](https://github.com/itismyfield/AgentDesk/blob/a53f29956036f50970adf1a8e9a47f940748e06e/src/server/routes/turn_lease.rs#L15-L33) | inspect / release | HTTP 운영자 경로 | 그대로 둔다 |
@@ -220,9 +225,9 @@ capture 성공 ∧ capture.trim() 비어 있지 않음
 - `release_for_hold_bound`가 `Err("lease changed …")`를 돌려주면 새 턴이 섰다는 뜻이다. 상한은 아무것도 하지 않고 시계를 지운다(다음 hold가 다시 시작한다).
 
 ### 6.3 옛 턴의 늦은 terminal 제출·답 재게시와의 중복 0
-- 같은 key, TTL(10분, turn_finalizer.rs:125) 안: entry가 Finalized라 `AlreadyFinalized`, 아무 일도 하지 않는다(terminal_handler.rs:112-114). 다만 모든 늦은 terminal이 같은 ledger key로 온다고 일반화하지는 않는다(Monitor 등은 key가 다를 수 있다). 그런 경우에도 아래 nonce 울타리가 후속 턴을 보호한다.
+- 같은 key, TTL(10분, turn_finalizer.rs:125) 안: entry가 Finalized라 `AlreadyFinalized`, 아무 일도 하지 않는다(terminal_handler.rs). 다만 모든 늦은 terminal이 같은 ledger key로 온다고 일반화하지는 않는다(Monitor 등은 key가 다를 수 있다). 그런 경우에도 아래 nonce 울타리가 후속 턴을 보호한다.
 - GC 뒤: 후속 턴 토큰이 다른 nonce로 살아 있으면 `episode.rs:82-89`에서 Err, 아무 일도 하지 않는다. 채널이 비어 있으면 `episode_row_miss`(:90-92)가 후속 행을 보호한다.
-- id 0 키의 무방비 `mailbox_finish_turn`(finalize.rs:190)은 남은 위험이다. 상한은 id 0 lease를 정리하지 않으므로 이 위험을 늘리지 않는다.
+- id 0 키의 무방비 `mailbox_finish_turn`(finalize.rs)은 남은 위험이다. 상한은 id 0 lease를 정리하지 않으므로 이 위험을 늘리지 않는다.
 - 답 재게시: finalizer는 본문을 게시하지 않는다. 11:48에는 terminate 직후 wrapper 세대가 바뀌어 relay watermark가 리셋됐다(02:58:04). 상한은 pane을 건드리지 않으므로 wrapper 세대가 바뀌지 않고, 이 리셋 경로를 타지 않는다. 시험 T6이 이를 고정한다.
 - 모델: `HumanHoldBoundTargetLate` GREEN, `MutNoLedgerFence`는 `NoNewTurnClearedByOld` RED.
 

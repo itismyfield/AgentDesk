@@ -3,6 +3,7 @@
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks.rs src/services/auto_queue/control_routes.rs src/services/auto_queue/runtime.rs src/services/discord/prompt_builder/dispatch_contract.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/dispatch_trigger.rs src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs -->
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/inflight/host_recovery_guard.rs -->
 # #8128 행 1 — 세션 관리와 진단
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/router/intake_gate/stale_turn.rs -->
 

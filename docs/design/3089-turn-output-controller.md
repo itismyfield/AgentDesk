@@ -1,4 +1,8 @@
 # #3089 — Unify Discord agent-output delivery behind one controller
+<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/outbound/turn_output_controller.rs src/services/discord/placeholder_live_events/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_coord.rs src/services/discord/session_relay_sink.rs src/services/discord/turn_bridge/headless_delivery.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/mod.rs src/services/discord/turn_bridge/single_message_footer.rs src/services/discord/turn_bridge/status_panel.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_delivery.rs -->
 
 Status: **Design** — single_message_panel rollout gate is now default-ON as of #3560 (opt-out via `AGENTDESK_SINGLE_MESSAGE_PANEL=0|false`); Phases A–C of the controller refactor remain in progress. Issue: #3089. Parent EPIC: #3016 (TurnFinalizer single-authority, closed). Folds in: #3235 (idle-tail dedup), #3078 (status-panel lifecycle), #3088 (TUI external-input streaming parity), #3082 (queued-notice chunk split), #3416 (same-turn offset-monotonic backward write).
 
@@ -32,7 +36,7 @@ Turn-output `send_long_message_raw*` + `replace_long_message_raw*` compress to *
 
 1. **`len > 2000` duplicated four ways** under four names with extra per-surface gate bools: `terminal_delivery_should_send_new_chunks` (`can_chain_locally && len>2000`), `watcher_should_send_ordered_new_chunks_for_terminal_fallback` (`full_body && len>2000`), `session_bound_should_send_new_chunks_for_placeholder` (`len>2000`), `standby_should_send_new_chunks_for_placeholder` (`len>2000`). `DISCORD_MSG_LIMIT = 2000` (`mod.rs:217`).
 2. **edit-fail fallback placeholder-delete is asymmetric**: sink/standby **never delete** the original on fallback (#2757, `session_relay_sink.rs`, `standby_relay.rs` (removed)); watcher deletes **conditionally** (`watcher_fallback_edit_failure_can_delete_original_placeholder`). Flattening naively re-opens #2757 (streamed-body loss).
-3. **Five failure-signal representations**: `LeaseOutcome{Delivered,NotDelivered,Unknown}` (`mod.rs:1671`); `RelaySinkOutcome{TerminalDelivered,TerminalNotDelivered,TerminalUnknown}` (`stream_relay.rs:361`, ≅ LeaseOutcome); `relay_ok: bool`+`retry_from_offset` (watcher); `RelaySinkError::Transient` (`stream_relay.rs:388`); recovery probe-classified outcome.
+3. **Five failure-signal representations**: `LeaseOutcome{Delivered,NotDelivered,Unknown}` (`mod.rs:1671`); `RelaySinkOutcome{TerminalDelivered,TerminalNotDelivered,TerminalUnknown}` (`stream_relay.rs`, ≅ LeaseOutcome); `relay_ok: bool`+`retry_from_offset` (watcher); `RelaySinkError::Transient` (`stream_relay.rs`); recovery probe-classified outcome.
 4. **`status_message_id` has no single owner**: created `single_message_footer.rs` / [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs), re-bound in the Discord `mod.rs`, normalized `status_panel.rs`, read by headless cleanup, reclaimed/cleared by sweeper. 10+ files.
 
 ### 1.3 Live motivating defect (#3416)
