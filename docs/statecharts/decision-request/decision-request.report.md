@@ -273,3 +273,21 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 ## 기한 만료 닫힘 (#9020)
 
 루틴이 만든 요청만 `expires_at`을 갖는다. 만료 닫힘과 선택의 경합은 [루틴 결정 대기 모델](../routine-run/routine-decision-wait.report.md)이 다룬다. 이 폴더의 모델은 바꾸지 않았다.
+
+## 답 없는 질문 1회 재표시 (#8540 묶음 2)
+
+기준 코드: `8715b7a4ce` 위의 묶음 2 변경. 게시한 지 60분이 지나고 24시간이 넘지 않은 열린 질문에 입력 event가 하나도 없으면 안내 하나를 올린다. 의견도 답으로 본다.
+
+| 모델 전이·규칙 | 코드 | 진입점 |
+|---|---|---|
+| RemindQueue · ReminderAtMostOnce | `src/services/discord/decisions/followup.rs:250` `remind_unanswered`. 요청 행을 잠그고 `("notice","unanswered-1")` 한 행만 넣는다 | `src/services/discord/decisions/worker.rs:151` 답글 스캔이 성공한 sweep |
+| RemindSend · NoReminderAfterAnswer | `src/services/discord/decisions/followup.rs:367` `still_wanted`. 게시 직전에 다시 확인하고 답이 있으면 올리지 않는다 | 공용 outbox → `src/services/discord/decisions/followup.rs:301` `send` |
+| ReminderIsNoInput | 안내는 followup 행이고 입력 event를 만들지 않는다 | — |
+
+| cfg | 바꾼 동작 | 기대 |
+|---|---|---|
+| DiscussionRemind | 없음 | 위반 없음 |
+| DiscussionRemindTwice | 게시 뒤 다시 예약 | `ReminderAtMostOnce` 반례 |
+| DiscussionRemindAnswered | 게시 직전 재확인 없음 | `NoReminderAfterAnswer` 반례 |
+
+확인을 마친 뒤 POST가 나가는 사이에 온 답은 막지 못한다. 이때도 안내는 한 번뿐이고 입력은 만들어지지 않는다.

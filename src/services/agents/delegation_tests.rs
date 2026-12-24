@@ -630,15 +630,19 @@ agents:
                 "execution_id": "discord:51:5", "terminal": null}))),
         ..Default::default()
     };
-    let press = |click, origin: &DelegationOrigin, user, channel| {
+    let press_in = |click, origin: &DelegationOrigin, user, channel, parent: Option<u64>| {
         let actor = Actor::for_card_click(
             Some(&config),
             config.discord.owner_id,
             user,
             ChannelId::new(channel),
+            parent.map(ChannelId::new),
         );
         let (control, origin) = (&control, origin.clone());
         async move { click_reply(control, click, &origin, &actor).await }
+    };
+    let press = |click, origin: &DelegationOrigin, user, channel| {
+        press_in(click, origin, user, channel, None)
     };
     let calls = || {
         (
@@ -678,6 +682,99 @@ agents:
             .contains("실행 중")
     );
     assert_eq!(calls(), (3, 1));
+
+    let in_thread = DelegationOrigin::new(4201, "worker-a").unwrap();
+    for (user, channel, parent, allowed) in [
+        (8, 4201, Some(42), true),
+        (7, 4201, Some(42), false),
+        (8, 42, None, false),
+        (7, 4201, Some(44), true),
+        (8, 4201, None, false),
+    ] {
+        let reply = press_in(Click::Status, &in_thread, user, channel, parent).await;
+        assert_eq!(
+            reply.contains("실행 중"),
+            allowed,
+            "{user} {channel} {parent:?}"
+        );
+    }
+    assert_eq!(calls(), (5, 1));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
+    use super::thread_worker::{
+        ThreadWorker, is_thread_worker, refuse_worker_delegation, reuse_thread_worker,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let seed = crate::db::agents::insert_agent_channels_for_tests;
+    let (parent, asked_in, thread) = (7_100_001_u64, 7_100_002_u64, 7_100_003_u64);
+    seed(&pool, "sec", Some(&parent.to_string()), None).await;
+    let refuse = async |channel, turn| refuse_worker_delegation(&pool, "sec", channel, turn).await;
+    assert_eq!(refuse(None, None).await, Ok(()));
+
+    let terms = DelegationTerms {
+        thread_parent: Some(parent),
+        ..DelegationTerms::from_request(true, "sec", None, None, None).unwrap()
+    };
+    let ask = async || {
+        let reply_to = Some((asked_in, ProviderKind::Claude));
+        handoff_origin(&pool, "sec", "sec", true, Some("G-1"), None, reply_to)
+            .await
+            .unwrap()
+    };
+    let first = ask().await;
+    let mut route = first.route.unwrap();
+    let placed = reuse_thread_worker(&mut route, first.metadata.as_ref(), &terms).await;
+    assert_eq!(placed, Ok(None));
+    let metadata = first.metadata.as_ref();
+    record_target(&pool, metadata, thread, &terms, Some(&mut route))
+        .await
+        .unwrap();
+    route.commit().await.unwrap();
+
+    let retry = ask().await;
+    let mut route = retry.route.unwrap();
+    let placed = reuse_thread_worker(&mut route, retry.metadata.as_ref(), &terms).await;
+    assert_eq!(placed, Ok(Some(ThreadWorker { thread, parent })));
+    route.commit().await.unwrap();
+
+    assert!(is_thread_worker(&pool, thread).await.unwrap());
+    assert!(!is_thread_worker(&pool, parent).await.unwrap());
+    let refused = Err((403, "delegation_worker_cannot_delegate"));
+    assert_eq!(refuse(Some(thread), None).await, refused);
+    let worker_turn = format!("discord:{thread}:9");
+    assert_eq!(refuse(Some(parent), Some(&worker_turn)).await, refused);
+    assert_eq!(
+        refuse(None, None).await,
+        Err((409, "requester_channel_id_required"))
+    );
+    assert_eq!(refuse(Some(parent), None).await, Ok(()));
+
+    let origins: Vec<String> = metadata_receipt_origins(metadata).collect();
+    let ended = TurnReceipt {
+        turn_id: &format!("discord:{thread}:10"),
+        channel_id: &thread.to_string(),
+        agent_id: Some("sec"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &ended).await.unwrap();
+    assert_eq!(refuse(None, None).await, Ok(()));
+    assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 1);
+    assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 0);
+    let cards: Vec<String> = sqlx::query_scalar("SELECT target FROM message_outbox")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cards, [format!("channel:{asked_in}")]);
+    pool.close().await;
+    db.drop().await;
 }
 
 async fn delegated(pool: &PgPool, terms: &DelegationTerms) -> String {

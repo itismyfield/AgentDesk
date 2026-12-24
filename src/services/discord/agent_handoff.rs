@@ -17,6 +17,7 @@ use crate::services::discord::outbound::send_gate::{
 use crate::services::provider::ProviderKind;
 
 mod js_handoff;
+mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {
@@ -229,6 +230,18 @@ pub(crate) fn build_agent_handoff_content(
     content
 }
 
+pub(crate) struct ThreadWorkerHandoff<'a> {
+    pub(crate) agent_id: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) source: Option<String>,
+    pub(crate) metadata: Option<Value>,
+    pub(crate) terms: DelegationTerms,
+    pub(crate) delegation: &'a crate::services::agents::delegation::Delegation,
+    pub(crate) parent: u64,
+}
+
 /// Successful outcome of a turn-trigger handoff (#3556). Unlike
 /// [`AgentHandoffResponse`] (announce message post), this carries the reserved
 /// `turn_id` and lifecycle `status` so the caller learns the turn was actually
@@ -378,6 +391,33 @@ fn map_turn_start_result(
     }
 }
 
+struct HandoffInput {
+    metadata: Option<Value>,
+    expect_reply: Option<bool>,
+}
+
+impl HandoffInput {
+    fn admit(
+        source: Option<&str>,
+        metadata: Option<Value>,
+        expect_reply: Option<bool>,
+        terms: &DelegationTerms,
+    ) -> Result<Self, AgentHandoffError> {
+        super::queue_io::decision_drain::reject_handoff_source(source, metadata.as_ref())
+            .map_err(AgentHandoffError::bad_request)?;
+        let expect_reply = terms
+            .expect_reply(expect_reply)
+            .map_err(AgentHandoffError::bad_request)?;
+        let metadata = InterruptPolicy::next_turn_unless_set(metadata)
+            .map(Some)
+            .map_err(AgentHandoffError::bad_request)?;
+        Ok(Self {
+            metadata,
+            expect_reply,
+        })
+    }
+}
+
 /// Turn-trigger handoff (#3556). Resolves the cc/cdx binding and reserves a
 /// headless turn directly on that mailbox — never posts an announce message —
 /// so the handoff is an authoritative, synchronous turn reservation rather than
@@ -398,14 +438,10 @@ pub(crate) async fn start_agent_handoff_turn(
     terms: &DelegationTerms,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
-    super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
-        .map_err(AgentHandoffError::bad_request)?;
-    let expect_reply = terms
-        .expect_reply(expect_reply)
-        .map_err(AgentHandoffError::bad_request)?;
-    let metadata = InterruptPolicy::next_turn_unless_set(metadata)
-        .map(Some)
-        .map_err(AgentHandoffError::bad_request)?;
+    let HandoffInput {
+        metadata,
+        expect_reply,
+    } = HandoffInput::admit(source.as_deref(), metadata, expect_reply, terms)?;
     let to_agent_id_trimmed = to_agent_id.trim();
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
         .await

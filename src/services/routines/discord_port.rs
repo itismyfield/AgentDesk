@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use futures::future::BoxFuture;
-use poise::serenity_prelude::Http;
+use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread, Http};
 
 use super::store::RoutineStore;
 use crate::domain::bot_role::UtilityBotRole;
@@ -11,6 +11,30 @@ pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
 
 pub struct RoutineInputTarget {
     pub owner_http: Arc<Http>,
+}
+
+impl RoutineInputTarget {
+    pub async fn open_thread(&self, parent: u64, name: &str) -> Result<u64> {
+        let parent = ChannelId::new(parent);
+        let thread = parent
+            .create_thread(
+                &*self.owner_http,
+                CreateThread::new(name.chars().take(100).collect::<String>())
+                    .kind(ChannelType::PublicThread)
+                    .auto_archive_duration(AutoArchiveDuration::OneDay),
+            )
+            .await?;
+        if thread.parent_id != Some(parent)
+            || thread.kind != ChannelType::PublicThread
+            || thread.id == parent
+        {
+            bail!("input thread does not match its parent and public type");
+        }
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            thread.id, parent,
+        );
+        Ok(thread.id.get())
+    }
 }
 
 type InputLive = dyn Fn() -> BoxFuture<'static, Result<bool>> + Send + Sync;
