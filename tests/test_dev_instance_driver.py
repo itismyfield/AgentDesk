@@ -360,7 +360,8 @@ class DriverTests(unittest.TestCase):
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
                           clear_text='세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.', request_seconds=0,
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None):
+                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None,
+                          boot_log=b'', archived=None):
         from types import SimpleNamespace
 
         driver, _, rest = self.modules()
@@ -375,6 +376,9 @@ class DriverTests(unittest.TestCase):
         clock, visible_at = [1000.0], {}
         if failed_reads is None:
             failed_reads = []
+        if archived is None:
+            archived = []
+        (self.root/'logs/dcserver.stdout.log').write_bytes(boot_log)
 
         def read_fault(source):
             phase = steps[len(sent) - 1]
@@ -388,6 +392,10 @@ class DriverTests(unittest.TestCase):
             return {'agent_id': provider, 'transcripts': records}
 
         def discord(role, method, path, body=None):
+            if method == 'PATCH':
+                self.assertEqual((role, path, body), ('notify', f'/channels/{thread}', {'archived': True}))
+                archived.append(len(sent))
+                return dict(id=thread, thread_metadata={'archived': True})
             if method == 'POST':
                 self.assertEqual(role, 'notify')
                 if path == f'/channels/{parent}/threads':
@@ -425,8 +433,8 @@ class DriverTests(unittest.TestCase):
                         native.parent.mkdir(parents=True, exist_ok=True)
                         native.write_text(''.join(json.dumps(row) + '\n' for row in rows))
                         native.chmod(0o600)
-                        (self.root/'logs/dcserver.stdout.log').write_text(
-                            f'owner front handoff channel_id={thread} message_id={mid} delivered=true held=false at_ms=1\n')
+                        with (self.root/'logs/dcserver.stdout.log').open('a') as log:
+                            log.write(f'owner front handoff channel_id={thread} message_id={mid} delivered=true held=false at_ms=1\n')
                 if fault == (step, 'reference'):
                     post['message_reference']['message_id'] = '900001'
                 if fault == (step, 'unreferenced'):
@@ -467,6 +475,18 @@ class DriverTests(unittest.TestCase):
         if fault and fault[1].endswith('_once'):
             self.assertEqual(len(failed_reads), 1)
         return result, sent
+
+    def test_thread_turn_is_observed_after_a_boot_log_larger_than_the_snapshot_bound(self):
+        result, _ = self.observe_lifecycle(boot_log=b'boot line\n' * (1024*1024))
+        self.assertEqual(result['status'], 'OBSERVED', result)
+
+    def test_driver_archives_its_thread_after_the_last_step(self):
+        for fault, steps in ((None, 5), (('stop', 'author'), 3)):
+            archived = []
+            with self.subTest(fault=fault):
+                result, sent = self.observe_lifecycle(fault, archived=archived)
+                self.assertEqual(len(sent), steps, result)
+                self.assertEqual(archived, [steps])
 
     def test_thread_lifecycle_fail_closed(self):
         cases = (
