@@ -1564,7 +1564,7 @@ fn hourglass_and_stop(shared: &SharedData, channel: u64, message: u64) -> [Optio
     })
 }
 
-async fn note_accepted(shared: &SharedData, channel: u64, message: u64) {
+pub(super) async fn note_accepted(shared: &SharedData, channel: u64, message: u64) {
     let target =
         crate::services::discord::turn_view_reconciler::TurnViewTarget::intake_user_message(
             ChannelId::new(channel),
@@ -1578,7 +1578,7 @@ async fn note_accepted(shared: &SharedData, channel: u64, message: u64) {
     );
 }
 
-async fn shows_stopped(shared: &SharedData, channel: u64, message: u64) {
+pub(super) async fn shows_stopped(shared: &SharedData, channel: u64, message: u64) {
     poll_within(
         async || {
             let marks = hourglass_and_stop(shared, channel, message);
@@ -1703,6 +1703,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
 
 #[tokio::test]
 async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
+    use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
@@ -1723,7 +1724,11 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
     )
     .unwrap();
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    shared
+        .turn_view_reconciler
+        .queue_test_deliveries(vec![TurnViewDelivery::Delivered, TurnViewDelivery::Failed]);
     native_poll(&mut capture, &shared).await;
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     shows_stopped(&shared, channel, channel + 1).await;
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;

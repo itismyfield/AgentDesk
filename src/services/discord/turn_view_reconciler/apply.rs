@@ -327,17 +327,14 @@ impl TurnViewReconciler {
                 .cached_serenity_ctx
                 .get()
                 .map_or(http, |ctx| &ctx.http),
-            route => {
+            _ => {
                 tokio::task::yield_now().await;
-                let delivery = if route.is_some() {
-                    TurnViewDelivery::Delivered
-                } else {
-                    self.test_deliveries
-                        .lock()
-                        .expect("turn view test delivery lock")
-                        .pop_front()
-                        .unwrap_or(TurnViewDelivery::Delivered)
-                };
+                let delivery = self
+                    .test_deliveries
+                    .lock()
+                    .expect("turn view test delivery lock")
+                    .pop_front()
+                    .unwrap_or(TurnViewDelivery::Delivered);
                 self.record_reaction_op(target, emoji, add, identity);
                 return delivery;
             }

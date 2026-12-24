@@ -870,12 +870,15 @@ impl TurnViewReconciler {
 
     pub fn with_test_deliveries(deliveries: Vec<TurnViewDelivery>) -> Self {
         let reconciler = Self::default();
+        reconciler.queue_test_deliveries(deliveries);
         reconciler
-            .test_deliveries
+    }
+
+    pub fn queue_test_deliveries(&self, deliveries: Vec<TurnViewDelivery>) {
+        self.test_deliveries
             .lock()
             .expect("turn view test delivery lock")
             .extend(deliveries);
-        reconciler
     }
 
     pub fn target_lock_count(&self, target: TurnViewTarget) -> usize {
