@@ -82,8 +82,9 @@ struct State {
     idle: idle::Activity,
 }
 
-fn capture_images(update: &Value) -> Value {
+fn capture_images(channel: u64, update: &Value) -> Value {
     use super::protocol::ToolCall;
+    use crate::services::cluster::attachment_transfer::materialize::is_user_upload;
     use crate::services::discord::outbound::image_format::{MAX_IMAGE_BYTES, check_bytes};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
@@ -96,7 +97,7 @@ fn capture_images(update: &Value) -> Value {
     }
     let capture = |location: &Value| {
         let path = std::path::Path::new(location["path"].as_str()?);
-        if !path.is_absolute() {
+        if !path.is_absolute() || is_user_upload(channel, path) {
             return None;
         }
         let mut file = std::fs::File::options()
@@ -150,7 +151,7 @@ impl State {
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
-            *tool_images = capture_images(&frame["params"]["update"]);
+            *tool_images = capture_images(self.header.destination, &frame["params"]["update"]);
         }
         let pos = self.log.append_at(&record, observed_ms)?;
         cancel::observe(&mut self.prompts, &record, frame.as_ref());
