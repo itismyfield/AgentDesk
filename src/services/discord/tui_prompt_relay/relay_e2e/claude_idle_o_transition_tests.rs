@@ -158,7 +158,7 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             "native Herdr body order"
         );
         assert_eq!(
-            crate::services::tui_o::cutover::o_owns_tui_output_for_channel(
+            crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
                 f.pane.channel.get(),
                 Some(RuntimeHandoffKind::ClaudeTui),
             ),

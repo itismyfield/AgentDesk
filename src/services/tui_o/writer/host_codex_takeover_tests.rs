@@ -5,9 +5,6 @@ use super::*;
 use crate::config::Config;
 use std::collections::BTreeMap;
 
-#[path = "host_codex_turn_mark_tests.rs"]
-mod turn_mark;
-
 /// The boot snapshot of `channel` reserved for late adoption and selected for turn mode.
 fn reserve(channel: u64) -> test_override::ChannelsGuard {
     let pending = |_: &_, _| Ok(BTreeMap::from([(channel, Adoption::Pending)]));
@@ -233,8 +230,30 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
     assert_eq!(harness.port.posts(), ["after the takeover"]);
 }
 
-#[path = "host_codex_first_proof_tests.rs"]
-mod first_proof;
+#[tokio::test(start_paused = true)]
+async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
+    const CODEX: u64 = 61_827;
+    let Takeover {
+        harness,
+        io,
+        tasks,
+        _reserved,
+    } = hosted_over_old(CODEX).await;
+    let clear = cutover::pause_codex_first(CODEX).unwrap();
+    let (path, source) = rollout(&harness, "rollout-new.jsonl", &prompted("s-codex"));
+    bind_late(CODEX, &path);
+    polls(3).await;
+    assert_eq!(adoption(CODEX), Adoption::Deferred);
+    assert!(!harness.store.has_channel_dir(CODEX));
+    drop(clear);
+    for _ in 0..24 {
+        tokio::task::yield_now().await;
+    }
+    let halted = io.alarms.halted();
+    assert_eq!(adoption(CODEX), Adoption::Committed, "{halted:?}");
+    assert_eq!(init_sources(&harness, CODEX), [(source.clone(), 0)]);
+    restart_posts_nothing(&harness, tasks, &source).await;
+}
 
 #[tokio::test]
 async fn fresh_codex_thread_prelaunch_commits_empty_o_init_before_first_key_and_rejects_saved_session_pg()

@@ -10,15 +10,10 @@ use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
 mod channel_gate;
 pub mod claude_thread;
 pub mod intake_route;
-pub use channel_gate::{
-    BodyClaim, IdentityError, o_owns_tui_output_for_channel_reserving,
-    peek_o_owns_tui_output_for_channel,
-};
+pub use channel_gate::{BodyClaim, IdentityError, peek_o_owns_tui_output_for_channel};
 pub use channel_gate::{CleanupReach, cleanup_reach};
 #[cfg(all(test, unix))]
 mod channel_lookup_tests;
-#[cfg(any(test, feature = "test-support"))]
-pub use channel_gate::{o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux};
 
 pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
     test_override::with_channels(evaluate)
@@ -322,20 +317,6 @@ pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
         let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;
         Some(boot.output_candidate(channel)?.pause_first())
     })
-}
-
-pub fn invalidate_codex_first(channel: Option<u64>, nonce: Option<&str>, tmux: Option<&str>) {
-    test_override::with_channels(|boot| {
-        if let Some(boot) = boot {
-            for id in boot.channels() {
-                if channel.is_none_or(|channel| channel == *id)
-                    && let Some(candidate) = boot.output_candidate(*id)
-                {
-                    candidate.invalidate_first(nonce, tmux);
-                }
-            }
-        }
-    });
 }
 
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
