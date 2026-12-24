@@ -21,7 +21,7 @@ pub struct SnapshotCatalog {
 }
 
 pub(crate) enum QuarantineReason {
-    ReadOnlyV2(usize),
+    ReadOnlyV2(String),
     FileError(String),
 }
 
@@ -68,7 +68,7 @@ pub fn load_pending_queues_checked(
                 if snapshot.holds_input() {
                     recovery.quarantined.push((
                         channel,
-                        QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
+                        QuarantineReason::ReadOnlyV2(snapshot.held_input_summary()),
                     ));
                 } else {
                     recovery.v2_idle.push(channel);
@@ -265,7 +265,7 @@ pub(super) fn report_recovery(
 
 fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &PendingQueueRecovery) {
     type Queue = (ProviderKind, String, ChannelId);
-    static OBSERVATIONS: LazyLock<Observations<Queue, usize>> =
+    static OBSERVATIONS: LazyLock<Observations<Queue, String>> =
         LazyLock::new(Observations::default);
 
     let mut readonly = Vec::new();
@@ -274,9 +274,7 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
     for &(channel, ref reason) in &loaded.quarantined {
         quarantined.insert(channel);
         match reason {
-            QuarantineReason::ReadOnlyV2(retained_inputs) => {
-                readonly.push((channel, *retained_inputs))
-            }
+            QuarantineReason::ReadOnlyV2(reason) => readonly.push((channel, reason.as_str())),
             QuarantineReason::FileError(error) => file_errors.push((channel, error)),
         }
     }
@@ -289,10 +287,10 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
                 || seen_hash != token_hash
                 || quarantined.contains(channel)
         },
-        readonly.iter().map(|&(channel, retained_inputs)| {
+        readonly.iter().map(|&(channel, reason)| {
             (
                 (provider.clone(), token_hash.to_owned(), channel),
-                retained_inputs,
+                reason.to_owned(),
             )
         }),
     );
@@ -315,11 +313,11 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
     for (channel, error) in file_errors {
         tracing::warn!(target: RECOVERY_LOG_TARGET, channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
     }
-    for ((channel, retained_inputs), change) in readonly.into_iter().zip(changes) {
+    for ((channel, reason), change) in readonly.into_iter().zip(changes) {
         log_observation!(
             change, WARN, target: RECOVERY_LOG_TARGET,
             channel_id = channel.get(),
-            error = %format_args!("queue V2 is read-only: {retained_inputs} retained inputs"),
+            error = %format_args!("queue V2 is read-only: {reason}"),
             "pending queue recovery quarantined channel"
         );
     }

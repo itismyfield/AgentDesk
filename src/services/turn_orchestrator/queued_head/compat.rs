@@ -105,9 +105,7 @@ impl SnapshotV2 {
             })
     }
 
-    /// Whether the queue holds input, including a continuation awaiting ready/admission.
-    /// Settled binds and terminal identities are delivered history.
-    pub(crate) fn holds_input(&self) -> bool {
+    fn has_open_bind(&self) -> bool {
         use super::v2_types::BindAt;
         let closed = |identity: &QueueIdentity, attempt: &super::v2_types::AttemptIdentity| {
             (self.retained_inputs.iter()).any(|entry| entry.closes_bind(identity, attempt))
@@ -117,6 +115,40 @@ impl SnapshotV2 {
             BindAt::Attempt { identity, attempt } => !closed(identity, attempt),
             BindAt::Opaque => !self.closes_opaque_bind(&bind.receipt),
         };
+        self.admission_binds.iter().any(bound)
+    }
+
+    pub(crate) fn held_input_summary(&self) -> String {
+        let retained = &self.retained_inputs;
+        let unsent_notices = retained
+            .iter()
+            .filter(|entry| !entry.notice.enqueued)
+            .count()
+            + self
+                .closed
+                .refusals()
+                .filter(|entry| !entry.notice.enqueued)
+                .count();
+        format!(
+            "queued={} head_attempt={} open_bind={} unsent_notices={unsent_notices} retained={} retained_owed={} effort_pending={} owed_drop_receipts={}",
+            self.items.len(),
+            self.head_injection.is_some(),
+            self.has_open_bind(),
+            retained.len(),
+            retained
+                .iter()
+                .filter(|entry| entry.owed_to_owner())
+                .count(),
+            self.effort_restart
+                .as_ref()
+                .is_some_and(|intent| intent.pending().is_some()),
+            self.owed_drop_receipts.len()
+        )
+    }
+
+    /// Whether the queue holds input, including a continuation awaiting ready/admission.
+    /// Settled binds and terminal identities are delivered history.
+    pub(crate) fn holds_input(&self) -> bool {
         !self.items.is_empty()
             || self
                 .effort_restart
@@ -126,7 +158,7 @@ impl SnapshotV2 {
             || self.head_injection.is_some()
             || (self.retained_inputs.iter()).any(|entry| entry.owed_to_owner())
             || (self.closed.refusals()).any(|entry| !entry.notice.enqueued)
-            || self.admission_binds.iter().any(bound)
+            || self.has_open_bind()
     }
 }
 
