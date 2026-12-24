@@ -910,6 +910,9 @@ fn acp_partial_tool_update_preserves_identity_and_metadata() {
     assert_eq!(a.status.as_deref(), Some("failed"));
     assert_eq!(a.exit_code, Some(1));
     assert_eq!(turn.tools["b"].status.as_deref(), Some("in_progress"));
+    let spans = serde_json::to_value(turn.recorded_tool_spans(None)).unwrap();
+    assert!(spans[0]["exec_ms"].is_u64(), "{spans}");
+    assert!(spans[1].get("exec_ms").is_none(), "{spans}");
     assert!(!format!("{turn:?}").contains("omit-"));
     let next = log.append(&[
         prompt(2),
