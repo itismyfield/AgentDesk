@@ -31,7 +31,8 @@ def handoff_args(ctx, body, expect_reply, *, start=False):
 
 
 def handoff_content(from_id: str, to_id: str, message: str, expect_reply: bool) -> str:
-    prefix = f"[{from_id} → {to_id} 핸드오프]\n\n{message}\n\n──────────\n"
+    quoted = message.replace("\n", "\n> ")
+    prefix = f"↪ {from_id} → {to_id} · 요청\n\n> {quoted}\n\n──────────\n"
     if expect_reply:
         return prefix + (
             f"📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_id}`에게 반드시 회신하세요. "
