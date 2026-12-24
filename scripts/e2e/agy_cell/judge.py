@@ -12,6 +12,7 @@ from scripts.dev_instance.driver import acp_receipt_ids
 from scripts.dev_instance.profile import snowflake
 
 LATE_WINDOW_S = 5.0
+STOP_OUTCOMES = {"cancelled": ("Done", "-# 중단했습니다"), "escalated": ("Failed", "-# Antigravity 실행 실패")}
 DISCORD_EPOCH_MS = 1420070400000
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
 SESSION_BANNER = re.compile(r"🆕 새 세션 시작(?: \(최근 대화 \d+개를 읽어들였습니다\))?\n+")
@@ -104,9 +105,16 @@ class StopTurn(Turn):
     quiet_since: float = None
     failed_footer: str = None
     rejected: bool = False
+    outcome: Optional[tuple] = None
+
+    def expected_outcome(self):
+        return STOP_OUTCOMES.get(self.phase, (None, None))
+
+    def stopped(self):
+        return self.outcome == self.expected_outcome()
 
     def confirmed(self):
-        return (not self.rejected and self.consumed and self.phase == "cancelled" and self.acp == "Failed"
+        return (not self.rejected and self.consumed and self.stopped()
                 and self.settled and self.idle_at is not None and self.failed_footer is not None
                 and self.done_at is None)
 
@@ -120,11 +128,12 @@ class StopTurn(Turn):
             ("stop_send_unconfirmed", self.attempted and self.command_id is None),
             ("stop_command_not_consumed", not self.consumed),
             ("stop_command_rejected", self.rejected),
-            ("stop_not_cancelled", self.phase != "cancelled" or self.acp != "Failed"),
+            ("stop_not_cancelled", not self.stopped()),
             ("mailbox_not_idle", self.idle_at is None),
             ("stop_not_settled", not self.settled),
             ("failed_footer_unobserved", self.failed_footer is None),
-            ("unexpected_completion_footer", self.done_at is not None or isinstance(self.acp, dict)),
+            ("unexpected_completion_footer", self.done_at is not None
+             or isinstance(self.acp, dict) and not self.stopped()),
             ("timeout", self.timed_out),
         ) if missing]
 

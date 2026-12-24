@@ -91,7 +91,7 @@ class StopServer(AcpServer):
     def cancel_frames(self):
         self.action("cancel:foreground-prompt:" + self.key["nonce"], {"kind": "recorded_cancel", "prompt": 3},
                     "session/cancel", None)
-        if self.failure == "escalated":
+        if self.failure in ("escalated", "escalated_as_stopped"):
             self.frame(kind="exit", code=None, signal=15)
             self.frame(kind="seal")
         else:
@@ -114,10 +114,13 @@ class StopServer(AcpServer):
             self.cancel_frames()
         self.footer_id = str(int(self.stop_id) + 1)
         self.row.update(ended="Footer" if self.failure == "unsettled" else "Complete",
-                        recorded={"terminal": "Failed", "footer": "-# Antigravity 실행 실패"},
+                        recorded={"terminal": {"Done": {"conversation": self.session, "body": "NO_REPLY"}},
+                                  "footer": "-# 중단했습니다"},
                         footer={"message": int(self.footer_id), "bot": int(BOT)})
         if self.failure == "normal_done":
-            self.row["recorded"]["terminal"] = {"Done": {"conversation": self.session, "body": "not cancelled"}}
+            self.row["recorded"]["footer"] = FOOTER
+        if self.failure in ("escalated", "cancelled_as_failed"):
+            self.row["recorded"] = {"terminal": "Failed", "footer": "-# Antigravity 실행 실패"}
         self.path.write_text(json.dumps(self.row))
         return self.stop_id
 
@@ -295,7 +298,7 @@ class StopServer(AcpServer):
         if not self.stop_id or not getattr(self, "footer_id", None):
             return []
         row = {"id": self.footer_id, "channel_id": channel, "author": {"id": BOT, "bot": True},
-               "content": "-# Antigravity 실행 실패"}
+               "content": self.row["recorded"]["footer"]}
         if self.failure == "already_stopping":
             return [row, {**row, "id": str(int(row["id"]) + 1), "content": "이미 중지 중이에요.",
                           "message_reference": {"message_id": self.stop_id}}]
@@ -390,6 +393,7 @@ class StopCommand(CellFixture):
         cases = [(None, None), ("escalated", None), ("timeout", "stop_not_cancelled"),
                  ("busy", "mailbox_not_idle"), ("unsettled", "stop_not_settled"),
                  ("done_footer", "unexpected_completion_footer"), ("followup", "followup_not_completed"),
+                 ("escalated_as_stopped", "stop_not_cancelled"), ("cancelled_as_failed", "stop_not_cancelled"),
                  ("unrelated", "stop_not_cancelled"), ("refusal", "stop_not_cancelled"),
                  ("unregistered", "mailbox_not_idle"), ("late_done", "unexpected_completion_footer"),
                  ("normal_done", "unexpected_completion_footer"), ("not_consumed", "stop_command_not_consumed"),
@@ -411,6 +415,7 @@ class StopCommand(CellFixture):
                 self.assertEqual((result["status"], by_key["E-66/stop_command"]), (expected, expected), result)
                 if reason:
                     self.assertIn(reason, result["reasons"]["stop_command"])
+                    self.assertEqual("observation_failed" in result["reasons"]["stop_command"], mode == "send_unconfirmed")
                 else:
                     self.assertIn("restart_followup", result["inputs"])
                     self.assertEqual(result["stop_command"]["message_id"], server.stop_id)
