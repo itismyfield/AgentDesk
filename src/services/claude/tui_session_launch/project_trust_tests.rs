@@ -1,10 +1,12 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::super::prepare_claude_herdr_launch;
+use super::{ClaudeConfigLock, record};
 use crate::config::TestEnvVarGuard as Guard;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, tests};
 
@@ -110,7 +112,7 @@ fn check_launch_trust() {
             "mcpServers": {"kept": {"command": "true"}},
             "projects": {
                 "/other": {"hasTrustDialogAccepted": false},
-                plain.to_str().unwrap(): {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}
+                (plain.to_str().unwrap()): {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}
             }
         });
         std::fs::write(&file, original.to_string()).unwrap();
@@ -137,4 +139,66 @@ fn check_launch_trust() {
         assert_eq!(mode & 0o777, 0o600);
         assert!(!dir.join(".claude.json.lock").exists());
     }
+}
+
+#[test]
+fn a_trust_record_and_a_running_claude_keep_each_others_writes() {
+    const WAIT: Duration = Duration::from_secs(60);
+    let dir = tempfile::tempdir().unwrap();
+    let (link, file) = (
+        dir.path().join(".claude.json"),
+        dir.path().join("real.json"),
+    );
+    std::fs::write(&file, r#"{"mcpServers":{},"projects":{"/old":{"a":1}}}"#).unwrap();
+    symlink(&file, &link).unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..3 {
+            let (link, file) = (&link, &file);
+            scope.spawn(move || {
+                for turn in 0..10 {
+                    assert!(record(link, &format!("/work/{writer}-{turn}"), WAIT).unwrap());
+                }
+            });
+            scope.spawn(move || {
+                for turn in 0..10 {
+                    let _lock = ClaudeConfigLock::acquire(link, WAIT).unwrap();
+                    let mut config = load(file);
+                    config["mcpServers"][format!("{writer}-{turn}")] = json!({});
+                    let next = file.with_file_name(format!("claude-{writer}"));
+                    std::fs::write(&next, config.to_string()).unwrap();
+                    std::fs::rename(next, file).unwrap();
+                }
+            });
+        }
+    });
+    let config = load(&file);
+    assert!(link.is_symlink());
+    assert_eq!(config["projects"]["/old"]["a"], 1);
+    assert_eq!(config["projects"].as_object().unwrap().len(), 31);
+    assert_eq!(config["mcpServers"].as_object().unwrap().len(), 30);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_busy_or_unreadable_claude_config_is_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".claude.json");
+    assert!(record(&file, "/work", Duration::ZERO).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    for body in [
+        "{",
+        "[]",
+        r#"{"projects":[]}"#,
+        r#"{"projects":{"/work":1}}"#,
+    ] {
+        std::fs::write(&file, body).unwrap();
+        assert!(record(&file, "/work", Duration::ZERO).is_err(), "{body}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    std::fs::write(&file, "{}").unwrap();
+    let _held = ClaudeConfigLock::acquire(&file, Duration::ZERO).unwrap();
+    assert!(record(&file, "/work", Duration::ZERO).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    assert!(dir.path().join(".claude.json.lock").is_dir());
 }
