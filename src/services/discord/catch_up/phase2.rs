@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::services::turn_orchestrator::{
-    EnqueueRefusalReason, INTERVENTION_DEDUP_WINDOW, Intervention, MAX_INTERVENTIONS_PER_CHANNEL,
+    EnqueueRefusalReason, INTERVENTION_DEDUP_WINDOW, Intervention,
 };
 use poise::serenity_prelude::{ChannelId, Message, MessageId};
 
@@ -85,6 +85,7 @@ pub(super) enum Phase2EnqueueCommit {
     /// have taken the id; the retry re-classifies it from a fresh snapshot.
     NotYetEvidenced,
     LastItemDedup,
+    Capacity,
     Deferred,
 }
 
@@ -98,36 +99,20 @@ pub(super) fn classify_phase2_enqueue_commit(
     if catch_up_enqueue_accepted(outcome) {
         return Phase2EnqueueCommit::Accepted;
     }
-    if outcome.persistence_error.is_none() {
-        match outcome.refusal_reason {
-            Some(EnqueueRefusalReason::AlreadyActiveTurn) => {
-                return Phase2EnqueueCommit::DuplicateActiveTurn;
-            }
-            Some(EnqueueRefusalReason::SourceIdAlreadyQueued) => {
-                return Phase2EnqueueCommit::DuplicateQueued;
-            }
-            Some(
-                EnqueueRefusalReason::AbsorbedByActiveTurn
-                | EnqueueRefusalReason::ClaimedSinceObservation,
-            ) => {
-                return Phase2EnqueueCommit::NotYetEvidenced;
-            }
-            _ => {}
-        }
+    if outcome.persistence_error.is_some() {
+        return Phase2EnqueueCommit::Deferred;
     }
-    if outcome.persistence_error.is_none()
-        && matches!(
-            outcome.refusal_reason,
-            Some(EnqueueRefusalReason::LastItemDedup)
-        )
-    {
-        return Phase2EnqueueCommit::LastItemDedup;
+    match outcome.refusal_reason {
+        Some(EnqueueRefusalReason::RecoveryQueueFull) => Phase2EnqueueCommit::Capacity,
+        Some(EnqueueRefusalReason::AlreadyActiveTurn) => Phase2EnqueueCommit::DuplicateActiveTurn,
+        Some(EnqueueRefusalReason::SourceIdAlreadyQueued) => Phase2EnqueueCommit::DuplicateQueued,
+        Some(
+            EnqueueRefusalReason::AbsorbedByActiveTurn
+            | EnqueueRefusalReason::ClaimedSinceObservation,
+        ) => Phase2EnqueueCommit::NotYetEvidenced,
+        Some(EnqueueRefusalReason::LastItemDedup) => Phase2EnqueueCommit::LastItemDedup,
+        _ => Phase2EnqueueCommit::Deferred,
     }
-    Phase2EnqueueCommit::Deferred
-}
-
-pub(super) fn catch_up_remaining_queue_capacity(queue_len: usize) -> usize {
-    MAX_INTERVENTIONS_PER_CHANNEL.saturating_sub(queue_len)
 }
 
 pub(super) fn advance_phase2_checkpoint(checkpoint: Option<u64>, message_id: u64) -> Option<u64> {

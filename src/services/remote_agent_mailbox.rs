@@ -93,10 +93,16 @@ pub fn install(config: &crate::config::Config, has_work: bool, postgres: bool) {
     remote_agents::install(&config.remote_agents, node, has_work, postgres);
 }
 
+pub fn candidate_message_id(message: &serenity::all::Message) -> Option<u64> {
+    (message.webhook_id.is_none() && message.message_reference.is_none())
+        .then_some(message.id.get())
+}
+
 pub async fn historical_messages(
     pool: Option<&PgPool>,
-    ids: Vec<u64>,
+    mut ids: Vec<u64>,
 ) -> Result<HashSet<u64>, Error> {
+    ids.retain(|id| crate::services::tui_input::input_key::is_discord_key(*id));
     if ids.is_empty() {
         return Ok(HashSet::new());
     }

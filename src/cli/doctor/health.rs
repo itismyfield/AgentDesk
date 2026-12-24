@@ -84,13 +84,6 @@ pub(crate) fn classify_degraded_reason(raw: &str) -> ClassifiedReason {
     };
     let parts: Vec<&str> = raw.split(':').collect();
     match parts.as_slice() {
-        ["provider", provider, "pending_queue_depth", depth] => reason(
-            PROVIDER,
-            Warning,
-            ReadOnly,
-            format!("provider {provider} has pending queue depth {depth}"),
-            format!("inspect provider {provider} active turn and queue state"),
-        ),
         ["provider", provider, "disconnected"] => reason(
             PROVIDER,
             Error,
