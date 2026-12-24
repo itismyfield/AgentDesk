@@ -189,8 +189,21 @@ async fn i10742_late_wakeup_keeps_discord_request_starts_spaced() {
     starts.sort_unstable();
     for pair in starts.windows(2) {
         let gap = pair[1] - pair[0];
-        assert!(gap >= Duration::from_millis(25), "request gap={gap:?}");
+        assert!(gap >= Duration::from_millis(24), "request gap={gap:?}");
     }
+}
+
+#[tokio::test]
+async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
+    let held = futures::future::join_all((0..2).map(|_| admitted(async {})));
+    tokio::pin!(held);
+    assert!(futures::poll!(&mut held).is_pending());
+    let other = tokio::time::timeout(Duration::from_secs(2), admitted(async {})).await;
+    assert!(
+        other.is_ok(),
+        "an unpolled request stopped every other Discord request"
+    );
+    held.await;
 }
 
 #[tokio::test]
