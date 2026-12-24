@@ -940,8 +940,8 @@ fn claude_stop_failure_closes_current_turn_once() {
         ),
         (
             "model_not_found",
-            "선택한 모델을 사용할 수 없어요.",
-            "`/model`",
+            "잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요.",
+            "계속되면 `/model`에서 모델을 확인해 주세요.",
         ),
         (
             "authentication_failed",
