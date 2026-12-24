@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -66,8 +67,31 @@ pub(super) fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    #[cfg(windows)]
+    windows::create_directory(dir)?;
+    check_directory(dir)
+}
+
+pub(super) fn create_private(path: &Path, append: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o600);
+    options
+        .write(!append)
+        .append(append)
+        .create_new(true)
+        .open(path)
+}
+
 pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let meta = windows::open(dir)?.metadata()?;
+    #[cfg(unix)]
     let meta = fs::symlink_metadata(dir)?;
+    #[cfg(unix)]
     private(&meta, 0o700)?;
     if !meta.is_dir() {
         return Err(invalid("invalid relay directory"));
@@ -111,6 +135,29 @@ pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io
     Ok(address.join(relative).join(SOCKET))
 }
 
+#[cfg(windows)]
+pub(super) fn publish_pipe(dir: &Path, id: Uuid) -> io::Result<()> {
+    replace_private(&socket_address(dir)?, id.as_bytes())
+}
+
+#[cfg(windows)]
+pub(super) fn pipe_id(dir: &Path) -> io::Result<Uuid> {
+    check_directory(dir)?;
+    let mut id = [0; 16];
+    let mut endpoint = open_private(&socket_address(dir)?)?;
+    if endpoint.metadata()?.len() != 16 {
+        return Err(invalid("invalid relay endpoint"));
+    }
+    endpoint.read_exact(&mut id)?;
+    Ok(Uuid::from_bytes(id))
+}
+
+#[cfg(windows)]
+pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+    pipe_id(dir).map(drop)
+}
+
+#[cfg(unix)]
 pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
     check_directory(dir)?;
     let meta = fs::symlink_metadata(dir.join(SOCKET))?;
@@ -121,6 +168,7 @@ pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     if meta.permissions().mode() & 0o777 != mode || meta.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
@@ -132,11 +180,15 @@ fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
 }
 
 pub(super) fn open_private(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    let file = windows::open(path)?;
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
+    #[cfg(unix)]
     private(&meta, 0o600)?;
     if !meta.is_file() {
         return Err(invalid("invalid relay file"));
@@ -281,15 +333,10 @@ pub(super) struct Journal {
 impl Journal {
     pub(super) fn create(dir: &Path, header: &Header) -> io::Result<Self> {
         header.validate()?;
-        fs::DirBuilder::new().mode(0o700).create(dir)?;
-        check_directory(dir)?;
+        create_directory(dir)?;
         fsync_parent_dir(dir)?;
         let path = dir.join(LOG);
-        let file = OpenOptions::new()
-            .append(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
+        let file = create_private(&path, true)?;
         fsync_parent_dir(&path)?;
         let mut journal = Self {
             file,
@@ -409,10 +456,18 @@ impl Prefix {
 
     pub(super) fn changed(&self, dir: &Path) -> io::Result<bool> {
         check_directory(dir)?;
-        let current = open_private(&dir.join(LOG))?.metadata()?;
-        let held = self.file.metadata()?;
-        Ok((current.dev(), current.ino()) != (held.dev(), held.ino())
-            || current.len() < self.limit.end)
+        let current = open_private(&dir.join(LOG))?;
+        #[cfg(unix)]
+        let identity = |file: &File| -> io::Result<_> {
+            let meta = file.metadata()?;
+            Ok((meta.dev(), meta.ino()))
+        };
+        #[cfg(windows)]
+        let identity = |file: &File| {
+            crate::services::platform::windows_file_stat::file(file).map(|s| s.identity)
+        };
+        Ok(identity(&current)? != identity(&self.file)?
+            || current.metadata()?.len() < self.limit.end)
     }
 
     pub(super) fn replay_before(
@@ -491,5 +546,154 @@ impl Prefix {
             },
             record,
         }))
+    }
+}
+
+#[cfg(windows)]
+pub(super) mod windows {
+    use super::*;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{addr_of_mut, null_mut};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct User {
+        token: TOKEN_USER,
+        sid: [u32; SECURITY_MAX_SID_SIZE as usize / 4],
+    }
+
+    fn current_user(user: &mut User) -> io::Result<PSID> {
+        let mut token = null_mut();
+        // SAFETY: the token is owned on success and the aligned output includes the maximum SID.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                std::ptr::from_mut(user).cast(),
+                size_of::<User>() as u32,
+                &mut 0,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(user.token.User.Sid)
+    }
+
+    pub(in crate::services::agy_acp::relay) fn create<T>(
+        inherit: bool,
+        operation: impl FnOnce(&mut SECURITY_ATTRIBUTES) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut user = User::default();
+        let sid = current_user(&mut user)?;
+        let mut storage = [0u32; 32];
+        let acl = storage.as_mut_ptr().cast();
+        let mut descriptor = SECURITY_DESCRIPTOR::default();
+        let sd = std::ptr::from_mut(&mut descriptor).cast();
+        let flags = if inherit {
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+        } else {
+            0
+        };
+        // SAFETY: the SID, aligned single-ACE ACL and absolute descriptor live through creation.
+        unsafe {
+            if InitializeAcl(acl, std::mem::size_of_val(&storage) as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAceEx(acl, ACL_REVISION, flags, FILE_ALL_ACCESS, sid) == 0
+                || InitializeSecurityDescriptor(sd, 1) == 0
+                || SetSecurityDescriptorOwner(sd, sid, 0) == 0
+                || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
+                || SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        operation(&mut SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        })
+    }
+
+    pub(super) fn create_directory(path: &Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        let mut path: Vec<_> = path.as_os_str().encode_wide().collect();
+        if path.contains(&0) {
+            return Err(invalid("invalid relay directory"));
+        }
+        path.push(0);
+        create(true, |attrs| {
+            // SAFETY: path is terminated and attrs borrows a live descriptor.
+            if unsafe { CreateDirectoryW(path.as_ptr(), attrs) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::services::agy_acp::relay) fn verify(handle: &impl AsRawHandle) -> io::Result<()> {
+        let mut user = User::default();
+        let sid = current_user(&mut user)?;
+        let (mut owner, mut acl, mut sd, mut ace) =
+            (null_mut(), null_mut(), null_mut(), null_mut());
+        // SAFETY: GetSecurityInfo owns the returned descriptor, including its ACL and owner, until LocalFree.
+        unsafe {
+            let rc = GetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut sd,
+            );
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            let private = !owner.is_null()
+                && EqualSid(owner, sid) != 0
+                && !acl.is_null()
+                && (*acl).AceCount == 1
+                && GetAce(acl, 0, &mut ace) != 0
+                && (*ace.cast::<ACE_HEADER>()).AceType == 0
+                && EqualSid(
+                    addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast(),
+                    sid,
+                ) != 0;
+            LocalFree(sd);
+            if !private {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "invalid relay owner or ACL",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("relay reparse point"));
+        }
+        verify(&file)?;
+        Ok(file)
     }
 }
