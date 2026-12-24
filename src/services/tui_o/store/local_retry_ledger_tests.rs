@@ -247,7 +247,7 @@ fn imported_retry(serial: u64) -> [LedgerEntry; 5] {
 
 #[test]
 fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
-    use LedgerEntry::{Ambiguous, Excluded, NotFound, NotSent, Posted, Rejected, Unresolved};
+    use LedgerEntry::{Ambiguous, Excluded, NotFound, Posted, Rejected, Unresolved};
     use LocalRetryMark::{Attempt, Budget};
 
     let at = Utc::now();
@@ -300,7 +300,10 @@ fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
             serial: 4_000,
             status: 403,
         },
-        NotSent { serial: 4_001 },
+        Rejected {
+            serial: 4_001,
+            status: 400,
+        },
         Ambiguous {
             serial: 4_002,
             candidates: vec![1, 2],

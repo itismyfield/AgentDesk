@@ -13,11 +13,17 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         edit: &super::super::tool_cards::edits::Edit,
     ) -> bool {
         let ledger = self.store.ledger();
-        let post_abandoned = ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
-            matches!(
+        let post_abandoned = ledger.latest_piece(key, 0).is_some_and(|(serial, piece)| {
+            let unposted = matches!(
                 piece.outcome,
-                Some(PieceOutcome::Unresolved(_) | PieceOutcome::NotSent)
-            )
+                Some(
+                    PieceOutcome::Unresolved(_)
+                        | PieceOutcome::Ambiguous(_)
+                        | PieceOutcome::NotFound
+                        | PieceOutcome::NotSent
+                )
+            );
+            unposted && !ledger.awaits_send(serial)
         });
         if post_abandoned || matches!(ledger.excluded(key), Some(STALE_BACKLOG | OUTPUT_EXPIRED)) {
             return true;
@@ -106,8 +112,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             {
                 tracing::info!(channel, msg_id = id, "[tui_o] {kind} card edited");
             }
-            PostOutcome::Refused(404) => {
-                tracing::info!(channel, msg_id = id, "[tui_o] {kind} card removed");
+            PostOutcome::Refused(status) => {
+                tracing::info!(
+                    channel,
+                    msg_id = id,
+                    status,
+                    "[tui_o] {kind} card edit refused"
+                );
             }
             _ => {
                 tracing::warn!(channel, msg_id = id, "[tui_o] {kind} card edit pending");

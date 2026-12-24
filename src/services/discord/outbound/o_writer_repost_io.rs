@@ -11,7 +11,9 @@ use serenity::http::{LightMethod, Multipart, Ratelimit, RatelimitInfo, Request, 
 use serenity::{ChannelId, MessageId, UserId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::tui_o::repost::send::{
     AttemptGuard, BoundedTransport, CreatedMessage, RepostEnvelope, WireOutcome,
 };
@@ -22,6 +24,8 @@ use probe::matcher::ObservedMessage;
 // The read-only reader, declared beside its reads so it stays dormant with them.
 #[path = "../../tui_o/repost/probe.rs"]
 pub mod probe;
+
+pub const UNSENT_LIMIT: Duration = Duration::from_secs(55);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unsupported {
@@ -37,7 +41,7 @@ pub struct RepostHttp {
     client: reqwest::Client,
     base: Option<String>,
     link_preview_flags: fn(Option<ChannelId>) -> serenity::MessageFlags,
-    owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
+    owner: Option<output::Scope>,
 }
 
 impl RepostHttp {
@@ -107,18 +111,7 @@ impl RepostHttp {
         if http.ratelimiter.is_none() {
             return Err(Unsupported::NoRatelimiter);
         }
-        let client = reqwest::Client::builder();
-        let client = if base.is_some() {
-            client.no_proxy()
-        } else {
-            client
-        };
-        let client = client
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .use_rustls_tls()
-            .build()
-            .map_err(|error| Unsupported::Client(error.to_string()))?;
+        let client = wire_client(base.is_some()).map_err(Unsupported::Client)?;
         Ok(Self {
             http,
             client,
@@ -127,6 +120,17 @@ impl RepostHttp {
             owner: None,
         })
     }
+}
+
+pub fn wire_client(loopback: bool) -> Result<reqwest::Client, String> {
+    let client = reqwest::Client::builder();
+    let client = if loopback { client.no_proxy() } else { client };
+    client
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .use_rustls_tls()
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 fn no_callback(_: RatelimitInfo) {}
@@ -259,6 +263,102 @@ async fn wait_out(
     matches!(redo, Ok(true))
 }
 
+async fn before<T>(deadline: Option<Instant>, wait: impl Future<Output = T>) -> Option<T> {
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, wait).await.ok(),
+        None => Some(wait.await),
+    }
+}
+
+pub async fn create_message(
+    (http, client, base): (&serenity::Http, &reqwest::Client, Option<&str>),
+    channel_id: ChannelId,
+    body: Vec<u8>,
+    guard: &AttemptGuard,
+    deadline: Option<Instant>,
+) -> Result<reqwest::Response, WireOutcome> {
+    let route = Route::ChannelMessages { channel_id };
+    let request = Request::new(route, LightMethod::Post).body(Some(body));
+    let bucket = match http.ratelimiter.as_ref() {
+        Some(limiter) => Some(Arc::clone(
+            limiter
+                .routes()
+                .write()
+                .await
+                .entry(route.ratelimiting_bucket())
+                .or_default(),
+        )),
+        None => None,
+    };
+    loop {
+        if let Some(bucket) = &bucket {
+            let turn = async { bucket.lock().await.pre_hook(&request, &no_callback).await };
+            if before(deadline, turn).await.is_none() {
+                return Err(WireOutcome::Throttled);
+            }
+        }
+        let built = request
+            .clone()
+            .build(client, http.token(), base)
+            .map_err(|error| error.to_string())
+            .and_then(|builder| builder.build().map_err(|error| error.to_string()))
+            .map_err(|error| WireOutcome::Unsent(format!("unbuildable request: {error}")))?;
+        let mut sent = std::pin::pin!(crate::services::discord_http::admitted(async {
+            guard.begin().map_err(WireOutcome::Unsent)?;
+            let sent = client.execute(built).await;
+            sent.map_err(|error| WireOutcome::Uncertain(error.to_string()))
+        }));
+        let response = match before(deadline, &mut sent).await {
+            Some(response) => response?,
+            None if guard.in_flight() => sent.await?,
+            None => return Err(WireOutcome::Throttled),
+        };
+        if response.status() != StatusCode::TOO_MANY_REQUESTS {
+            if let Some(bucket) = &bucket
+                && hookable(&response)
+            {
+                let mut hook = bucket.lock().await;
+                let _ = hook
+                    .post_hook(&response, &request, &no_callback, false)
+                    .await;
+            }
+            return Ok(response);
+        }
+        guard.throttled();
+        let Some(bucket) = &bucket else {
+            return Err(WireOutcome::Throttled);
+        };
+        let now = Instant::now();
+        let limit = deadline.map(|at| match retry_after(&response) {
+            Some(wait) if now + wait >= at => now,
+            _ => at,
+        });
+        if before(limit, wait_out(&response, bucket, &request)).await != Some(true) {
+            return Err(WireOutcome::Throttled);
+        }
+    }
+}
+
+pub async fn acquire_output(
+    scope: Option<&output::Scope>,
+    channel: u64,
+    payload: &str,
+    origin: Option<&output::Artifact>,
+) -> Result<output::EffectGuard, WireOutcome> {
+    let channel = channel.to_string();
+    let acquired = output::acquire(scope, &channel, payload, origin);
+    match tokio::time::timeout(UNSENT_LIMIT, acquired).await {
+        Ok(Ok(guard)) => Ok(guard),
+        Ok(Err(output::AcquireError::Withheld(reason))) => {
+            Err(WireOutcome::Withheld(reason.into()))
+        }
+        Ok(Err(output::AcquireError::Database(error))) => {
+            Err(WireOutcome::Unsent(error.to_string()))
+        }
+        Err(_) => Err(WireOutcome::Unsent("output owner check timed out".into())),
+    }
+}
+
 impl BoundedTransport for RepostHttp {
     fn create(
         &self,
@@ -280,20 +380,13 @@ impl BoundedTransport for RepostHttp {
         let message = envelope.message(flags);
         let body = serde_json::to_vec(&message);
         async move {
-            use crate::services::cluster::intake_router_hook::owner_record::output;
-            let hold = match output::acquire(
-                scope.as_ref(),
-                &channel_id.get().to_string(),
-                &payload,
-                origin.as_ref(),
-            )
-            .await
-            {
-                Ok(hold) => hold,
-                Err(error) => {
-                    return WireOutcome::Withheld(error.to_string());
-                }
-            };
+            let hold =
+                match acquire_output(scope.as_ref(), channel_id.get(), &payload, origin.as_ref())
+                    .await
+                {
+                    Ok(hold) => hold,
+                    Err(outcome) => return outcome,
+                };
             hold.run(async move {
                 let body = match body {
                     Ok(body) => body,
@@ -301,57 +394,16 @@ impl BoundedTransport for RepostHttp {
                         return WireOutcome::Unsent(format!("unencodable message: {error}"));
                     }
                 };
-                let Some(limiter) = http.ratelimiter.as_ref() else {
-                    return WireOutcome::Unsent("no shared rate limiter".into());
-                };
-                let route = Route::ChannelMessages { channel_id };
-                let request = Request::new(route, LightMethod::Post).body(Some(body));
-                let bucket = Arc::clone(
-                    limiter
-                        .routes()
-                        .write()
-                        .await
-                        .entry(route.ratelimiting_bucket())
-                        .or_default(),
+                let sent = create_message(
+                    (&http, &client, base.as_deref()),
+                    channel_id,
+                    body,
+                    &guard,
+                    None,
                 );
-                loop {
-                    bucket.lock().await.pre_hook(&request, &no_callback).await;
-                    let built = match request
-                        .clone()
-                        .build(&client, http.token(), base.as_deref())
-                    {
-                        Ok(builder) => builder.build().map_err(|error| error.to_string()),
-                        Err(error) => Err(error.to_string()),
-                    };
-                    let built = match built {
-                        Ok(built) => built,
-                        Err(error) => {
-                            return WireOutcome::Unsent(format!("unbuildable request: {error}"));
-                        }
-                    };
-                    let sent = crate::services::discord_http::admitted(async {
-                        guard.begin().map_err(WireOutcome::Unsent)?;
-                        let sent = client.execute(built).await;
-                        sent.map_err(|error| WireOutcome::Uncertain(error.to_string()))
-                    });
-                    let response = match sent.await {
-                        Ok(response) => response,
-                        Err(outcome) => return outcome,
-                    };
-                    if response.status() != StatusCode::TOO_MANY_REQUESTS {
-                        // Bookkeeping only: a malformed rate header never sends the request again.
-                        if hookable(&response) {
-                            let mut hook = bucket.lock().await;
-                            let _ = hook
-                                .post_hook(&response, &request, &no_callback, false)
-                                .await;
-                        }
-                        return settle(response).await;
-                    }
-                    guard.throttled();
-                    if !wait_out(&response, &bucket, &request).await {
-                        return WireOutcome::Throttled;
-                    }
+                match sent.await {
+                    Ok(response) => settle(response).await,
+                    Err(outcome) => outcome,
                 }
             })
             .await

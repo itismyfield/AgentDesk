@@ -247,6 +247,7 @@ pub struct LedgerState {
     open_serial: Option<u64>,
     pieces: BTreeMap<u64, PieceRecord>,
     budget_roots: BTreeSet<u64>,
+    unsent_originals: BTreeSet<u64>,
     output_origins:
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
@@ -426,12 +427,15 @@ impl LedgerState {
                 }
             }
             None => PieceDisposition::Open { serial },
+            Some(PieceOutcome::NotSent) if self.unsent_originals.contains(&serial) => {
+                PieceDisposition::Fresh
+            }
             Some(_) => PieceDisposition::Settled,
         }
     }
 
     pub(super) fn delivered(&self, key: &UnitKey, index: u32) -> bool {
-        (self.excluded(key).is_some() && !self.tool_cards.awaits_card(key))
+        (self.settled_exclusion(key, index) && !self.tool_cards.awaits_card(key))
             || self
                 .latest_piece(key, index)
                 .is_some_and(|(_, p)| matches!(p.outcome, Some(PieceOutcome::Posted(_))))
@@ -633,23 +637,13 @@ impl LedgerState {
                     ));
                 }
                 if let Some(LocalRetryMark::Attempt { root_serial }) = local_retry.as_ref() {
-                    let valid = *root_serial < serial
-                        && self.piece(*root_serial).is_some_and(|root| {
-                            root.local_retry == Some(LocalRetryMark::Budget)
-                                && root.outcome == Some(PieceOutcome::NotFound)
-                                && root.unit_key == unit_key
-                                && root.piece_index == piece_index
-                                && root.payload == payload
-                                && root.notice_origin == notice_origin
-                        })
-                        && self.latest_piece(&unit_key, piece_index).map(|(s, _)| s)
-                            == Some(*root_serial)
-                        && !self.pieces.values().any(|piece| {
-                            piece.local_retry
-                                == Some(LocalRetryMark::Attempt {
-                                    root_serial: *root_serial,
-                                })
-                        });
+                    let valid = self.latest_piece(&unit_key, piece_index).is_some_and(
+                        |(previous, piece)| {
+                            piece.next_send(previous) == local_retry
+                                && piece.payload == payload
+                                && piece.notice_origin == notice_origin
+                        },
+                    );
                     if !valid {
                         self.violate(format!(
                             "invalid local retry {serial} for root {root_serial}"
@@ -668,6 +662,7 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
+                self.index_original(serial, &unit_key, piece_index, local_retry.is_none());
                 self.index_prepared(serial, &unit_key, piece_index);
                 let piece = PieceRecord {
                     tool_card_members,

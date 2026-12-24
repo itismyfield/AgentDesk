@@ -88,6 +88,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Some(rejected_serial),
                 )
             }
+            PieceDisposition::Fresh
+                if ledger
+                    .unsent_original(&piece.unit_key, piece.index)
+                    .is_some_and(super::resend_waits) =>
+            {
+                return Step::LeaseBusy;
+            }
             PieceDisposition::Fresh => (
                 apply_preference(self.port.usage_footer_pool(), piece).await,
                 None,

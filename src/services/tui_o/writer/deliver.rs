@@ -74,6 +74,12 @@ pub fn seed_last_posted(channel: u64, ledger: &LedgerState) {
     }
 }
 
+fn resend_waits((_, unsent): (u64, &PieceRecord)) -> bool {
+    unsent
+        .retry_due(super::local_retry::LOCAL_RETRY_DELAY)
+        .is_some_and(|due| chrono::Utc::now() < due)
+}
+
 fn note_posted(channel: u64, msg_id: u64) {
     let mut posted = LAST_POSTED
         .lock()

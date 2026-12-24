@@ -33,6 +33,26 @@ impl PieceRecord {
         self.posted_payload_thinking || self.payload.starts_with(THINKING_LABEL)
     }
 
+    pub(in crate::services::tui_o) fn next_send(&self, serial: u64) -> Option<LocalRetryMark> {
+        match (&self.local_retry, &self.outcome) {
+            (Some(LocalRetryMark::Budget), Some(PieceOutcome::NotFound)) => {
+                Some(LocalRetryMark::Attempt {
+                    root_serial: serial,
+                })
+            }
+            (mark, Some(PieceOutcome::NotSent)) => mark.clone(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::services::tui_o) fn retry_due(
+        &self,
+        delay: std::time::Duration,
+    ) -> Option<DateTime<Utc>> {
+        self.outcome_at?
+            .checked_add_signed(chrono::Duration::from_std(delay).ok()?)
+    }
+
     pub(in crate::services::tui_o::store) fn release_posted_payload(&mut self) {
         self.posted_payload_nonblank = self.has_nonblank_payload();
         self.posted_payload_thinking = self.has_thinking_label();
@@ -45,18 +65,31 @@ impl super::LedgerState {
         &self,
         serial: u64,
         delay: std::time::Duration,
-    ) -> Option<(&PieceRecord, DateTime<Utc>)> {
+    ) -> Option<(&PieceRecord, LocalRetryMark, DateTime<Utc>)> {
         let root = self.piece(serial)?;
         if self.excluded(&root.unit_key).is_some()
-            || root.local_retry != Some(LocalRetryMark::Budget)
-            || root.outcome != Some(PieceOutcome::NotFound)
             || self.latest_piece(&root.unit_key, root.piece_index)?.0 != serial
         {
             return None;
         }
-        let due = root
-            .outcome_at?
-            .checked_add_signed(chrono::Duration::from_std(delay).ok()?)?;
-        Some((root, due))
+        Some((root, root.next_send(serial)?, root.retry_due(delay)?))
+    }
+
+    pub(in crate::services::tui_o) fn unsent_original(
+        &self,
+        key: &UnitKey,
+        index: u32,
+    ) -> Option<(u64, &PieceRecord)> {
+        self.latest_piece(key, index).filter(|(serial, piece)| {
+            piece.outcome == Some(PieceOutcome::NotSent) && self.unsent_originals.contains(serial)
+        })
+    }
+
+    pub(in crate::services::tui_o) fn awaits_send(&self, serial: u64) -> bool {
+        self.budget_roots.contains(&serial)
+            || self.piece(serial).is_some_and(|piece| {
+                self.unsent_original(&piece.unit_key, piece.piece_index)
+                    .is_some_and(|(latest, _)| latest == serial)
+            })
     }
 }

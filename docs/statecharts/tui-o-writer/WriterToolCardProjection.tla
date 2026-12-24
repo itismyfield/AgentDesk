@@ -1,8 +1,9 @@
 ---------------------- MODULE WriterToolCardProjection ----------------------
 EXTENDS Naturals, Sequences
 
-VARIABLES phase, native, projected, saved, receipt, posts
-vars == <<phase, native, projected, saved, receipt, posts>>
+CONSTANTS ThrottledEnds, EndingReceipts
+VARIABLES phase, native, projected, saved, receipt, posts, unknown, edit
+vars == <<phase, native, projected, saved, receipt, posts, unknown, edit>>
 
 Results == {"success", "failure", "unconfirmed"}
 PollLine == [r \in Results |-> CASE r = "success" -> "Poll success"
@@ -19,16 +20,18 @@ Init ==
                     [] native.prior = "Posted" -> "Posted"
                     [] OTHER -> "Prepared"
     /\ posts = IF native.prior \in {"sent", "Posted"} THEN <<saved>> ELSE <<>>
+    /\ unknown = (native.prior \in {"Prepared", "sent"})
+    /\ edit = "none"
 
 Observe ==
     /\ phase = "new"
     /\ phase' = "observed"
-    /\ UNCHANGED <<native, projected, saved, receipt, posts>>
+    /\ UNCHANGED <<native, projected, saved, receipt, posts, unknown, edit>>
 
 Resolve ==
     /\ phase = "observed"
     /\ phase' = IF native.result = "unconfirmed" THEN "unconfirmed" ELSE "resolved"
-    /\ UNCHANGED <<native, projected, saved, receipt, posts>>
+    /\ UNCHANGED <<native, projected, saved, receipt, posts, unknown, edit>>
 
 Project ==
     /\ phase \in {"resolved", "unconfirmed"}
@@ -37,55 +40,103 @@ Project ==
         (IF native.result = "success" /\ ~native.summary
          THEN <<>> ELSE <<PollLine[native.result]>>)
     /\ phase' = "projected"
-    /\ UNCHANGED <<native, saved, receipt, posts>>
+    /\ UNCHANGED <<native, saved, receipt, posts, unknown, edit>>
 
 ExcludeEmpty ==
     /\ phase = "projected" /\ receipt = "none" /\ projected = <<>>
     /\ phase' = "settled"
     /\ receipt' = "Excluded"
-    /\ UNCHANGED <<native, projected, saved, posts>>
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
 
 PrepareVisible ==
     /\ phase = "projected" /\ receipt = "none" /\ projected # <<>>
     /\ phase' = "prepared"
     /\ saved' = projected
     /\ receipt' = "Prepared"
-    /\ UNCHANGED <<native, projected, posts>>
+    /\ UNCHANGED <<native, projected, posts, unknown, edit>>
 
 PostPrepared ==
     /\ phase \in {"prepared", "retry"}
     /\ phase' = "sent"
     /\ posts' = Append(posts, saved)
-    /\ UNCHANGED <<native, projected, saved, receipt>>
+    /\ unknown' = TRUE
+    /\ UNCHANGED <<native, projected, saved, receipt, edit>>
+
+LosePrepared ==
+    /\ phase \in {"prepared", "retry"}
+    /\ phase' = "sent"
+    /\ unknown' = TRUE
+    /\ UNCHANGED <<native, projected, saved, receipt, posts, edit>>
+
+ThrottlePrepared ==
+    /\ phase = "prepared"
+    /\ phase' = IF ThrottledEnds THEN "settled" ELSE "unsent"
+    /\ receipt' = IF ThrottledEnds THEN "Unresolved" ELSE "NotSent"
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
+
+ResendUnsent ==
+    /\ phase = "unsent" \/ (phase = "projected" /\ receipt = "NotSent")
+    /\ phase' = "prepared"
+    /\ receipt' = "Prepared"
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
+
+ExcludeStaleUnsent ==
+    /\ phase = "projected" /\ receipt = "NotSent"
+    /\ phase' = "settled"
+    /\ receipt' = "Excluded"
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
 
 Crash ==
-    /\ phase \in {"prepared", "sent", "settled"}
+    /\ phase \in {"prepared", "unsent", "sent", "settled"}
     /\ phase' = "new"
     /\ projected' = <<>>
-    /\ UNCHANGED <<native, saved, receipt, posts>>
+    /\ unknown' = (unknown \/ phase = "prepared")
+    /\ UNCHANGED <<native, saved, receipt, posts, edit>>
+
+AwaitsHistory == phase = "sent" \/ (phase = "projected" /\ receipt = "Prepared")
 
 RecordPosted ==
-    /\ phase = "sent" \/ (phase = "projected" /\ receipt = "Prepared" /\ posts = <<saved>>)
+    /\ AwaitsHistory /\ posts = <<saved>>
     /\ phase' = "settled"
     /\ receipt' = "Posted"
-    /\ UNCHANGED <<native, projected, saved, posts>>
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
 
 ConfirmMissing ==
-    /\ phase = "projected" /\ receipt = "Prepared" /\ posts = <<>>
-    /\ phase' = "retry"
-    /\ UNCHANGED <<native, projected, saved, receipt, posts>>
+    /\ AwaitsHistory /\ posts = <<>>
+    /\ \/ phase' = "retry" /\ UNCHANGED receipt
+       \/ phase' = "settled" /\ receipt' = "NotFound"
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
+
+HistoryUnproved ==
+    /\ AwaitsHistory
+    /\ phase' = "settled"
+    /\ receipt' \in {"Unresolved", "Ambiguous"}
+    /\ UNCHANGED <<native, projected, saved, posts, unknown, edit>>
 
 SkipAcked ==
-    /\ phase = "projected" /\ receipt \in {"Posted", "Excluded"}
+    /\ phase = "projected"
+    /\ receipt \in {"Posted", "Excluded", "Unresolved", "Ambiguous", "NotFound"}
     /\ phase' = "settled"
-    /\ UNCHANGED <<native, projected, saved, receipt, posts>>
+    /\ UNCHANGED <<native, projected, saved, receipt, posts, unknown, edit>>
+
+ObserveEdit ==
+    /\ phase = "settled" /\ edit = "none"
+    /\ edit' = "due"
+    /\ UNCHANGED <<phase, native, projected, saved, receipt, posts, unknown>>
+
+EndEdit ==
+    /\ phase = "settled" /\ edit = "due"
+    /\ receipt \in EndingReceipts
+    /\ edit' = "done"
+    /\ UNCHANGED <<phase, native, projected, saved, receipt, posts, unknown>>
 
 Next ==
     Observe \/ Resolve \/ Project \/ ExcludeEmpty \/ PrepareVisible \/ PostPrepared
-    \/ Crash \/ RecordPosted \/ ConfirmMissing \/ SkipAcked
+    \/ LosePrepared \/ ThrottlePrepared \/ ResendUnsent \/ ExcludeStaleUnsent \/ Crash \/ RecordPosted
+    \/ ConfirmMissing \/ HistoryUnproved \/ SkipAcked \/ ObserveEdit \/ EndEdit
 
 FailureVisible ==
-    (phase \in {"projected", "prepared", "sent", "retry", "settled"} /\ native.result = "failure")
+    (phase \in {"projected", "prepared", "unsent", "sent", "retry", "settled"} /\ native.result = "failure")
     => \E i \in 1..Len(projected): projected[i] = "Poll failure"
 
 FreshEmptyNeverPosts ==
@@ -97,6 +148,8 @@ PreparedBytesPreserved ==
     /\ (\A i \in 1..Len(posts): posts[i] = saved /\ saved # <<>>)
 
 AtMostOnePost == Len(posts) <= 1
+UnsentStaysOwed == receipt \in {"Unresolved", "Ambiguous", "NotFound"} => unknown
+EditDebtEnds == (phase = "settled" /\ edit = "due") => ENABLED EndEdit
 
 CONSTANTS CloseOnCalls, WindowSeconds
 VARIABLE batch
@@ -111,7 +164,7 @@ ProjectionNext == Next /\ UNCHANGED batch
 
 CallInit == /\ batch = InitialBatch
             /\ phase = 0 /\ native = 0 /\ projected = 0
-            /\ saved = 0 /\ receipt = 0 /\ posts = 0
+            /\ saved = 0 /\ receipt = 0 /\ posts = 0 /\ unknown = 0 /\ edit = 0
 
 ObserveCall ==
     /\ batch.phase = "collecting" /\ batch.calls < 8 /\ batch.time < WindowSeconds

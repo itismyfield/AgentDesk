@@ -6,6 +6,11 @@ stateDiagram-v2
     Closed --> Settled: Record empty card exclusion
     Prepared --> Sent: POST prepared payload
     Sent --> Published: Record Posted and message ID
+    Prepared --> Unsent: Only 429 answers or PostgreSQL unavailable, record NotSent
+    Unsent --> Prepared: After 30 seconds, resend the saved payload
+    Unsent --> Replay: Restart before the resend
+    Replay --> Settled: Exclude a stale unsent progress card
+    Sent --> Settled: History leaves Unresolved, Ambiguous or a final NotFound
     Prepared --> Replay: Restart before receipt
     Sent --> Replay: Restart before receipt
     Replay --> Prepared: Confirm absent, retry saved payload
@@ -14,3 +19,5 @@ stateDiagram-v2
     Published --> EditDue: Matching late result
     EditDue --> EditDue: More results in the two-second window
     EditDue --> Published: PATCH the recorded ID and save the applied statuses
+    EditDue --> Published: PATCH refused with 400, 403 or 404, end the edit
+    EditDue --> Settled: The post ended without a message, end the edit

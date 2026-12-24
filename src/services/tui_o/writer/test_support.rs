@@ -45,6 +45,7 @@ pub enum Reply {
     /// The request never reached Discord and the response was lost.
     Unsent,
     Refused(u16),
+    NotSent,
     /// Created, but Discord stored different content.
     Transformed,
     /// A created message whose author is not this bot.
@@ -63,6 +64,7 @@ pub struct FakePort {
     settlement_look_delays: OnceLock<(Duration, Duration)>,
     pub history: Arc<Mutex<Vec<SeenMessage>>>,
     pub(super) edits: Arc<Mutex<Vec<(u64, String)>>>,
+    pub(super) edit_refusal: Mutex<Option<u16>>,
     pub replies: Mutex<VecDeque<Reply>>,
     pub(super) posts: Mutex<Vec<String>>,
     pub(super) prepared_before_post: Mutex<Vec<bool>>,
@@ -80,7 +82,7 @@ pub struct FakePort {
     pub on_construct: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Each POST answers only after this long.
     pub delay: Mutex<Option<std::time::Duration>>,
-    pub(crate) reply_to: Mutex<Vec<Option<u64>>>,
+    pub reply_to: Mutex<Vec<Option<u64>>>,
     pub(crate) joined: Mutex<Vec<u64>>,
     pub(super) attachments: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -121,7 +123,11 @@ impl DiscordPort for FakePort {
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let history = Arc::clone(&self.history);
         let edits = Arc::clone(&self.edits);
+        let refusal = *self.edit_refusal.lock().unwrap();
         async move {
+            if let Some(status) = refusal {
+                return PostOutcome::Refused(status);
+            }
             let mut history = history.lock().unwrap();
             let Some(message) = history.iter_mut().find(|message| message.id == id) else {
                 return PostOutcome::Refused(404);
@@ -216,6 +222,7 @@ impl DiscordPort for FakePort {
             }
             Reply::Unsent => PostOutcome::Uncertain("connection reset".into()),
             Reply::Refused(status) => PostOutcome::Refused(status),
+            Reply::NotSent => PostOutcome::NotSent("postgres unavailable".into()),
             Reply::Transformed => PostOutcome::Created(self.say(BOT, &content.to_uppercase())),
             Reply::CreatedByOther => PostOutcome::Created(self.say(BOT + 1, &content)),
             Reply::CreatedBehind => PostOutcome::Created(SeenMessage {
@@ -529,6 +536,22 @@ pub fn ledger_path(harness: &Harness) -> PathBuf {
         .join("o_store")
         .join(harness.channel_id.to_string());
     dir.join("ledger.jsonl")
+}
+
+pub fn age_ledger_past_resend_wait(harness: &Harness) {
+    let path = ledger_path(harness);
+    let earlier =
+        Utc::now() - chrono::Duration::from_std(super::local_retry::LOCAL_RETRY_DELAY).unwrap();
+    let aged: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            line["at"] = serde_json::to_value(earlier).unwrap();
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(&path, aged).unwrap();
 }
 
 pub fn row(id: &str, text: &str) -> Vec<u8> {
