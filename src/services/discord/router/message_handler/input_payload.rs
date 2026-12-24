@@ -112,7 +112,7 @@ pub(in crate::services::discord) fn owned_original(
         };
         original.source_message_queued_generations.push(source);
     }
-    original
+    original.with_verified_human_origin(request.prompt_origin.verified_human())
 }
 
 /// A queued original's body for a running turn, its uploads prepared first; a failed preparation

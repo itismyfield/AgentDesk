@@ -31,6 +31,7 @@ pub(crate) async fn dispatch_skill_intake(
             has_reply_boundary: false,
             dm_hint: None,
             turn_kind: super::super::TurnKind::Foreground,
+            prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
             preserve_on_cancel: false,
         },
         origin: IntakeOrigin::SlashSkill,
