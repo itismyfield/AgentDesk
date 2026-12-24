@@ -54,6 +54,7 @@ impl TurnGateway for Gateway {
         &'a self,
         _: ChannelId,
         content: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push(content.into());
@@ -72,6 +73,7 @@ impl TurnGateway for Gateway {
         _: ChannelId,
         _: MessageId,
         text: &'a str,
+        _: bool,
     ) -> GatewayFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.edited.lock().unwrap().push(text.into());
@@ -359,7 +361,7 @@ async fn secretary_channel_posts_body_footer_and_tool_card_without_link_previews
         ProviderKind::Claude,
         None,
     );
-    await_within(gateway.send_message(channel_id, body), WAIT_CAP)
+    await_within(gateway.send_message(channel_id, body, true), WAIT_CAP)
         .await
         .unwrap();
     let mut footer = summary(channel, 1, "duration");

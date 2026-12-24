@@ -36,6 +36,7 @@ pub struct RepostHttp {
     http: Arc<serenity::Http>,
     client: reqwest::Client,
     base: Option<String>,
+    link_preview_flags: fn(Option<ChannelId>) -> serenity::MessageFlags,
     owner: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
 }
 
@@ -67,6 +68,14 @@ impl RepostHttp {
         scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     ) -> Self {
         self.owner = scope;
+        self
+    }
+
+    pub fn with_link_preview_flags(
+        mut self,
+        policy: fn(Option<ChannelId>) -> serenity::MessageFlags,
+    ) -> Self {
+        self.link_preview_flags = policy;
         self
     }
 
@@ -114,6 +123,7 @@ impl RepostHttp {
             http,
             client,
             base,
+            link_preview_flags: |_| serenity::MessageFlags::SUPPRESS_EMBEDS,
             owner: None,
         })
     }
@@ -266,7 +276,8 @@ impl BoundedTransport for RepostHttp {
             envelope.payload().to_owned(),
         );
         let channel_id = ChannelId::new(envelope.channel);
-        let message = envelope.message();
+        let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
+        let message = envelope.message(flags);
         let body = serde_json::to_vec(&message);
         async move {
             use crate::services::cluster::intake_router_hook::owner_record::output;

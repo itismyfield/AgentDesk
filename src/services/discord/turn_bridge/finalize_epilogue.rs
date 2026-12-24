@@ -218,6 +218,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Ok(MessageId::new(1_500_000_000_001_001)) })
         }
@@ -227,6 +228,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }
@@ -287,6 +289,7 @@ mod tests {
             &'a self,
             _channel_id: ChannelId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<MessageId, String>> {
             Box::pin(async { Ok(MessageId::new(1_500_000_000_001_002)) })
         }
@@ -296,6 +299,7 @@ mod tests {
             _channel_id: ChannelId,
             _message_id: MessageId,
             _content: &'a str,
+            _: bool,
         ) -> TestGatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }

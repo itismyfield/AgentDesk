@@ -141,10 +141,10 @@ impl<G: TurnGateway + ?Sized> StatusPanelSurface<'_, G> {
     async fn edit(&self, channel_id: ChannelId, id: MessageId, text: &str) -> Result<(), String> {
         let Self(shared, gateway) = self;
         if gateway.can_deliver_directly() {
-            return TurnGateway::edit_message(*gateway, channel_id, id, text).await;
+            return TurnGateway::edit_message(*gateway, channel_id, id, text, false).await;
         }
         match shared.serenity_http_or_token_fallback() {
-            Some(http) => super::http::edit_channel_message(&http, channel_id, id, text)
+            Some(http) => super::http::edit_channel_message(&http, channel_id, id, text, false)
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
@@ -378,9 +378,8 @@ pub(super) async fn migrate_separate_status_panel_to_footer<G: TurnGateway + ?Si
         return true;
     }
     let migration_notice = "🔁 상태 패널이 통합 패널로 이전되었습니다.";
-    if let Err(error) = gateway
-        .edit_message(channel_id, old_id, migration_notice)
-        .await
+    if let Err(error) =
+        TurnGateway::edit_message(gateway, channel_id, old_id, migration_notice, false).await
     {
         tracing::warn!(
             "[turn_bridge] failed to finalize migrated separate status panel {} in channel {}: {}",

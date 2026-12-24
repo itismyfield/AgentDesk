@@ -1,5 +1,6 @@
 //! Reqwest delivery to the Discord API through the adapter the Discord layer installs.
 
+use poise::serenity_prelude::MessageFlags;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -9,12 +10,7 @@ use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
 pub mod raw_message;
 
-pub const NO_LINK_PREVIEWS: poise::serenity_prelude::MessageFlags =
-    poise::serenity_prelude::MessageFlags::SUPPRESS_EMBEDS;
-
-pub fn text_message() -> poise::serenity_prelude::CreateMessage {
-    poise::serenity_prelude::CreateMessage::new().flags(NO_LINK_PREVIEWS)
-}
+pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
