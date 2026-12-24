@@ -89,6 +89,7 @@ impl Plan {
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
             version: match self.recorded.terminal {
+                _ if !self.recorded.tool_spans.is_empty() => 7,
                 Terminal::Done { posted: 1.., .. } => 6,
                 _ if self.recorded.footer.is_some() => 5,
                 _ => 3,

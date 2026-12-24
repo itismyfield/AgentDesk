@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{text as safe_text, tool_key};
+use crate::domain::tool_summary::{class, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -82,43 +82,9 @@ pub struct Tool {
 
 impl Tool {
     fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
-        let name = self.name.as_deref().filter(|name| {
-            matches!(
-                *name,
-                "read_file"
-                    | "view_file"
-                    | "write_file"
-                    | "write_to_file"
-                    | "edit_file"
-                    | "run_command"
-                    | "list_dir"
-                    | "grep_search"
-                    | "find_by_name"
-                    | "call_mcp_tool"
-                    | "manage_task"
-                    | "update_steps"
-                    | "schedule"
-            )
-        });
-        let kind = self.kind.as_deref().filter(|kind| {
-            matches!(
-                *kind,
-                "read"
-                    | "edit"
-                    | "write"
-                    | "delete"
-                    | "move"
-                    | "search"
-                    | "execute"
-                    | "think"
-                    | "fetch"
-                    | "switch_mode"
-                    | "other"
-            )
-        });
         RecordedToolSpan {
             call_id: id.into(),
-            tool_name: name.or(kind).unwrap_or("tool").into(),
+            tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: self
                 .observed_ms

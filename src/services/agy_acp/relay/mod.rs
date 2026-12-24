@@ -694,15 +694,6 @@ pub mod steering_tests {
     use super::{Controller, Header, Path, Record, Span, journal, output};
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
-    pub fn fixture_log(
-        dir: &Path,
-        header: &Header,
-        write: impl FnOnce(&mut dyn FnMut(Record) -> Span),
-    ) {
-        let mut log = journal::Journal::create(dir, header).unwrap();
-        write(&mut |record| log.append(&record).unwrap());
-    }
-
     pub fn fixture_log_observed(
         dir: &Path,
         header: &Header,

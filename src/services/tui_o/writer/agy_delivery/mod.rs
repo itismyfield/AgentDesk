@@ -170,7 +170,7 @@ fn transcript_events(
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         })
         .collect();
-    if let Some(body) = body.filter(|body| !spans.is_empty() || !body.trim().is_empty()) {
+    if let Some(body) = body.filter(|body| !body.trim().is_empty()) {
         events.push(SessionTranscriptEvent {
             content: body.to_owned(),
             model: model.map(str::to_owned),
@@ -383,14 +383,15 @@ impl<'a> Replay<'a> {
                             let recorded = plan.stamp().recorded;
                             let outcome = plan.outcome();
                             let body = plan.done_body();
-                            let spans = if outcome == crate::db::turns::TerminalOutcome::Completed {
-                                recorded.tool_spans.as_slice()
-                            } else {
-                                &[]
-                            };
                             let events = transcript
                                 .as_ref()
-                                .map(|_| transcript_events(body, recorded.model.as_deref(), spans))
+                                .map(|_| {
+                                    transcript_events(
+                                        body,
+                                        recorded.model.as_deref(),
+                                        &recorded.tool_spans,
+                                    )
+                                })
                                 .unwrap_or_default();
                             projection
                                 .confirm_delivery(
