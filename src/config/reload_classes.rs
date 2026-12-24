@@ -44,12 +44,7 @@ pub(super) const fn row(
     class: ReloadClass,
     reader: &'static str,
 ) -> FieldReload {
-    FieldReload {
-        path,
-        class,
-        detect: Detect::Value,
-        reader,
-    }
+    custom(path, class, Detect::Value, reader)
 }
 
 pub(super) const fn custom(
