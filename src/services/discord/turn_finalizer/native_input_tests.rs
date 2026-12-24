@@ -1634,7 +1634,8 @@ mod native_redesign_red {
                 &pool, &shared.mailbox(channel), "claude", channel.get(),
             ).await, Ok(0));
             if receipt_at == 5 {
-                sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+                let ended = sqlx::query("DELETE FROM sessions WHERE channel_id = $1");
+                ended
                     .bind(channel.get().to_string())
                     .execute(&pool)
                     .await
