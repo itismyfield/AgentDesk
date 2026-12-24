@@ -432,6 +432,7 @@ async fn author_name(
     primary: u64,
     author: u64,
 ) -> Result<String, &'static str> {
+    use adk_runtime::services::discord_http::admitted;
     use poise::serenity_prelude::UserId;
     if author <= 1 {
         return Ok("system".to_string());
@@ -442,25 +443,26 @@ async fn author_name(
     let user = UserId::new(author);
     let lookup = async {
         if !crate::services::discord::is_synthetic_headless_message_id_raw(primary) {
-            let message = channel.message(&http, MessageId::new(primary)).await;
+            let message = admitted(channel.message(&http, MessageId::new(primary))).await;
             let message = message.map_err(|_| NAME_UNRESOLVED)?;
             if message.author.id != user {
                 return Err(AUTHOR_MISMATCH);
             }
         }
-        let place = channel
-            .to_channel(&http)
+        let place = admitted(channel.to_channel(&http))
             .await
             .map_err(|_| NAME_UNRESOLVED)?;
         let (nick, user) = match place.guild() {
             Some(place) => {
-                let member = place.guild_id.member(&http, user).await;
+                let member = admitted(place.guild_id.member(&http, user)).await;
                 let member = member.map_err(|_| NAME_UNRESOLVED)?;
                 (member.nick, member.user)
             }
             None => (
                 None,
-                user.to_user(&http).await.map_err(|_| NAME_UNRESOLVED)?,
+                admitted(user.to_user(&http))
+                    .await
+                    .map_err(|_| NAME_UNRESOLVED)?,
             ),
         };
         let display = crate::services::tui_input::human_frame::display_name;

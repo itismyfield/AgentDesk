@@ -67,13 +67,20 @@ pub(in crate::services::discord) async fn request_for_channel<T, E: RequestError
     raw: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     if let Ok(id) = channel.parse::<std::num::NonZeroU64>() {
-        request(ChannelId::new(id.get()), raw).await
+        authorized(ChannelId::new(id.get()), raw).await
     } else {
         raw.await
     }
 }
 
 pub fn request<T, E: RequestError>(
+    channel: ChannelId,
+    raw: impl Future<Output = Result<T, E>>,
+) -> Pin<Box<impl Future<Output = Result<T, E>>>> {
+    authorized(channel, adk_runtime::services::discord_http::admitted(raw))
+}
+
+fn authorized<T, E: RequestError>(
     channel: ChannelId,
     raw: impl Future<Output = Result<T, E>>,
 ) -> Pin<Box<impl Future<Output = Result<T, E>>>> {

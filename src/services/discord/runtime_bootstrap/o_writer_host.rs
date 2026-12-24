@@ -537,7 +537,8 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
             Box::pin(async move {
                 let http = shared.serenity_http_or_token_fallback();
                 let http = http.ok_or_else(|| "Discord REST is not ready".to_string())?;
-                match serenity::ChannelId::new(channel).to_channel(&http).await {
+                let read = serenity::ChannelId::new(channel).to_channel(&http);
+                match adk_runtime::services::discord_http::admitted(read).await {
                     Ok(serenity::Channel::Guild(channel)) => Ok(Some(channel)),
                     Ok(_) => Ok(None),
                     Err(error) => Err(error.to_string()),

@@ -9,6 +9,7 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::time::Duration;
 
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
 
@@ -75,8 +76,11 @@ impl GatewayPort {
         pool: &sqlx::PgPool,
         provider: &str,
     ) -> Option<Self> {
-        let Ok(Ok(bot)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
+        let Ok(Ok(bot)) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            admitted(http.get_current_user()),
+        )
+        .await
         else {
             return None;
         };
@@ -265,7 +269,8 @@ impl DiscordPort for GatewayPort {
                     .enforce_nonce(true),
                 _ => message,
             };
-            match ChannelId::new(channel).send_message(&*http, message).await {
+            let sent = ChannelId::new(channel).send_message(&*http, message);
+            match admitted(sent).await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -356,7 +361,7 @@ impl DiscordPort for GatewayPort {
             let page = GetMessages::new()
                 .after(MessageId::new(after.max(1)))
                 .limit(limit);
-            let messages = ChannelId::new(channel).messages(&*http, page).await;
+            let messages = admitted(ChannelId::new(channel).messages(&*http, page)).await;
             Ok(messages
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -375,7 +380,7 @@ impl DiscordPort for GatewayPort {
             let Some(id) = std::num::NonZeroU64::new(id) else {
                 return Ok(None);
             };
-            match http.get_message(ChannelId::new(channel), id.into()).await {
+            match admitted(http.get_message(ChannelId::new(channel), id.into())).await {
                 Ok(message) => Ok(Some(seen(message))),
                 Err(error) if http_status(&error) == Some(404) => Ok(None),
                 Err(error) => Err(error.to_string()),

@@ -185,9 +185,6 @@ pub(in crate::services::discord) async fn owner_start_pane(
     Ok(pane.map(|pane| (pane, true)))
 }
 
-/// The channel name a headless start names its pane by: the session's, else its hint, else the
-/// name Discord gives the channel, else its registered fallback; `Err` when Discord's lookup
-/// failed and no fallback names it.
 async fn start_channel_name(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -198,14 +195,23 @@ async fn start_channel_name(
         let session = data.sessions.get(&channel);
         session.and_then(|session| session.channel_name.clone())
     };
-    if let Some(name) = named.or(hint) {
+    use adk_runtime::services::discord_http::admitted;
+    let ctx = shared.http.cached_serenity_ctx.get();
+    let cached = || {
+        let cache = &ctx?.cache;
+        cache.guilds().into_iter().find_map(|guild| {
+            let guild = cache.guild(guild)?;
+            let thread = || guild.threads.iter().find(|thread| thread.id == channel);
+            let found = guild.channels.get(&channel).or_else(thread)?;
+            Some(found.name.clone())
+        })
+    };
+    if let Some(name) = named.or(hint).or_else(cached) {
         return Ok(Some(name));
     }
-    // A guild channel has the name `resolve_channel_category` gives it; any other has none.
-    let looked_up = match shared.http.cached_serenity_ctx.get() {
-        Some(ctx) => match channel.to_channel(&ctx.http).await {
-            Ok(serenity::model::channel::Channel::Guild(channel)) => Ok(Some(channel.name)),
-            Ok(_) => Ok(None),
+    let looked_up = match ctx {
+        Some(ctx) => match admitted(channel.to_channel(&ctx.http)).await {
+            Ok(channel) => Ok(channel.guild().map(|channel| channel.name)),
             Err(_) => Err(Unnamed),
         },
         None => Ok(None),

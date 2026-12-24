@@ -31,7 +31,10 @@ impl StartPlaceholder {
         let channel_id = self.channel_id;
         let delete = async {
             rate_limit_wait(shared, channel_id).await;
-            channel_id.delete_message(http, message_id).await
+            adk_runtime::services::discord_http::admitted(
+                channel_id.delete_message(http, message_id),
+            )
+            .await
         };
         let error = match tokio::time::timeout(REFUSED_DELETE_WAIT, delete).await {
             Ok(Ok(())) => None,

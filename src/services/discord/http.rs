@@ -2,6 +2,7 @@ use super::outbound::raw_output::request;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
@@ -175,16 +176,11 @@ pub async fn send_channel_message_reply(
     original: &Message,
     content: impl Into<String>,
 ) -> serenity::Result<Message> {
-    original
-        .channel_id
-        .send_message(
-            http,
-            text_message(None)
-                .content(content)
-                .reference_message(original)
-                .allowed_mentions(relay_allowed_mentions().replied_user(false)),
-        )
-        .await
+    let reply = text_message(None)
+        .content(content)
+        .reference_message(original)
+        .allowed_mentions(relay_allowed_mentions().replied_user(false));
+    admitted(original.channel_id.send_message(http, reply)).await
 }
 
 pub async fn send_channel_message_pinging_only(
@@ -348,7 +344,7 @@ pub async fn channel_message_value(
         channel_id,
         message_id,
     };
-    http.fire(Request::new(route, LightMethod::Get)).await
+    admitted(http.fire(Request::new(route, LightMethod::Get))).await
 }
 
 pub async fn dispatch_channel_card(
