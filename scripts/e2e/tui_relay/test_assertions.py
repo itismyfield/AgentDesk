@@ -1840,7 +1840,7 @@ if __name__ == "__main__":
 class HerdrHealthAssertions(unittest.TestCase):
     def fixture(self):
         return {'status': 'healthy', 'fully_recovered': True, 'degraded_reasons': [], 'herdr': {'admission': 'open', 'restart_required': False,
-                'configured_channels': ['41'], 'endpoints': {'test': {'local': True}},
+                'configured_channels': ['41'], 'channel_endpoints': {'41': 'test'}, 'endpoints': {'test': {'local': True}},
                 'input_holds': 0, 'reconnect': {'channels': 1, 'published': 1,
                 'withheld': 0, 'unknown': 0, 'pending': 0}}}
 
@@ -1858,7 +1858,9 @@ class HerdrHealthAssertions(unittest.TestCase):
         from tui_relay import herdr
         for key, value in [('admission', 'stopped(env)'), ('restart_required', True),
                            ('restart_required', None), ('configured_channels', ['42']),
-                           ('endpoints', {'other': {'local': True}}), ('endpoints', None)]:
+                           ('endpoints', {'other': {'local': True}}), ('endpoints', None),
+                           ('channel_endpoints', None), ('channel_endpoints', {}),
+                           ('channel_endpoints', {'41': []}), ('channel_endpoints', {'41': 'unknown'})]:
             data = self.fixture()
             data['herdr'][key] = value
             with self.subTest(key=key, value=value), self.assertRaises(assertions.AssertionError):
@@ -1894,11 +1896,25 @@ class HerdrHealthAssertions(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(assertions.AssertionError):
                 herdr.published_row(block, self.row(), channel='41', provider='claude')
 
+    def test_mixed_endpoints_accept_only_the_channels_own_local_binding(self):
+        from tui_relay import herdr
+        book, mini = 'mac-book-user', 'mac-mini-user'
+        payload = self.fixture()
+        block = payload['herdr']
+        block.update(configured_channels=['41', '42', '43'], channel_endpoints={'41': book, '42': book, '43': mini},
+                     endpoints={mini: {'local': False}, book: {'local': True}, 'other-local': {'local': True}})
+        for channel in ('41', 42):
+            self.assertIs(herdr.ready(payload, endpoint=book, channel=channel), block)
+        for channel, selected in (('43', mini), ('43', book), ('41', 'other-local'), ('44', book), ('41', None)):
+            with self.subTest(channel=channel, selected=selected), self.assertRaises(assertions.AssertionError):
+                herdr.ready(payload, endpoint=selected, channel=channel)
+
     def test_local_key_cannot_bless_mixed_remote_mapping(self):
         from tui_relay import herdr
         payload = self.fixture()
         payload['herdr']['endpoints']['remote'] = {'local': False}
-        with self.assertRaisesRegex(assertions.AssertionError, 'locality'):
+        payload['herdr']['channel_endpoints']['41'] = 'remote'
+        with self.assertRaisesRegex(assertions.AssertionError, 'explicitly selected and local'):
             herdr.ready(payload, endpoint='test', channel='41')
 
     def test_observe_uses_only_health_and_readonly_status(self):
