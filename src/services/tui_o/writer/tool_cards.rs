@@ -309,7 +309,7 @@ impl ReplCalls {
             let content = value.pointer("/message/content").and_then(Value::as_array);
             for block in content.into_iter().flatten() {
                 if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
-                    && let Some(parent) = self.claim(name)
+                    && let Some(parent) = self.proven_parent(name)
                 {
                     self.parents.insert(id.into(), parent);
                 }
@@ -330,7 +330,7 @@ impl ReplCalls {
         }
     }
 
-    fn claim(&mut self, name: &str) -> Option<String> {
+    fn proven_parent(&mut self, name: &str) -> Option<String> {
         let at = self.pending.iter().position(|(_, call)| call == name)?;
         let (parent, _) = self.pending.remove(at);
         let proven = !self.overlapped;
