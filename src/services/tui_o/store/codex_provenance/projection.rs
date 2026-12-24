@@ -5,12 +5,8 @@ use super::{ChannelStore, Sidecar, ValidatedCodexProvenance};
 use crate::services::tui_o::shadow::capture::{SourceCapture, same_file};
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
 use crate::services::tui_o::store::spool::Cursor;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::{
-    CheckpointReason, PersistenceReason as P,
-};
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
-    CodexEpisodeSpan, ExecutionProofRef,
-};
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::ExecutionProofRef;
+use crate::services::tui_prompt_dedupe::codex_verified::provenance::decisions::PersistenceReason as P;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReadBackProjection {
@@ -29,17 +25,6 @@ impl ReadBackProjection {
     pub(crate) fn evidence(&self) -> &ValidatedCodexProvenance {
         &self.evidence
     }
-    pub(crate) fn checkpoint_reason(&self) -> CheckpointReason {
-        if self.evidence.floors().iter().any(|floor| matches!(floor,
-            super::submit_floor::SubmitFloor::NativeFloor(native)
-            if native.execution() == &self.execution && native.checkpoint().1 > self.cursor.captured_through))
-        { CheckpointReason::FloorAheadOfCursor }
-        else { CheckpointReason::NoProcessedWitness }
-    }
-}
-
-pub(crate) fn floor_names(floor: &NativeFloor, span: &CodexEpisodeSpan) -> bool {
-    floor.names(span)
 }
 
 fn verify(

@@ -1,9 +1,9 @@
 use super::SharedData;
-use super::outbound::delivery_record::DeliveryRecordLock;
 pub(crate) use super::outbound::restart_report_types::{
     RestartAttempt, RestartCompletionReport, RestartFailure, RestartReportContext,
     RestartReportState,
 };
+use super::runtime_store::record_lock::DeliveryRecordLock;
 use super::runtime_store::{atomic_write, discord_restart_reports_root, fsync_parent_dir};
 use crate::cli::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 use crate::services::provider::ProviderKind;
@@ -74,7 +74,7 @@ pub(super) fn restart_attempt_report_path(
     ))
 }
 fn lock_restart_report_path(path: &Path) -> Result<DeliveryRecordLock, String> {
-    super::outbound::delivery_record::lock_record_path(path)
+    super::runtime_store::record_lock::lock_record_path(path)
 }
 fn save_report(path: &Path, report: &RestartCompletionReport) -> Result<(), String> {
     let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;

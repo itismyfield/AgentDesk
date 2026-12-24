@@ -41,7 +41,6 @@ mod redaction;
 mod reply_bots;
 pub(crate) mod role_expected;
 pub(crate) mod runtime_registry;
-pub(in crate::services::discord) mod stale_sweep;
 pub(crate) use channel_clear::ChannelClearError;
 mod runtime_resolve;
 mod session_enrichment;
@@ -308,7 +307,6 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 
 impl HealthRegistry {
     pub fn new() -> Self {
-        runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
         Self {

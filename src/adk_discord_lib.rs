@@ -188,7 +188,6 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
-        pub mod footer_retirement;
         pub mod formatting;
         pub mod gateway;
         pub mod gateway_tenure;
@@ -271,20 +270,19 @@ pub mod services {
         pub mod shared_state;
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
-        pub mod status_panel_singleton_store;
         pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         #[cfg(any(test, feature = "test-support"))]
         pub mod test_fixtures;
         pub mod thread_api;
-        pub mod tui_direct_pending_start;
         pub mod turn_admission;
         pub mod turn_completion_events;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
         pub mod turn_presence;
+        pub mod turn_retirement;
         pub mod turn_stop;
         pub mod turn_view_reconciler;
         pub mod zombie_foreground_release;

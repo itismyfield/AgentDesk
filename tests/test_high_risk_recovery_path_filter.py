@@ -219,7 +219,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_recovery_code_and_shared_dependencies_select_the_lane(self) -> None:
         for path in (
             "src/services/hang_forensics.rs",
-            "src/services/discord/tui_direct_pending_start.rs",
+            "src/services/discord/turn_retirement.rs",
             "src/services/discord/task_notification_delivery/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
@@ -238,7 +238,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_multi_area_pull_request_selects_the_union_of_its_lanes(self) -> None:
         areas = [
             ["dashboard/src/app.tsx"],
-            ["src/services/discord/tui_direct_pending_start.rs"],
+            ["src/services/discord/turn_retirement.rs"],
             ["migrations/postgres/0102_example.sql"],
             ["docs/architecture/relay.md"],
         ]

@@ -13,9 +13,6 @@ use crate::services::discord::health::reachability::ledger::{
 use crate::services::discord::health::reachability::ledger_ttl::LEDGER_OBSERVATION_TTL_SECS;
 use crate::services::discord::health::session_enrichment::ExecutorWitness;
 use crate::services::discord::health::snapshot::HealthStatus;
-use crate::services::discord::outbound::delivery_record::{
-    ConfirmedDeliveryReceipt, DeliveredCommit, DeliveryRecord, ExactJsonlSourceIdentity,
-};
 
 static RELAY_VERDICT_SOURCE_OVERRIDE: std::sync::Mutex<Option<RelayVerdictSource>> =
     std::sync::Mutex::new(None);
@@ -46,9 +43,6 @@ fn provider() -> ProviderKind {
     ProviderKind::Claude
 }
 
-/// An incarnation with a spawn nonce — the additional witness that makes
-/// receipt coverage under the `(provider, session, generation)` key
-/// attributable to THIS incarnation.
 fn proven_incarnation() -> LedgerIncarnation {
     LedgerIncarnation {
         spawn_nonce: Some("nonce-b6".to_string()),
@@ -79,50 +73,11 @@ fn obligation(start: u64, end: u64, age_secs: u64) -> LedgerObligation {
     }
 }
 
-fn receipt(range: (u64, u64), generation: i64) -> ConfirmedDeliveryReceipt {
-    ConfirmedDeliveryReceipt {
-        source: ExactJsonlSourceIdentity {
-            provider: "claude".to_string(),
-            tmux_session_name: SESSION.to_string(),
-            turn_nonce: "turn-b6".to_string(),
-            range,
-            generation_mtime_ns: generation,
-            offset_authority_channel_id: 41,
-            delivery_channel_id: 42,
-        },
-        delivery_channel_id: 42,
-        message_id: 99,
-    }
-}
-
-/// Project a delivery record through the SAME reader the runtime uses, so these
-/// fixtures exercise the production coverage path rather than a hand-built
-/// index. The temp dir is returned so the caller keeps it alive.
-fn read_index(record: &DeliveryRecord) -> (ReceiptIndexRead, tempfile::TempDir) {
-    let dir = tempdir().expect("tempdir");
-    let path = dir.path().join("record.json");
-    std::fs::write(&path, serde_json::to_string(record).expect("serialize")).expect("write");
-    (read_receipt_index_at(&path), dir)
-}
-
-/// One confirmed receipt covering `[start, end)` under `generation`.
-fn receipts_covering(
-    start: u64,
-    end: u64,
-    generation: i64,
-) -> (ReceiptIndexRead, tempfile::TempDir) {
-    read_index(&DeliveryRecord {
-        confirmed_deliveries: vec![receipt((start, end), generation)],
-        ..DeliveryRecord::default()
-    })
-}
-
 struct Case {
     ledger: Option<ReachabilityLedger>,
     ledger_present: bool,
     ledger_observed_at_epoch_ms: Option<u64>,
     executor: ExecutorWitness,
-    receipts: ReceiptIndexRead,
     transcript: TranscriptLiveness,
     read_truncated: bool,
     placeholder_present: bool,
@@ -137,7 +92,6 @@ impl Default for Case {
             // case is a channel nothing has expired and nothing may.
             ledger_observed_at_epoch_ms: Some(NOW_MS),
             executor: ExecutorWitness::Present,
-            receipts: ReceiptIndexRead::Absent,
             transcript: TranscriptLiveness::Resolved {
                 eof: 4_800,
                 alive: true,
@@ -157,14 +111,11 @@ impl Case {
     /// REAL file's timestamp can compare it against real `now` instead of the
     /// synthetic [`NOW_MS`] the rest of the battery runs on.
     fn classify_at(&self, now_epoch_ms: u64) -> ReachabilityVerdict {
-        let provider = provider();
         classify_reachability(ReachabilityInputs {
-            provider: &provider,
             ledger: self.ledger.as_ref(),
             ledger_present: self.ledger_present,
             ledger_observed_at_epoch_ms: self.ledger_observed_at_epoch_ms,
             executor: self.executor,
-            receipts: &self.receipts,
             transcript: self.transcript,
             read_truncated: self.read_truncated,
             placeholder_present: self.placeholder_present,
@@ -220,18 +171,13 @@ fn counterexample_1_crash_window_is_transport_unknown_not_unreachable() {
     );
 }
 
-/// #2 — the table's ONE true positive. Receipts exist, but only under a
-/// different generation, so generation gating refuses them and the obligation
-/// ages out uncovered. Expected `Unreachable`.
 #[test]
-fn counterexample_2_foreign_generation_receipts_stay_unreachable() {
-    let (foreign, _foreign_dir) = receipts_covering(0, 9_000, GENERATION - 1);
+fn counterexample_2_an_aged_range_without_a_transport_trace_is_unreachable() {
     let case = Case {
         ledger: Some(ledger_with(
             vec![obligation(1_000, 2_000, OBLIGATION_FAIL_BOUND_SECS + 30)],
             proven_incarnation(),
         )),
-        receipts: foreign,
         ..Case::default()
     };
     let verdict = case.classify();
@@ -243,107 +189,7 @@ fn counterexample_2_foreign_generation_receipts_stay_unreachable() {
                 ..
             }
         ),
-        "generation gating must hold, got {verdict:?}"
-    );
-
-    // The control: the identical range under the CURRENT generation retires.
-    // Without this the assertion above would also pass if `covers` ignored
-    // receipts entirely.
-    let (current, _current_dir) = receipts_covering(0, 9_000, GENERATION);
-    let covered = Case {
-        ledger: Some(ledger_with(
-            vec![obligation(1_000, 2_000, OBLIGATION_FAIL_BOUND_SECS + 30)],
-            proven_incarnation(),
-        )),
-        receipts: current,
-        ..Case::default()
-    };
-    assert_eq!(covered.classify(), ReachabilityVerdict::Reachable);
-}
-
-/// The frontier EOF clamp, at the consumer. A stale-high same-generation
-/// frontier claims bytes past the end of the transcript it was stamped against
-/// (#4188). `ReceiptIndex::covers` has no EOF input of its own, so if this
-/// classifier stops clamping, the frontier retires an obligation over bytes
-/// that no longer exist and the aged range reads GREEN.
-#[test]
-fn a_stale_high_frontier_does_not_retire_an_obligation_past_the_transcript_eof() {
-    let (receipts, _dir) = read_index(&DeliveryRecord {
-        delivered_frontier: Some(DeliveredCommit {
-            range: (0, 9_000),
-            generation_mtime_ns: GENERATION,
-            attempts: 1,
-            panel_msg_id: None,
-            panel_channel_id: None,
-        }),
-        ..DeliveryRecord::default()
-    });
-    let aged_beyond_eof = vec![obligation(5_000, 6_000, OBLIGATION_FAIL_BOUND_SECS + 60)];
-
-    // A transcript still long enough for the frontier: nothing to clamp, the
-    // obligation retires.
-    let long_enough = Case {
-        ledger: Some(ledger_with(aged_beyond_eof.clone(), proven_incarnation())),
-        receipts: receipts.clone(),
-        transcript: TranscriptLiveness::Resolved {
-            eof: 9_000,
-            alive: true,
-        },
-        ..Case::default()
-    };
-    assert_eq!(long_enough.classify(), ReachabilityVerdict::Reachable);
-
-    // The same frontier over a transcript that is now 4000 bytes long. Clamped,
-    // it cannot reach 5000..6000, so the obligation stays unsatisfied.
-    let shortened = Case {
-        ledger: Some(ledger_with(aged_beyond_eof, proven_incarnation())),
-        receipts,
-        transcript: TranscriptLiveness::Resolved {
-            eof: 4_000,
-            alive: true,
-        },
-        ..Case::default()
-    };
-    let verdict = shortened.classify();
-    assert!(
-        !verdict.permits_health(),
-        "an unclamped stale-high frontier reported GREEN, got {verdict:?}"
-    );
-}
-
-/// The unproven-generation rule. Without a spawn nonce the projection key
-/// cannot separate this incarnation from a same-generation predecessor on the
-/// bump-failure path, so coverage under it may not retire an aged obligation
-/// into GREEN — and equally may not push it to `Unreachable`, because a receipt
-/// does exist.
-#[test]
-fn coverage_under_an_unproven_generation_is_not_promoted_to_green() {
-    let unproven = unproven_incarnation();
-    let (receipts, _dir) = receipts_covering(0, 9_000, GENERATION);
-    let aged = |incarnation: LedgerIncarnation| Case {
-        ledger: Some(ledger_with(
-            vec![obligation(1_000, 2_000, OBLIGATION_FAIL_BOUND_SECS + 60)],
-            incarnation,
-        )),
-        receipts: receipts.clone(),
-        ..Case::default()
-    };
-
-    // With the witness, the same coverage retires the obligation.
-    assert_eq!(
-        aged(proven_incarnation()).classify(),
-        ReachabilityVerdict::Reachable
-    );
-
-    let verdict = aged(unproven).classify();
-    assert!(
-        !verdict.permits_health(),
-        "unproven coverage must not reach GREEN, got {verdict:?}"
-    );
-    assert_not_unreachable(&verdict, "unproven generation");
-    assert!(
-        matches!(verdict, ReachabilityVerdict::Degraded { .. }),
-        "a held-but-covered obligation caps at Degraded, got {verdict:?}"
+        "an aged range with no trace must stay a fault, got {verdict:?}"
     );
 }
 
@@ -623,8 +469,6 @@ fn a_truncated_read_outranks_the_ttl_gate_even_when_every_expiry_conjunct_holds(
 /// so the rowless-free control lands on `Degraded` and names an age.
 const ROWLESS_OBLIGATION_AGE_SECS: u64 = 300;
 
-/// An incarnation with NO spawn nonce: receipt coverage under its generation
-/// key is not attributable to it, which is what `unproven_ranges` reports.
 fn unproven_incarnation() -> LedgerIncarnation {
     LedgerIncarnation {
         tmux_session_name: SESSION.to_string(),
@@ -642,7 +486,6 @@ fn observe_rowless_channel(
     channel_id: u64,
     obligations: Vec<LedgerObligation>,
     incarnation: LedgerIncarnation,
-    confirmed_deliveries: Vec<ConfirmedDeliveryReceipt>,
 ) -> RelayVerdict {
     let root = tempdir().expect("temp runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -656,19 +499,6 @@ fn observe_rowless_channel(
         serde_json::to_string(&ledger_with(obligations, incarnation)).expect("serialize ledger"),
     )
     .expect("write ledger");
-
-    let record_file = delivery_record_path(&provider, channel_id).expect("canonical record path");
-    std::fs::create_dir_all(record_file.parent().expect("record parent"))
-        .expect("create canonical delivery record directory");
-    std::fs::write(
-        &record_file,
-        serde_json::to_string(&DeliveryRecord {
-            confirmed_deliveries,
-            ..DeliveryRecord::default()
-        })
-        .expect("serialize record"),
-    )
-    .expect("write delivery record");
 
     // Longer than the ledger's `last_observed_len`, which is 4987 §-1.4's
     // growth witness — without it the transcript is not alive and a different
@@ -690,8 +520,7 @@ fn observe_rowless_channel(
     })
 }
 
-/// Two obligations, the first covered by a confirmed receipt and the second not.
-fn one_covered_one_uncovered() -> Vec<LedgerObligation> {
+fn two_uncovered() -> Vec<LedgerObligation> {
     vec![
         obligation(4_000, 4_400, ROWLESS_OBLIGATION_AGE_SECS),
         obligation(4_400, 4_800, ROWLESS_OBLIGATION_AGE_SECS),
@@ -702,15 +531,14 @@ fn one_covered_one_uncovered() -> Vec<LedgerObligation> {
 fn a_rowless_active_turn_publishes_the_coverage_the_sweep_computed() {
     let control = observe_rowless_channel(
         5_946_000_000_000_000_002,
-        one_covered_one_uncovered(),
+        two_uncovered(),
         proven_incarnation(),
-        vec![receipt((4_000, 4_400), GENERATION)],
     );
     assert_eq!(
         *control.in_band(),
         ReachabilityVerdict::Degraded {
             oldest_unsatisfied_age_secs: ROWLESS_OBLIGATION_AGE_SECS,
-            uncovered_ranges: 1,
+            uncovered_ranges: 2,
         },
     );
 }

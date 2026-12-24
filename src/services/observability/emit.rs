@@ -85,27 +85,6 @@ pub fn record_cluster_event(
     );
 }
 
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    // #1070: atomic watcher-replacement counter for claim_or_replace stale cancel.
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
-    );
-}
-
 /// Records a cancellation attempt/result from shared lifecycle paths. Callers
 /// should pass correlation IDs when they own them; lower-level stop helpers may
 /// only know provider/channel and still emit a channel-scoped event.

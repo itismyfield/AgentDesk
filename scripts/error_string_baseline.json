@@ -39,11 +39,7 @@
   "src/services/git/worktree_resolver.rs": {
     "==": 1
   },
-  "src/services/maintenance/jobs/tmp_pipeline_sweep.rs": {
-    "ends_with": 1
-  },
   "src/services/maintenance/jobs/worktree_orphan_sweep.rs": {
-    "==": 1,
     "ends_with": 1
   },
   "src/services/turn_orchestrator/dispatch_reservation.rs": {

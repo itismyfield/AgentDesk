@@ -20,14 +20,6 @@ impl TuiInputAction {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptReadinessSnapshot {
-    pub prompt_marker_detected: bool,
-    pub tmux_pane_alive: bool,
-    pub capture_available: bool,
-    pub pane_tail: String,
-}
-
 pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     validate_prompt_text(prompt)?;
     validate_prompt_not_empty(prompt)?;
@@ -41,17 +33,6 @@ pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     };
     actions.push(TuiInputAction::Enter);
     Ok(actions)
-}
-
-pub(crate) fn debug_tail(pane: &str, count: usize) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(count)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    lines.join("\n").trim().to_string()
 }
 
 pub(crate) fn validate_prompt_text(input: &str) -> Result<(), String> {

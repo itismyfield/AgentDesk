@@ -21,6 +21,7 @@ use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
+use crate::services::tui_o::writer::host::Custody;
 use crate::services::tui_o::writer::late_adopt;
 #[cfg(unix)]
 use poise::serenity_prelude as serenity;
@@ -239,7 +240,7 @@ fn init_sources(store: &OStore, channel: u64) -> Vec<(SourceId, u64)> {
         .collect()
 }
 
-/// Over Legacy's open intake and Codex pending start an intake insert waits on the fence through
+/// Over Legacy's open intake an intake insert waits on the fence through
 /// the write and turn mode stays off; a body claimed between custody's reads waits, then is O's.
 #[test]
 fn codex_takeover_holds_the_gateway_fence_through_its_write_and_its_adoption_lock_pg() {
@@ -273,8 +274,6 @@ async fn gateway_takeover() {
     gate.acquired();
 
     open_intake(&pool, fenced_channel, "codex").await;
-    let record = pending(Codex, fenced_channel);
-    persist(&record).unwrap();
     let taken = rollout(rollouts.path(), "rollout-taken.jsonl");
     let probe = Arc::new(Mutex::new(None));
     let (slot, url) = (Arc::clone(&probe), fixture.database_url.clone());
@@ -299,26 +298,18 @@ async fn gateway_takeover() {
         "an intake insert waits on the fence until the init is written"
     );
     insert.join().unwrap();
-    let custody = io.local_custody(fenced_channel, Codex);
-    assert_eq!(
-        custody,
-        Ok(Custody::PendingStart(None)),
-        "Legacy's start is kept"
-    );
     let turn = TurnConfig {
         channels: [fenced_channel].into(),
         all_owned: Some(false),
     };
     assert_eq!(
-        crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_turn_channels(
-            Some(&turn),
-            || vec![fenced_channel]
-        ),
+        crate::services::discord::turn_retirement::confirm_turn_channels(Some(&turn), || vec![
+            fenced_channel
+        ]),
         [fenced_channel]
     );
     assert!(transcript_turns(fenced_channel));
     drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(fenced_channel));
-    delete(&record);
 
     let raced_log = Log::new(raced);
     let io = Late {
@@ -461,7 +452,7 @@ async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::CancelToken;
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
-    use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
+    use crate::services::tui_o::store::{InitOrigin, ledger::confirmed_post};
     use crate::services::tui_o::writer::host;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let fixture = TestPostgresDb::create().await;
@@ -570,16 +561,7 @@ async fn busy_takeover() {
         },
         0,
     );
-    let confirmed = || {
-        delivery_evidence::local(
-            &root,
-            channel,
-            std::slice::from_ref(&piece),
-            tokio::time::Instant::now() + Duration::from_secs(1),
-        )
-        .and_then(|receipt| receipt.confirmed_post(&piece.0, piece.1, Rest::BOT_ID))
-        .is_some()
-    };
+    let confirmed = || confirmed_post(&root, channel, &piece, Rest::BOT_ID).is_some();
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&new_path)

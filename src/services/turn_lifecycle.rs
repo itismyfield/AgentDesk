@@ -91,6 +91,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
     .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn force_kill_turn<R: TurnStopPort>(
     health_registry: Option<&R>,
     target: &TurnLifecycleTarget,
@@ -114,19 +115,6 @@ pub struct ForceKillRow<'a> {
     pub pool: &'a sqlx::PgPool,
     pub session_key: &'a str,
     pub stored_provider: Option<&'a str>,
-}
-
-/// [`force_kill_turn`] for a caller holding its target's row: with no runtime to key the
-/// session, that row alone decides whether the host guard admits the kill.
-pub async fn force_kill_turn_for_row<R: TurnStopPort>(
-    health_registry: Option<&R>,
-    target: &TurnLifecycleTarget,
-    row: ForceKillRow<'_>,
-    reason: &str,
-    termination_reason_code: &'static str,
-) -> TurnLifecycleStopResult {
-    let code = termination_reason_code;
-    force_kill_turn_with_cancel_event(health_registry, target, Some(row), reason, code, true).await
 }
 
 pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
@@ -264,7 +252,7 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
     }
 }
 
-/// [`force_kill_turn`] of the target `verdict` judged, run on that verdict.
+/// Force-kills the target `verdict` judged, run on that verdict.
 pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     health_registry: Option<&R>,
     verdict: ForceKillVerdict<<R as TurnStopPort>::Shared>,

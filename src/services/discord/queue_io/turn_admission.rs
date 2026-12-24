@@ -55,28 +55,6 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
-/// started after the last exact release, and records the installed token as started.
-pub async fn mailbox_try_start_turn_adopting(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-    kind: ActiveTurnKind,
-    episode_nonce: Option<String>,
-) -> TryStartTurnResult {
-    mailbox_try_start_turn_ordered(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        AdmissionClaim::Adopt(kind, episode_nonce),
-    )
-    .await
-}
-
 /// The mailbox claim an admitted turn issues.
 #[derive(Clone)]
 enum AdmissionClaim {

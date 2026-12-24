@@ -361,10 +361,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 ### `relay_reachability`
 
 - canonical_modules: `src/services/discord/health/reachability.rs` (module root)
-  and everything under `src/services/discord/health/reachability/**`. The
-  receipt-index read path `src/services/discord/outbound/receipt_index.rs`
-  (landed by #5071 T4-B3; read by `health/reachability/composite.rs`
-  `observe_relay_verdict`) belongs to this surface too.
+  and everything under `src/services/discord/health/reachability/**`.
   The tree is unix-gated: its transcript coordinate is the `(dev, ino)` file
   identity of 4987 §-1.3, and `std::fs::Metadata` exposes no stable Windows
   equivalent.

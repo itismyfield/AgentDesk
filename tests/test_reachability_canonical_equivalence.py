@@ -455,28 +455,6 @@ class SyntheticRootTests(unittest.TestCase):
                 target.write("\nfn observed() { let _ = snapshot.reachability_observation(); }\n")
             self.assertProblem(_run(root), f"{rel}: destructive consumer names")
 
-    def test_the_snapshot_cannot_republish_the_observation(self):
-        mutations = (
-            (
-                "#[derive(Clone, Serialize)]\npub struct WatcherStateSnapshot {",
-                "#[derive(Clone, Debug, Serialize)]\npub struct WatcherStateSnapshot {",
-                "must exist without `Debug`",
-            ),
-            (
-                "impl WatcherStateSnapshot {\n",
-                "impl WatcherStateSnapshot {\n"
-                "    fn relay_lost(&self) -> bool {\n"
-                "        self.reachability_observation.is_some()\n"
-                "    }\n",
-                "expected exactly one read of the field, found 2",
-            ),
-        )
-        for before, after, needle in mutations:
-            with self.subTest(needle=needle), TemporaryDirectory() as tmp:
-                root = _mirror_repo(tmp)
-                _patch(root / GATE.SNAPSHOT_REL, before, after)
-                self.assertProblem(_run(root), needle)
-
     def test_a_destructive_consumer_cannot_route_through_side_paths(self):
         rel = "src/services/discord/health/recovery/channel_runtime.rs"
         for body, name in (
@@ -491,7 +469,7 @@ class SyntheticRootTests(unittest.TestCase):
                 self.assertProblem(_run(root), f"{rel}: destructive consumer routes")
 
     def test_a_missing_boundary_file_fails_closed(self):
-        for rel in (GATE.SNAPSHOT_REL, *GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS):
+        for rel in GATE.DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS:
             with self.subTest(rel=rel), TemporaryDirectory() as tmp:
                 root = _mirror_repo(tmp)
                 (root / rel).unlink()

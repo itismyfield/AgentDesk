@@ -8,7 +8,6 @@ use crate::services::tui_o::cutover::{CleanupReach, cleanup_reach};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) enum OwnerSource {
-    PendingStart,
     QueuedCard,
     BoundNotice,
 }
@@ -58,15 +57,6 @@ pub(in crate::services::discord) fn recheck(
         Ok(true) => Owned(source),
         Err(()) => Unreadable(source),
     };
-    let pending = super::tui_direct_pending_start::holds_for_retention(
-        provider,
-        channel_id,
-        Some(message_id),
-    );
-    let verdict = judged(pending.map_err(drop), OwnerSource::PendingStart);
-    if verdict != ConfirmedAbsent {
-        return verdict;
-    }
     let in_memory = shared
         .queued
         .queued_placeholders
@@ -92,10 +82,6 @@ pub(in crate::services::discord) fn recheck(
 impl OwnerSource {
     fn outcomes(self) -> (&'static str, &'static str) {
         match self {
-            Self::PendingStart => (
-                "skipped_owned:pending_start",
-                "skipped_unreadable:pending_start",
-            ),
             Self::QueuedCard => (
                 "skipped_owned:queued_card",
                 "skipped_unreadable:queued_card",
@@ -177,16 +163,7 @@ mod tests {
                 &json(body),
             );
         };
-        let start = super::super::tui_direct_pending_start::TuiDirectPendingStart {
-            provider: "claude".into(),
-            channel_id: CH,
-            anchor_message_id: MSG,
-            ..Default::default()
-        };
-        let file = format!("claude_{CH}_{MSG}.json");
         match case {
-            "pending start" => write(rs::tui_direct_pending_start_root(), &file, &json(start)),
-            "pending start unreadable" => write(rs::tui_direct_pending_start_root(), &file, b"{"),
             "queue memory card" => card(INPUT, MSG),
             "queue memory key" => card(MSG, INPUT),
             "queue disk card" => disk(INPUT, MSG),
@@ -215,8 +192,6 @@ mod tests {
         let provider = ProviderKind::Claude;
         let cases = [
             ("nothing", A),
-            ("pending start", O(PendingStart)),
-            ("pending start unreadable", U(PendingStart)),
             ("queue memory card", O(QueuedCard)),
             ("queue memory key", A),
             ("queue disk card", O(QueuedCard)),

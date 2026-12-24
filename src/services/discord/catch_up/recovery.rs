@@ -216,15 +216,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         shared, channel_id, &mut arms, &mut known,
     )
     .await;
-    #[cfg(unix)]
-    if matches!(phase, Phase::Unanswered(_)) {
-        super::super::outbound::completed_turn_ledger::o_pending::project(
-            shared,
-            provider,
-            channel_id.get(),
-        )
-        .await;
-    }
     let mut settled =
         settled_ledger_consult::read(provider, channel_id).settle(&mailbox, &mut arms, &mut known);
     settled.extend(&history.delivered);

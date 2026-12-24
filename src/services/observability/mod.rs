@@ -11,13 +11,11 @@ use tokio::sync::mpsc;
 // Foundation observability layer introduced by #1070 (Epic #905 Phase 1).
 // `metrics` → lightweight channel/provider atomic counters for hot paths.
 // `events`  → bounded in-memory structured event log + periodic JSONL flush.
-// `watcher_latency` → #1134 attach→first-relay latency histogram + counters.
 // `turn_lifecycle` → durable turn lifecycle event model for session/context transitions.
 pub mod events;
 pub mod metrics;
 pub mod session_inventory;
 pub mod turn_lifecycle;
-pub mod watcher_latency;
 
 // #2049: mod.rs was a 3,946-line monolith. Splitting along responsibility
 // boundaries (helpers / emit / worker / retention / pg I/O) without
@@ -41,8 +39,8 @@ mod worker;
 pub use emit::{
     InvariantSeverity, emit_agent_quality_event, emit_intake_latency_spans,
     emit_intake_placeholder_post_failed, emit_relay_delete, emit_relay_delete_result,
-    emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, emit_watcher_replaced,
-    record_cluster_event, record_invariant_check, record_invariant_check_with_severity,
+    emit_turn_cancelled, emit_turn_finished_with_dispatch_kind, record_cluster_event,
+    record_invariant_check, record_invariant_check_with_severity,
 };
 // #3561 — operator relay-loss signal monitor. Driven by the hourly
 // `RelaySignalAlerterJob` maintenance job (see `server::maintenance`). #5993:

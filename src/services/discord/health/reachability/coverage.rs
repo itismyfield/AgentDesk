@@ -47,20 +47,14 @@ impl CoverageReport {
         }
     }
 
-    pub(super) fn record(
-        &mut self,
-        uncovered: &[u64],
-        unproven: &[u64],
-        provenance: CoverageProvenanceCounts,
-    ) {
-        self.uncovered_ranges = Some(uncovered.len() as u32);
-        self.unproven_ranges = Some(unproven.len() as u32);
-        self.pending_ranges = Some((uncovered.len() + unproven.len()) as u32);
-        self.oldest_uncovered_age_secs = uncovered.iter().copied().max();
-        self.oldest_unproven_age_secs = unproven.iter().copied().max();
-        self.oldest_pending_age_secs = self
-            .oldest_uncovered_age_secs
-            .max(self.oldest_unproven_age_secs);
-        self.provenance = Some(provenance);
+    pub(super) fn record(&mut self, uncovered: &[u64]) {
+        let ranges = uncovered.len() as u32;
+        let oldest = uncovered.iter().copied().max();
+        self.uncovered_ranges = Some(ranges);
+        self.unproven_ranges = Some(0);
+        self.pending_ranges = Some(ranges);
+        self.oldest_uncovered_age_secs = oldest;
+        self.oldest_pending_age_secs = oldest;
+        self.provenance = Some(CoverageProvenanceCounts::default());
     }
 }

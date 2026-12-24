@@ -292,26 +292,6 @@ fn load_pending_entries_in_root(
     })
 }
 
-pub(in crate::services::discord) fn enqueue_retired_singleton(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: u64,
-    panel_msg_id: u64,
-) -> Result<(), OrphanStoreError> {
-    let root = runtime_store::discord_status_panel_orphans_root().ok_or(OrphanStoreError::Write)?;
-    upsert_entry_in_root(
-        &root,
-        provider,
-        token_hash,
-        channel_id,
-        StatusPanelOrphanEntry::stranded(panel_msg_id),
-    )?;
-    runtime_store::fsync_parent_and_ancestors(&channel_file_path_in_root(
-        &root, provider, token_hash, channel_id,
-    ))
-    .map_err(|_| OrphanStoreError::Write)
-}
-
 pub const SUBAGENT_WAITING: &str = "기다리는 중";
 
 pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {

@@ -167,7 +167,7 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable) |
 | `tui_o.writer.dormant_channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
-| `tui_o.turn` | restart | `src/services/discord/tui_direct_pending_start/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
+| `tui_o.turn` | restart | `src/services/discord/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |

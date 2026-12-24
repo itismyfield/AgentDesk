@@ -41,14 +41,6 @@ JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/snapshot/relay_probe.rs",
     "src/services/discord/health/mailbox.rs",
-    "src/services/discord/health/stale_sweep.rs",
-}
-SNAPSHOT_REL = "src/services/discord/health/snapshot.rs"
-SNAPSHOT_OBSERVATION_SITES = {
-    "observation field": re.compile(r"\breachability_observation\s*:"),
-    "constructor wiring": re.compile(r"\breachability_observation\s*,"),
-    "observation accessor": re.compile(r"\bfn\s+reachability_observation\s*\("),
-    "read of the field": re.compile(r"\bself\s*\.\s*reachability_observation\b"),
 }
 DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS = {
     "src/services/discord/health/recovery.rs": (0, 0),
@@ -400,27 +392,6 @@ def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
     return problems
 
 
-def snapshot_boundary_problems(repo_root: Path) -> list[str]:
-    path = repo_root / SNAPSHOT_REL
-    if not path.is_file():
-        return [f"{SNAPSHOT_REL}: observation boundary file is missing"]
-    cleaned, _ambiguous = neutralize_source(path.read_text(encoding="utf-8"))
-    production = cleaned.split("#[cfg(test)]", 1)[0]
-    problems = [
-        f"{SNAPSHOT_REL}: expected exactly one {site}, found {found}"
-        for site, pattern in SNAPSHOT_OBSERVATION_SITES.items()
-        if (found := len(pattern.findall(production))) != 1
-    ]
-    prefix, declaration, _ = production.partition("pub struct WatcherStateSnapshot")
-    attributes = re.split(r"[;}]", prefix)[-1]
-    if not declaration or re.search(r"\bDebug\b", attributes):
-        problems.append(
-            f"{SNAPSHOT_REL}: `WatcherStateSnapshot` must exist without `Debug`; "
-            "formatting it would expose the verdict"
-        )
-    return problems
-
-
 def destructive_consumer_problems(repo_root: Path) -> list[str]:
     problems: list[str] = []
     for rel, caps in DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS.items():
@@ -517,7 +488,6 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
             + ". If an expected declaration or judgment consumer was removed, "
             "remove its allowance here in the same change"
         )
-    problems += snapshot_boundary_problems(repo_root)
     problems += destructive_consumer_problems(repo_root)
     return problems
 

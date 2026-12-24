@@ -1,4 +1,6 @@
 # 릴레이 도달(reachability) 기반 판정 모델 재설계
+
+<!-- doc-path-refs: removed src/services/discord/outbound/delivery_record.rs src/services/discord/outbound/receipt_index.rs src/services/discord/tui_direct_pending_start/state.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/reachability/divergence.rs src/services/discord/health/liveness_authority.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->

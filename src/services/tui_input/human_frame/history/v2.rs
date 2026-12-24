@@ -12,7 +12,6 @@ mod journal;
 pub(super) mod keyless;
 mod migration;
 pub mod native;
-pub mod native_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod native_support;
 #[cfg(all(test, unix))]

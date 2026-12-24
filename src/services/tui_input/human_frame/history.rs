@@ -17,8 +17,6 @@ mod ledger_path;
 pub mod native_row;
 pub mod notice_owner;
 mod screen;
-#[cfg(test)]
-mod screen_tests;
 pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
@@ -223,10 +221,6 @@ pub(crate) fn known(frame: &str) -> bool {
         .entries
         .iter()
         .any(|entry| hashes.contains(&entry.class_hash))
-}
-
-pub(crate) fn screen_pending(session: &str, text: &str) -> bool {
-    screen::pending(session, text)
 }
 
 /// Claims a complete exact record once; a known record identity cannot move between attempts.

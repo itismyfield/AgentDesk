@@ -317,23 +317,13 @@ mod tests {
         let shared_registry = health::registry_for(&shared)
             .expect("caller retains its registry while the runtime lives");
         assert!(Arc::ptr_eq(&shared_registry, &registry));
-        use crate::services::discord::health::health_port::{
-            RuntimeRegistryPort, published_runtime_registry,
-        };
-        let port = published_runtime_registry().expect("KE must see the published runtime");
-        let expected: Arc<dyn RuntimeRegistryPort> = registry.clone();
-        assert!(Arc::ptr_eq(&port, &expected));
 
         let replacement = Arc::new(health::HealthRegistry::new());
         crate::services::discord::health::runtime_registry::publish_runtime_registry(&replacement);
-        let replacement_port: Arc<dyn RuntimeRegistryPort> = replacement.clone();
-        assert!(Arc::ptr_eq(
-            &published_runtime_registry().unwrap(),
-            &replacement_port,
-        ));
-        drop(replacement_port);
+        let republished = crate::services::discord::health::runtime_registry::runtime_registry();
+        assert!(Arc::ptr_eq(&republished.unwrap(), &replacement));
         drop(replacement);
-        assert!(published_runtime_registry().is_none());
+        assert!(crate::services::discord::health::runtime_registry::runtime_registry().is_none());
     }
 
     fn assert_original_engine_allocation(

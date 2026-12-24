@@ -45,24 +45,8 @@ fn publish(context: BindingContext) {
     .unwrap();
 }
 
-fn observed_context_path(tmux: &str) -> Option<PathBuf> {
-    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux) else {
-        return None;
-    };
-    let path = crate::config::runtime_root()?
-        .join("runtime/binding_contexts/claude")
-        .join(format!("{nonce}.json"));
-    path.exists().then_some(path)
-}
-
 fn register(tmux: &str, channel: u64, binding: dedupe::TuiRuntimeBinding) -> bool {
-    let path = observed_context_path(tmux);
-    dedupe::pane_registration::register_launched_claude_pane(
-        tmux,
-        channel,
-        binding,
-        path.as_deref(),
-    )
+    dedupe::pane_registration::register_launched_claude_pane(tmux, channel, binding)
 }
 
 fn launched(a: &str) -> (Harness, PathBuf) {

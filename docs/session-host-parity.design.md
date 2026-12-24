@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
+<!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending_tests.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/tests/host_deferred.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
@@ -96,7 +97,7 @@
 
 `SurfacePolicy`에는 `destination_id`, `policy_channel_id`, `runtime_kind`, `desired_host`(endpoint 포함), `output_selection`(O 여부·site·boot kind), 판정 provenance를 둔다. 일반 채널은 두 ID가 같고 실제 thread는 `policy_channel_id=verified parent`, `destination_id=child`다. 부모의 role/workspace/memory 상속 `thread_inherit`(`agentdesk_config.rs:240`)와 host/output 상속은 다른 정책이다. 이 이슈의 host/output 상속을 live role flag에 묶지 않는다. provider/runtime이 부모 O kind와 맞지 않으면 기존 KindMismatch처럼 보류하며 잘못된 provider로 강제 전환하지 않는다.
 
-**설정은 다음 새 launch를 고르는 정책, actual row/marker/inflight는 현재 I/O 권한**이다. 실제 target은 기존 `session_host/resolve.rs:239-260 resolve_session_target`과 `InputTarget`·`AuthorizedHostTarget`을 거치는 `InteractiveSessionHost::submit`으로 구한다. `SurfacePolicy`로 `ResolvedSessionTarget`·HostedExecution nonce·physical writer·native source 증거를 대체하지 않는다. 설정 H로 바뀌어도 살아 있는 옛 tmux child는 계속 그 actual host로 처리하고, 다음 자연 새 실행부터 Herdr다. 자동 migration·rename·kill은 추가하지 않는다. #8077 명시 migration 경로는 그대로다.
+**설정은 다음 새 launch를 고르는 정책, actual row/marker/inflight는 현재 I/O 권한**이다. 실제 target은 기존 `session_host/resolve.rs resolve_session_target`과 `InputTarget`·`AuthorizedHostTarget`을 거치는 `InteractiveSessionHost::submit`으로 구한다. `SurfacePolicy`로 `ResolvedSessionTarget`·HostedExecution nonce·physical writer·native source 증거를 대체하지 않는다. 설정 H로 바뀌어도 살아 있는 옛 tmux child는 계속 그 actual host로 처리하고, 다음 자연 새 실행부터 Herdr다. 자동 migration·rename·kill은 추가하지 않는다. #8077 명시 migration 경로는 그대로다.
 
 Discord의 실제 Public/Private/NewsThread만 parent로 인정한다. category parent는 상속 근거가 아니다(`session_runtime/channel_routing.rs:212-217`). **첫 Discord intake·dispatch·routine TUI thread 생성/재사용·terminal binding·API target의 생산 경계에서 한 번 검증해 기록**하고 이후는 그 기록을 우선한다. 신뢰하는 것은 서버가 기록한 exact child/provider/owner scope의 parent 관계다. raw HTTP metadata·클라이언트 context JSON/경로·표시 이름·손상/상충 기록은 증거가 아니다. 현재 agent가 그 parent에 바인딩되어 있는지는 요청마다 기존 agent binding으로 별도 확인한다. 기록이 없는 옛 child에만 `checked_thread_parent:296-303`의 Err를 보존하는 REST를 쓰며, best-effort `resolve_thread_parent:276`의 None을 권한·host fallback으로 쓰지 않는다. 이미 확인된 parent는 같은 요청의 target에 전달해 안쪽에서 다시 검증하지 않는다.
 
@@ -219,7 +220,7 @@ R은 기존 lifecycle owner가 operation을 조립하고 host adapter가 exact p
 
 `RestartAction`의 기존 세 분기(`restart.rs:17-25,45-50,68-82`)도 보존한다. actual old execution이 확인된 resumable은 위 순서, sid 없는 active는 exact end 뒤 기존 안내에 따라 fresh, **NoActiveSession은 아래 resolver의 hosted row·marker와 기존 cold-launch admission으로 absence가 검증된 경우에만 close/retire RPC 없이 fresh seed**다. missing sid를 이유로 history를 추가로 삭제하지 않는다. unknown/Pending/nonce 충돌은 NoActiveSession이 아니며 known-retired 재시도도 현재 successor 부재·권한을 확인한다. M/S 설정 적용은 R의 취소 정책을 복사하지 않는다. 기존 [pre-T3 relaunch L288–293](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/relaunch.rs#L288-L293)처럼 busy면 pending을 두고 idle/다음 턴 경계에서 적용하며 현재 턴 cancel/close는 0이다. R에서 재사용하는 것은 same-native relaunch 수단이다.
 
-absence는 `resolve_session_target`(`session_host/resolve.rs:239`) 경계가 읽는 hosted row·inflight/marker의 authoritative 증거와 기존 cold-launch admission으로만 확인한다. **`core.sessions=None`은 absence가 아니다.** 이 resolver의 `TargetHost::Unknown/Conflict`, `UnknownHost::NoSessionRow/NoHostEvidence`는 VerifiedAbsent가 아니므로 fresh 권한으로 승격하지 않는다(`resolve.rs:184-210,304-305`). core None+Bound live fixture는 exact old end 완료 뒤1회 또는 명시 거절/spawn0이어야 한다. 단순 sid 부재도 provider 부재가 아니다.
+absence는 `resolve_session_target`(`session_host/resolve.rs`) 경계가 읽는 hosted row·inflight/marker의 authoritative 증거와 기존 cold-launch admission으로만 확인한다. **`core.sessions=None`은 absence가 아니다.** 이 resolver의 `TargetHost::Unknown/Conflict`, `UnknownHost::NoSessionRow/NoHostEvidence`는 VerifiedAbsent가 아니므로 fresh 권한으로 승격하지 않는다(`resolve.rs,304-305`). core None+Bound live fixture는 exact old end 완료 뒤1회 또는 명시 거절/spawn0이어야 한다. 단순 sid 부재도 provider 부재가 아니다.
 
 종료 결과의 전수 매핑(`herdr_terminate.rs:73-111`)은 다음과 같다. low-level ACK/Indeterminate가 서비스 내부 `read_end:186-203`→retire/settle을 거쳐 최종 Retired가 될 수 있는 기존 복구는 보존하며, ACK만 받은 시점에는 진행하지 않는다.
 
@@ -876,7 +877,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [당시 first input L679](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_turn/first_input.rs#L679) | `held_input_screen` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude/herdr_turn/hold_resolve.rs:33` | `confirmed` | 관찰 → `execution_confirmed` | 아니오 · H |
 | [당시 hold resolve L36](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude/herdr_turn/hold_resolve.rs#L36) | `capture` | 관찰 → `capture_ansi` | 아니오 · H |
-| `src/services/claude/herdr_turn/terminal_replay.rs:297` | `ended_tail` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
+| `src/services/claude/herdr_turn/terminal_replay.rs` | `ended_tail` | 관찰 → `provider_absent`, `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input.rs:153` | `readmit` | 판독 및 쓰기 재인가 → `pin_after_write` | 아니오 · H |
 | `src/services/claude_tui/host_input.rs:171` | `admit_as` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
 | `src/services/claude_tui/host_input/busy/herdr.rs:57` | `prepare` | 관찰 → `present`, `execution_alive` | 아니오 · H |
@@ -946,7 +947,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 | 분류 | 근거 | 실제 역할 / 삭제 전 남는 계약 |
 |---|---|---|
-| 어댑터: trait 구현 1개 | `session_host/process_host.rs:17–80`; `session_host/resolve.rs:447–456` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
+| 어댑터: trait 구현 1개 | `session_host/process_host.rs:17–80`; `session_host/resolve.rs` | `InteractiveSessionHost for ProcessHost`. 정상 키도 Missing/DeadOrAbsent, 입력은 transport 오류, 키·interrupt·capture는 거부, cwd/PID 없음. 프로세스를 띄우거나 레지스트리를 보지 않는다. 예전 식별자가 이 구현으로 가는 정적 선택과 함께 정리할 대상이다. |
 | 레지스트리: fixture / no-op | `session_backend.rs:44–97,127–134`; `[pre-T3 session probe L181–200](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/provider/session_probe.rs#L181-L200),241–261` | 기록·삭제·가짜 alive 변경은 `test/test-support` 전용. 일반 제품의 PID/생존값은 None/false, stopped-by-PID는 빌드 종류와 무관하게 빈 Vec. ProbeTarget 변환과 probe closure를 공급하지만 호스트 trait 구현은 아니다. 일반 파일 판독·스트림 파서는 이 레지스트리가 아니다. |
 | 제품: 레지스트리 읽는 정책 | `[pre-T3 first writer end L35](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/claude/tui_session_launch/first_writer_end.rs#L35),157`; [pre-T3 confirm L26–30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex_tui/execution_end/confirm.rs#L26-L30); [pre-T3 admin host guard L347–359](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L347-L359); `discord/commands/tui_passthrough.rs:214–238`; `discord/commands/control/clear_teardown/{[pre-T3 clear end record L133–136](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/clear_end_record.rs#L133-L136),execution_cleanup.rs:163,321}`; `herdr_launch/runtime_marker.rs:72,101`; `tui_prompt_dedupe/runtime_binding/codex_policy/{[pre-T3 absent open L93–95](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L93-L95),[pre-T3 clear relaunch L120–122](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L120-L122)}` | 종료/부재 판정, 레거시 판정, passthrough·marker 정리·재개를 막는 가짜 PID 증거. trait 호출이 아닌 직접 조회. fixture를 없앨 때 실제 Herdr/tmux 증거와 부재·해결 불능의 구분은 유지한다. |
 | 제품: 호스트 수거/관찰 | `discord/health/recovery/live_agent_recovery.rs:170,186–205`; `discord/turn_presence/activity/unbound/{live.rs:35,67,../unbound.rs:261,520}`; `session_host/{idle_cleanup.rs:77,96–109,140,resolve.rs:28–60,379–424}`; `dispatched_sessions/hosted_cleanup/thread_gc.rs:19,43–44` | 복구 fence, host 증거 및 충돌 투표, idle/GC 판정. 레지스트리 투표만 없는 운영 빌드와 달리 명시적 durable Process 증거는 남으므로, Process를 단순히 Tmux로 떨어뜨리면 안 된다. |
@@ -1007,14 +1008,14 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/session_host/resolve.rs:6` | `선언` | `ProcessHost` | 제품 · P |
 | `src/services/session_host/resolve.rs:43` | `resolve_host_kind` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs:60` | `kind_hint` | `ProcessBackend`, `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:168` | `with_host_marker` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:230` | `legacy_ref` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:249` | `resolve_session_target` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:355` | `witnessed_host` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:364` | `witnessed_host` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:402` | `host_votes` | `HostKind::Process` | 제품 · P |
-| `src/services/session_host/resolve.rs:447` | `선언` | `ProcessHost` | 제품 · P |
-| `src/services/session_host/resolve.rs:455` | `host_for` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `with_host_marker` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `legacy_ref` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `resolve_session_target` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `witnessed_host` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `witnessed_host` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `host_votes` | `HostKind::Process` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `선언` | `ProcessHost` | 제품 · P |
+| `src/services/session_host/resolve.rs` | `host_for` | `HostKind::Process` | 제품 · P |
 | `src/services/session_host/resolve.rs` | `durable_tmux_with_registry_hit_is_a_conflict` | `HostKind::Process` | 시험 전용 |
 | `src/services/tmux_wrapper.rs:10`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |
 | `src/services/tmux_wrapper.rs:72`(삭제됨) | `선언` | `ProcessBackend` | 주석 (미실행) |

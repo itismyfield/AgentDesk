@@ -41,7 +41,6 @@ pub(super) fn install_observer_publication() {
 }
 
 mod idle_transcript_scan;
-use self::idle_transcript_scan::CodexIdleRolloutScan;
 
 #[cfg(unix)]
 pub(in crate::services::discord) mod rehydration;

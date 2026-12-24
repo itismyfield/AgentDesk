@@ -76,6 +76,7 @@ pub fn write_codex_tui_launch_options_fingerprint(
         .map_err(|error| format!("failed to write Codex TUI launch-options fingerprint: {error}"))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_codex_tui_launch_options_fingerprint(tmux_session_name: &str) -> Option<String> {
     match read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
         LaunchEvidenceFile::Present(value) => Some(value),
@@ -349,130 +350,11 @@ pub fn read_codex_tui_rollout_marker(tmux_session_name: &str) -> Option<CodexTui
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexTuiSessionSelection {
-    pub requested_session_id: Option<String>,
-    pub selected_session_id: Option<String>,
-    pub resume: bool,
-    pub reason: String,
-    pub rollout_path: Option<PathBuf>,
-    pub rollout_start_offset: Option<u64>,
-    pub candidate_count: usize,
-}
-
-impl CodexTuiSessionSelection {
-    pub fn resume_session_id(&self) -> Option<&str> {
-        if self.resume {
-            self.selected_session_id.as_deref()
-        } else {
-            None
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct RolloutCandidate {
     path: PathBuf,
     modified: SystemTime,
     len: u64,
-}
-
-pub fn resolve_codex_tui_session(
-    requested_session_id: Option<&str>,
-    cwd: &Path,
-    sessions_dir: Option<&Path>,
-    force_fresh_provider_session: bool,
-) -> CodexTuiSessionSelection {
-    let requested = requested_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string);
-
-    if force_fresh_provider_session {
-        return fresh(requested, "force fresh provider session requested");
-    }
-
-    let Some(requested_id) = requested.clone() else {
-        return fresh(None, "no requested session id");
-    };
-
-    let sessions_root = sessions_dir
-        .map(Path::to_path_buf)
-        .or_else(default_codex_sessions_dir);
-    let Some(sessions_root) = sessions_root else {
-        return fresh(
-            Some(requested_id),
-            "Codex sessions directory unavailable; starting fresh",
-        );
-    };
-
-    let mut candidates = matching_rollout_candidates(&sessions_root, cwd, &requested_id);
-    let candidate_count = candidates.len();
-    if candidates.is_empty() {
-        tracing::info!(
-            "Codex TUI session resolver starting fresh: no local rollout found for requested session {} under {}",
-            requested_id,
-            sessions_root.display()
-        );
-        return CodexTuiSessionSelection {
-            requested_session_id: Some(requested_id),
-            selected_session_id: None,
-            resume: false,
-            reason: "requested session id has no matching local rollout".to_string(),
-            rollout_path: None,
-            rollout_start_offset: None,
-            candidate_count,
-        };
-    }
-
-    candidates.sort_by(|left, right| {
-        right
-            .modified
-            .cmp(&left.modified)
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    let selected = candidates.remove(0);
-    if candidate_count > 1 {
-        tracing::warn!(
-            "Codex TUI session resolver found {} rollout candidates for {}; selected {} at offset {}",
-            candidate_count,
-            requested_id,
-            selected.path.display(),
-            selected.len
-        );
-    } else {
-        tracing::info!(
-            "Codex TUI session resolver resuming {} from {} at offset {}",
-            requested_id,
-            selected.path.display(),
-            selected.len
-        );
-    }
-
-    CodexTuiSessionSelection {
-        requested_session_id: Some(requested_id.clone()),
-        selected_session_id: Some(requested_id),
-        resume: true,
-        reason: "requested session id matched local rollout".to_string(),
-        rollout_path: Some(selected.path),
-        rollout_start_offset: Some(selected.len),
-        candidate_count,
-    }
-}
-
-fn fresh(
-    requested_session_id: Option<String>,
-    reason: impl Into<String>,
-) -> CodexTuiSessionSelection {
-    CodexTuiSessionSelection {
-        requested_session_id,
-        selected_session_id: None,
-        resume: false,
-        reason: reason.into(),
-        rollout_path: None,
-        rollout_start_offset: None,
-        candidate_count: 0,
-    }
 }
 
 /// Resolve the rollout candidates matching `requested_id` + `cwd` under
@@ -630,17 +512,6 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Every resolver test here drives `resolve_codex_tui_session`, which reads
-    /// AND writes the process-global rollout index via `cached_indexed_rollouts`.
-    /// Without serialization a `session.rs` test could mutate `roots` between a
-    /// `rollout_index` test's reset and its cache-state assertion, making the
-    /// `codex_tui` suite nondeterministic under default parallel `cargo test`.
-    /// Share the SAME lock the `rollout_index` tests use (it also resets the
-    /// cache on acquisition) so the two modules can never interleave.
-    fn lock_cache_test() -> MutexGuard<'static, ()> {
-        super::super::rollout_index::lock_cache_for_tests()
-    }
-
     #[test]
     fn cleanup_best_effort_removes_codex_tui_home() {
         let _lock = lock_test_env();
@@ -717,53 +588,5 @@ mod tests {
                 .and_then(|marker| marker.rollout_start_offset),
             Some(144)
         );
-    }
-
-    #[test]
-    fn requested_session_with_matching_rollout_resumes() {
-        let _cache = lock_cache_test();
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let rollout = write_rollout(
-            dir.path(),
-            "2026/05/rollout-a.jsonl",
-            "sess-1",
-            cwd.path(),
-            "",
-        );
-        let len = std::fs::metadata(&rollout).unwrap().len();
-
-        let selection =
-            resolve_codex_tui_session(Some(" sess-1 "), cwd.path(), Some(dir.path()), false);
-
-        assert!(selection.resume);
-        assert_eq!(selection.resume_session_id(), Some("sess-1"));
-        assert_eq!(selection.rollout_path.as_deref(), Some(rollout.as_path()));
-        assert_eq!(selection.rollout_start_offset, Some(len));
-    }
-
-    #[test]
-    fn requested_session_with_only_codex_exec_rollout_resolves_fresh() {
-        let _cache = lock_cache_test();
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        write_rollout_with_source(
-            dir.path(),
-            "rollout-exec.jsonl",
-            "sess-1",
-            cwd.path(),
-            "exec",
-            "codex_exec",
-        );
-
-        let selection =
-            resolve_codex_tui_session(Some("sess-1"), cwd.path(), Some(dir.path()), false);
-
-        assert!(!selection.resume);
-        assert_eq!(
-            selection.reason,
-            "requested session id has no matching local rollout"
-        );
-        assert_eq!(selection.candidate_count, 0);
     }
 }

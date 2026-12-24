@@ -211,21 +211,6 @@ impl Port {
                 _ => format!("{:?}", failure.error),
             })
     }
-
-    pub(crate) fn accepts_prepared(&self, prepared: &Prepared) -> bool {
-        Arc::ptr_eq(&self.run, &prepared.run)
-    }
-
-    pub(crate) fn take_prepared(&self, reply: Reply) -> Result<Prepared, &'static str> {
-        if self.generation != reply.generation || !Arc::ptr_eq(&self.run, &reply.run) {
-            return Err("stale_actor_reply");
-        }
-        let prepared = reply.prepared.ok_or("episode_not_prepared")?;
-        if !Arc::ptr_eq(&self.run, &prepared.run) {
-            return Err("stale_actor_reply");
-        }
-        Ok(prepared)
-    }
 }
 
 impl Receiver {
@@ -349,22 +334,6 @@ impl Receiver {
 }
 
 impl crate::services::tui_o::writer::host::Readiness {
-    pub(crate) fn with_verified_prepared<T>(
-        &self,
-        channel: u64,
-        prepared: &Prepared,
-        effect: impl FnOnce() -> T,
-    ) -> Result<T, PersistenceReason> {
-        self.with_submission(channel, |port| {
-            Ok(if port.accepts_prepared(prepared) {
-                Ok(effect())
-            } else {
-                Err(PersistenceReason::ActorStale)
-            })
-        })
-        .map_err(|_| PersistenceReason::ActorUnavailable)?
-    }
-
     pub(crate) fn prepared_reply(
         &self,
         channel: u64,

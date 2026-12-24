@@ -11,16 +11,6 @@ pub enum QueuedReach {
     Ready(MessageId),
 }
 
-/// The holds every automatic lane keeps: recovery, a terminal cleanup retry and a pending
-/// synthetic start.
-fn held(provider: &ProviderKind, channel_id: ChannelId, snapshot: &ChannelMailboxSnapshot) -> bool {
-    snapshot.recovery_started_at.is_some()
-        || tui_direct_pending_start::pending_synthetic_start_blocks_idle_kickoff(
-            provider.as_str(),
-            channel_id.get(),
-        )
-}
-
 pub fn queued_reach(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -29,7 +19,7 @@ pub fn queued_reach(
 ) -> QueuedReach {
     if !(shared.router_ports.queued_head_ready)(provider, channel_id)
         || snapshot.intervention_queue.is_empty()
-        || held(provider, channel_id, snapshot)
+        || snapshot.recovery_started_at.is_some()
     {
         return QueuedReach::NoCandidate;
     }

@@ -91,7 +91,6 @@
         "src/services/discord/settings/content.rs": 3,
         "src/services/discord/settings/write.rs": 3,
         "src/services/discord/status_panel_orphan_store.rs": 1,
-        "src/services/discord/tui_direct_pending_start/state.rs": 1,
         "src/services/discord/turn_view_reconciler/store.rs": 5,
         "src/services/git/worktree_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,

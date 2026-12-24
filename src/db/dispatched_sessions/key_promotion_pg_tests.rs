@@ -1,7 +1,5 @@
-use super::key_promotion::*;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CHANNEL: &str = "81190201";
 const TOKEN: &str = "discord_0123456789abcdef";
@@ -137,8 +135,7 @@ async fn session_webhook_keeps_newer_active_dispatch_pg() {
 
 #[tokio::test]
 async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
-    let (db, pool, old, new, snapshot) = setup().await;
-    promote(&pool, &snapshot, &new).await.unwrap();
+    let (db, pool, old, new) = aliased_session().await;
     sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('webhook-card', 'Webhook card')")
         .execute(&pool)
         .await
@@ -204,95 +201,35 @@ async fn session_webhook_alias_release_requires_the_slot_owner_pg() {
     db.drop().await;
 }
 
-#[tokio::test]
-async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
-    let dir = tempfile::tempdir().unwrap();
-    let prior = dir.path().join("predecessor");
-    let probes = AtomicUsize::new(0);
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (old, new) = (key("AgentDesk-claude-adk-cc"), key("adk-cc"));
-    upsert_hook_session_with_identity_pg(&pool, params(&old, "old"), Some(identity()))
-        .await
-        .unwrap();
-    let snapshot = discover_registration_pg(&pool, "claude", identity())
-        .await
-        .unwrap()
-        .unwrap();
-    let absent = || {
-        probes.fetch_add(1, Ordering::SeqCst);
-        matches!(prior.try_exists(), Ok(false))
-    };
-    let witness = RegistrationWitness {
-        snapshot: &snapshot,
-        new_key: &new,
-        new_nonce: "new",
-        old_host_absent: &absent,
-    };
-    let outcome = register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
-        .await
-        .unwrap();
-    assert!(probes.load(Ordering::SeqCst) >= 2);
-    let primary: (i64, String, Option<String>) =
-        sqlx::query_as("SELECT id, session_key, active_turn_nonce FROM sessions WHERE id = $1")
-            .bind(snapshot.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let alias: Option<i64> =
-        sqlx::query_scalar("SELECT session_id FROM session_key_aliases WHERE session_key = $1")
-            .bind(&old)
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        (primary, alias, outcome.session_key),
-        (
-            (snapshot.id, new.clone(), Some("new".into())),
-            Some(snapshot.id),
-            new
-        )
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-async fn setup() -> (TestPostgresDb, PgPool, String, String, RegistrationSnapshot) {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (old, new) = (key("AgentDesk-claude-adk-cc"), key("adk-cc"));
-    upsert_hook_session_with_identity_pg(&pool, params(&old, "old"), Some(identity()))
-        .await
-        .unwrap();
-    let snapshot = discover_registration_pg(&pool, "claude", identity())
-        .await
-        .unwrap()
-        .unwrap();
-    (db, pool, old, new, snapshot)
-}
-async fn promote(
-    pool: &PgPool,
-    snapshot: &RegistrationSnapshot,
-    new: &str,
-) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    let witness = RegistrationWitness {
-        snapshot,
-        new_key: new,
-        new_nonce: "new",
-        old_host_absent: &|| true,
-    };
-    let mut fresh = params(new, "new");
-    fresh.status = "turn_active";
-    register_hook_session_pg(pool, fresh, identity(), &witness).await
-}
-async fn state(pool: &PgPool) -> serde_json::Value {
-    sqlx::query_scalar("SELECT jsonb_build_object('rows', (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s), 'aliases', (SELECT jsonb_agg(to_jsonb(a) ORDER BY session_key) FROM session_key_aliases a))")
-        .fetch_one(pool).await.unwrap()
-}
 fn params_without_nonce(key: &str) -> HookSessionUpsert<'_> {
     let mut value = params(key, "");
     value.turn_start_nonce = None;
     value
+}
+async fn aliased_session() -> (TestPostgresDb, PgPool, String, String) {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (old, new) = (key("AgentDesk-claude-adk-cc"), key("adk-cc"));
+    let mut fresh = params(&new, "new");
+    fresh.status = "turn_active";
+    upsert_hook_session_with_identity_pg(&pool, fresh, Some(identity()))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO session_key_aliases(session_key, session_id)
+         SELECT $1, id FROM sessions WHERE session_key = $2",
+    )
+    .bind(&old)
+    .bind(&new)
+    .execute(&pool)
+    .await
+    .unwrap();
+    (db, pool, old, new)
+}
+
+async fn state(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar("SELECT jsonb_build_object('rows', (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s), 'aliases', (SELECT jsonb_agg(to_jsonb(a) ORDER BY session_key) FROM session_key_aliases a))")
+        .fetch_one(pool).await.unwrap()
 }
 
 async fn seed_conflicting_alias(pool: &PgPool, primary: &str) {
@@ -329,8 +266,7 @@ async fn native_completion_selector_borrows_one_connection_pg() {
     use crate::logging::pg_census::test_access::{acquire_census, census_pool};
     use tracing::instrument::WithSubscriber as _;
 
-    let (db, pool, old, new, snapshot) = setup().await;
-    promote(&pool, &snapshot, &new).await.unwrap();
+    let (db, pool, old, new) = aliased_session().await;
     let measured = census_pool(&db.database_url, 1).await;
     let started = sqlx::query_scalar("SELECT NOW()")
         .fetch_one(&pool)
@@ -345,9 +281,9 @@ async fn native_completion_selector_borrows_one_connection_pg() {
     assert!(store(&old, "completed-run").await.unwrap());
     let successful_acquires = acquires("unscoped");
     let stored: (String, String) = sqlx::query_as(
-        "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE id = $1",
+        "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key = $1",
     )
-    .bind(snapshot.id)
+    .bind(&new)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -370,251 +306,4 @@ async fn native_completion_selector_borrows_one_connection_pg() {
     pool.close().await;
     db.drop().await;
     assert_eq!(successful_acquires, 1, "selector store pool acquisitions");
-}
-
-#[tokio::test]
-async fn key_promotion_conflicts_roll_back_every_column_and_alias_pg() {
-    let (db, pool, old, new, snapshot) = setup().await;
-    // A primary owned by another canonical row cannot be merged into this registration.
-    sqlx::query("INSERT INTO sessions(session_key, provider, status, channel_id) VALUES ($1, 'claude', 'idle', '811999')")
-        .bind(&new).execute(&pool).await.unwrap();
-    let before = state(&pool).await;
-    assert!(promote(&pool, &snapshot, &new).await.is_err());
-    assert_eq!(state(&pool).await, before);
-    sqlx::query("DELETE FROM sessions WHERE session_key = $1")
-        .bind(&new)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A stale source snapshot and an incorrect requested nonce both preserve all columns.
-    sqlx::query("UPDATE sessions SET active_turn_nonce = 'raced' WHERE session_key = $1")
-        .bind(&old)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let before = state(&pool).await;
-    assert!(promote(&pool, &snapshot, &new).await.is_err());
-    assert_eq!(state(&pool).await, before);
-    let snapshot = discover_registration_pg(&pool, "claude", identity())
-        .await
-        .unwrap()
-        .unwrap();
-    let witness = RegistrationWitness {
-        snapshot: &snapshot,
-        new_key: &new,
-        new_nonce: "different",
-        old_host_absent: &|| true,
-    };
-    assert!(
-        register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
-            .await
-            .is_err()
-    );
-    assert_eq!(state(&pool).await, before);
-    // Corrupt legacy alias evidence is refused too, without repairing or deleting it.
-    seed_conflicting_alias(&pool, &old).await;
-    let before = state(&pool).await;
-    assert!(promote(&pool, &snapshot, &new).await.is_err());
-    assert_eq!(state(&pool).await, before);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn key_promotion_live_failed_unknown_foreign_server_and_pending_hold_pg() {
-    let (db, pool, _old, new, snapshot) = setup().await;
-    for label in ["live", "probe_failed", "unknown", "different_server"] {
-        let before = state(&pool).await;
-        let absent = || false;
-        let witness = RegistrationWitness {
-            snapshot: &snapshot,
-            new_key: &new,
-            new_nonce: "new",
-            old_host_absent: &absent,
-        };
-        assert!(
-            register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
-                .await
-                .is_err(),
-            "{label}"
-        );
-        assert_eq!(state(&pool).await, before, "{label}");
-    }
-    let before = state(&pool).await;
-    let host_absent = std::sync::atomic::AtomicBool::new(true);
-    let reappeared = std::sync::atomic::AtomicBool::new(false);
-    let absence_changed = || {
-        let absent = host_absent.swap(false, std::sync::atomic::Ordering::SeqCst);
-        if !absent {
-            reappeared.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        absent
-    };
-    let witness = RegistrationWitness {
-        snapshot: &snapshot,
-        new_key: &new,
-        new_nonce: "new",
-        old_host_absent: &absence_changed,
-    };
-    let conflict = register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
-        .await
-        .unwrap_err();
-    assert!(reappeared.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(
-        conflict.conflict_kind(),
-        Some(SessionIdentityConflictKind::OwnershipMismatch)
-    );
-    assert_eq!(
-        state(&pool).await,
-        before,
-        "host change after actor UPDATE must roll back"
-    );
-    let pending = crate::db::dispatched_sessions::hosted_execution::test_support::pending(
-        &crate::db::dispatched_sessions::hosted_execution::test_support::owner(CHANNEL),
-        "pending",
-    );
-    sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE id = $2")
-        .bind(serde_json::to_value(pending).unwrap())
-        .bind(snapshot.id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let snapshot = discover_registration_pg(&pool, "claude", identity())
-        .await
-        .unwrap()
-        .unwrap();
-    let before = state(&pool).await;
-    assert!(promote(&pool, &snapshot, &new).await.is_err());
-    assert_eq!(state(&pool).await, before);
-    pool.close().await;
-    db.drop().await;
-}
-
-async fn wait_for_locator_wait(pool: &PgPool, key: &str) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 4913 AND objid = (hashtext('locator:' || $1)::bigint & 4294967295))")
-                .bind(key).fetch_one(pool).await.unwrap();
-            if waiting { break; }
-            tokio::task::yield_now().await;
-        }
-    }).await.expect("registration must reach the held locator");
-}
-
-#[tokio::test]
-async fn key_promotion_locator_locks_precede_identity_and_do_not_deadlock_pg() {
-    let (db, pool, old, new, snapshot) = setup().await;
-    let mut held = pool.begin().await.unwrap();
-    acquire_locator_lock(&mut held, &old).await.unwrap();
-    let task_pool = pool.clone();
-    let task_new = new.clone();
-    let task = tokio::spawn(async move { promote(&task_pool, &snapshot, &task_new).await });
-    wait_for_locator_wait(&pool, &old).await;
-    let can_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(4913, hashtext($1))")
-        .bind(format!("identity:discord_channel:claude:{TOKEN}:{CHANNEL}"))
-        .fetch_one(&mut *held)
-        .await
-        .unwrap();
-    held.commit().await.unwrap();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(10), task)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        can_lock,
-        "registration must not hold identity while waiting for old locator"
-    );
-    assert_eq!(result.unwrap().session_key, new);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn key_promotion_overlapping_old_hook_is_fenced_after_commit_pg() {
-    let (db, pool, old, new, snapshot) = setup().await;
-    let mut held = pool.begin().await.unwrap();
-    acquire_locator_lock(&mut held, &new).await.unwrap();
-    let task_pool = pool.clone();
-    let task_new = new.clone();
-    let registration = tokio::spawn(async move { promote(&task_pool, &snapshot, &task_new).await });
-    wait_for_locator_wait(&pool, &new).await;
-    let hook_pool = pool.clone();
-    let hook_old = old.clone();
-    let hook = tokio::spawn(async move {
-        upsert_hook_session_terminal_pg(
-            &hook_pool,
-            params_without_nonce(&hook_old),
-            Some(identity()),
-            "old",
-        )
-        .await
-    });
-    wait_for_locator_wait(&pool, &old).await;
-    held.commit().await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        assert_eq!(registration.await.unwrap().unwrap().session_key, new);
-        assert!(hook.await.unwrap().is_err());
-    })
-    .await
-    .unwrap();
-    let current: (String, Option<String>, Option<String>) = sqlx::query_as("SELECT session_key, active_turn_nonce, status FROM sessions WHERE identity_kind = 'discord_channel'").fetch_one(&pool).await.unwrap();
-    assert_eq!(
-        current,
-        (new, Some("new".into()), Some("turn_active".into()))
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn key_promotion_consumes_only_its_new_key_alias_pg() {
-    for foreign in [false, true] {
-        let (db, pool, old, new, snapshot) = setup().await;
-        let owner = if foreign {
-            sqlx::query_scalar("INSERT INTO sessions(session_key, provider, status) VALUES ('other:alias-owner', 'claude', 'idle') RETURNING id")
-                .fetch_one(&pool).await.unwrap()
-        } else {
-            snapshot.id
-        };
-        sqlx::query("INSERT INTO session_key_aliases(session_key, session_id) VALUES ($1, $2)")
-            .bind(&new)
-            .bind(owner)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let before = state(&pool).await;
-        let outcome = promote(&pool, &snapshot, &new).await;
-        if foreign {
-            assert!(outcome.is_err());
-            assert_eq!(state(&pool).await, before);
-        } else {
-            let outcome = outcome.unwrap();
-            let primary: (String, Option<String>) =
-                sqlx::query_as("SELECT session_key, active_turn_nonce FROM sessions WHERE id=$1")
-                    .bind(snapshot.id)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            let old_alias: i64 = sqlx::query_scalar(
-                "SELECT session_id FROM session_key_aliases WHERE session_key=$1",
-            )
-            .bind(&old)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            let new_alias: Option<i64> = sqlx::query_scalar(
-                "SELECT session_id FROM session_key_aliases WHERE session_key=$1",
-            )
-            .bind(&new)
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-            assert_eq!(
-                (primary, old_alias, new_alias, outcome.session_key),
-                ((new.clone(), Some("new".into())), snapshot.id, None, new)
-            );
-        }
-        pool.close().await;
-        db.drop().await;
-    }
 }

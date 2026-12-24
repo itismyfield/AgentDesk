@@ -6,14 +6,10 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::config::RelayVerdictSource;
-use crate::services::discord::outbound::delivery_record::delivery_record_path;
-use crate::services::discord::outbound::receipt_index::{
-    CoverageProvenance, ReceiptIndex, ReceiptIndexRead, read_receipt_index_at,
-};
 use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
-use super::coverage::{CoverageProvenanceCounts, CoverageReport};
+use super::coverage::CoverageReport;
 use super::discovery::TranscriptStat;
 use super::ledger::{
     LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path, read_ledger_snapshot_at,
@@ -222,7 +218,6 @@ pub(in crate::services::discord) enum TranscriptLiveness {
 
 /// The Tier A materials one classification consumes; nothing here opens a file.
 pub(in crate::services::discord) struct ReachabilityInputs<'a> {
-    pub provider: &'a ProviderKind,
     /// The durable ledger for this channel, or `None` when unreadable.
     /// `ledger_present` distinguishes "never written" from "will not parse"
     /// (4987 §-1.4 counterexample 7).
@@ -233,8 +228,6 @@ pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     /// The channel's execution owner; only [`ExecutorWitness::Absent`] can
     /// expire a ledger.
     pub executor: ExecutorWitness,
-    /// The receipt projection read.
-    pub receipts: &'a ReceiptIndexRead,
     pub transcript: TranscriptLiveness,
     /// The bounded per-tick read did not see the whole tail.
     pub read_truncated: bool,
@@ -246,80 +239,8 @@ pub(in crate::services::discord) struct ReachabilityInputs<'a> {
     pub process_started_at_epoch_ms: u64,
 }
 
-/// What the coverage sweep could and could not retire.
-struct CoverageSweep {
-    provenance: CoverageProvenanceCounts,
-    /// Ages of obligations no receipt and no frontier covers.
-    uncovered_ages_secs: Vec<u64>,
-    /// Ages of obligations that ARE covered, but under a generation key with no
-    /// additional witness. See [`classify_with_coverage`].
-    unproven_ages_secs: Vec<u64>,
-    /// The oldest obligation that could not be retired, whatever the reason.
-    oldest_first_observed_at_epoch_ms: Option<u64>,
-}
-
 pub(super) fn age_secs(now_epoch_ms: u64, first_observed_at_epoch_ms: u64) -> u64 {
     now_epoch_ms.saturating_sub(first_observed_at_epoch_ms) / 1_000
-}
-
-/// Sweep the live obligations against the receipt projection. The index is
-/// clamped to the transcript EOF first (a stale-high frontier would otherwise
-/// retire byte ranges that no longer exist). `generation_proven` splits
-/// covered obligations in two: a bump failure can let a new incarnation
-/// publish its predecessor's `generation_mtime_ns`, so the spawn-nonce
-/// witness decides retirable vs. held; [`classify_with_coverage`] caps what a
-/// held obligation produces.
-fn sweep_coverage(
-    obligations: &[LedgerObligation],
-    index: Option<ReceiptIndex>,
-    provider: &ProviderKind,
-    tmux_session_name: &str,
-    generation_mtime_ns: i64,
-    generation_proven: bool,
-    now_epoch_ms: u64,
-) -> CoverageSweep {
-    let mut sweep = CoverageSweep {
-        provenance: CoverageProvenanceCounts::default(),
-        uncovered_ages_secs: Vec::new(),
-        unproven_ages_secs: Vec::new(),
-        oldest_first_observed_at_epoch_ms: None,
-    };
-    for obligation in obligations {
-        let provenance = index.as_ref().and_then(|index| {
-            index.coverage_provenance(
-                provider,
-                tmux_session_name,
-                generation_mtime_ns,
-                (obligation.start, obligation.end),
-            )
-        });
-        match provenance {
-            Some(CoverageProvenance::ExactReceipt) => sweep.provenance.exact_receipt_ranges += 1,
-            Some(CoverageProvenance::FrontierPrefix) => {
-                sweep.provenance.frontier_prefix_ranges += 1
-            }
-            Some(CoverageProvenance::Mixed) => sweep.provenance.mixed_ranges += 1,
-            None => {}
-        }
-        let covered = provenance.is_some();
-        if covered && generation_proven {
-            continue;
-        }
-        let age = age_secs(now_epoch_ms, obligation.first_observed_at_epoch_ms);
-        if covered {
-            sweep.unproven_ages_secs.push(age);
-        } else {
-            sweep.uncovered_ages_secs.push(age);
-        }
-        sweep.oldest_first_observed_at_epoch_ms = Some(
-            sweep
-                .oldest_first_observed_at_epoch_ms
-                .map_or(obligation.first_observed_at_epoch_ms, |held| {
-                    held.min(obligation.first_observed_at_epoch_ms)
-                }),
-        );
-    }
-    sweep
 }
 
 fn evaluate_reachability(inputs: ReachabilityInputs<'_>) -> (ReachabilityVerdict, CoverageReport) {
@@ -332,9 +253,7 @@ fn classify_with_coverage(
     inputs: ReachabilityInputs<'_>,
     coverage: &mut CoverageReport,
 ) -> ReachabilityVerdict {
-    if matches!(inputs.receipts, ReceiptIndexRead::Unknown(_))
-        || (inputs.ledger.is_none() && inputs.ledger_present)
-    {
+    if inputs.ledger.is_none() && inputs.ledger_present {
         coverage.observation_state = "unreadable";
         // 4987 §-1.4 counterexample 7: a store that exists and won't parse is
         // `Unknown`, never `Unreachable` — coverage is unknown, not absent.
@@ -364,28 +283,11 @@ fn classify_with_coverage(
         return ReachabilityVerdict::unknown(ReachabilityUnknownReason::TranscriptUnresolved, 0);
     };
 
-    let index = match inputs.receipts {
-        ReceiptIndexRead::Ready(index) => Some(index.clone().with_frontier_clamped_to_eof(eof)),
-        // A genuinely absent store covers nothing — not a fault.
-        ReceiptIndexRead::Absent => None,
-        // Already answered above; re-answered rather than `unreachable!` so a
-        // guard reorder costs a conservative verdict, not the polling task.
-        ReceiptIndexRead::Unknown(_) => {
-            return ReachabilityVerdict::unknown(
-                ReachabilityUnknownReason::ReceiptStoreUnreadable,
-                0,
-            );
-        }
-    };
-    let sweep = sweep_coverage(
-        ledger.live_obligations(),
-        index,
-        inputs.provider,
-        &ledger.incarnation.tmux_session_name,
-        ledger.incarnation.generation_mtime_ns,
-        ledger.incarnation.spawn_nonce.is_some(),
-        inputs.now_epoch_ms,
-    );
+    let obligations = ledger.live_obligations();
+    let ages = obligations
+        .iter()
+        .map(|obligation| age_secs(inputs.now_epoch_ms, obligation.first_observed_at_epoch_ms))
+        .collect::<Vec<_>>();
 
     coverage.observation_state = if ledger.cursor_offset > eof || ledger.last_observed_len > eof {
         "unresolved"
@@ -398,18 +300,11 @@ fn classify_with_coverage(
     } else {
         "current"
     };
-    coverage.record(
-        &sweep.uncovered_ages_secs,
-        &sweep.unproven_ages_secs,
-        sweep.provenance.clone(),
-    );
+    coverage.record(&ages);
 
-    let oldest_uncovered = sweep.uncovered_ages_secs.iter().copied().max();
-    let oldest_unproven = sweep.unproven_ages_secs.iter().copied().max();
-    let held_ranges = (sweep.uncovered_ages_secs.len() + sweep.unproven_ages_secs.len()) as u32;
-    let oldest_held = oldest_uncovered.max(oldest_unproven);
+    let held_ranges = ages.len() as u32;
 
-    match oldest_held {
+    match ages.iter().copied().max() {
         // Every obligation retired, or none was ever framed (4987 §4.1); §-1.4
         // gates this on positive alive evidence, not its absence.
         None => {
@@ -438,8 +333,7 @@ fn classify_with_coverage(
             }
         }
         Some(oldest) => {
-            let past_fail = oldest_uncovered.is_some_and(|age| age >= OBLIGATION_FAIL_BOUND_SECS);
-            if !past_fail {
+            if oldest < OBLIGATION_FAIL_BOUND_SECS {
                 ReachabilityVerdict::Degraded {
                     oldest_unsatisfied_age_secs: oldest,
                     uncovered_ranges: held_ranges,
@@ -449,7 +343,7 @@ fn classify_with_coverage(
                 // trace demotes to `TransportUnknown` (4987 §-1.3b); without one
                 // it's the §-1.4 counterexample 2 true positive.
                 match transport_evidence(
-                    &sweep,
+                    obligations,
                     inputs.placeholder_present,
                     inputs.process_started_at_epoch_ms,
                 ) {
@@ -474,13 +368,13 @@ fn classify_with_coverage(
 /// alarm wording. A placeholder is the weaker trace — a turn started, not that
 /// its bytes reached Discord — so it only answers when the boundary doesn't.
 fn transport_evidence(
-    sweep: &CoverageSweep,
+    obligations: &[LedgerObligation],
     placeholder_present: bool,
     process_started_at_epoch_ms: u64,
 ) -> Option<TransportUnknownEvidence> {
-    if sweep
-        .oldest_first_observed_at_epoch_ms
-        .is_some_and(|first_observed| first_observed < process_started_at_epoch_ms)
+    if obligations
+        .iter()
+        .any(|obligation| obligation.first_observed_at_epoch_ms < process_started_at_epoch_ms)
     {
         return Some(TransportUnknownEvidence::RestartBoundaryCrossed);
     }
@@ -590,11 +484,6 @@ pub(in crate::services::discord) fn observe_relay_health(
         .as_deref()
         .map_or((None, false, None), read_ledger_snapshot_at);
 
-    let receipt_path = delivery_record_path(provider, probe.channel_id);
-    let receipts = receipt_path
-        .as_deref()
-        .map_or(ReceiptIndexRead::Absent, read_receipt_index_at);
-
     let transcript = ledger
         .as_ref()
         .map_or(TranscriptLiveness::Unresolved, |ledger| {
@@ -606,12 +495,10 @@ pub(in crate::services::discord) fn observe_relay_health(
         });
 
     let (in_band, coverage) = evaluate_reachability(ReachabilityInputs {
-        provider,
         ledger: ledger.as_ref(),
         ledger_present,
         ledger_observed_at_epoch_ms,
         executor: probe.executor,
-        receipts: &receipts,
         transcript,
         // The observation task records its own truncation in the ledger it
         // writes; this reader doesn't tail, so it has none of its own.
@@ -621,14 +508,13 @@ pub(in crate::services::discord) fn observe_relay_health(
         process_started_at_epoch_ms: probe.process_started_at_epoch_ms,
     });
 
-    let idle = if ledger_path.is_some() && receipt_path.is_some() && receipts.no_pending_delivery()
-    {
+    let idle = if ledger_path.is_some() {
         match in_band.unknown_reason() {
             Some(ReachabilityUnknownReason::NeverObserved) => IdleOutputEvidence::NotObserved,
             Some(ReachabilityUnknownReason::IncarnationNotAliveWitnessed(
                 NotAliveObligationState::NoneOutstanding,
             )) if coverage.observation_state == "current" => {
-                covered_source_for_idle(provider, ledger.as_ref(), transcript, &receipts)
+                covered_source_for_idle(ledger.as_ref(), transcript)
             }
             _ => IdleOutputEvidence::Unproved,
         }
@@ -639,10 +525,8 @@ pub(in crate::services::discord) fn observe_relay_health(
 }
 
 fn covered_source_for_idle(
-    provider: &ProviderKind,
     ledger: Option<&ReachabilityLedger>,
     transcript: TranscriptLiveness,
-    receipts: &ReceiptIndexRead,
 ) -> IdleOutputEvidence {
     let (Some(ledger), TranscriptLiveness::Resolved { eof, .. }) = (ledger, transcript) else {
         return IdleOutputEvidence::Unproved;
@@ -650,10 +534,7 @@ fn covered_source_for_idle(
     if ledger.cursor_offset != eof
         || ledger.last_observed_len != eof
         || ledger.counters.retired_classified_drop != 0
-        || (ledger.bootstrap_offset != 0
-            && !matches!(receipts, ReceiptIndexRead::Ready(index) if index.clone().with_frontier_clamped_to_eof(eof).covers(
-                provider, &ledger.incarnation.tmux_session_name, ledger.incarnation.generation_mtime_ns, (0, ledger.bootstrap_offset),
-            )))
+        || ledger.bootstrap_offset != 0
     {
         return IdleOutputEvidence::Unproved;
     }

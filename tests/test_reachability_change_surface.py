@@ -118,7 +118,7 @@ class ChangeSurfaceOwnershipTest(unittest.TestCase):
     def test_ghost_path_without_a_future_slice_marker_fails(self) -> None:
         surface = GOOD_SURFACE.replace(
             "- companion edits:",
-            "- also: `src/services/discord/outbound/receipt_index.rs`.\n- companion edits:",
+            "- also: `src/services/discord/outbound/planned_missing.rs`.\n- companion edits:",
         )
         with TemporaryDirectory() as tmp:
             violations = GATE.run(_build_root(tmp, surface=surface))
@@ -127,7 +127,7 @@ class ChangeSurfaceOwnershipTest(unittest.TestCase):
     def test_ghost_path_marked_as_a_future_slice_passes(self) -> None:
         surface = GOOD_SURFACE.replace(
             "- companion edits:",
-            "- also: `src/services/discord/outbound/receipt_index.rs`, which is\n"
+            "- also: `src/services/discord/outbound/planned_missing.rs`, which is\n"
             "  not yet on disk (T4-B3).\n- companion edits:",
         )
         with TemporaryDirectory() as tmp:
@@ -136,7 +136,7 @@ class ChangeSurfaceOwnershipTest(unittest.TestCase):
     def test_future_slice_marker_does_not_exempt_an_unmarked_peer_path(self) -> None:
         surface = GOOD_SURFACE.replace(
             "- companion edits:",
-            "- also: `src/services/discord/outbound/receipt_index.rs`, which is\n"
+            "- also: `src/services/discord/outbound/planned_missing.rs`, which is\n"
             "  not yet on disk (T4-B3), and\n"
             "  `src/services/discord/outbound/unrelated_missing.rs`.\n"
             "- companion edits:",

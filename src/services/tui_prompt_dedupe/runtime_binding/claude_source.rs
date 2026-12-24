@@ -179,7 +179,7 @@ impl Candidate<'_> {
             proposal
         });
         let proposal = refreshed.as_ref().or(proposal);
-        let unlogged = AdoptSkip::unlogged(proposal.is_none(), tmux, candidate);
+        let unlogged = proposal.is_none().then_some(AdoptSkip::NoChannel);
         let persist_error = |error| BindingPersistError {
             tmux_session: tmux.to_owned(),
             error,
@@ -201,10 +201,6 @@ impl Candidate<'_> {
                 .map(persist_error);
             false
         };
-        *skip = unlogged;
-        if unlogged == Some(AdoptSkip::ChannelNotRestored) {
-            return false;
-        }
         *skip = Some(AdoptSkip::HistoryUnreadable);
         let (checked, reclaimable) = match self.check_path(current) {
             Err(error) => {

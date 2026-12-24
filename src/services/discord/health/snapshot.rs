@@ -18,9 +18,7 @@ use super::HealthRegistry;
 use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
-use super::reachability::composite::{
-    observe_relay_verdict, reachability_ledger_operand_exists, relay_verdict_source,
-};
+use super::reachability::composite::relay_verdict_source;
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
 use super::redaction;
@@ -84,12 +82,6 @@ pub struct WatcherStateSnapshot {
     /// or for an O-owned channel O's own verdict. See
     /// [`super::transcript_binding_stall::TranscriptBindingStall`].
     pub transcript_binding_stall: &'static str,
-    /// #5464 T5 S5: fresh, read-only ledger verdict computed with this snapshot.
-    /// The field stays live in unit-test builds so consumers and the axis-B
-    /// observer share one snapshot shape; producer wiring has separate coverage.
-    #[cfg(unix)]
-    #[serde(skip)]
-    pub(in crate::services::discord) reachability_observation: Option<(ReachabilityVerdict, i64)>,
     /// #1455: Pure relay-stall classifier output derived from the nested
     /// relay-health snapshot. Read-only diagnostic; no recovery behavior is
     /// triggered from this value.
@@ -97,17 +89,6 @@ pub struct WatcherStateSnapshot {
     /// #1455: Focused relay-health model shared with the detailed health
     /// endpoint and future recovery/UI code.
     pub(in crate::services::discord) relay_health: RelayHealthSnapshot,
-}
-
-impl WatcherStateSnapshot {
-    #[cfg(unix)]
-    pub(in crate::services::discord) fn reachability_observation(
-        &self,
-    ) -> Option<(&ReachabilityVerdict, i64)> {
-        self.reachability_observation
-            .as_ref()
-            .map(|(verdict, observed_at_ms)| (verdict, *observed_at_ms))
-    }
 }
 
 pub(super) fn cell_filter() -> impl Fn(u64) -> bool {
@@ -382,22 +363,6 @@ async fn watcher_state_snapshot_for_shared(
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(channel.get(), &mailbox_snapshot, &session),
     );
-    #[cfg(unix)]
-    let reachability_observation = provider_kind.as_ref().and_then(|provider| {
-        if !reachability_ledger_operand_exists(provider, channel.get()) {
-            return None;
-        }
-        let probe = relay_verdict_probe(
-            Some(provider),
-            channel,
-            &session,
-            detail_executor_witness(tmux_session_alive, authoritative_tmux_session.as_deref()),
-            &relay_health,
-            process_started_at_unix,
-        );
-        let now_epoch_ms = probe.now_epoch_ms.min(i64::MAX as u64) as i64;
-        Some((observe_relay_verdict(probe).in_band().clone(), now_epoch_ms))
-    });
     Some(WatcherStateSnapshot {
         provider: provider_name.to_string(),
         attached: session.attached,
@@ -416,8 +381,6 @@ async fn watcher_state_snapshot_for_shared(
         bound_output_path,
         bound_session_id,
         transcript_binding_stall: transcript_binding_stall.as_str(),
-        #[cfg(unix)]
-        reachability_observation,
         relay_stall_state,
         relay_health,
     })

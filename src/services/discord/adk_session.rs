@@ -9,23 +9,6 @@ use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 
 const SESSION_INFO_MAX_CHARS: usize = 60;
 
-/// Parse `DISPATCH:<uuid> - <title>` format and return the dispatch_id (uuid part).
-pub fn parse_dispatch_id(text: &str) -> Option<String> {
-    // Search each line for "DISPATCH:" prefix (the message may have a
-    // decorative header line like "── implementation dispatch ──" before it).
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("DISPATCH:") {
-            let rest = rest.trim();
-            let id = rest.split_whitespace().next().unwrap_or(rest).trim();
-            if !id.is_empty() {
-                return Some(id.to_string());
-            }
-        }
-    }
-    None
-}
-
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
     super::session_canonical_identity::thread_channel_id(channel_name)
 }
@@ -218,14 +201,6 @@ pub use super::session_status_hook::{
 #[path = "adk_session_selector.rs"]
 mod selector;
 pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
-
-pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
-    if context_window == 0 {
-        return 0;
-    }
-    let percent = ((u128::from(tokens) * 100) / u128::from(context_window)) as u64;
-    percent.min(100)
-}
 
 /// Fetch the stored executable provider session selector from DB for a given session_key.
 /// Prefer the server-resolved `session_id` field: it may distrust a stale
@@ -587,34 +562,6 @@ mod session_key_basis_tests {
             channel_key, snapshot_key,
             "a snapshot turn must derive a session_key distinct from the channel's live session"
         );
-    }
-}
-
-#[cfg(test)]
-mod parse_dispatch_id_tests {
-    use super::parse_dispatch_id;
-
-    #[test]
-    fn parse_dispatch_id_strips_profile_label() {
-        let result = parse_dispatch_id(
-            "DISPATCH:550e8400-e29b-41d4-a716-446655440000 [review] - #2762 Review",
-        );
-        assert_eq!(
-            result,
-            Some("550e8400-e29b-41d4-a716-446655440000".to_string())
-        );
-    }
-}
-
-#[cfg(test)]
-mod context_usage_tests {
-    use super::context_usage_percent;
-
-    #[test]
-    fn context_usage_percent_is_bounded_to_window() {
-        assert_eq!(context_usage_percent(850, 1_000), 85);
-        assert_eq!(context_usage_percent(1_780, 1_000), 100);
-        assert_eq!(context_usage_percent(1, 0), 0);
     }
 }
 

@@ -4,10 +4,8 @@ pub use turn_stop::{
 };
 pub use turn_stop::{PendingQueueView, TurnStopJudgement, TurnStopPort};
 
-pub mod owner_input;
 mod queue_cancel;
 mod resume_runtime;
-mod stale_sweep;
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;
 #[cfg(unix)]
@@ -15,9 +13,3 @@ pub use resume_runtime::{
     HostedResumeError, HostedResumeFuture, HostedResumeRequest, HostedResumeResult,
 };
 pub use resume_runtime::{ResumePorts, ResumeRuntimePort};
-pub use stale_sweep::{AxisBSite, StaleSweepPort};
-
-pub use crate::services::runtime_registry::{
-    OwnerInputRuntimePort, RuntimeRegistryPort, install_runtime_registry_accessor,
-    published_runtime_registry,
-};

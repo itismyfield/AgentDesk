@@ -18,7 +18,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         false,
         Some("manual"),
     );
-    emit_watcher_replaced("Codex", 42, "stale_cancel");
     emit_turn_cancelled(
         Some("Codex"),
         Some(42),
@@ -74,7 +73,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     let events = crate::services::observability::events::test_capture::snapshot();
     for expected in [
         "turn_finished",
-        "watcher_replaced",
         "turn_cancelled",
         "invariant_violation",
         "intake_placeholder_post_failed",

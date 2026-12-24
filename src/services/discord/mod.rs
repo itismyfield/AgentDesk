@@ -26,7 +26,6 @@ pub(crate) mod delegation_card;
 use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
-use adk_discord::services::discord::footer_retirement;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
@@ -149,7 +148,7 @@ use adk_discord::services::discord::herdr_owner_port;
 pub(crate) use adk_discord::services::discord::krx_session_host_test_host;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::krx_tui_o_test_host;
-use adk_discord::services::discord::tui_direct_pending_start;
+use adk_discord::services::discord::turn_retirement;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
