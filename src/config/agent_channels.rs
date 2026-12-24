@@ -231,7 +231,6 @@ impl AgentChannelConfig {
         self.tui_hosting
     }
 
-    /// Raw runtime override for validation and supported runtime selection.
     pub fn runtime_mode_raw(&self) -> Option<String> {
         normalized_channel_value(self.runtime.clone())
     }
