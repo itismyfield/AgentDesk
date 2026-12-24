@@ -657,3 +657,5 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight/replay_hold_tests/routine_presentation_tests.rs src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs src/services/discord/turn_bridge/stream_tick/routine_stream_tests.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/startup.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/auto_queue_eligibility.rs -->

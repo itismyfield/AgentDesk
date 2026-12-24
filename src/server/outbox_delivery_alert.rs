@@ -53,7 +53,6 @@ pub(super) fn note_terminal_outbox_delivery_failure(
             provider: None,
             channel_id,
             card_id: None,
-            dispatch_id: None,
             event_type: "outbox_delivery_failed".to_string(),
             payload: serde_json::json!({
                 "outbox_id": row.id,

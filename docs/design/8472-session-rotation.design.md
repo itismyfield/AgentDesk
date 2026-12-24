@@ -1191,3 +1191,5 @@ rv-i8472-d4(Opus, 기준 `59a4a5d657`, 읽기 전용 적대 리뷰): **P0 0 · P
 - **P2-3** KE 게이트(`exec_ops.rs:494–513`)는 동기 rquickjs `Function` 안에 있어, §7.1의 "lock → 재확인 → permit → 송신" 임계 구간을 두려면 admission port가 동기·블로킹이어야 한다. async 락·Owner 조회의 블로킹 호출은 교착 위험. I10 수용 시험에 실행 문맥을 명시하도록 권고.
 - **P2-4** PG `active_rotation_op` 표식의 해제 행동이 §2.3·§12.4에 없다(`ClaimRotationRow`만 있음). Done·Release 뒤 해제 순서와 crash 처분이 §8.6에 없고, 소유 노드가 Owner 상태를 잃으면 다른 노드 입력이 계속 막힌다. 해제 행동을 넣고 `BarrierReleases`가 표식까지 포함하는지 확인하도록 권고.
 - **P2-5** §0의 "transcript_rotation 서비스 모듈은 cfg(test)" 서술이 부정확하다. `eligibility`·`schedules`는 운영 빌드에 컴파일되고 cfg(test)는 `rotation_tests`뿐이다(운영 호출처는 없음). 결론에는 영향 없음.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

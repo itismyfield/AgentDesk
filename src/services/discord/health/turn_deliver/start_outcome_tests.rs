@@ -36,14 +36,6 @@ impl DeliveryPorts for OutcomePorts {
             Ok("new-admission-must-not-be-created".into())
         })
     }
-
-    fn inject_mode(&self) -> InjectMode {
-        InjectMode::Off
-    }
-
-    fn try_inject(&self) -> BoxFuture<'_, InjectAttempt> {
-        Box::pin(async move { panic!("injection is disabled") })
-    }
 }
 
 fn ports(outcome: router::HeadlessTurnStartOutcome, retry: bool) -> OutcomePorts {

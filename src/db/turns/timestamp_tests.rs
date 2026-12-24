@@ -51,7 +51,6 @@ async fn utc_session_preserves_turn_instants_pg() {
         agent_id: None,
         provider: None,
         session_id: None,
-        dispatch_id: None,
         started_at: None,
         finished_at: None,
         duration_ms: None,

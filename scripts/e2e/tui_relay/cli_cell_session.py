@@ -116,7 +116,7 @@ def _thread_runtime(driver, context, thread, original, early, late):
         or session.get("resolved_thread_channel_id") != thread
         or session.get("thread_channel_id") != thread or session.get("provider") != provider
         or session.get("instance_id") != context.instance_id or session.get("agent_id") != context.to_agent
-        or session.get("active_dispatch_id") is not None or not session.get("id")
+        or not session.get("id")
         or session.get("status") in {"disconnected", "aborted"}
     ):
         raise SessionEvidenceError("force-kill target is not a distinct primary session scoped to this instance and thread")

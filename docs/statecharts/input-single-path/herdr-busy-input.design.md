@@ -358,3 +358,5 @@ B안(등록 전 hook과 이후 Stat의 durable 관계를 producer에 새로 보�
 A안 크기 승인은 ownS2+675 + S1+162에 +40~70을 더한 +877~907 예상이다(`CAP_MARGIN i8114 907/850`). +935(기존+850의10%)를 넘으면 PLAN_READY에서 멈춘다. 최종 실제 cap·Rust RED/GREEN·뮤턴트·static gate는 구현 레인의 별도 보고서가 맡는다.
 
 새 [cold Idle 모델 보고서](herdr-cold-idle.report.md)는 pin0+후속hook0의 Before/Fixed 진행, Busy/Unknown/nonce/target 보류, same front/generation 재관측과 stale Proof/current 거절을 검사한다. 기존60cfg와 expected RED27은 바꾸지 않는다. 모델은 Rust 실행 성공을 뜻하지 않으며, 실제 cold/late/회복 시험의 동일 원문·키수·정산 증거가 필요하다.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs src/services/discord/queue_io/queued_head_inject.rs src/services/discord/health/turn_deliver/inject/herdr.rs -->

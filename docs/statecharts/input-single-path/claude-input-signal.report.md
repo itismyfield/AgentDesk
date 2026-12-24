@@ -142,3 +142,5 @@ TLC 1.7.4, `scripts/ci/statecharts_tlc.py`: 16개 모두 기대와 같다. 바�
 - 15초가 지난 뒤에야 적히는 기록은 이미 미전달로 알린 뒤다. 모델은 시간을 다루지 않고, 기록이 끝내 오지 않는 경우만 알린다.
 - 답이 나오기 전에 멈추면 Claude가 그 글을 입력창에 되돌려 놓는다. 멈춘 뒤 0.5초에 한 번 비운다. 그보다 늦게 돌아왔으면 다음 글과 섞일 수 있다. 모델은 이 경합을 다루지 않는다.
 - dcserver가 다시 뜬 뒤 사람이 직접 친 글은 transcript에 적히기 전까지 보이지 않는다. 그 사이에 넣은 글은 그 턴의 대기열로 들어간다(실측에서 잃지 않았다).
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs -->

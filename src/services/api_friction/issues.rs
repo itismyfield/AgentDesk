@@ -198,9 +198,6 @@ fn build_issue_body_from_evidence(
                 (None, _, Some(card_id)) => parts.push(format!("card {card_id}")),
                 (None, _, None) => {}
             }
-            if let Some(dispatch_id) = item.dispatch_id.as_deref() {
-                parts.push(format!("dispatch {dispatch_id}"));
-            }
             if parts.is_empty() {
                 parts.push("runtime observation".to_string());
             }
@@ -222,7 +219,6 @@ struct PatternEvidence {
     repo_id: Option<String>,
     issue_number: Option<i64>,
     card_id: Option<String>,
-    dispatch_id: Option<String>,
     summary: String,
 }
 
@@ -231,7 +227,7 @@ async fn load_pattern_evidence_pg(
     fingerprint: &str,
 ) -> Result<Vec<PatternEvidence>, String> {
     sqlx::query_as(
-        "SELECT repo_id, github_issue_number::BIGINT AS issue_number, card_id, dispatch_id, summary
+        "SELECT repo_id, github_issue_number::BIGINT AS issue_number, card_id, summary
          FROM api_friction_events
          WHERE fingerprint = $1
          ORDER BY created_at DESC, id DESC
@@ -443,21 +439,18 @@ mod tests {
                     repo_id: Some("itismyfield/AgentDesk".to_string()),
                     issue_number: Some(1835),
                     card_id: Some("card-ignored-when-repo-present".to_string()),
-                    dispatch_id: Some("dispatch-1".to_string()),
                     summary: "repo issue evidence".to_string(),
                 },
                 PatternEvidence {
                     repo_id: None,
                     issue_number: None,
                     card_id: Some("card-1".to_string()),
-                    dispatch_id: Some("dispatch-2".to_string()),
                     summary: "card evidence".to_string(),
                 },
                 PatternEvidence {
                     repo_id: None,
                     issue_number: None,
                     card_id: None,
-                    dispatch_id: None,
                     summary: "runtime evidence".to_string(),
                 },
             ],
@@ -465,10 +458,8 @@ mod tests {
 
         assert!(body.contains("- Docs category: `kanban`"));
         assert!(body.contains("- Latest task: latest task"));
-        assert!(
-            body.contains("- itismyfield/AgentDesk#1835, dispatch dispatch-1: repo issue evidence")
-        );
-        assert!(body.contains("- card card-1, dispatch dispatch-2: card evidence"));
+        assert!(body.contains("- itismyfield/AgentDesk#1835: repo issue evidence"));
+        assert!(body.contains("- card card-1: card evidence"));
         assert!(body.contains("- runtime observation: runtime evidence"));
     }
 }

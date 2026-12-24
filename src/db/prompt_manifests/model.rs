@@ -52,7 +52,6 @@ pub struct PromptManifest {
     pub created_at: Option<DateTime<Utc>>,
     pub turn_id: String,
     pub channel_id: String,
-    pub dispatch_id: Option<String>,
     pub profile: Option<String>,
     #[serde(default)]
     pub total_input_bytes: i64,

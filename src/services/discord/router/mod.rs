@@ -52,7 +52,3 @@ pub(super) use turn_start::reserve_headless_turn;
 pub(crate) use turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
-
-// Re-export items used across submodules
-
-pub(in crate::services::discord) use intake_gate::busy_inject::queued_head_covers as queued_head_inject_covers;

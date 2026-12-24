@@ -39,7 +39,6 @@ fn safety_gate(response: &Value) -> &'static str {
         Some("mailbox_not_found") => "mailbox_not_found",
         Some("expected_evidence_mismatch") => "expected_evidence_mismatch",
         Some("queue_not_empty") => "queue_not_empty",
-        Some("active_dispatch_present") => "active_dispatch_present",
         Some("tmux_present") => "tmux_present",
         Some("no_live_work_evidence") => "no_live_work_evidence",
         Some("tmux_ready_for_input_no_unsent_output") => "tmux_ready_for_input_no_unsent_output",

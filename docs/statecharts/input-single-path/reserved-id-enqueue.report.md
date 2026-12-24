@@ -100,3 +100,5 @@ The existing catch-up known-id union (`recovery_known_ids.rs:98`), queue backsto
 wakeup/injection rather than only enqueue admission, so they are not redundant
 with the new guard. No cleanup authority, retry timer, format or Held transition
 was added or removed.
+
+<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/catch_up_race.rs -->

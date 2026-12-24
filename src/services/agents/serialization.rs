@@ -22,7 +22,6 @@ pub struct DispatchedSessionView {
     pub agent_id: Option<String>,
     pub provider: Option<String>,
     pub status: String,
-    pub active_dispatch_id: Option<String>,
     pub model: Option<String>,
     pub tokens: i64,
     pub cwd: Option<String>,

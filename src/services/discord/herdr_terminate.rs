@@ -1199,7 +1199,6 @@ async fn idle_channel_expired(
         };
         if !expired
             || snapshot.pending_user_dispatch.is_some()
-            || snapshot.clear_takes_injection_reservation
             || snapshot.v2_queue.is_some_and(|(depth, _)| depth != 0)
             || !snapshot.intervention_queue.is_empty()
             || snapshot.recovery_started_at.is_some()

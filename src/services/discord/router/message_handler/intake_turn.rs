@@ -743,7 +743,6 @@ pub(super) async fn handle_text_message(
             // #4658: intake (live user) turns are never scheduled-snapshot turns.
             false,
             dispatch_profile,
-            None,
             codex_fallback || agy_resume.is_some(),
         )
         .await;
@@ -976,7 +975,6 @@ pub(super) async fn handle_text_message(
             channel_id,
             &turn_id,
             adk_session_key.as_deref(),
-            None,
             ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
