@@ -20,7 +20,7 @@ pub struct Evidence {
     pub closer_range: Option<(u64, u64)>,
     pub disposition: Disposition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) transcript_end: Option<u64>,
+    pub transcript_end: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) supersedes: Option<super::barrier::Supersession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

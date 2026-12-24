@@ -105,7 +105,7 @@ pub(super) fn exact_body(value: &Value) -> Option<String> {
 }
 
 #[cfg(unix)]
-pub(crate) fn receipt_input(value: &Value) -> Option<String> {
+pub fn receipt_input(value: &Value) -> Option<String> {
     if value["type"] == "response_item" && value["payload"]["role"] == "user" {
         codex::message_text(&value["payload"]["content"])
     } else {
