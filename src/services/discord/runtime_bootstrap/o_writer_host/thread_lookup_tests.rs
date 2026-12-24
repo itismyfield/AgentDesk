@@ -169,6 +169,44 @@ async fn i10742_many_thread_boot_stays_under_one_discord_request_cap() {
 }
 
 #[tokio::test]
+async fn i10742_late_wakeup_keeps_discord_request_starts_spaced() {
+    let (http, load) = slow_discord().await;
+    let reads = (1..=6).map(|channel| {
+        let http = &http;
+        admitted(async move {
+            let started = std::time::Instant::now();
+            http.get_channel(ChannelId::new(channel)).await.unwrap();
+            started
+        })
+    });
+    let batch = futures::future::join_all(reads);
+    tokio::pin!(batch);
+    assert!(futures::poll!(&mut batch).is_pending());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut starts = batch.await;
+
+    assert_eq!(load.lock().unwrap().arrivals.len(), 6);
+    starts.sort_unstable();
+    for pair in starts.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= Duration::from_millis(24), "request gap={gap:?}");
+    }
+}
+
+#[tokio::test]
+async fn i10742_a_request_that_is_not_polled_does_not_stop_the_others() {
+    let held = futures::future::join_all((0..2).map(|_| admitted(async {})));
+    tokio::pin!(held);
+    assert!(futures::poll!(&mut held).is_pending());
+    let other = tokio::time::timeout(Duration::from_secs(2), admitted(async {})).await;
+    assert!(
+        other.is_ok(),
+        "an unpolled request stopped every other Discord request"
+    );
+    held.await;
+}
+
+#[tokio::test]
 async fn i10742_agy_permission_checks_count_each_discord_request() {
     use crate::services::tui_o::writer::{agy_delivery::Transport, confirm};
 
