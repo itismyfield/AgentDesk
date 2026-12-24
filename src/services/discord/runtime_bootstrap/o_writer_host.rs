@@ -111,13 +111,7 @@ impl GatewayHost {
     }
 }
 
-pub(in crate::services::discord) fn local_custody(
-    channel: u64,
-    provider: ShadowProvider,
-) -> Result<Custody, String> {
-    if provider == ShadowProvider::Antigravity {
-        return Err("agy uses committed spool custody".into());
-    }
+pub(in crate::services::discord) fn local_custody(channel: u64) -> Result<Custody, String> {
     #[cfg(test)]
     {
         use crate::services::tui_o::writer::activation::test_hook;
@@ -194,7 +188,6 @@ impl HostIo for GatewayHost {
         let provider = match provider {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return None,
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -249,9 +242,7 @@ impl HostIo for GatewayHost {
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
-        if provider != ShadowProvider::Antigravity
-            && self.shared.restart.native_channel_owners.get().is_some()
-        {
+        if self.shared.restart.native_channel_owners.get().is_some() {
             return Some(
                 adk_discord::services::discord::turn_finalizer::active_supply::port(
                     channel,
@@ -356,8 +347,8 @@ impl HostIo for GatewayHost {
         self.fence(channel, true).await
     }
 
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        local_custody(channel, provider)
+    fn local_custody(&self, channel: u64, _provider: ShadowProvider) -> Result<Custody, String> {
+        local_custody(channel)
     }
 
     /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
@@ -411,7 +402,6 @@ impl HostIo for GatewayHost {
         let provider = match provider {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return,
         };
         super::super::queue_io::schedule_writer_ready_queue_kick(
             self.shared.clone(),

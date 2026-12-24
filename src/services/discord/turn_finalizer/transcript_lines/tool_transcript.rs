@@ -3,6 +3,7 @@ use super::{
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
+use crate::services::tui_o::writer::ReplCalls;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -81,17 +82,22 @@ struct ToolTimes(BTreeMap<String, (Option<DateTime<Utc>>, Option<u64>)>);
 
 impl ToolTimes {
     fn observe(&mut self, record: &Value) {
-        for block in blocks(record).filter(|block| block["type"] == "tool_use") {
-            if let Some(span) = tool_id(&block["id"]) {
-                self.0
-                    .entry(span.to_owned())
-                    .and_modify(|times| *times = (None, None))
-                    .or_insert_with(|| (claude_transcript_line_timestamp(record), None));
+        if record["type"] == "assistant" {
+            let called =
+                claude_transcript_line_timestamp(record).filter(|_| record["isVirtual"] != true);
+            for block in blocks(record).filter(|block| block["type"] == "tool_use") {
+                if let Some(span) = tool_id(&block["id"]) {
+                    self.0
+                        .entry(span.to_owned())
+                        .and_modify(|times| *times = (None, None))
+                        .or_insert((called, None));
+                }
             }
-        }
-        for (span, _) in tool_results(record) {
-            if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
-                *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
+        } else if record["type"] == "user" {
+            for (span, _) in tool_results(record) {
+                if let Some((called @ Some(_), ran)) = self.0.get_mut(span) {
+                    *ran = offset_ms(called.take(), record).and_then(|ms| u64::try_from(ms).ok());
+                }
             }
         }
     }
@@ -115,6 +121,7 @@ struct ClaudeTools {
     calls: BTreeMap<String, AgentCall>,
     other_origins: BTreeMap<String, Option<String>>,
     times: ToolTimes,
+    repl_calls: ReplCalls,
     inline: Vec<(Option<String>, SessionTranscriptEvent)>,
 }
 
@@ -374,6 +381,7 @@ impl ClaudeTools {
         }
         self.through = self.through.max(claude_transcript_line_timestamp(record));
         self.times.observe(record);
+        self.repl_calls.observe(record);
         if record["type"] == "user" {
             self.observe_results(record);
         }
@@ -586,6 +594,7 @@ impl WatcherToolState {
             calls: BTreeMap::new(),
             other_origins: BTreeMap::new(),
             times: ToolTimes::default(),
+            repl_calls: ReplCalls::default(),
             inline: Vec::new(),
         };
         Self {
@@ -689,6 +698,7 @@ impl WatcherToolState {
             if let Some(tools) = run.claude.as_mut()
                 && let Some(span) = tool_id(&block["id"])
             {
+                event.parent_span_id = tools.repl_calls.parent(span);
                 tools.observe_call(span, record, matches!(name, "Agent" | "Task"));
             }
         }

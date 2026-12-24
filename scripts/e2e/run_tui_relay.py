@@ -1317,8 +1317,8 @@ def build_provider_hold_prompt(params: Any, *, scenario_id: str) -> str:
     return (
         f"E2E {scenario_id} stop-mid-turn cancellation fixture.\n\n"
         "Follow these steps exactly:\n"
-        f"1. First, emit assistant text containing exactly one line: {ok_marker}\n"
-        "2. Immediately after that line, use your normal shell/terminal command tool to run:\n"
+        f"1. Before any tool call, write this exact line as visible reply text: {ok_marker}\n"
+        "2. Only after that line is written, in the same turn, use your normal shell/terminal command tool to run:\n"
         f"   python3 -c \"import time; time.sleep({hold_seconds})\"\n"
         f"3. Do not write, echo, quote, or mention {late_marker} before the command returns.\n"
         f"4. Only if the turn is still running after the command returns, send exactly: {late_marker}\n\n"

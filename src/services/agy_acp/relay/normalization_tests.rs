@@ -147,8 +147,7 @@ pub(crate) fn repeated_image_reads(png: &[u8]) -> TurnOutput {
 #[test]
 fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
     use crate::services::discord::outbound::image_format::MAX_IMAGE_BYTES;
-    use crate::services::tui_o::shadow::ShadowProvider;
-    use crate::services::tui_o::writer::tool_images::{ImageBody, extract};
+    use crate::services::tui_o::writer::tool_images::{ImageBody, recorded};
 
     let mut log = Recording::new();
     let root = log._tmp.path();
@@ -191,8 +190,9 @@ fn agy_completed_read_retains_only_valid_images_after_journal_reopen() {
     let end = journal.durable_end().unwrap();
     let mut images = Vec::new();
     while let Some(entry) = journal.next_until(end).unwrap() {
-        let row = serde_json::to_value(entry.record).unwrap();
-        images.extend(extract(ShadowProvider::Antigravity, &row));
+        if let Record::Inbound { tool_images, .. } = entry.record {
+            images.extend(recorded(&tool_images));
+        }
     }
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].call_id, "picture");

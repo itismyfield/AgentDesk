@@ -48,7 +48,6 @@ pub(crate) enum ImageBody {
 /// One image block of a tool result; `index` counts image blocks within that result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolImage {
-    /// Claude's `tool_use_id` or Codex's `call_id`.
     pub(crate) call_id: String,
     pub(crate) index: usize,
     pub(crate) body: ImageBody,
@@ -59,18 +58,27 @@ pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage
     let results = match provider {
         ShadowProvider::Claude => claude_results(record),
         ShadowProvider::Codex => codex_result(record).into_iter().collect(),
-        ShadowProvider::Antigravity => {
-            let result = &record["tool_images"];
-            images_of(
-                str_at(result, "call_id"),
-                result.get("content"),
-                "image",
-                |part| inline(str_at(part, "media_type"), str_at(part, "data")),
-            )
-            .into_iter()
-            .collect()
-        }
     };
+    numbered(results)
+}
+
+pub(crate) fn recorded(result: &Value) -> Vec<ToolImage> {
+    numbered(images_of(
+        str_at(result, "call_id"),
+        result.get("content"),
+        "image",
+        |part| inline(str_at(part, "media_type"), str_at(part, "data")),
+    ))
+}
+
+pub(super) fn image_label(media_type: &str, sha256: &str) -> Option<(String, String)> {
+    let ext = media_type.strip_prefix("image/")?;
+    let filename = format!("{}.{ext}", &sha256[..12]);
+    let payload = format!("-# 🖼️ {filename}");
+    Some((filename, payload))
+}
+
+fn numbered<'a>(results: impl IntoIterator<Item = (&'a str, Vec<ImageBody>)>) -> Vec<ToolImage> {
     let images = results.into_iter().flat_map(|(call_id, bodies)| {
         bodies
             .into_iter()

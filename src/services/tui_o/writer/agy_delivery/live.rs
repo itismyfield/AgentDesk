@@ -1206,8 +1206,7 @@ pub(super) fn visible_cards(
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
     };
     let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
-    use super::super::pieces::{Derived, image_work};
-    use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+    use super::super::tool_images::{ImageBody, image_label};
     let mut visible = Vec::new();
     for activity in cards {
         let RenderedActivity {
@@ -1231,14 +1230,15 @@ pub(super) fn visible_cards(
             continue;
         };
         for (index, image) in output.tools[id].images.iter().enumerate() {
-            let result = UnitKey {
-                channel_id: channel,
-                provider: ShadowProvider::Antigravity,
-                native_key: id.clone(),
-                kind: UnitKind::ToolResult,
-            };
-            let Some(Derived::Image(work, file)) = image_work(&result, image.body.clone(), None)
+            let ImageBody::Inline {
+                media_type,
+                sha256,
+                bytes,
+            } = &image.body
             else {
+                continue;
+            };
+            let Some((filename, payload)) = image_label(media_type, sha256) else {
                 continue;
             };
             visible.push(VisibleCard {
@@ -1248,12 +1248,12 @@ pub(super) fn visible_cards(
                     ordinal,
                     piece: index + 1,
                     body_offset,
-                    payload: work.payload,
+                    payload,
                 },
                 image: Some(CardImage {
-                    key: work.unit_key.native_key,
-                    filename: file.filename.clone(),
-                    data: STANDARD.encode(&file.bytes),
+                    key: sha256.clone(),
+                    filename,
+                    data: STANDARD.encode(bytes),
                 }),
             });
         }
