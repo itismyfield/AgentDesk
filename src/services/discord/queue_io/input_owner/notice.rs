@@ -1,7 +1,6 @@
 //! Each retained or refused original owes one outbox notice; a local submit or a missing receipt
 //! owes none.
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::queued_head::v2_types::RESTART_KEYED_NOTICE;
 use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -45,22 +44,6 @@ pub async fn drain(
     finish(pool, handle, provider, channel, &batch, http.as_deref()).await
 }
 
-pub async fn retry_keyed(
-    pool: &sqlx::PgPool,
-    handle: &ChannelMailboxHandle,
-    provider: &str,
-    channel: u64,
-    http: Option<&Http>,
-) -> Result<usize, String> {
-    let held =
-        crate::services::discord::decision_drain::settle_channel(pool, handle, channel).await;
-    let mut batch = owed(handle, held).await?;
-    batch
-        .1
-        .retain(|entry| entry["notice"]["kind"] == RESTART_KEYED_NOTICE);
-    finish(pool, handle, provider, channel, &batch, http).await
-}
-
 /// The namespace and every retained or refused entry whose notice is still owed, except those
 /// of the originals `held` names.
 async fn owed(
@@ -83,8 +66,7 @@ async fn owed(
                 .flat_map(|kept| state[kept].as_array().into_iter().flatten());
             let owed = entries
                 .filter(|entry| {
-                    (entry["disposition"] != "native_held"
-                        || entry["notice"]["kind"] == RESTART_KEYED_NOTICE)
+                    entry["notice"]["kind"] != ""
                         && entry["notice"]["enqueued"] != true
                         && !withheld(entry)
                 })
@@ -121,18 +103,12 @@ async fn finish(
                     .await?;
                 continue;
             }
-            let restart_keyed = entry["notice"]["kind"] == RESTART_KEYED_NOTICE;
             let input = &entry["input"];
             let key = json!({"identity": input["identity"], "attempt": input["attempt"]});
             handle
                 .v2_request(move |slot| {
                     let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
-                    let owner = slot.as_mut().ok_or("no input owner")?;
-                    if restart_keyed {
-                        owner.restart_notice_enqueued(&key)
-                    } else {
-                        owner.notice_enqueued(&key)
-                    }
+                    slot.as_mut().ok_or("no input owner")?.notice_enqueued(&key)
                 })
                 .await?;
         }
