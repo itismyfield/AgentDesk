@@ -78,6 +78,14 @@
       ]
     },
     {
+      "path": "src/services/discord/catch_up/recovery.rs",
+      "decides": "whether a source may be recovered, replayed or used to advance the checkpoint in either scan",
+      "guards": [
+        "entry_test:services::discord::catch_up::classification_order_tests::queue_membership_alone_does_not_advance_the_phase2_checkpoint",
+        "entry_test:services::discord::catch_up::classification_order_tests::injected_catch_up_tests::both_phases_refresh_custody_without_replaying_an_answered_command"
+      ]
+    },
+    {
       "path": "src/services/discord/turn_finalizer/episode.rs",
       "decides": "that a finalized turn finishes its own mailbox episode and no other",
       "guards": [

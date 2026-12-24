@@ -119,13 +119,17 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     config.cluster.gateway_preferred_instance_id = Some("gateway".into());
     config.agents[0].o_home = Some("worker".into());
     let root = tempfile::tempdir().unwrap();
-    store(root.path(), &init(43, Some(42)));
+    let child = 8_734_005;
+    store(root.path(), &init(child, Some(42)));
     let validated = BootChannels::validate(&config).unwrap();
     let foreign = seeded_from_store(validated, &config, Some(root.path())).unwrap();
-    assert!(foreign.foreign_stores.contains(&43));
+    let halted = format!("tui_o:halted:{child}");
+    assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
+    foreign.install_execution(child, None);
+    assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));
     assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
     let forced = test_override::force_boot(foreign.clone());
-    for id in [43, 45] {
+    for id in [child, 45] {
         assert_eq!(foreign.writer_policy_channel(id), 42);
         assert_eq!(foreign.kind(id), Some(ClaudeTui));
         assert!(foreign.proactive_channels().contains(&id));
