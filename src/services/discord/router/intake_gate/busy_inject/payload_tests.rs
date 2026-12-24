@@ -144,13 +144,13 @@ pub(in crate::services::discord::router) async fn steer_bot(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     id: u64,
-) {
+) -> Box<serenity::Message> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let mock = discord_mock::DiscordMockState::new();
     mock.allow_guild_channel(channel.get(), "agy-fixture");
     let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let mut bot = message(channel.get(), "bot update", 0);
+    let mut bot = Box::new(message(channel.get(), "bot update", 0));
     bot.id = MessageId::new(id);
     bot.author.bot = true;
     let input = live(&bot, &[]);
@@ -166,4 +166,5 @@ pub(in crate::services::discord::router) async fn steer_bot(
     assert!(snapshot.intervention_queue.is_empty());
     assert!(mock.written_texts().is_empty());
     server.abort();
+    bot
 }

@@ -542,7 +542,8 @@ impl<'a> LiveReplay<'a> {
             .chain([full.len()])
         {
             if end > start {
-                let (part, removed) = render_speech(&prompt.output, &full[start..end]);
+                let (part, removed) =
+                    render_speech(&prompt.output, &prompt.output.reply_text(start, end));
                 body.push_str(&part);
                 stripped |= removed;
                 start = end;

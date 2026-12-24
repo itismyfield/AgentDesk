@@ -471,12 +471,19 @@ impl Owner {
 }
 
 /// Records an injected message in the provider file; a failure only loses replay protection.
-async fn record_terminal(
+pub(in crate::services::discord) async fn record_observed(
     provider: &ProviderKind,
     channel: ChannelId,
     message: MessageId,
-    outcome: InjectionOutcome,
 ) {
+    let outcome = InjectionOutcome::Observed;
+    inject_disposition::note_terminal(
+        provider,
+        channel,
+        Some(message),
+        outcome,
+        std::time::Instant::now(),
+    );
     let (provider, now_ms) = (provider.clone(), chrono::Utc::now().timestamp_millis());
     let record =
         move || inject_disposition::record_terminal(&provider, channel, message, outcome, now_ms);
