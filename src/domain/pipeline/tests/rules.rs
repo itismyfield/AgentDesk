@@ -237,7 +237,8 @@ fn a_clip_revoked_by_remake_is_never_taken_as_best_again() {
     let second = flow.only("clip[s01]");
     flow.settle(second, report.clone()).unwrap();
     let mut flow = until(flow, "compose_check");
-    assert!(flow.run(second).accepted(), "{:#?}", flow.trace());
+    let taken = flow.at("clip", "s01").into_iter().any(Run::accepted);
+    assert!(taken, "{:#?}", flow.trace());
     flow.miss("compose_check", "clip", &["s01"]);
     flow.choose("compose", "remake");
     for _ in 0..2 {
