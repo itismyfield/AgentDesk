@@ -644,7 +644,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub fn with_native_inputs(mut self, enabled: bool) -> Self {
-        if enabled && self.provider != crate::services::tui_o::shadow::ShadowProvider::Antigravity {
+        if enabled {
             self.native = Some(NativeSources::default());
         }
         self
