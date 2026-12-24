@@ -291,6 +291,7 @@ async fn recovered_delivery_ids(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
+    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     use discord::runtime_bootstrap::{register_candidates, restore_queued_and_inflight_for_tests};
     use discord::shared_state::RestartWork;
     use tokio::sync::oneshot;
@@ -306,13 +307,17 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     let slow = ChannelId::new(7_800_110);
     let active = ChannelId::new(7_800_112);
     let recent = ChannelId::new(7_800_114);
+    let front = ChannelId::new(7_800_116);
+    let front_checkpoint = id(1, 120);
     let (slow_checkpoint, slow_old, slow_missed, slow_live) =
-        (id(1, 950), id(2, 250), id(3, 150), id(4, 30));
-    let (active_checkpoint, active_old, active_missed, active_live) =
         (id(1, 420), id(2, 200), id(3, 100), id(4, 10));
+    let (active_checkpoint, active_old, active_missed, active_live) =
+        (id(1, 950), id(2, 250), id(3, 150), id(4, 30));
     fx.seed_checkpoint(slow, slow_checkpoint);
     fx.seed_checkpoint(active, active_checkpoint);
     fx.shared.last_message_ids.insert(recent, id(5, 2).get());
+    fx.seed_checkpoint(front, front_checkpoint);
+    write_v2_queue(&fx, front, id(2, 90));
     write_v2_queue(&fx, slow, slow_old);
     write_v2_queue(&fx, active, active_old);
     discord::agentdesk_config::write_bindings_for_test(
@@ -326,6 +331,8 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     let (active_hook, mut active_deliveries, active_history_owner) =
         recording_boot_delivery(&fx.shared, active);
     let (slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&fx.shared, slow);
+    assert!(set_owner_wake_for_tests(front, Some(Arc::new(|| {}))).is_none());
+    let front_hook = RecoveryWakeHook(front);
     fx.shared
         .restart
         .reconcile_done
@@ -350,6 +357,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
                 human(slow, slow_live),
             ],
         )
+        .with_history(front, vec![own_reply(front, front_checkpoint)])
         .with_history(recent, vec![own_reply(recent, id(1, 900))]);
     let shared = fx.shared.clone();
     *api.before_scan.lock().unwrap() = Some(Box::pin(async move {
@@ -401,10 +409,13 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     tokio::pin!(recovery);
     let verify = async {
         at_barrier.await.unwrap();
-        assert_eq!(api.fetch_log().first().map(|entry| entry.0), Some(active));
+        assert_eq!(api.fetch_log().first().map(|entry| entry.0), Some(front));
+        assert!(
+            !fx.shared.channel_restart_recovery_pending(active),
+            "live input during the scan must release its channel before the slow peer"
+        );
         assert!(active_history_owner.load(Ordering::Acquire));
         assert!(!fx.shared.restart.reconcile_done.load(Ordering::Acquire));
-        assert!(!fx.shared.channel_restart_recovery_pending(active));
         assert!(!ingress::restart_held(&fx.shared, active));
         assert!(fx.shared.channel_restart_recovery_pending(slow));
         assert!(ingress::restart_held(&fx.shared, slow));
@@ -471,7 +482,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
             .collect::<Vec<_>>(),
         [CatchUpFetchRequest::new(50)],
     );
-    drop((active_hook, slow_hook));
+    drop((active_hook, slow_hook, front_hook));
 }
 
 #[cfg(unix)]
