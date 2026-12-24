@@ -6,8 +6,18 @@ use crate::services::tui_o::repost::o_piece_delivery::{
     Receipt, ReceiptMethod, ReceiptOutcome, record_receipt,
 };
 use crate::services::tui_o::repost::runner::ChannelTurn;
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::delivery_evidence;
-use crate::services::tui_o::writer::test_support::Reply;
+use crate::services::tui_o::writer::actor::Actor;
+use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+use crate::services::tui_o::writer::pieces::UnitDeriver;
+use crate::services::tui_o::writer::rotation::Sources;
+use crate::services::tui_o::writer::test_support::transition::{started, transcript};
+use crate::services::tui_o::writer::test_support::{
+    FakeBindings, Reply, Writer, append, bound, ledger_path, row,
+};
+use std::collections::VecDeque;
+use std::fs;
 use std::time::Duration;
 
 fn sidecar(harness: &Harness) -> std::path::PathBuf {
@@ -37,31 +47,114 @@ fn default_hook(harness: &Harness, pool: PgPool, io: &Arc<Io>) -> ChannelTurn<Io
     )
 }
 
-async fn confirmation_case(found: bool, restart: bool) {
+#[derive(PartialEq)]
+enum Restart {
+    No,
+    WithSpool,
+    AfterGc,
+}
+
+const TURN_END: &[u8] = b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n";
+
+async fn collect_before_restart(
+    harness: &Harness,
+    mut writer: Writer,
+    mut sources: Sources<FakeBindings>,
+    mut deriver: UnitDeriver,
+    bindings: &Arc<FakeBindings>,
+    old: &SourceId,
+) {
+    let dir = ledger_path(harness).with_file_name(crate::services::tui_o::store::SPOOL_DIR);
+    let segments = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "seg"))
+            .collect::<Vec<_>>()
+    };
+    let [old_copy]: [_; 1] = segments().try_into().unwrap();
+    let (_, latest) = transcript(&old.path, "latest.jsonl", "next", TURN_END);
+    bindings.commit(bound(
+        2,
+        Some(old),
+        BindingTarget::Source(latest.clone()),
+        BindingCause::Clear,
+        Some(old),
+    ));
+    sources.follow(&mut writer).unwrap();
+    let mut extra = VecDeque::new();
+    sources
+        .capture(&mut writer, &mut deriver, &mut extra)
+        .unwrap();
+    assert!(extra.is_empty());
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings.clone());
+    actor.collect_settled_for_test();
+    assert_eq!(segments().len(), 2);
+    assert!(old_copy.is_file());
+    assert!(
+        !actor
+            .writer_mut_for_test()
+            .store()
+            .cursor(old)
+            .unwrap()
+            .retired
+    );
+    tokio::time::advance(Duration::from_secs(8 * 86400)).await;
+    actor.collect_settled_for_test();
+    let store = actor.writer_mut_for_test().store();
+    assert_eq!(
+        store.retained_segments(old),
+        0,
+        "aged historical copy must be collected"
+    );
+    assert!(!old_copy.try_exists().unwrap());
+    assert_eq!(store.retained_segments(&latest), 1);
+    assert_eq!(segments().len(), 1);
+    assert_eq!(fs::read(&latest.path).unwrap(), TURN_END);
+    assert!(!actor.writer_for_test().is_stopped());
+}
+
+async fn confirmation_case(found: bool, restart: Restart) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let harness = Harness::new();
+    let (harness, path, old, bindings) = started(b"");
     harness.port.use_fast_settlement();
-    harness.gate.acquired();
     let io = Io::over(&harness.port);
     let hook = default_hook(&harness, pool.clone(), &io);
     let mut writer = harness.writer().with_repost(Some(Box::new(hook)));
     let proof_body = "read permission\n\"확인\"";
-    let proof = piece("proof", proof_body);
+    let provider = ShadowProvider::Claude;
+    let reader = || Sources::new(CHANNEL, provider, bindings.clone());
+    let mut sources = reader();
+    let mut deriver = UnitDeriver::new(CHANNEL, provider);
+    let mut owed = VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    let original_bytes = [
+        row("proof", proof_body),
+        row("answer", "one answer"),
+        TURN_END.to_vec(),
+    ]
+    .concat();
+    append(&path, &original_bytes);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let [proof, original]: [_; 2] = Vec::from(owed).try_into().unwrap();
     assert_eq!(writer.deliver(&proof).await, Step::Done);
     let posted = writer.store().ledger().piece(0).unwrap();
     assert_eq!(posted.payload.capacity(), 0);
-    assert_eq!(piece_of(posted), Some(key("proof")));
+    assert_eq!(piece_of(posted), Some(key("proof:0")));
     harness.port.replies.lock().unwrap().push_back(if found {
         Reply::CreatedUnseen
     } else {
         Reply::Unsent
     });
     harness.port.unreadable.store(true, Ordering::SeqCst);
-    assert_eq!(
-        writer.deliver(&piece("answer", "one answer")).await,
-        Step::Done
-    );
+    assert_eq!(writer.deliver(&original).await, Step::Done);
+    drop(original);
     harness.port.unreadable.store(false, Ordering::SeqCst);
 
     tokio::time::pause();
@@ -72,7 +165,7 @@ async fn confirmation_case(found: bool, restart: bool) {
         }
     });
     writer.repost_turn_for_test().await;
-    let answer = key("answer");
+    let answer = key("answer:0");
     assert!(
         load(&pool, &answer).await.unwrap().is_some(),
         "default path admits the uncertain original"
@@ -98,14 +191,33 @@ async fn confirmation_case(found: bool, restart: bool) {
     );
     assert_eq!(io.wire(), 0, "first pass never creates a duplicate");
 
-    if restart {
-        drop(writer);
+    let offline = path.with_extension("offline");
+    if restart != Restart::No {
+        if restart == Restart::AfterGc {
+            collect_before_restart(&harness, writer, sources, deriver, &bindings, &old).await;
+            assert_eq!(fs::read(&path).unwrap(), original_bytes);
+            fs::rename(&path, &offline).unwrap();
+        } else {
+            drop((writer, sources, deriver));
+        }
         let hook = default_hook(&harness, pool.clone(), &io);
         writer = harness.writer().with_repost(Some(Box::new(hook)));
+        if restart == Restart::AfterGc {
+            let mut restored = VecDeque::new();
+            reader()
+                .resume(
+                    &mut writer,
+                    &mut UnitDeriver::new(CHANNEL, provider),
+                    &mut restored,
+                )
+                .unwrap();
+            assert!(restored.is_empty());
+            assert_eq!(writer.store().retained_segments(&old), 0);
+        }
         let posted = writer.store().ledger().piece(0).unwrap();
         assert_eq!(posted.payload.capacity(), 0);
-        assert_eq!(piece_of(posted), Some(key("proof")));
-        let proof_key = unit("proof");
+        assert_eq!(piece_of(posted), Some(key("proof:0")));
+        let proof_key = unit("proof:0");
         let snapshot = delivery_evidence::local(
             harness._runtime.path(),
             CHANNEL,
@@ -158,7 +270,7 @@ async fn confirmation_case(found: bool, restart: bool) {
         tokio::time::advance(FIRST_PASS_AFTER + SECOND_PASS_AFTER).await;
         writer.repost_turn_for_test().await;
         assert_eq!(
-            writer.deliver(&piece("answer", "one answer")).await,
+            writer.deliver(&piece("answer:0", "one answer")).await,
             Step::Done
         );
     }
@@ -180,6 +292,20 @@ async fn confirmation_case(found: bool, restart: bool) {
         is_receipt(&pool, &answer, id).await,
         "the successful path records a shared receipt"
     );
+    if restart == Restart::AfterGc {
+        assert_eq!(
+            results(&pool, &answer).await,
+            [Some(AttemptResult::Uncertain), Some(AttemptResult::Created)]
+        );
+        assert_eq!(harness.port.posts(), [proof_body, "one answer"]);
+        assert!(!path.try_exists().unwrap());
+        fs::rename(&offline, &path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        assert_eq!(
+            fs::read(path.with_file_name("latest.jsonl")).unwrap(),
+            TURN_END
+        );
+    }
     drop(writer);
     clock.abort();
     tokio::time::resume();
@@ -189,24 +315,28 @@ async fn confirmation_case(found: bool, restart: bool) {
 
 #[tokio::test]
 async fn always_on_first_post_confirmed_never_reposts_pg() {
-    confirmation_case(true, false).await;
+    confirmation_case(true, Restart::No).await;
 }
 
 #[tokio::test]
 async fn always_on_missing_post_reposts_once_at_confirmation_boundary_pg() {
-    confirmation_case(false, false).await;
+    confirmation_case(false, Restart::No).await;
 }
 
 #[tokio::test]
 async fn always_on_restart_requires_fresh_confirmation_before_one_repost_pg() {
-    confirmation_case(false, true).await;
+    confirmation_case(false, Restart::WithSpool).await;
+}
+
+#[tokio::test]
+async fn seven_day_cleanup_then_restart_reposts_missing_piece_once_from_ledger_pg() {
+    confirmation_case(false, Restart::AfterGc).await;
 }
 
 /// Idle channels share one 30 s PG check, discover remote admissions at 30 s, and wake on signals.
 #[tokio::test]
 async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_signal_pg() {
     use crate::logging::pg_census::test_access as census;
-    use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::actor::run_projecting;
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
     use tokio::sync::watch;
