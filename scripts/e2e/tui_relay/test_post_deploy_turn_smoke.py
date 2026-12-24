@@ -341,7 +341,7 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
 class HerdrTurnSmoke(unittest.TestCase):
     def evidence(self):
         return {"surface": "GET /api/health/detail", "status_surface": "agentdesk herdr status",
-                "validated": True, "current_input_holds": 0, "herdr": {"input_holds": 0},
+                "validated": True, "current_input_holds": 0, "herdr": {"input_holds": 2},
                 "row": dict(channel="41", provider="claude", state="bound", nonce="same",
                             pane="provider_running", pane_id="pane-1", launch_evidence="recorded", input_hold=None)}
 
@@ -427,7 +427,7 @@ class HerdrTurnSmoke(unittest.TestCase):
         cases = [("one", lambda obs: obs[:1], "observations missing"),
                  ("final row", lambda obs: [*obs[:-1], {**evidence, "row": {**evidence["row"], "provider": "codex"}}],
                   "not a verified running execution")]
-        for key, value in (("surface", "GET /api/health"), ("validated", False), ("status_surface", "tmux"),
+        for key, value in (("surface", "GET /api/health"), ("validated", False), ("herdr", None), ("status_surface", "tmux"),
                            ("current_input_holds", True), ("current_input_holds", 1)):
             cases.append((key, lambda obs, k=key, v=value: [{**obs[0], k: v}, *obs[1:]], "evidence incomplete"))
         for name, change, reason in cases:

@@ -378,6 +378,13 @@ fn open_child(parent: &File, name: &CString, dir: bool) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+fn open_directory(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
 fn unlink_verified(
     path: &Path,
     home: &Path,
@@ -386,10 +393,7 @@ fn unlink_verified(
     verify: impl FnOnce(Option<&File>) -> bool,
 ) -> io::Result<Option<Stamp>> {
     let root = Path::new("/");
-    let mut dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root)?;
+    let mut dir = open_directory(root)?;
     for (ancestor, identity) in expected_ancestors.iter().rev() {
         if ancestor != root {
             let name = child_name(ancestor.file_name().ok_or_else(invalid)?)?;
@@ -498,11 +502,37 @@ enum TranscriptProvider {
     Agy,
 }
 
+#[derive(Default)]
+struct RuntimeCandidates {
+    relays: Vec<Candidate>,
+    scratch: Vec<Candidate>,
+    publication: Option<File>,
+}
+
+fn relay_bases(root: &Path) -> io::Result<BTreeMap<PathBuf, Stamp>> {
+    let ar = root.join("ar");
+    let mut bases = BTreeMap::new();
+    if read_optional(&ar)?.is_some() {
+        ancestor_ids(&ar.join("entry"), root)?;
+        for entry in fs::read_dir(ar)? {
+            if bases.len() >= MAX_ENTRIES {
+                return Err(invalid());
+            }
+            let path = entry?.path();
+            let meta = read_optional(&path)?
+                .filter(Metadata::is_dir)
+                .ok_or_else(invalid)?;
+            bases.insert(path, Stamp::new(&meta)?);
+        }
+    }
+    Ok(bases)
+}
+
 fn runtime_candidates(
     root: &Path,
     now: SystemTime,
     held: &TranscriptProtection,
-) -> io::Result<Vec<Candidate>> {
+) -> io::Result<RuntimeCandidates> {
     if !root.is_absolute()
         || root
             .components()
@@ -520,37 +550,28 @@ fn runtime_candidates(
             relay,
         })
     };
-    let mut found = Vec::new();
+    let mut found = RuntimeCandidates::default();
     let mut busy = held.busy.clone();
-    let ar = root.join("ar");
+    let bases = relay_bases(root)?;
     let mut unknown = false;
-    if read_optional(&ar)?.is_some() {
-        ancestor_ids(&ar.join("entry"), root)?;
-        for (i, entry) in fs::read_dir(ar)?.enumerate() {
-            if i >= MAX_ENTRIES {
-                return Err(invalid());
-            }
-            let entry = entry?;
-            let path = entry.path();
-            let Some(id) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| Uuid::parse_str(name).ok())
-            else {
-                continue;
-            };
-            let (channel, status) = match relay::launch::retention_status(&path, &held.ids) {
-                Ok(found) => found,
-                Err(error) => {
-                    unknown |= error.kind() != io::ErrorKind::NotFound;
-                    continue;
-                }
-            };
-            if !status.sealed || pinned(&path, held) {
-                busy.insert(channel);
-            } else if status.released && !held.busy.contains(&channel) {
-                found.extend(capture(path, id, true));
-            }
+    for path in bases.keys() {
+        let Some(id) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
+            unknown = true;
+            continue;
+        };
+        let candidate = capture(path.clone(), id, true);
+        let Ok((channel, released)) = relay::launch::retention_status(path, &held.ids) else {
+            unknown = true;
+            continue;
+        };
+        if !released || pinned(path, held) {
+            busy.insert(channel);
+        } else if !held.busy.contains(&channel) {
+            found.relays.extend(candidate);
         }
     }
     let actors = root.join("agy_acp");
@@ -573,7 +594,17 @@ fn runtime_candidates(
             continue;
         };
         for entry in entries.take(MAX_ENTRIES).flatten() {
-            found.extend(capture(entry.path(), Uuid::nil(), false));
+            found
+                .scratch
+                .extend(capture(entry.path(), Uuid::nil(), false));
+        }
+    }
+    if !found.scratch.is_empty() {
+        let publication = open_directory(root)?;
+        if publication.try_lock().is_ok() && relay_bases(root)? == bases {
+            found.publication = Some(publication);
+        } else {
+            found.scratch.clear();
         }
     }
     Ok(found)
@@ -611,16 +642,33 @@ pub(super) fn cleanup(
         .and_then(|held| runtime_candidates(runtime_root, now, held).ok())
         .unwrap_or_default();
     let mut relinked = BTreeMap::new();
-    for (candidates, known, home) in [
-        (codex, codex_known.as_ref(), home),
-        (agy, agy_known.as_ref(), home),
-        (runtime, agy_known.as_ref(), runtime_root),
+    for (candidates, known, home, _publication) in [
+        (
+            runtime.scratch,
+            agy_known.as_ref(),
+            runtime_root,
+            runtime.publication,
+        ),
+        (runtime.relays, agy_known.as_ref(), runtime_root, None),
+        (codex, codex_known.as_ref(), home, None),
+        (agy, agy_known.as_ref(), home, None),
     ] {
         let Some(known) = known else { continue };
         for candidate in candidates {
             if stopping() {
                 return report;
             }
+            let _lifetime = if candidate.relay {
+                let Ok(base) = open_directory(&candidate.path) else {
+                    continue;
+                };
+                if base.try_lock().is_err() {
+                    continue;
+                }
+                Some(base)
+            } else {
+                None
+            };
             if protected(&candidate, known)
                 || !ancestor_ids(&candidate.path, home).is_ok_and(|ids| ids == candidate.ancestors)
                 || !snapshot(&candidate.path, now, candidate.agy, candidate.relay).is_ok_and(
@@ -1096,5 +1144,162 @@ mod tests {
         assert_eq!(reads, 1);
         assert_eq!((report.agy_deleted_dirs, report.agy_freed_bytes), (0, 0));
         assert_eq!(fs::read_to_string(&file).unwrap(), "new conversation");
+    }
+}
+
+#[cfg(test)]
+mod relay_retention_tests {
+    use super::*;
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::launch::{RelayLaunch, serve};
+    use crate::services::agy_acp::{Launch, relay::Relay};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::session_host::ServerWitness;
+    use std::sync::Arc;
+
+    fn prepare(root: &Path, channel: u64) -> RelayLaunch {
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.provider = "antigravity".into();
+        owner.runtime_root = root.display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: channel,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "fixture".into(),
+                socket_addr: "/tmp/herdr-test.sock".into(),
+                herdr_session: "fixture".into(),
+            },
+            owner,
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: Uuid::new_v4(),
+            witness: ServerWitness::for_test(1),
+        };
+        let tmp = root.join(format!("agy_acp/{channel}/tmp"));
+        fs::create_dir_all(&tmp).unwrap();
+        let provider = Launch {
+            program: "/usr/bin/true".into(),
+            resolution: None,
+            args: Vec::new(),
+            cwd: root.into(),
+            env: vec![("TMPDIR".into(), tmp.display().to_string())],
+            unset_env: Vec::new(),
+        };
+        RelayLaunch::prepare(
+            &root.join("ar"),
+            plan,
+            &provider,
+            "fixture".into(),
+            Path::new("/usr/bin/false"),
+        )
+        .unwrap()
+    }
+
+    async fn ended(root: &Path, channel: u64) -> RelayLaunch {
+        let launch = prepare(root, channel);
+        serve(&launch.dir().parent().unwrap().join("spec.json"))
+            .await
+            .unwrap();
+        launch
+    }
+
+    async fn evidence(
+        root: &Path,
+        pool: &sqlx::PgPool,
+    ) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
+        let ids = super::super::super::protected_transcript_ids(
+            Arc::new(pool.clone()),
+            super::super::DB_WAIT,
+        );
+        super::super::protection(
+            pool,
+            root,
+            Some("test-node"),
+            ids,
+            crate::services::process::recorded_group_gone,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn prunes_only_sealed_unreferenced_aged_relays_pg() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let root = home.join(".adk/release");
+        let _runtime = crate::config::set_agentdesk_root_for_test(&root);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let expired = ended(&root, 41).await;
+        let bound = ended(&root, 41).await;
+        let referenced_tmp = root.join("agy_acp/41/tmp/shared");
+        fs::write(&referenced_tmp, b"held").unwrap();
+        let mut hosted = test_support::pending(&bound.plan().owner, &bound.plan().nonce());
+        hosted.source_ref.initial_source = bound.cancel_source();
+        test_support::insert_session(&pool, &hosted).await;
+        let active = prepare(&root, 42);
+        let _listener = Relay::create(active.dir(), active.header().clone()).unwrap();
+        let unknown = prepare(&root, 43);
+        let recent = ended(&root, 44).await;
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        File::open(recent.dir().join("relay.log"))
+            .unwrap()
+            .set_modified(now)
+            .unwrap();
+        let snapshot = evidence(&root, &pool).await;
+        pool.close().await;
+        db.drop().await;
+        cleanup(&home, &root, now, || false, || (None, None));
+        assert!(expired.dir().exists());
+        cleanup(&home, &root, now, || false, || snapshot);
+        for launch in [&bound, &active, &recent] {
+            assert!(launch.dir().join("relay.log").is_file());
+        }
+        assert!(unknown.dir().parent().unwrap().join("spec.json").is_file());
+        assert_eq!(fs::read(referenced_tmp).unwrap(), b"held");
+        assert!(!expired.dir().parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn prunes_expired_channel_tmp_except_during_launch_pg() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let root = home.join(".adk/release");
+        let _runtime = crate::config::set_agentdesk_root_for_test(&root);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        ended(&root, 41).await;
+        ended(&root, 42).await;
+        let tmp = root.join("agy_acp/41/tmp");
+        let expired = tmp.join("old");
+        let recent = tmp.join("recent");
+        let starting = root.join("agy_acp/42/tmp/old");
+        for path in [&expired, &recent, &starting] {
+            fs::write(path, b"data").unwrap();
+        }
+        let now = SystemTime::now() + Duration::from_secs(31 * 86_400);
+        File::open(&recent).unwrap().set_modified(now).unwrap();
+        let snapshot = evidence(&root, &pool).await;
+        pool.close().await;
+        db.drop().await;
+        let publishing = File::open(&root).unwrap();
+        publishing.lock_shared().unwrap();
+        cleanup(&home, &root, now, || false, || snapshot.clone());
+        assert_eq!(fs::read(&expired).unwrap(), b"data");
+        drop(publishing);
+        cleanup(
+            &home,
+            &root,
+            now,
+            || false,
+            || {
+                prepare(&root, 42);
+                snapshot
+            },
+        );
+        assert_eq!(fs::read(starting).unwrap(), b"data");
+        assert_eq!(fs::read(recent).unwrap(), b"data");
+        assert!(!expired.exists());
     }
 }
