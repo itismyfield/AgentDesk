@@ -432,8 +432,8 @@ Destructive steps (`restart_dcserver`, `cancel_turn`) are gated by both
 `--allow-destructive` and `AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1`.
 Before a destructive restart, the driver now fails closed if
 `/api/health/detail.mailboxes` shows any foreign channel/provider with active
-mailbox state, cancel token, inflight state, queue depth, recovery/finalizing
-state, pending Discord callback, stale thread proof, or relay stall state.
+mailbox state, cancel token, queue depth, recovery/finalizing state,
+ pending Discord callback, stale thread proof, or relay stall state.
 
 Health waits parse the JSON payload, not just HTTP 2xx. By default a run is
 considered ready only when the health body is healthy (`status: healthy`, `ok`

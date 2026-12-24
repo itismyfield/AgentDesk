@@ -12,8 +12,8 @@
 
 T3 retired managed tmux sessions, including the same-channel legacy return and
 watcher restore paths. Herdr is the interactive session host. An unconfigured
-Claude/Codex TUI request is refused; a confirmed nonterminal request can still
-use its process delivery path. Treat the legacy comparisons below as historical.
+Claude/Codex request is refused before the turn starts; #7651 also removed the
+process delivery path a nonterminal request used. Treat the legacy comparisons below as historical.
 A missing parent or unreadable execution is not authority to launch or terminate.
 
 ## 1. 현재 구현과 전환 한계
@@ -193,7 +193,7 @@ Herdr 경로에 남는다. 복구는 기록된 source·provider·실행 신원�
 - `GET /api/health/detail`의 `mailboxes`에서 provider와 channel_id가 일치하는 항목의 `has_cancel_token`과 `agent_turn_status`를 대조한다. 항목 누락이나 조회 실패를 idle로 해석하지 않는다.
 - watcher-state의 `has_pending_queue`는 대기 intervention의 존재 여부다. 이것만으로 모든 대기 상태가 없다고 증명하지 않는다.
 - 채널 queue API는 pending/dispatched **dispatch 목록**이다. mailbox 입력 목록이 아니다. SQL 실패가 빈 목록으로 축약될 수도 있다.
-- 내부 home drain은 mailbox의 active token·intervention·pending dispatch와 inflight, O의 `owed/prepared/unsealed/uncaptured/binding_pending`, open intake, 진행 중 POST를 별도로 확인한다.
+- 내부 home drain은 mailbox의 active token·intervention·pending dispatch, O의 `owed/prepared/unsealed/uncaptured/binding_pending`, open intake, 진행 중 POST를 별도로 확인한다.
 
 근거: `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot`·`mailbox_agent_turn_status`; `src/services/discord/health/snapshot.rs:117`; `src/server/routes/queue_api.rs:20`; `src/services/cluster/channel_home_port.rs` (삭제됨), `src/services/cluster/channel_home_drain.rs` (삭제됨, channel-home 제거).
 
@@ -411,7 +411,7 @@ dcserver 재접속은 provider 응답을 자동으로 재실행하는 경로가 
 | 설정 반영·admission | `GET /api/health/detail` | `herdr.configured_channels`, endpoint `local`, `restart_required`, `admission`. `last_e7="never"`는 E7 성공이 아님 | `src/server/routes/health_api/runtime_profile.rs:15` |
 | 실행·hold 현재 관측 | `<ADK> herdr status` | `executions`, `other_input_holds`; launch evidence와 pane 상태. Retired는 hold가 남을 때만 표시됨 | `src/cli/herdr.rs:299`, `:317` |
 | 현재 턴 | `GET /api/health/detail` | 해당 provider·채널의 `mailboxes`에서 `has_cancel_token`, `agent_turn_status`, `queue_depth`, `queue_holds_input`, `front_wait`(아직 보내지 않은 큐 맨 앞 입력) 확인 | `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot` |
-| 대기 intervention·relay | `GET /api/channels/<channel>/watcher-state` | `has_pending_queue`와 이용 가능한 mailbox/inflight·relay 필드. `unread_bytes=null`은 0이 아님. O drain 전체 증명 불가 | `src/server/routes/domains/runtime.rs:109`; `src/server/routes/queue_api.rs:267`; `src/services/discord/health/snapshot.rs:78`, `:117` |
+| 대기 intervention·relay | `GET /api/channels/<channel>/watcher-state` | `has_pending_queue`와 이용 가능한 mailbox·relay 필드. `unread_bytes=null`은 0이 아님. O drain 전체 증명 불가 | `src/server/routes/domains/runtime.rs:109`; `src/server/routes/queue_api.rs:267`; `src/services/discord/health/snapshot.rs:78`, `:117` |
 | dispatch 참고 조회 | `GET /api/channels/<channel>/queue` | `dispatches` 목록. mailbox 입력 목록이나 확실한 배출 판정으로 사용하지 않음 | `src/server/routes/queue_api.rs:20` |
 | 종료 session key 후보 | `GET /api/sessions` | `sessions[].session_key`, provider·instance·agent. 조회 상태 필터가 있고 channel/nonce 결합은 없음. [O-U-6] 필요 | `src/server/routes/agents_crud.rs` |
 

@@ -26,7 +26,7 @@ Only the O writer posts the body of a TUI binding: the older relay (called Legac
 - a non-empty `channels` list that leaves out a TUI binding, unless the node retains its committed store (see below),
 - `late_adopt: false`, while any TUI binding exists, whatever the store holds.
 
-The error names the setting and the channels: `<setting> leaves TUI-bound channels [<ids>] without the O writer, and Legacy no longer posts TUI bodies; remove the setting`. To start the node, remove the setting or list every TUI binding. Moving a Claude or Codex binding to a non-TUI runtime also passes this check, but the channel then takes no turns: its input is refused with `host_unconfigured`.
+The error names the setting and the channels: `<setting> leaves TUI-bound channels [<ids>] without the O writer, and Legacy no longer posts TUI bodies; remove the setting`. To start the node, remove the setting or list every TUI binding. `tui_hosting: false` on a Claude or Codex binding also passes this check, but the channel then takes no turns: its input is refused with `host_unconfigured`.
 
 Explicit `all_tui: true` skips bindings outside the supported kinds. It rejects a non-empty `channels` list, invalid Claude or Codex runtime settings, ambiguous provider settings and conflicting bindings on one channel. The safeguard above applies only to Claude and Codex TUI bindings. The writer tracks agy selections separately.
 

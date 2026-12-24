@@ -2,8 +2,7 @@
 
 Turn activity is an observation used by the existing input and automatic queue
 gates. An Idle observation does not bypass routing, host readiness, mailbox
-ownership, pending/lease persistence, input fences, external inflight rows, or
-queue eligibility. It never deletes a transcript, clears an execution row, or
+ownership, pending/lease persistence, input fences, or queue eligibility. It never deletes a transcript, clears an execution row, or
 replaces a session.
 
 ## Tail switch and size boundary

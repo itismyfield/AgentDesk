@@ -115,7 +115,7 @@ API_FRICTION: {"endpoint":"GET /api/agents","friction_type":"missing-docs","summ
 
 Required JSON fields are `endpoint`, `friction_type`, and `summary`. Optional fields are `workaround`, `suggested_fix`, `docs_category`, and `keywords`. Accepted aliases are `surface` for `endpoint`, `type` or `frictionType` for `friction_type`, `workaround_method` for `workaround`, `suggestedFix` for `suggested_fix`, and `docsCategory` for `docs_category`.
 
-Runtime collection is already built in: the Discord turn bridge extracts valid marker lines, strips them from the delivered response, persists events to Postgres `api_friction_events`, optionally writes Memento topic `api-friction`, and native maintenance aggregates repeated fingerprints into `api_friction_issues` / GitHub issues. Invalid JSON markers remain visible in the response and are logged as parse errors so the agent can fix the marker.
+Runtime collection is already built in: when a turn is settled, `src/services/discord/turn_finalizer/writer_completion.rs` persists the valid marker lines of the finished answer to Postgres `api_friction_events` and optionally writes Memento topic `api-friction`; native maintenance aggregates repeated fingerprints into `api_friction_issues` / GitHub issues. The stored transcript leaves valid markers out, while the posted message keeps them. Invalid JSON markers are logged as parse errors so the agent can fix the marker.
 
 Pitfall: do not add a parallel grep/cron collector for the same marker unless a dedicated migration replaces the runtime collector. Query the existing store first:
 

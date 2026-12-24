@@ -90,6 +90,7 @@
 # Shell test_deploy_smoke_turn_scenarios_6561 > test_rotation_retry | removed | #8705 T3: a Herdr verdict never reads the server log, so no turn is retried; the log modes check for one turn and no alarm.
 # Shell test_deploy_smoke_turn_scenarios_6561 > tmux agent busy | removed | #8705 T3: adk-claude-tui-2-e2e is retired; the foreign lease and busy-cell tests keep the skip.
 # Shell test_deploy_smoke_turn_scenarios_6561 > warm_kill | removed | #8705 T3: the counted tmux kill line is gone; warm_replaced fails a follow-up that replaced the Herdr pane.
+# Python ActivationValidatorTests::* (test_check_p5925_activation) | removed | #7651: 켜려던 옛 재시작 재생 코드가 inflight 모듈과 함께 삭제돼 활성화 조사표 검사와 시험을 함께 없앤다.
 # Python AdmissionTest.test_idle_relays_read_fresh_inputs_without_restarting_output_recovery | removed | #7651: 옛 입력 판독 두 곳이 삭제돼 test_idle_relays_do_not_restore_retired_producers로 바꾸고, 삭제된 생산자가 되살아나면 실패하는 부분만 남긴다.
 # Python AdmissionTest.test_the_live_transport_stays_inside_its_claim | removed | #7651: 옛 본문 전송 경로가 삭제됐다. 채널 판정이 채택 잠금 안에서 이뤄지는 규칙은 test_claim_reasons_follow_the_decision_under_the_adoption_lock이 유지한다.
 # Python AuthoritySurfaceContract.test_checked_in_surface_states_why_rowless_delivery_is_not_a_mutation_row | removed | #7651: 행 없는 전달 예외는 삭제된 inflight 행을 기준으로 한 설명이었고, 새 변이 표에는 그 예외가 없다.
