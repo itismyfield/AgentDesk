@@ -50,7 +50,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list routine runs {routine_id}: {e}"))
     }
 
-    /// The newest run of each listed routine, ordered as `list_runs` orders them.
     pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunRecord>> {
         sqlx::query_as(concat!(
             "SELECT DISTINCT ON (routine_id) ",

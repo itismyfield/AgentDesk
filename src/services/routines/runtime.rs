@@ -107,8 +107,6 @@ pub async fn execute_due_runs(
     (claimed_count, outcomes)
 }
 
-/// Runs `due_tick` only once `startup_grace_secs` have passed since boot; `None` means nothing
-/// was claimed, so a slot missed during the grace stays due and is claimed once afterwards.
 pub async fn after_startup_grace<T>(
     since_boot: std::time::Duration,
     startup_grace_secs: u64,
