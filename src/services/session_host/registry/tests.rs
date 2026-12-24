@@ -64,6 +64,23 @@ fn a_close_ends_nothing_but_the_recorded_process() {
 }
 
 #[test]
+fn a_program_that_took_the_place_of_the_recorded_one_gets_no_input() {
+    each(|core, running| {
+        core.world().pid = Some(std::os::unix::process::parent_id());
+        let sent = running.submit("남의 화면").map(|ack| ack.mutation);
+        let pressed = running.press(&[HostKey::Enter]);
+        let stopped = HostedRun::interrupt(running);
+        for taken in [sent, pressed, stopped] {
+            let refused = matches!(taken, Ok(HostMutation::Refused(_)));
+            assert!(refused, "{:?}: {taken:?}", core.kind());
+        }
+        let world = core.world();
+        let session = &world.sessions[0];
+        assert!(session.typed.is_empty() && session.keys.is_empty());
+    });
+}
+
+#[test]
 fn a_core_that_answers_again_shows_its_session_running() {
     each_record(|core, record| {
         let read = end_reader(record).unwrap();

@@ -174,6 +174,8 @@ class LowLevelAccessorBaselineTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 more = [{**row, "count": row["count"] + (row["rule"] == rule)} for row in rows]
                 self.assertEqual(bool(self.generator.baseline_growth(self.repo, more, base_ref=base)), grows)
+        moved = [{**row, "path": "src/other.rs"} if row["rule"] == "is_hosted" else row for row in rows]
+        self.assertTrue(self.generator.baseline_growth(self.repo, moved, base_ref=base))
         base, _ = self.git_baseline()
         more = [{**row, "count": row["count"] + (row["rule"] == "is_hosted")} for row in rows]
         self.assertTrue(self.generator.baseline_growth(self.repo, more, base_ref=base))

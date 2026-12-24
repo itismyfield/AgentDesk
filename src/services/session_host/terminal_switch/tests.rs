@@ -281,3 +281,109 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
     install_choices(HashMap::new());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_thread_goes_on_with_its_own_conversation() {
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_371..) {
+        let parent = Some(7_583_370);
+        let rig = Rig::open(HostKind::HerdrCore, provider.clone(), channel, parent).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let conversation = rig.conversation();
+        for (engine, host) in [("rex", HostKind::Rex), ("hc", HostKind::HerdrCore)] {
+            moved(&rig, engine).await;
+            assert_eq!(rig.greeting(), Ok(()), "{provider:?} to {engine}");
+            assert_eq!(rig.conversation(), conversation, "{provider:?} to {engine}");
+            let now = (switching(channel), policy_host(channel));
+            assert_eq!(now, (None, Some(host)), "{provider:?} to {engine}");
+            assert_eq!(rig.turn(), Ok(()), "{provider:?} to {engine}");
+        }
+        let expected = [vec![(false, 1), (true, 2)], vec![(false, 2)]];
+        assert_eq!(sessions(&rig), expected, "{provider:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_between_the_bind_and_the_save_finishes_the_move() {
+    type Rows = Vec<(String, String)>;
+    let cases = [None, Some(7_583_380)].map(|parent| PROVIDERS.map(|provider| (parent, provider)));
+    for ((parent, provider), channel) in cases.into_iter().flatten().zip(7_583_381..) {
+        let case = format!("{provider:?} under {parent:?}");
+        let rig = Rig::open(HostKind::HerdrCore, provider, channel, parent).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        moved(&rig, "rex").await;
+        let read = "SELECT key, value FROM kv_meta WHERE starts_with(key, 'channel_pref:')";
+        let before: Rows = sqlx::query_as(read).fetch_all(&rig.pool).await.unwrap();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+
+        let unsaved = sqlx::query("DELETE FROM kv_meta WHERE starts_with(key, 'channel_pref:')");
+        unsaved.execute(&rig.pool).await.unwrap();
+        for (key, value) in before {
+            let row = sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)");
+            let row = row.bind(key).bind(value).execute(&rig.pool).await;
+            row.unwrap();
+        }
+        install_choices(HashMap::new());
+        note_live(channel, None);
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(switching(channel), Some(HostKind::Rex), "{case}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(switching(channel), None, "{case}");
+        let saved = terminals(&rig.pool).await.unwrap();
+        assert_eq!(
+            saved,
+            HashMap::from([(channel, "rex".to_owned())]),
+            "{case}"
+        );
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        assert_eq!(
+            sessions(&rig),
+            [vec![(false, 1)], vec![(true, 2)]],
+            "{case}"
+        );
+        restore_choices(&rig.pool).await.unwrap();
+        assert_eq!(switching(channel), None, "{case}: a finished move");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asking_whether_a_core_answers_opens_and_ends_nothing_there() {
+    let channel = 7_583_391;
+    let rig = Rig::start(HostKind::HerdrCore, ProviderKind::Claude, channel).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let rex = rig.core(HostKind::Rex);
+    rex.world().on_create = None;
+    let foreign = rex.host().create(&CreateSpec {
+        host_name: &build_hosted_session_name(channel),
+        cwd: std::path::Path::new("/"),
+        argv: &["/bin/program".to_owned()],
+        env: &[],
+        idempotency_key: "foreign",
+        labels: &[],
+    });
+    foreign.unwrap();
+    rex.world().calls.clear();
+    let at = (Some(&rig.pool), &rig.provider, channel);
+    let admitted = Switch::admit(at, ("rex", "1"), Some(rig.conversation())).await;
+    assert_eq!(admitted.err(), None);
+    let world = rex.world();
+    let changed = |call: &String| matches!(call.as_str(), "session.create" | "session.destroy");
+    assert!(!world.calls.iter().any(changed), "{:?}", world.calls);
+    assert_eq!(world.sessions.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_opened_a_conversation_named_like_the_kept_one_is_not_moved() {
+    let rig = Rig::start(HostKind::Rex, ProviderKind::Codex, 7_583_395).await;
+    rig.answers();
+    assert_eq!(rig.turn(), Ok(()));
+    let own = rig.conversation();
+    rig.core(HostKind::Rex).world().sessions[0].conversation = format!("{own}-other");
+    let at = (Some(&rig.pool), &rig.provider, rig.channel);
+    let refused = Switch::admit(at, ("hc", "1"), Some(own)).await.err();
+    let refused = refused.unwrap_or_default();
+    assert!(refused.contains("다른 대화를 열고 있어요"), "{refused:?}");
+}

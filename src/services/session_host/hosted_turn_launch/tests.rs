@@ -22,7 +22,7 @@ use crate::db::session_transcripts::{
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
-use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed};
+use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed, child};
 use crate::services::claude_tui::hook_server::{
     self, HookEndpointGuard, HookEvent, HookEventKind, observation_ingress,
 };
@@ -310,7 +310,7 @@ impl Rig {
             session_id: None,
             force_fresh: child.is_some(),
             system_prompt: None,
-            model: None,
+            model: self.model,
             effort: None,
             fast_mode: None,
             hook_endpoint: Some("http://127.0.0.1:9".into()),
@@ -582,8 +582,15 @@ impl HerdrTurnPorts for Rig {
         OWNER_PORT
     }
 
-    fn child(&self, _: &HerdrTurn<'_>, _: &str) -> Result<Option<Arc<dyn ChildExecution>>, String> {
-        Ok(None)
+    fn child(
+        &self,
+        turn: &HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn ChildExecution>>, String> {
+        match execution_context("claude", nonce)?.launch_mode.as_str() {
+            "resume" => child::of(turn, nonce),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -943,6 +950,64 @@ async fn a_codex_model_changed_on_a_live_session_applies_to_the_next_turn_of_the
         assert_eq!(sessions, [(false, 1), (true, 1)], "{kind:?}");
         let after = launched(&rig);
         assert!(after.contains("gpt-5.5"), "{kind:?}: {after}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_model_changed_on_a_resting_session_applies_to_the_next_turn_of_the_conversation()
+{
+    let under = |parent, first| CORES.into_iter().zip(first..).map(move |it| (it, parent));
+    let threads = under(Some(7_583_240), 7_583_243);
+    for ((kind, channel), parent) in under(None, 7_583_241).chain(threads) {
+        let case = format!("{kind:?} under {parent:?}");
+        let mut rig = Rig::open(kind, ProviderKind::Claude, channel, parent).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let conversation = rig.conversation();
+        rig.model = Some("opus");
+        rig.core(kind).world().sessions[0].status = Some("working");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 2)], "{case}: busy");
+
+        rig.core(kind).world().sessions[0].status = Some("idle");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert_eq!(rig.conversation(), conversation, "{case}");
+        let sessions = [(false, 2), (true, 1)];
+        assert_eq!(taken(&rig.core(kind).world()), sessions, "{case}");
+        let script = session_temp_path(&rig.owner.logical_key, "claude-tui.sh");
+        let script = std::fs::read_to_string(script).unwrap();
+        assert!(script.contains("--model"), "{case}: {script}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let sessions = [(false, 2), (true, 2)];
+        assert_eq!(
+            taken(&rig.core(kind).world()),
+            sessions,
+            "{case}: the same model"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_first_prompt_whose_hook_was_refused_is_not_a_started_turn() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_251..) {
+        let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        let (root, logical) = (rig.root.path().to_owned(), rig.owner.logical_key.clone());
+        rig.core(kind).world().on_input = Some(Box::new(move |_| {
+            events::set_test_root(Some(&root));
+            let refused = events::Proposal {
+                channel_id: channel,
+                provider: "codex",
+                tmux_session: &logical,
+                session_id: Some("other"),
+                path: "/nowhere",
+                replaced: None,
+                cause: events::CauseSource::Launch,
+                hook: None,
+            };
+            assert!(events::record_rejected(&refused, "not its own").unwrap());
+        }));
+        assert!(rig.turn().is_err(), "{kind:?}");
+        assert_eq!(taken(&rig.core(kind).world()), [(false, 1)], "{kind:?}");
     }
 }
 

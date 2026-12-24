@@ -236,6 +236,31 @@ fn a_core_that_answers_nothing_does_not_hold_its_reader_past_the_deadline() {
     }
 }
 
+#[test]
+fn a_core_that_answers_byte_by_byte_does_not_hold_its_caller_past_the_deadline() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("core.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let core = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let until = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < until && stream.write_all(b" ").is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let host = HerdrCoreHost::new(socket);
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "t0",
+    };
+    let asked = Instant::now();
+    assert_eq!(host.liveness(session), HostLiveness::ProbeError);
+    let held = asked.elapsed();
+    assert!(held < Duration::from_secs(4), "held for {held:?}");
+    join_within(core, WAIT_CAP);
+}
+
 fn waits(ready: u64, start: u64) -> FirstInputWaits {
     FirstInputWaits {
         ready: Duration::from_millis(ready),
@@ -317,6 +342,22 @@ fn contract_first_input_15s_timeout_unstarted_not_delivered() {
         assert!(
             matches!(outcome, FirstSubmitOutcome::UnconfirmedNotDelivered(_)),
             "an idle report is not a turn: {outcome:?}"
+        );
+    });
+}
+
+#[test]
+fn a_question_that_follows_the_first_input_is_not_its_turn() {
+    each(|core| {
+        core.world()
+            .program(|_| {}, |session| session.report("blocked"));
+        let (host, created) = open(core);
+        core.world().sessions[0].report("idle");
+        let outcome = first_input(&*host, &created, "막힌 입력", waits(5_000, 700));
+        assert!(
+            matches!(outcome, FirstSubmitOutcome::UnconfirmedNotDelivered(_)),
+            "{:?}: {outcome:?}",
+            core.kind()
         );
     });
 }
