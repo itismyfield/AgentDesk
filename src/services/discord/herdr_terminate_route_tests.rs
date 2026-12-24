@@ -555,10 +555,7 @@ fn idle_cleanup_defers_same_refusal_but_rechecks_replacement_pg() {
             .iter()
             .map(|event| {
                 assert_eq!(event["result"], "refused");
-                (
-                    event["execution_nonce"].as_str(),
-                    event["detail"].as_str(),
-                )
+                (event["execution_nonce"].as_str(), event["detail"].as_str())
             })
             .collect();
         assert_eq!(
