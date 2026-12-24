@@ -13,7 +13,6 @@ use poise::serenity_prelude::MessageId;
 use super::relay_e2e::{self, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
-use crate::services::discord::health::HerdrReadyChannel;
 use crate::services::discord::mailbox_finish::unwind_unstarted_turn;
 use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
 
@@ -41,10 +40,9 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         pool
     })
     .await;
-    harness._hosting = None;
     let shared = harness.shared.clone();
     let channel_id = harness.channel_id;
-    let _herdr = HerdrReadyChannel::claude(channel_id.get());
+    let _herdr = harness.host_ready().await;
 
     let a = harness.hold_turn(A_MESSAGE_ID).await;
 

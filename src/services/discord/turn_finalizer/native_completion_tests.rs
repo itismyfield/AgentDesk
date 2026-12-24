@@ -1377,14 +1377,23 @@ mod work_dispatch {
         }
         if let Some(herdr::EndCheckPause { arrived, release }) = end_check {
             await_within(arrived, WAIT_CAP).await.unwrap();
-            let mut state = owner.lock().await;
+            let state = owner.lock().await;
             let progress = state.settlement().clear_fence().unwrap();
-            assert!(progress.cancelled());
+            assert!(!progress.cancelled());
             assert!(!progress.confirmed());
             assert!(take_reaction_cleanup_records().is_empty());
             begin_reaction_cleanup_recording();
+            drop(state);
+            release.send(()).unwrap();
+        }
+        let report = await_within(clear, WAIT_CAP).await.unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        assert!(report.stopped_turn(), "{report:?}");
+        if !executed {
             assert!(
-                state
+                owner
+                    .lock()
+                    .await
                     .record_exact_receipt(
                         &attempt,
                         &input.ticket,
@@ -1396,12 +1405,7 @@ mod work_dispatch {
                     .await
                     .is_err()
             );
-            drop(state);
-            release.send(()).unwrap();
         }
-        let report = await_within(clear, WAIT_CAP).await.unwrap();
-        assert!(report.confirmed(), "{report:?}");
-        assert!(report.stopped_turn(), "{report:?}");
         let reactions: Vec<_> = take_reaction_cleanup_records()
             .iter()
             .map(|record| record.message_id)

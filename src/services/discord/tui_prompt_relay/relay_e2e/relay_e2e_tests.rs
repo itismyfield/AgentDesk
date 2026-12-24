@@ -269,7 +269,7 @@ pub(super) struct RelayE2eHarness {
     _provider_guard: crate::config::TestEnvVarGuard,
     _config_guard: crate::config::TestEnvVarGuard,
     _root_guard: crate::config::TestEnvVarGuard,
-    pub(super) _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
+    _hosting: Option<crate::services::provider_hosting::ForcedHosting>,
     _env_lock: crate::config_live_reload::TestLiveGuard,
     root: tempfile::TempDir,
 }
@@ -443,6 +443,16 @@ impl RelayE2eHarness {
             _env_lock: live_guard,
             root,
         }
+    }
+
+    pub(super) async fn host_ready(
+        &mut self,
+    ) -> crate::services::discord::health::HerdrReadyChannel {
+        self._hosting = None;
+        let mut core = self.shared.core.lock().await;
+        let session = core.sessions.get_mut(&self.channel_id).expect("bound");
+        session.channel_name = Some("relay-e2e-cc".into());
+        crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL_ID)
     }
 
     /// `Data` is not `Clone`; production handlers take it by reference per task.

@@ -158,8 +158,7 @@ async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
         pool
     })
     .await;
-    h._hosting = None;
-    let _herdr = discord::health::HerdrReadyChannel::claude(CHANNEL_ID);
+    let _herdr = h.host_ready().await;
     let probe = observe(&h, false);
     let mut task = intake(&h);
     finish(&mut task).await.unwrap();
