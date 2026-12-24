@@ -1,5 +1,5 @@
 # 릴레이 도달(reachability) 기반 판정 모델 재설계
-<!-- doc-path-refs: removed src/services/discord/health/liveness_authority.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
+<!-- doc-path-refs: removed src/services/discord/health/reachability/divergence.rs src/services/discord/health/liveness_authority.rs src/services/discord/health/recovery/stall_watchdog_task.rs -->
 <!-- doc-path-refs: removed src/services/discord/health/recovery/watchdog_decisions.rs src/services/discord/health/relay_auto_heal.rs src/services/discord/health/stall_liveness.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
 
@@ -11,6 +11,8 @@
 > 역사적 기록이며 현행 설치·알림·health 계약이 아니다. 현재 health는 외부
 > 입력이 없던 때와 동일하게 `ExternalRelayVerdict::Unknown`을 합성하며,
 > in-band 판정과 Rust corpus·행 독립성·판정 권위 린트만 유지한다.
+
+> 현행 구현은 두 health 호출부 모두 행 좌표를 제공하지 않아 비교 전용 divergence 모듈과 입력을 제거했다. 아래 S4 행 좌표 비교 요구와 `TranscriptCoordinateDivergence` 이유는 역사적 기록이다. transcript 판독기도 제거되어 이 이유를 만드는 곳이 없다.
 
 > **R2 개정본.** 카운터리뷰(gpt-5.6-luna)가 R1/R2/R3로 수용 기준 3개 중 2개를
 > 코드로 반증했다. **§-1을 먼저 읽어라.** §2.5 / §6 / §8.2 / §9 / §11은 §-1이 대체한다.
