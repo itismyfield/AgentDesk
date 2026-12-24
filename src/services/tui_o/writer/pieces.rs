@@ -627,17 +627,16 @@ impl UnitDeriver {
                 }
             }
         }
-        if !self.child
-            && let Some(run) = self
-                .summary
-                .as_mut()
-                .and_then(TurnSummaryRun::current_thoughts)
-        {
-            let labelled = self.provider == ShadowProvider::Codex && value["type"] == "response_item" && value["payload"]["role"] == "assistant" && value["payload"]["phase"] == "commentary" && out.iter().any(|x| matches!(x, Derived::Piece(p) if p.index == 0 && p.payload.starts_with(crate::services::tui_o::shadow::THINKING_LABEL)));
+        let parent_summary = self.summary.as_mut().filter(|_| !self.child);
+        if let Some(run) = parent_summary.and_then(TurnSummaryRun::current_thoughts) {
+            let codex_commentary = self.provider == ShadowProvider::Codex
+                && value["type"] == "response_item"
+                && value["payload"]["role"] == "assistant"
+                && value["payload"]["phase"] == "commentary";
             for item in &out {
                 if let Derived::Piece(p) = item
                     && p.unit_key.kind == UnitKind::Body
-                    && (labelled || matches!(p.reply, Some(ReplyRef::Thinking(..))))
+                    && (codex_commentary || matches!(p.reply, Some(ReplyRef::Thinking(..))))
                     && super::translate::needs_translation(&p.payload)
                 {
                     run.pending

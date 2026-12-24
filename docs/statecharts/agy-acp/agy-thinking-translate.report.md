@@ -43,6 +43,6 @@ post-deployment count of English cards on resumed turns are separate checks.
 
 ## Native published thought cards
 
-Claude and Codex use the same translator only for text already posted by the bot. Claude uses its existing public thought projection. Codex accepts an explicitly thought-labelled public assistant commentary message; unmarked commentary, final answers and non-output reasoning records do not qualify. No new message is posted.
+Claude and Codex use the same translator only for text already posted by the bot. Claude keeps its public thought label. Codex identifies public assistant messages by the `commentary` phase of a `response_item`. The original text and its translation need no display label. Final answers, messages without a phase and private reasoning records stay outside translation. The writer edits the original message in place.
 
 The native turn owns its pending results: close discards them. Before PATCH the writer records the Korean body and evidence for the original English receipt. Replay still checks the immutable initial post, and a card already edited to Korean is not submitted again. This does not change the agy-only verified late-receipt transition above.
