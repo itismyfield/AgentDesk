@@ -213,6 +213,7 @@ pub(crate) fn analyze_batch(
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
+                                && results[i].is_none()
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
@@ -250,11 +251,7 @@ pub(crate) fn analyze_batch(
                 })
                 .map(|(i, _)| i)
                 .collect();
-            if candidates.len() == 1 {
-                candidates.first().copied()
-            } else {
-                None
-            }
+            (candidates.len() == 1).then(|| candidates[0])
         };
         let Some(event) = classify_queued_record(&record.value) else {
             continue;
@@ -286,12 +283,12 @@ pub(crate) fn analyze_batch(
                         && next.value["type"] == "user"
                         && let Some(body) = dequeue_text(&next.value)
                     {
-                        let accepts = |owner: usize| accepts_row(registered[owner], &next.value);
                         taken += match_dequeue(
                             &mut inputs[head..],
                             (&body, next.range.1),
-                            accepts,
+                            |owner| accepts_row(registered[owner], &next.value),
                             &registered,
+                            &member,
                             &mut results,
                         );
                     }
@@ -368,19 +365,14 @@ pub(crate) fn analyze_batch(
                     continue;
                 }
                 let prompt = dequeue_text(&record.value);
-                let candidates = inputs
+                let hits = inputs
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| i.holds(&body))
                     .map(|(at, _)| at)
                     .collect();
-                let matches = matching_inputs(
-                    &mut inputs,
-                    candidates,
-                    absorption,
-                    command,
-                    prompt.as_deref(),
-                );
+                let matches =
+                    matching_inputs(&mut inputs, hits, absorption, command, prompt.as_deref());
                 let at = (matches.len() == 1).then(|| matches[0]);
                 let owner = receipt
                     .or_else(|| {
