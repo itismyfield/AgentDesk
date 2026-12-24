@@ -16,19 +16,19 @@ use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
 use crate::services::tui_o::store::restart_end::TurnFailure;
 
-pub(crate) struct Bound {
+pub struct Bound {
     binding: SourceBinding,
     event: BindingEvent,
     history: Vec<BindingEvent>,
 }
 
 impl Bound {
-    pub(crate) fn nonce(&self) -> &str {
+    pub fn nonce(&self) -> &str {
         &self.event.execution_nonce
     }
 }
 
-pub(crate) fn bound(
+pub fn bound(
     provider: &ProviderKind,
     channel: u64,
     tmux: &str,
@@ -57,7 +57,7 @@ pub(crate) fn bound(
     }))
 }
 
-pub(crate) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool, String> {
+pub fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool, String> {
     let (facts, event) = bound.facts(root)?;
     facts.record_physical_end(root, format!("effort-{operation}"), &event)
 }

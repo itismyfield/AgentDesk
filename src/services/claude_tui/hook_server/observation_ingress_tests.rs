@@ -24,7 +24,6 @@ use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::hook_server::{
     HookEvent, HookServerState, hook_receiver_router_with_state,
 };
-use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::{
     APPEND_FAULT, BindingEvent, BindingTarget, SourceId, binding_events_since,
     forget_channel_for_tests, log_path, set_test_root,
@@ -854,7 +853,8 @@ fn claude_stop_failure_closes_current_turn_once() {
     use crate::services::tui_o::writer::input_facts::native::Projection;
     use crate::services::tui_o::writer::test_support::{Harness, append, halt, polls, spawn_with};
     use crate::services::tui_prompt_dedupe::binding_context::{
-        CapturedContext, PreparedIncarnation, fixture_after_shared_test_env_lock,
+        CapturedContext, HookBindingEnvelope, PreparedIncarnation,
+        fixture_after_shared_test_env_lock,
     };
     use same_session_source_tests::{execution, launch, observe};
     use sha2::{Digest, Sha256};

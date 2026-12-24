@@ -405,6 +405,7 @@ pub(super) struct NativeSources {
     >,
 }
 
+#[cfg(unix)]
 fn failed_ends(ends: &[(SourceId, (u64, u64))], source: &SourceId) -> Vec<(u64, u64)> {
     let same = crate::services::tui_o::shadow::capture::same_file;
     ends.iter()
