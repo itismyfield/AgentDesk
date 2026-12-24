@@ -74,7 +74,6 @@
 ["src/services/cluster/intake_worker.rs", "cfg-test-statement", "# [ cfg ( test ) ] drain_tests : : between_waiter_steps ( ) ;", "site", 1]
 ["src/services/cluster/stream_relay/source_read_proof.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn assert_revision_unlocked_for_tests ( )", "site", 1]
 ["src/services/codex_tui/busy_inject/rollout.rs", "cfg-test-statement", "# [ cfg ( test ) ] if let Some ( source ) = crate : : services : : tui_input : : human_frame : : history : : v2 : : scoped_source ( ) { let source = source . ok ( ) ? ; if source . provider ! = \"codex\" | | crate : : services : : codex_tui : : rollout_index : : read_rollout_session_meta ( path ) ? . id . as_deref ( ) ! = Some ( & source . session_id ) { return None ; } }", "site", 1]
-["src/services/codex_tui/rollout_tail.rs", "cfg-test-item", "# [ cfg ( test ) ] use serde_json : : Value ;", "site", 1]
 ["src/services/codex_tui/session.rs", "cfg-test-statement", "# [ cfg ( test ) ] crate : : services : : tui_prompt_dedupe : : assert_marker_publication_unlocked_for_tests ( ) ;", "site", 1]
 ["src/services/codex_tui/session.rs", "cfg-test-statement", "# [ cfg ( test ) ] crate : : services : : tui_prompt_dedupe : : assert_marker_publication_unlocked_for_tests ( ) ;", "site", 2]
 ["src/services/discord/org_schema.rs", "cfg-test-item", "# [ cfg ( test ) ] fn list_profile_bindings_from_schema ( schema : OrgSchema , ) - > Vec < crate : : domain : : provider_auth_profile : : ProfileBinding >", "site", 1]

@@ -48,32 +48,25 @@ itself) so the pane is not collateral.
 
 ## Cancel/completion priority
 
-A Codex TUI turn is "done" exactly when one of the following fires —
-whichever comes first wins:
+`tail_rollout_file_from_offset` reads one Herdr turn. It returns an error before it
+reads the file when the turn holds no stop state (no `CancelToken`, or a token that
+`prepare_herdr_interrupt` was not called on). Otherwise the read ends only on:
 
 1. **User cancel.** `cancel_requested(cancel_token)` returns `true`.
    - This is the relay boundary. See "Relay suppression" below.
-2. **Stop hook** (Codex hook relay, #2170/PR #2184, landed in #2585).
-   `hook_completion_seen && saw_assistant_text` fires in
-   `explicit_finalize_path`; the tailer emits `StreamMessage::Done`
-   with `RolloutFinalizePath::Hook`. This is the canonical completion
-   signal for Codex-driven turns; the rollout envelope (3) is the
-   backstop for older CLI versions that do not emit the hook.
-3. **Rollout terminal event.** The rollout JSONL emits an assistant
-   message and the explicit envelope (`composer_ready` / `task_complete`)
-   is received; the tailer emits `StreamMessage::Done` with
-   `RolloutFinalizePath::Envelope`.
-4. **Codex readiness / session death.** `tmux_session_has_live_pane`
-   returns `false` before the assistant text is observed. The tailer
-   returns `ReadOutputResult::SessionDied` and the streaming entrypoint
-   emits a "session ended before producing a response" `Done`.
-5. **Assistant-response deadline (#2182 follow-up).** The tailer waited
-   at EOF for `DEFAULT_ASSISTANT_RESPONSE_DEADLINE_SECS` (30 min) without
-   any assistant text. The tailer emits a "timed out" `Done`.
+2. **The turn's own terminal record.** `task_complete`, `turn_aborted` or a terminal
+   error that belongs to the turn the rollout opened. The tail emits
+   `StreamMessage::CodexTuiTerminalDone` and returns `ReadOutputResult::Completed`.
+3. **Provider death before the input was written.** The tail returns
+   `ReadOutputResult::SessionDied` with the end of the last complete record. After the
+   input went to an execution, the row pass settles a dead provider's turn instead.
+
+A Stop hook, a quiet period, a composer screen or a deadline does not end the read
+(#9307).
 
 ## Relay suppression — the cancel boundary
 
-`tail_rollout_file_until_assistant_response` is the single producer for
+`tail_rollout_file_from_offset` is the single producer for
 Codex TUI rollout-derived `StreamMessage`s. Its `Sender<StreamMessage>`
 feeds the turn bridge, which relays to Discord.
 
@@ -135,7 +128,7 @@ finalised exactly once.
 
 ### Relay suppression applies to ALL Direct TUI producers
 
-`tail_rollout_file_until_assistant_response` is the bulk producer, but it
+`tail_rollout_file_from_offset` is the bulk producer, but it
 is not the only one. The launch entrypoint
 `execute_streaming_local_tui_tmux` also emits two terminal frames
 directly:
@@ -255,9 +248,10 @@ The original regression tests and the code paths they covered were
   (turn_stop/process_table.rs) — wrapper child PID resolution.
 - `stop_active_turn_runs_interrupt_before_cancel`
   (turn_stop/mod.rs, #1218) — interrupt-before-cancel ordering invariant.
-- `codex_stop_hook_emits_done_before_drain`
-  (rollout_tail.rs, #2585) — stop hook fires as the primary completion
-  signal and triggers immediate Done without waiting for heuristic drain.
+- `a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal` and
+  `a_tail_without_its_stop_state_is_refused_before_reading`
+  (rollout_tail/parser/herdr_terminal_tests.rs, #9307) — the ends of a read and the
+  refusal of a turn without its stop state.
 
 Any change to the cancel boundary must update this ADR and the
 corresponding tests in the same change.
