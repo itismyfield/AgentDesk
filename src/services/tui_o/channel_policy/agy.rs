@@ -9,7 +9,7 @@ use poise::serenity_prelude::{GuildChannel, Timestamp};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::alarm::AlarmRouter;
-use crate::services::tui_o::store::agy_spool::replay::AgyTarget;
+use crate::services::tui_o::store::agy_spool::AgyTarget;
 
 use super::{Adoption, BootChannels, SelectedChannelKind, Site};
 

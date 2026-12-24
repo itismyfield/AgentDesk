@@ -9,11 +9,8 @@ use crate::services::platform::probe_provider_binary_version;
 use crate::services::stream_json_cli::codec::AgyCodec;
 use crate::services::stream_json_cli::policy::ToolPolicy;
 use crate::services::stream_json_cli::request::ProviderTurnRequest;
-use crate::services::stream_json_cli::runner::{
-    PreparedCommand, run_prepared, run_prepared_recorded,
-};
+use crate::services::stream_json_cli::runner::{PreparedCommand, run_prepared};
 use crate::services::stream_json_cli::session::parse_strict_uuid;
-use crate::services::tui_o::store::agy_spool::{AgySpool, Failure};
 
 pub fn execute(request: ProviderTurnRequest, sender: Sender<StreamMessage>) -> Result<(), String> {
     execute_print(request, sender, AgyCodec::new())
@@ -34,23 +31,6 @@ fn execute_print(
 ) -> Result<(), String> {
     let prepared = prepare_for_execution(&request, codec)?;
     run_prepared(prepared, sender, request.timeout, request.cancel)
-}
-
-pub fn execute_recorded(
-    request: ProviderTurnRequest,
-    sender: Sender<StreamMessage>,
-    spool: &mut AgySpool,
-) -> Result<(), String> {
-    let prepared = match prepare_for_execution(&request, AgyCodec::new()) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            if let Err(storage) = spool.fail(Failure::Preparation) {
-                tracing::warn!(%storage, "agy preparation failure could not be recorded");
-            }
-            return Err(error);
-        }
-    };
-    run_prepared_recorded(prepared, sender, request.timeout, request.cancel, spool)
 }
 
 fn prepare_for_execution(

@@ -229,6 +229,25 @@ mod tests {
         scratch
     }
 
+    fn delivery_journal(root: &std::path::Path, header: &Header, ended: Option<&str>) {
+        let journals = root.join(format!("o_store/{}/agy-delivery", header.destination));
+        std::fs::create_dir_all(&journals).unwrap();
+        std::fs::write(
+            journals.join("100000000000000001.json"),
+            serde_json::json!({
+                "version":5,"key":{
+                    "destination":header.destination,"id":100_000_000_000_000_001_u64,
+                    "nonce":Uuid::new_v4()
+                },
+                "revision":1,"fingerprint":vec![0_u8; 32],"last_seq":0,"receipts":[],
+                "footer":null,"attempt":null,"ended":ended,
+                "live":{"execution_nonce":header.execution_nonce,"origin":null,"cards":[]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
     fn survivors(paths: impl IntoIterator<Item = (&'static str, PathBuf)>) -> Vec<&'static str> {
         paths
             .into_iter()
@@ -247,22 +266,9 @@ mod tests {
         let (unknown, _, ambiguous) = prepare(43);
         let (recent, _, fresh) = prepare(44);
         let (bound, _, pinned) = prepare(45);
-        let (pending, _, unposted) = prepare(46);
+        let (pending, undelivered, unposted) = prepare(46);
         let (running, _, used) = prepare(47);
-        use adk_runtime::services::tui_o::store::agy_spool::{AgyReservation, AgySpool};
-        let _spool = AgySpool::reserve(
-            &root,
-            AgyReservation {
-                destination: 46,
-                logical_channel: 46,
-                message: 100_000_000_000_000_000,
-                nonce: Uuid::new_v4(),
-                session_key: "agy:46",
-                writer_generation: std::num::NonZeroU64::MIN,
-                resume: Some(Uuid::new_v4()),
-            },
-        )
-        .unwrap();
+        delivery_journal(&root, &undelivered, None);
         let pid = std::process::id();
         fs::write(
             root.join("agy_acp/47/child.json"),
@@ -347,23 +353,7 @@ mod tests {
             .unwrap();
         }
         for (index, ended) in [(3, None), (4, Some("Cleared"))] {
-            let header = &relays[index].1;
-            let journals = root.join(format!("o_store/{}/agy-delivery", header.destination));
-            std::fs::create_dir_all(&journals).unwrap();
-            std::fs::write(
-                journals.join("100000000000000001.json"),
-                serde_json::json!({
-                    "version":5,"key":{
-                        "destination":header.destination,"id":100_000_000_000_000_001_u64,
-                        "nonce":Uuid::new_v4()
-                    },
-                    "revision":1,"fingerprint":vec![0_u8; 32],"last_seq":0,"receipts":[],
-                    "footer":null,"attempt":null,"ended":ended,
-                    "live":{"execution_nonce":header.execution_nonce,"origin":null,"cards":[]}
-                })
-                .to_string(),
-            )
-            .unwrap();
+            delivery_journal(&root, &relays[index].1, ended);
         }
         let evidence = protection(
             &pool,
@@ -429,8 +419,8 @@ mod tests {
         )
         .unwrap();
         assert!(protected().unwrap().contains(&id));
-        let spool = runtime.path().join("o_store/1/agy/v1/2");
-        std::fs::create_dir_all(spool).unwrap();
+        std::fs::create_dir(runtime.path().join("o_store")).unwrap();
+        std::fs::write(runtime.path().join("o_store/1"), b"not a store").unwrap();
         assert!(protected().is_err());
     }
 
