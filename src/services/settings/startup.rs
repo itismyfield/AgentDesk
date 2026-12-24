@@ -1,6 +1,3 @@
-//! Leader-owned startup configuration synchronization, separate from schema migration.
-//! Runners validate the shared baseline without applying local configuration.
-
 use super::{
     KvSeedAction, RETIRED_CONFIG_KEY_PREFIXES, RETIRED_CONFIG_KEYS, config_default_seed_actions,
 };
@@ -14,7 +11,6 @@ use sqlx::PgPool;
 use std::collections::BTreeSet;
 
 pub(crate) async fn startup_reseed(pool: &PgPool, config: &Config) -> Result<(), String> {
-    // Startup precedes leader election; runner-local values cannot seed shared configuration.
     if !shared_config_sync_enabled(config) {
         if !shared_config_initialized(pool).await? {
             return Err(
@@ -69,7 +65,6 @@ pub async fn startup_reseed_with_warmup_pool(
     Ok(())
 }
 
-/// Single-node and hub configurations own shared reseeding, including pre-seed config audit.
 pub fn shared_config_sync_enabled(config: &Config) -> bool {
     !config.cluster.enabled || config.cluster.role == ClusterRole::Hub
 }

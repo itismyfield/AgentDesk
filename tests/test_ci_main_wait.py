@@ -31,7 +31,7 @@ class MainWaitTests(unittest.TestCase):
         }))
 
     def test_tool_timeout_continues_with_fallback(self):
-        for job in ("rust_build", "lint", "test_non_lib", "scripts"):
+        for job in ("rust_build", "lint", "scripts"):
             with self.subTest(job=job):
                 steps = JOBS[job]["steps"]
                 index = next(i for i, step in enumerate(steps)

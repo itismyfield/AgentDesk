@@ -39,29 +39,29 @@ async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Op
         .expect("read both selectors from the session row")
 }
 
-async fn occupy_session(pool: &sqlx::PgPool, key: &str, nonce: &str, dispatch: &str) {
-    sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
-        .bind(dispatch)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE session_key = $1")
-        .bind(key).bind(nonce).bind(dispatch).execute(pool).await.unwrap();
+async fn occupy_session(pool: &sqlx::PgPool, key: &str, nonce: &str) {
+    sqlx::query(
+        "UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2 WHERE session_key = $1",
+    )
+    .bind(key)
+    .bind(nonce)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
-async fn occupancy(
-    pool: &sqlx::PgPool,
-    key: &str,
-    dispatch: &str,
-) -> (String, Option<String>, String) {
-    sqlx::query_as("SELECT s.status, s.active_dispatch_id, d.status FROM sessions s, task_dispatches d WHERE s.session_key = $1 AND d.id = $2")
-        .bind(key).bind(dispatch).fetch_one(pool).await.unwrap()
+async fn occupancy(pool: &sqlx::PgPool, key: &str) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, active_turn_nonce FROM sessions WHERE session_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn require_atomic_close(pool: &sqlx::PgPool) {
     sqlx::query(
         "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_close CHECK (
-        claude_session_id IS NOT NULL OR active_dispatch_id IS NULL
+        claude_session_id IS NOT NULL OR status <> 'turn_active'
     )",
     )
     .execute(pool)
@@ -196,7 +196,6 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         let channel = ChannelId::new(1_479_671_304_930_000_000 + i as u64);
         let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
         let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
-        let dispatch = format!("k06-reset-{i}");
         let active = matches!(case, "successor" | "unknown").then(|| Arc::new(CancelToken::new()));
         if let Some(token) = &active {
             assert!(
@@ -214,7 +213,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
             "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
             _ => "own-turn",
         };
-        occupy_session(&pool, &managed.key, nonce, &dispatch).await;
+        occupy_session(&pool, &managed.key, nonce).await;
         let guard = if matches!(case, "successor" | "leased") {
             Some(
                 shared
@@ -235,7 +234,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
 
         let reset =
             reset_channel_provider_state(&http, &shared, &provider, channel, true, start).await;
-        let recorded = occupancy(&pool, &managed.key, &dispatch).await;
+        let recorded = occupancy(&pool, &managed.key).await;
         let selectors = stored_selectors(&pool, &managed.key).await;
         assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
         assert!(managed.untouched(), "{case}");
@@ -246,7 +245,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         );
         assert_eq!(
             recorded,
-            ("turn_active".into(), Some(dispatch), "dispatched".into()),
+            ("turn_active".into(), Some(nonce.into())),
             "{case}"
         );
         assert_eq!(selectors.0.as_deref(), Some(OLD_SESSION), "{case}");
@@ -265,8 +264,7 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
     let channel = ChannelId::new(1_479_671_304_930_000_009);
     let managed = Managed::start(&shared, &pool, &provider, (channel, "adk-k06-gy-clear")).await;
     let token = Arc::new(CancelToken::new());
-    let dispatch = "k06-non-tmux-clear";
-    occupy_session(&pool, &managed.key, "prior-turn", dispatch).await;
+    occupy_session(&pool, &managed.key, "prior-turn").await;
     sqlx::query(
         "UPDATE sessions SET raw_provider_session_id = $2, tokens = 45 WHERE session_key = $1",
     )
@@ -289,10 +287,7 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
     clear(&shared, &provider, channel).await;
     assert!(token.cancelled.load(Ordering::SeqCst));
     assert!(managed.untouched());
-    assert_eq!(
-        occupancy(&pool, &managed.key, dispatch).await,
-        ("disconnected".into(), None, "dispatched".into())
-    );
+    assert_eq!(occupancy(&pool, &managed.key).await.0, "disconnected");
     assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
     let tokens: i64 = sqlx::query_scalar("SELECT tokens FROM sessions WHERE session_key = $1")
         .bind(&managed.key)
@@ -310,11 +305,10 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
 
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let key = "k06-selector-with-new-dispatch";
+    let key = "k06-selector-with-new-turn";
     sqlx::query("INSERT INTO sessions (session_key, claude_session_id, raw_provider_session_id) VALUES ($1, $2, $2)")
         .bind(key).bind(OLD_SESSION).execute(&pool).await.unwrap();
-    let dispatch = "k06-next-dispatch";
-    occupy_session(&pool, key, "different-turn", dispatch).await;
+    occupy_session(&pool, key, "different-turn").await;
 
     assert_eq!(
         finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
@@ -325,12 +319,8 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
     );
     assert_eq!(stored_selectors(&pool, key).await, (None, None));
     assert_eq!(
-        occupancy(&pool, key, dispatch).await,
-        (
-            "turn_active".into(),
-            Some(dispatch.into()),
-            "dispatched".into()
-        )
+        occupancy(&pool, key).await,
+        ("turn_active".into(), Some("different-turn".into()))
     );
     assert!(
         finish_provider_reset(
@@ -465,7 +455,6 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
                         channel_id: Some(&channel.to_string()),
                         agent_id: None,
                         provider: Some(provider.as_str()),
-                        dispatch_id: None,
                         user_message: message,
                         assistant_message: "answer",
                         events: &[],

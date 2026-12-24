@@ -60,16 +60,14 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
         "INSERT INTO prompt_manifests (
             turn_id,
             channel_id,
-            dispatch_id,
             profile,
             total_input_bytes,
             total_input_tokens_est,
             layer_count
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ) VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (turn_id) DO UPDATE SET
             created_at = NOW(),
             channel_id = EXCLUDED.channel_id,
-            dispatch_id = EXCLUDED.dispatch_id,
             profile = EXCLUDED.profile,
             total_input_bytes = EXCLUDED.total_input_bytes,
             total_input_tokens_est = EXCLUDED.total_input_tokens_est,
@@ -78,7 +76,6 @@ async fn save_prompt_manifest_pg(pool: &PgPool, manifest: &PromptManifest) -> Re
     )
     .bind(turn_id)
     .bind(channel_id)
-    .bind(normalized_opt(manifest.dispatch_id.as_deref()))
     .bind(normalized_opt(manifest.profile.as_deref()))
     .bind(total_input_bytes)
     .bind(total_input_tokens_est)
@@ -182,7 +179,6 @@ async fn fetch_prompt_manifest_pg(pool: &PgPool, turn_id: &str) -> Result<Option
             created_at,
             turn_id,
             channel_id,
-            dispatch_id,
             profile,
             total_input_bytes,
             total_input_tokens_est,

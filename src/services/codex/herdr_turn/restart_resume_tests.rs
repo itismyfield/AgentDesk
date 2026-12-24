@@ -516,7 +516,6 @@ mod greeting {
                 false,
                 case == "snapshot",
                 DispatchProfile::Full,
-                None,
                 true,
             )
             .await

@@ -449,7 +449,7 @@ H의 새 독립 책임은 `src/services/routines/discord_log/failure_escalation.
 
 ## C1/C2 활성화 전 실물 대조와 후속 PJ 근거
 
-활성화 전 절차는 `GET /api/docs`→routine docs→목록/각 runs?limit=1→agents docs가 정의한 `/api/agents/{id}/transcripts?limit=100`이다. **run.turn_id exact equality로 1행·events[kind=result] 1개**를 요구하고 full `assistant_message`와 terminal `result.content`를 비교한다(`src/services/agents/turn.rs:325-381`, `turn_bridge/stream_loop/content_arms.rs:381-396`). prefix/body/시각 유사 매칭은 금지한다. final 밖 독립 결과가 있거나 비교불가이면 legacy는 NO_REPLY-only를 유지한다. 원시 개인정보 본문은 문서에 복사하지 않는다.
+활성화 전 절차는 `GET /api/docs`→routine docs→목록/각 runs?limit=1→agents docs가 정의한 `/api/agents/{id}/transcripts?limit=100`이다. **run.turn_id exact equality로 1행·events[kind=result] 1개**를 요구하고 full `assistant_message`와 terminal `result.content`를 비교한다(`src/server/routes/agents/transcripts.rs`의 `agent_transcripts`, `turn_bridge/stream_loop/content_arms.rs:381-396`). prefix/body/시각 유사 매칭은 금지한다. final 밖 독립 결과가 있거나 비교불가이면 legacy는 NO_REPLY-only를 유지한다. 원시 개인정보 본문은 문서에 복사하지 않는다.
 
 | 루틴 / run id | full chars | terminal result chars / event index | final밖 assistant 내용 | NO_REPLY | 비교 / source API |
 |---|---:|---:|---|---|---|

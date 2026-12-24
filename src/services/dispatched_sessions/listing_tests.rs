@@ -23,26 +23,18 @@ const REMOVED_DEPARTMENT_FIELDS: [&str; 4] = [
 const RECENT: &str = "2100-01-02T03:04:05Z";
 const STALE: &str = "2000-01-02T03:04:05Z";
 
-async fn seed_session(
-    pool: &PgPool,
-    key: &str,
-    status: &str,
-    heartbeat: Option<&str>,
-    dispatch: bool,
-) {
+async fn seed_session(pool: &PgPool, key: &str, status: &str, heartbeat: Option<&str>) {
     sqlx::query(
         "INSERT INTO sessions
-         (session_key, instance_id, agent_id, provider, status, active_dispatch_id,
+         (session_key, instance_id, agent_id, provider, status,
           model, tokens, cwd, last_heartbeat, session_info, thread_channel_id)
          VALUES ($1, 'listing-node', 'listing-agent', 'claude', $2,
-                 CASE WHEN $4 THEN 'listing-dispatch' END,
                  'fixture-model', 321, '/fixture/repo', $3::TEXT::TIMESTAMPTZ,
                  '── phase-gate dispatch ──', '123456789012345')",
     )
     .bind(key)
     .bind(status)
     .bind(heartbeat)
-    .bind(dispatch)
     .execute(pool)
     .await
     .expect("seed listing session");
@@ -59,13 +51,6 @@ async fn seed_joined_rows(pool: &PgPool) {
     sqlx::query(
         "INSERT INTO agents (id, name, department, provider, sprite_number, avatar_emoji)
          VALUES ('listing-agent', 'Listing Agent', 'listing-department', 'claude', 17, '🦊')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, to_agent_id, thread_id)
-         VALUES ('listing-dispatch', 'listing-agent', '234567890123456')",
     )
     .execute(pool)
     .await
@@ -98,41 +83,32 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     seed_joined_rows(&pool).await;
-    for (key, status, heartbeat, dispatch) in [
+    for (key, status, heartbeat) in [
         (
             "s410-remote:AgentDesk-claude-recent",
             "turn_active",
             Some(RECENT),
-            true,
         ),
         (
             "s410-remote:AgentDesk-claude-stale",
             "turn_active",
             Some(STALE),
-            true,
         ),
-        ("s410-unknown-key-recent", "turn_active", Some(RECENT), true),
-        ("s410-unknown-key-stale", "turn_active", None, true),
+        ("s410-unknown-key-recent", "turn_active", Some(RECENT)),
+        ("s410-unknown-key-stale", "turn_active", None),
         (
             "s410-remote:AgentDesk-claude-terminal",
             "aborted",
             Some(RECENT),
-            true,
         ),
         (
             "s410-remote:AgentDesk-claude-background",
             "awaiting_bg",
             Some(STALE),
-            true,
         ),
-        (
-            "s410-remote:AgentDesk-claude-idle",
-            "idle",
-            Some(STALE),
-            false,
-        ),
+        ("s410-remote:AgentDesk-claude-idle", "idle", Some(STALE)),
     ] {
-        seed_session(&pool, key, status, heartbeat, dispatch).await;
+        seed_session(&pool, key, status, heartbeat).await;
     }
     sqlx::query("INSERT INTO sessions (status, tokens) VALUES ('disconnected', 0)")
         .execute(&pool)
@@ -159,10 +135,10 @@ async fn listing_projects_session_activity_and_leaves_rows_unchanged_pg() {
             assert_eq!(stale["status"], "idle");
             assert_eq!(stale["status_raw"], "turn_active");
         }
-        assert_eq!(recent["resolved_thread_channel_id"], "234567890123456");
+        assert_eq!(recent["resolved_thread_channel_id"], "123456789012345");
         assert_eq!(
             recent["recovery_identifiers"]["thread_channel_id"],
-            "234567890123456"
+            "123456789012345"
         );
     }
     assert_eq!(session_rows(&pool).await, before);
@@ -184,7 +160,7 @@ async fn session_event_payload_omits_departments_pg() {
     let pool = database.connect_and_migrate().await;
     seed_joined_rows(&pool).await;
     let key = "s410-remote:AgentDesk-claude-event";
-    seed_session(&pool, key, "turn_active", Some(RECENT), true).await;
+    seed_session(&pool, key, "turn_active", Some(RECENT)).await;
     let payload = crate::db::dispatched_sessions::load_session_event_payload_pg(&pool, key)
         .await
         .unwrap()
@@ -193,7 +169,6 @@ async fn session_event_payload_omits_departments_pg() {
     assert_eq!(payload["session_key"], key);
     assert_eq!(payload["linked_agent_id"], "listing-agent");
     assert_eq!(payload["status"], "turn_active");
-    assert_eq!(payload["active_dispatch_id"], "listing-dispatch");
     assert_eq!(payload["sprite_number"], 17);
     assert_eq!(payload["avatar_emoji"], "🦊");
     pool.close().await;
@@ -215,7 +190,7 @@ async fn agent_status_event_payload_omits_department_pg() {
     .await
     .unwrap();
     let key = "s410-remote:AgentDesk-claude-event";
-    seed_session(&pool, key, "turn_active", Some(RECENT), false).await;
+    seed_session(&pool, key, "turn_active", Some(RECENT)).await;
 
     for (session_key, status) in [
         (key, json!("turn_active")),
@@ -275,7 +250,6 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
             &format!("{host}:{name}"),
             "turn_active",
             Some(heartbeat),
-            true,
         )
         .await;
     }
@@ -289,7 +263,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
             assert_eq!(actual[0]["status"], "turn_active");
             assert_eq!(actual[1]["status"], "idle");
             assert_eq!(actual[2]["status"], "turn_active");
-            assert_eq!(actual[3]["active_dispatch_id"], Value::Null);
+            assert_eq!(actual[3]["status"], "idle");
         }
     }
     assert!(
@@ -297,7 +271,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
         "refused markers never fall back to local tmux"
     );
     let local_key = format!("{host}:AgentDesk-claude-listing-legacy-absent");
-    seed_session(&pool, &local_key, "turn_active", Some(RECENT), true).await;
+    seed_session(&pool, &local_key, "turn_active", Some(RECENT)).await;
     let actual = list_dispatched_sessions_pg(&pool, true).await.unwrap();
     assert_eq!(actual[4]["session_key"], local_key);
     assert_eq!(actual[4]["status"], "turn_active");
@@ -337,7 +311,6 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
         "s410-remote:AgentDesk-claude-handler-live",
         "turn_active",
         Some(RECENT),
-        true,
     )
     .await;
     seed_session(
@@ -345,7 +318,6 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
         "s410-remote:AgentDesk-claude-handler-stale",
         "turn_active",
         Some(STALE),
-        true,
     )
     .await;
     let before = session_rows(&pool).await;
@@ -413,15 +385,15 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
     ];
     let stale_key = format!("{host}:AgentDesk-claude-listing-stale");
     let expired = (chrono::Utc::now() - chrono::Duration::seconds(91)).to_rfc3339();
-    seed_session(&pool, &stale_key, "turn_active", Some(&expired), false).await;
+    seed_session(&pool, &stale_key, "turn_active", Some(&expired)).await;
     let terminal_statuses = ["aborted", "disconnected"];
     for (status, heartbeat) in direct_sessions {
         let key = format!("{host}:AgentDesk-claude-listing-{status}");
-        seed_session(&pool, &key, status, Some(heartbeat), false).await;
+        seed_session(&pool, &key, status, Some(heartbeat)).await;
     }
     for status in terminal_statuses {
         let key = format!("{host}:AgentDesk-claude-listing-{status}");
-        seed_session(&pool, &key, status, Some(RECENT), true).await;
+        seed_session(&pool, &key, status, Some(RECENT)).await;
     }
 
     let state = app_state(&pool);
@@ -450,7 +422,6 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
                 .find(|row| row["session_key"] == key)
                 .unwrap_or_else(|| panic!("{path} did not include {key}: {sessions:?}"));
             assert_eq!(row["status"], status);
-            assert_eq!(row["active_dispatch_id"], Value::Null);
             assert_eq!(row["owner"]["instance_id"], "listing-node");
             let recovery = &row["recovery_identifiers"];
             assert_eq!(recovery["session_key"], key);

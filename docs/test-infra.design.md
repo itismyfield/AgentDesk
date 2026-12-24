@@ -537,8 +537,7 @@ GitHub 호스티드 ubuntu-24.04에서 시험 단계는 5분, 시나리오의 �
 실행물을 아티팩트로 넘기면 내려받기만으로 5분을 넘긴 실측(run 50726918900)이 있어
 러너 사이 전송을 두지 않는다. Cargo 의존성은 `Swatinem/rust-cache`의 공유 보관본(`cargo-target-debug0-v1`, 저장은 `ci-linux-cache-warm.yml`만)으로 복원하고,
 고정 커밋(`9bbeae3e597b78b03e495d9a227dfdac708e8da8`)의 `previous/agentdesk` 바이너리는 `actions/cache`로
-복원하며 `main`과 야간 워크플로에서 시드한다. 캐시 미스 시에만 `previous/`를 체크아웃하고 컴파일한다. 필수 검사 사슬의
-`test_non_lib`는 등록되지 않은 스크립트를 돌릴 수 없어 그 빌드를 재사용하지 않는다.
+복원하며 `main`과 야간 워크플로에서 시드한다. 캐시 미스 시에만 `previous/`를 체크아웃하고 컴파일한다. `fake_e2e`는 바이너리 준비 직후 같은 target에서 비-lib 시험과 문서 시험을 실행한다.
 통합 시험 빌드에는 `test-support`가 들어가 Herdr 공급 경로가 격리되므로 운영용
 agentdesk는 같은 잡에서 일반 프로필로 한 번 만든다. 빌드 시간은 위 시험 단계 예산 밖이다.
 일반 PR과 main의 PG 없는 시험에서는 기존 `--skip _pg`를 적용한다.

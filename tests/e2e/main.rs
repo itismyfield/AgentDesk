@@ -975,7 +975,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1
                      AND provider='antigravity' AND identity_kind='discord_channel'
                      AND (raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL
-                          OR active_turn_nonce IS NOT NULL OR active_dispatch_id IS NOT NULL
+                          OR active_turn_nonce IS NOT NULL
                           OR hosted_execution->>'state' IN ('pending','bound')))",
                 )
                 .bind(CHANNEL_ID.to_string())

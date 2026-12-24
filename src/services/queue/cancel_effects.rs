@@ -290,7 +290,6 @@ pub(super) mod herdr {
             correlation: TurnCancelCorrelation {
                 provider: Some(exclusion.provider().clone()),
                 channel_id: Some(exclusion.channel()),
-                dispatch_id: exclusion.dispatch().map(str::to_string),
                 session_key: Some(session_key),
                 turn_id: turn_id.map(str::to_string),
             },

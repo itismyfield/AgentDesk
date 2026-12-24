@@ -43,7 +43,6 @@ struct AgentDispatchedSessionRow {
     provider: Option<String>,
     #[sqlx(rename = "status")]
     raw_status: Option<String>,
-    active_dispatch_id: Option<String>,
     model: Option<String>,
     tokens: i64,
     cwd: Option<String>,
@@ -161,7 +160,7 @@ pub async fn load_agent_dispatched_sessions_pg(
         return Err(AgentQueryLookupError::AgentNotFound);
     }
     let rows = sqlx::query_as(
-        "SELECT s.id, s.session_key, s.agent_id, s.provider, s.status, s.active_dispatch_id,
+        "SELECT s.id, s.session_key, s.agent_id, s.provider, s.status,
                 s.model, COALESCE(s.tokens, 0) AS tokens, s.cwd, s.last_heartbeat, s.thread_channel_id
          FROM sessions s
          WHERE s.agent_id = $1
@@ -186,12 +185,7 @@ fn build_agent_dispatched_sessions(
         .into_iter()
         .map(|row| {
             let last_heartbeat = pg_timestamp_to_rfc3339(row.last_heartbeat);
-            let effective = resolver.resolve(
-                row.session_key.as_deref(),
-                row.raw_status.as_deref(),
-                row.active_dispatch_id.as_deref(),
-                last_heartbeat.as_deref(),
-            );
+            let effective = resolver.resolve(row.raw_status.as_deref(), last_heartbeat.as_deref());
             let (channel_web_url, channel_deeplink_url) =
                 build_channel_deeplinks(row.thread_channel_id.as_deref(), guild_id.as_deref());
             DispatchedSessionView {
@@ -200,7 +194,6 @@ fn build_agent_dispatched_sessions(
                 agent_id: row.agent_id,
                 provider: row.provider,
                 status: effective.status.to_string(),
-                active_dispatch_id: effective.active_dispatch_id,
                 model: row.model,
                 tokens: row.tokens,
                 cwd: row.cwd,
@@ -225,9 +218,8 @@ pub fn dedup_dispatched_sessions(
     fn effective_priority(value: &DispatchedSessionView) -> u8 {
         match value.status.as_str() {
             "working" => 0,
-            _ if value.active_dispatch_id.is_some() => 1,
-            "idle" => 2,
-            _ => 3,
+            "idle" => 1,
+            _ => 2,
         }
     }
 
@@ -347,7 +339,6 @@ pub async fn mark_session_disconnected_pg(pool: &PgPool, session_key: &str) {
     sqlx::query(
         "UPDATE sessions
          SET status = 'disconnected',
-             active_dispatch_id = NULL,
              claude_session_id = NULL,
              raw_provider_session_id = NULL
          WHERE session_key = $1",
@@ -372,7 +363,6 @@ mod tests {
                 agent_id: Some("project-agentdesk".to_string()),
                 provider: Some("codex".to_string()),
                 raw_status: Some("awaiting_bg".to_string()),
-                active_dispatch_id: Some("dispatch-1".to_string()),
                 model: Some("gpt-5.3-codex".to_string()),
                 tokens: 42,
                 cwd: Some("/work/repo".to_string()),
@@ -393,7 +383,6 @@ mod tests {
                 "agent_id": "project-agentdesk",
                 "provider": "codex",
                 "status": "awaiting_bg",
-                "active_dispatch_id": null,
                 "model": "gpt-5.3-codex",
                 "tokens": 42,
                 "cwd": "/work/repo",
@@ -507,7 +496,6 @@ mod tests {
             agent_id: Some("project-agentdesk".into()),
             provider: Some("claude".into()),
             status: "working".into(),
-            active_dispatch_id: Some("dispatch-1".into()),
             thread_channel_id: Some("100000000000000073".into()),
             channel_id: Some("100000000000000073".into()),
             ..Default::default()

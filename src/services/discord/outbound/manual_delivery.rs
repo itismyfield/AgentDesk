@@ -85,7 +85,6 @@ async fn record_manual_message_transcript(
         channel_id: Some(&channel_id),
         agent_id: source_label,
         provider: Some("routine"),
-        dispatch_id: None,
         user_message: &user_message,
         assistant_message,
         events: &[],

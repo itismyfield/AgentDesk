@@ -26,23 +26,15 @@ async fn seed(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('evidence-agent', 'evidence', 'claude', $1)")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ('evidence-dispatch', 'pending')")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, active_dispatch_id, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', $1, 'turn_active', 'evidence-dispatch', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
+    sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, last_heartbeat, claude_session_id, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'claude/evidence/host:AgentDesk-claude-evidence', $1, 'turn_active', NOW() - INTERVAL '7 hours', 'legacy-selector', 'native-selector')")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(pool).await.unwrap();
 }
 
-async fn statuses(pool: &sqlx::PgPool) -> (String, Option<String>, String) {
-    let row = sqlx::query("SELECT s.status, s.active_dispatch_id, d.status AS dispatch_status FROM sessions s CROSS JOIN task_dispatches d WHERE s.session_key = 'claude/evidence/host:AgentDesk-claude-evidence' AND d.id = 'evidence-dispatch'")
+async fn statuses(pool: &sqlx::PgPool) -> (String, chrono::DateTime<chrono::Utc>) {
+    let row = sqlx::query("SELECT status, last_heartbeat FROM sessions WHERE session_key = 'claude/evidence/host:AgentDesk-claude-evidence'")
         .fetch_one(pool).await.unwrap();
-    (
-        row.get("status"),
-        row.get("active_dispatch_id"),
-        row.get("dispatch_status"),
-    )
+    (row.get("status"), row.get("last_heartbeat"))
 }
 
 #[tokio::test]
