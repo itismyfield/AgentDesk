@@ -218,7 +218,12 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         has_reply_boundary: msg.message_reference.is_some(),
         merge_consecutive: false,
         pending_uploads: Vec::new(),
-    };
+    }
+    .with_verified_human_origin(
+        msg.channel_id == channel_id
+            && crate::services::cluster::intake_turn::IntakePromptOrigin::from_discord_message(msg)
+                .verified_human(),
+    );
     let enqueue = async move {
         if has_attachments(msg) {
             match router::prepare_catch_up_uploads(shared, provider, msg).await {

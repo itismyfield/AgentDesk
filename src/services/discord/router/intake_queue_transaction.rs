@@ -66,6 +66,7 @@ pub(super) struct SoftInterventionSpec {
     pub(super) channel_id: serenity::ChannelId,
     pub(super) author_id: serenity::UserId,
     pub(super) author_is_bot: bool,
+    pub(super) verified_human_origin: bool,
     pub(super) message_id: serenity::MessageId,
     pub(super) text: String,
     pub(super) reply_context: Option<String>,
@@ -88,7 +89,7 @@ impl SoftInterventionSpec {
             self.pending_uploads,
         );
         intervention.author_is_bot = self.author_is_bot;
-        intervention
+        intervention.with_verified_human_origin(self.verified_human_origin)
     }
 }
 
@@ -413,6 +414,7 @@ pub(super) mod tests {
                 channel_id: serenity::ChannelId::new(42),
                 author_id: serenity::UserId::new(7),
                 author_is_bot: false,
+                verified_human_origin: false,
                 message_id: serenity::MessageId::new(100),
                 text: "hello".to_string(),
                 reply_context: None,
