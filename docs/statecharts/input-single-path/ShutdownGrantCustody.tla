@@ -12,7 +12,7 @@ Init ==
          deferred |-> FALSE, rolledBack |-> FALSE, terminal |-> FALSE,
          lateGrant |-> FALSE, unsettled |-> TRUE, retained |-> FALSE,
          hourglass |-> caseType # "nonhuman", notice |-> "none", posts |-> 0,
-         recovered |-> FALSE]
+         recovered |-> FALSE, lateSend |-> FALSE, drain |-> FALSE]
 
 Request ==
     /\ s.queued = "items" /\ ~s.inFlight
@@ -54,8 +54,14 @@ ReturnGrant ==
 
 Send ==
     /\ s.queued = "handoff" /\ s.sends = 0
-    /\ s.process \in {"running", "draining", "successor"}
-    /\ s' = [s EXCEPT !.queued = "sent", !.sends = @ + 1]
+    /\ s.process \in {"running", "successor"}
+       \/ (s.process = "draining" /\ Mode = "BeforeSend")
+    /\ s' = [s EXCEPT !.queued = "sent", !.sends = @ + 1,
+                 !.lateSend = @ \/ s.process = "draining"]
+
+RefuseSend ==
+    /\ s.queued = "handoff" /\ s.process = "draining" /\ Mode # "BeforeSend"
+    /\ s' = [s EXCEPT !.queued = "items"]
 
 Boot ==
     /\ s.process = "draining"
@@ -64,7 +70,8 @@ Boot ==
 
 Recover ==
     /\ s.process = "boot" /\ ~s.recovered
-    /\ s' = [s EXCEPT !.recovered = TRUE, !.retained = s.unsettled]
+    /\ s' = [s EXCEPT !.recovered = TRUE, !.retained = s.unsettled,
+                 !.drain = Mode # "BeforeDrain"]
 
 Ready ==
     /\ s.process = "boot" /\ s.recovered
@@ -72,7 +79,8 @@ Ready ==
 
 Release ==
     /\ s.unsettled
-    /\ s' = [s EXCEPT !.unsettled = FALSE, !.retained = FALSE]
+    /\ s' = [s EXCEPT !.unsettled = FALSE, !.retained = FALSE,
+                 !.drain = @ \/ s.recovered]
 
 EnqueueNotice ==
     /\ s.recovered /\ s.retained /\ s.notice = "none"
@@ -85,10 +93,10 @@ DeliverNotice ==
 
 Sweep ==
     /\ s.recovered /\ s.hourglass
-    /\ (~s.unsettled \/ s.notice # "none" \/ Mode = "BeforeSweep")
+    /\ ((~s.unsettled /\ s.drain) \/ s.notice # "none" \/ Mode = "BeforeSweep")
     /\ s' = [s EXCEPT !.hourglass = FALSE]
 
-Next == Request \/ DeferredBegin \/ Shutdown \/ Rollback \/ Grant \/ RefuseGrant \/ ReturnGrant \/ Send
+Next == Request \/ DeferredBegin \/ Shutdown \/ Rollback \/ Grant \/ RefuseGrant \/ ReturnGrant \/ Send \/ RefuseSend
         \/ Boot \/ Recover \/ Ready \/ Release \/ EnqueueNotice
         \/ DeliverNotice \/ Sweep
 
@@ -98,6 +106,8 @@ Spec == Init /\ [][Next]_s /\ WF_s(Shutdown) /\ WF_s(Boot)
         /\ WF_s(DeliverNotice) /\ WF_s(Sweep)
 
 NoLateGrant == ~s.lateGrant
+NoLateSend == ~s.lateSend
+BootDrainsSettledMarker == s.recovered /\ ~s.unsettled /\ s.hourglass => s.drain
 NoTerminalReopen == s.terminal => s.process # "running"
 WaitingRemainsItems ==
     s.process = "draining" /\ s.waitingOnSignal => s.queued = "items"
@@ -114,6 +124,7 @@ RollbackProgress == (s.rolledBack /\ s.process = "running" /\ ~s.terminal /\ s.q
                     (s.queued = "sent" \/ s.process # "running")
 KeyedExplained == (s.recovered /\ s.unsettled /\ s.caseType = "prior" /\ s.dbReady) ~>
                   (~s.unsettled \/ s.notice # "none")
+SettledMarkerClears == (s.recovered /\ ~s.unsettled) ~> ~s.hourglass
 NoticeEventuallyVisible == (s.notice = "enqueued" /\ s.transportReady) ~>
                            (s.notice = "posted")
 NoticeClearsMarker == (s.notice # "none") ~> ~s.hourglass

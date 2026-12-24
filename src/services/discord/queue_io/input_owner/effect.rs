@@ -83,7 +83,7 @@ async fn release(
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
     let owner = match settler {
-        Settler::Native(owner) => owner,
+        Settler::Native(owner, _) => owner,
         #[cfg(any(test, feature = "test-support"))]
         Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
@@ -144,7 +144,9 @@ pub(super) async fn run_with_owner(
                         proof.reason(),
                     ),
                 });
-        let held = readiness_held || matches!(&completion, Completion::Held(_));
+        let held = readiness_held
+            || outcome.shutdown_refused
+            || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));

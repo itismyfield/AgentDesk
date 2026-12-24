@@ -399,7 +399,77 @@ async fn a_refused_native_intent_reserves_nothing_and_ends_its_turn() {
     assert!(matches!(&result, Err(error) if error.proof().no_key()));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_before_the_first_key_keeps_the_input_queued() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Closed {
+        BeforeEffect,
+        BeforeApproval,
+        BeforePayload,
+    }
+    for (channel, closed) in [
+        (8148965, Closed::BeforeEffect),
+        (8148966, Closed::BeforeApproval),
+        (8148967, Closed::BeforePayload),
+    ] {
+        let (effects, keys) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (ran, sent) = (effects.clone(), keys.clone());
+        let result = no_key_round_with(channel, 0, move |shared| {
+            let shared = shared.clone();
+            if closed == Closed::BeforeEffect {
+                shared.restart.legacy_sigterm();
+            }
+            Box::new(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                if closed == Closed::BeforeApproval {
+                    shared.restart.legacy_sigterm();
+                }
+                let mut refused = scope::ready_payload().is_err();
+                if closed == Closed::BeforePayload {
+                    shared.restart.legacy_sigterm();
+                }
+                refused = refused || scope::start_payload().is_err();
+                if refused {
+                    return Ok(Completion::NotSent(NoKey::new(
+                        Cause::OwnerRefused,
+                        "owner_refused",
+                    )));
+                }
+                scope::keyed();
+                sent.fetch_add(1, Ordering::SeqCst);
+                Ok(Completion::WriteUncertain("stopped after key".into()))
+            })
+        })
+        .await;
+        assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
+        assert_eq!(keys.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            effects.load(Ordering::SeqCst),
+            usize::from(closed != Closed::BeforeEffect)
+        );
+    }
+}
+
 async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Failure> {
+    no_key_round_with(channel, front_offset, |_| {
+        Box::new(move |_| {
+            assert_eq!(scope::key_attempted(), Some(false));
+            scope::vetoed("fixture refusal");
+            Ok(Completion::Held(NoKey::new(
+                Cause::Other,
+                "fixture refusal",
+            )))
+        })
+    })
+    .await
+}
+
+async fn no_key_round_with(
+    channel: u64,
+    front_offset: u64,
+    leaf: impl FnOnce(&Shared) -> effect::Leaf,
+) -> Result<Completion, Failure> {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
     let root = guard.path().join("runtime");
@@ -447,19 +517,16 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
         sources: vec![front.to_string()],
         attempt,
     };
-    let leaf: effect::Leaf = Box::new(move |_| {
-        assert_eq!(scope::key_attempted(), Some(false));
-        scope::vetoed("fixture refusal");
-        Ok(Completion::Held(NoKey::new(
-            Cause::Other,
-            "fixture refusal",
-        )))
-    });
+    let leaf = leaf(&shared);
     let result = await_within(
         producer.submit_front(&mailbox, None, prepared, Arc::new(|| 10_000), leaf),
         WAIT_CAP,
     )
     .await;
+    assert!(
+        !matches!(result, Ok(Completion::WriteUncertain(_))),
+        "{result:?}"
+    );
     assert!(mailbox.snapshot().await.cancel_token.is_none());
     assert_eq!(
         shared
@@ -485,8 +552,14 @@ async fn no_key_round(channel: u64, front_offset: u64) -> Result<Completion, Fai
         .v2_request(|s| s.as_ref().unwrap().json())
         .await
         .unwrap();
-    assert!(snapshot.to_string().contains("our input"));
-    assert!(!snapshot.to_string().contains("native_held"));
+    assert_eq!(snapshot["items"][0]["text"], "our input", "{snapshot}");
+    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    assert!(
+        snapshot["retained_inputs"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{snapshot}"
+    );
     drop(state);
     let next = std::sync::Arc::new(CancelToken::new());
     let user = poise::serenity_prelude::UserId::new(7);

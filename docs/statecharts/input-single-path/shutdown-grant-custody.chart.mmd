@@ -22,7 +22,8 @@ stateDiagram-v2
         Items --> Items: shutdown denies grant
         Granted --> Items: shutdown observed before return
         Granted --> Handoff: return while running
-        Handoff --> Sent: admitted handoff submits
+        Handoff --> Sent: payload commit while running
+        Handoff --> Items: shutdown refuses before first key
         Granted --> Items: successor recovers proven no first key
         Handoff --> Items: successor recovers proven no first key
     }
@@ -41,5 +42,5 @@ stateDiagram-v2
         Held --> Released: exact native terminal or control evidence
         Owed --> Released: exact native terminal or control evidence
         Visible --> Released: exact native terminal or control evidence
-        Released --> [*]: cleanup permitted
+        Released --> [*]: boot resume drains the reaction debt
     }
