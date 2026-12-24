@@ -514,13 +514,15 @@ async fn restart(
     Ok(())
 }
 
+type Moved = (Uuid, String, Value, Option<String>, Option<i64>);
+
 pub(super) async fn move_parents(
     pool: &PgPool,
     adapter: &dyn GitHubAdapter,
     project: &str,
     muted: &[String],
 ) -> Result<()> {
-    let moved: Vec<(Uuid, String, Value, Option<String>, Option<i64>)> = sqlx::query_as(
+    let moved: Vec<Moved> = sqlx::query_as(
         "SELECT i.uid, i.repo, i.pending_parent, p.repo, p.umbrella_issue
          FROM project_items i JOIN projects p ON p.id = i.project_id
          WHERE i.pending_parent IS NOT NULL AND i.repo IS NOT NULL AND i.repo <> ALL($2)

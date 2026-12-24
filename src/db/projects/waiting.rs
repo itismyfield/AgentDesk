@@ -15,6 +15,8 @@ pub struct Hold {
     pub text: String,
 }
 
+type HeldRow = (Uuid, i64, String, Option<String>, Option<String>);
+
 pub async fn hold(
     pool: &PgPool,
     (project, item): (&str, &str),
@@ -34,7 +36,7 @@ pub async fn hold(
     }
     let mut tx = pool.begin().await?;
     share(&mut tx, project).await?;
-    let row: Option<(Uuid, i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+    let row: Option<HeldRow> = sqlx::query_as(
         "SELECT uid, revision, board_stage, hold_reason, hold_text FROM project_items
          WHERE project_id = $1 AND id = $2 AND eval IS NULL FOR UPDATE",
     )

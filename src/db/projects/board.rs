@@ -16,6 +16,7 @@ pub const DONE: &str = "$done";
 const OVERDUE_CYCLES: i32 = 3;
 
 type Read<T> = Result<T, sqlx::Error>;
+type CardRow = (Json<ProjectCard>, Option<DateTime<Utc>>, Option<String>);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -255,7 +256,7 @@ pub async fn projects(
     sync_minutes: u64,
 ) -> Read<Vec<ProjectCard>> {
     let (at, last) = before.unzip();
-    let rows: Vec<(Json<ProjectCard>, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<CardRow> = sqlx::query_as(
         "SELECT to_jsonb(p) || jsonb_build_object(
                     'owner', to_jsonb(u),
                     'umbrella_issue', CASE WHEN p.umbrella_issue IS NOT NULL AND p.repo IS NOT NULL
