@@ -2502,7 +2502,7 @@ pub(super) mod tests {
 
     mod channel_isolation {
         use super::*;
-        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within, recv_within};
         use serenity::model::id::{MessageId, UserId};
 
         struct BridgeTurn {
@@ -2580,7 +2580,7 @@ pub(super) mod tests {
                 mailbox
                     .v2_request(move |_| {
                         let _ = entered.send(());
-                        let _ = gate.recv();
+                        recv_within(&gate, WAIT_CAP);
                         Ok(())
                     })
                     .await
@@ -2593,7 +2593,7 @@ pub(super) mod tests {
                 tokio::time::timeout(Duration::from_secs(10), finish_bridge_turn(&shared, b.key))
                     .await;
             let waiting = futures::poll!(first.as_mut()).is_pending();
-            drop(release);
+            release.send(()).unwrap();
             held.await.unwrap().unwrap();
             let first = if waiting {
                 await_within(first, WAIT_CAP).await
