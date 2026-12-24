@@ -612,36 +612,46 @@ async fn a_lane_session_is_followed_until_it_reports_pg() {
     world.close(server).await;
 }
 
-#[tokio::test]
-async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg() {
+async fn registered_lane(plan: Value) -> (World, super::world::Server) {
     let world = registered_lanes().await;
     world.project("code", headless()).await;
-    let mut server = world.serve(SOON);
-    let plan = |value: Value| world.file("host-plan", &value.to_string());
-    let args = |call: &Value| call["args"].clone();
+    world.file("host-plan", &plan.to_string());
+    let server = world.serve(SOON);
+    (world, server)
+}
 
-    world.flag("host-no-accounts");
-    plan(json!({}));
-    world.add("code", "no-accounts", "초안").await;
-    let no_accounts = actual_lane_maker(&world, "code", "no-accounts", 0).await;
-    actual_lane_finished(&world, &no_accounts, |run| run["outcome"] == "not_started").await;
-    assert!(world.calls("lane-host").is_empty());
-    let cancel = json!({"action": "cancel", "reason": "시험 종료"});
+async fn cancel_lane(world: &World, item: &str) {
     world
         .site
         .done(
             "POST",
-            "/projects/code/items/no-accounts/actions",
-            cancel.clone(),
+            &format!("/projects/code/items/{item}/actions"),
+            json!({"action": "cancel", "reason": "시험 종료"}),
         )
         .await;
-    world.lift("host-no-accounts");
+}
 
+#[tokio::test]
+async fn a_registered_lane_without_accounts_starts_no_worker_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    world.flag("host-no-accounts");
+    world.add("code", "no-accounts", "초안").await;
+    let no_accounts = actual_lane_maker(&world, "code", "no-accounts", 0).await;
+    actual_lane_finished(&world, &no_accounts, |run| run["outcome"] == "not_started").await;
+    assert!(world.calls("lane-host").is_empty());
+    cancel_lane(&world, "no-accounts").await;
+    world.lift("host-no-accounts");
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg() {
+    let (world, mut server) = registered_lane(
+        json!({"quota": "first", "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}),
+    ).await;
+    let args = |call: &Value| call["args"].clone();
     world.flag("host-hold");
     world.flag("check-rework.hold");
-    plan(
-        json!({"quota": "first", "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}),
-    );
     world.add("code", "rework", "초안").await;
     let initial = actual_lane_maker(&world, "code", "rework", 0).await;
     let called = world.called("lane-host", 1).await;
@@ -679,7 +689,7 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
         assert_eq!(second[key], first[key]);
     }
     world.reached("check-rework", 1).await;
-    plan(json!({}));
+    world.file("host-plan", "{}");
     world.lift("check-rework.hold");
     let rework = actual_lane_maker(&world, "code", "rework", 1).await;
     actual_lane_finished(&world, &rework, |run| run["outcome"].is_string()).await;
@@ -690,58 +700,70 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     let calls = world.called("lane-host", 3).await;
     assert_eq!(calls[2]["action"], "resume");
     assert_eq!(args(&calls[2]), second);
+    world.close(server).await;
+}
 
-    let mut count = 3;
-    for (item, failure) in [
-        ("missing", "omit"),
-        ("invalid", "invalid"),
-        ("nonfinite", "nonfinite"),
-    ] {
-        let mut control = json!({});
-        control[failure] = json!(true);
-        plan(control);
-        world.add("code", item, "초안").await;
-        let run = actual_lane_maker(&world, "code", item, 0).await;
-        let settled = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
-        assert_eq!(world.steps("code", item).await, PASSED);
-        count += 2;
-        let calls = world.called("lane-host", count).await;
-        let start = &calls[count - 2];
-        let ask = &calls[count - 1];
-        assert_eq!(start["action"], "start");
-        assert_eq!(ask["action"], "ask");
-        assert_eq!(args(start), args(ask));
-        let mut replay = ask["input"].clone();
-        let entry = replay["run"].take();
-        replay["runs"] = json!([entry]);
-        replay["mode"] = json!("ask");
-        replay["ask_id"] = settled["evidence"]["ask_id"].clone();
-        replay["accounts"] = json!({"running": null, "blocked": null});
-        let mut child = std::process::Command::new(world.tools.path().join("lane_run.sh"))
-            .args([
-                "mac",
-                world.tools.path().join("worker.py").to_str().unwrap(),
-                world.tools.path().join("lane-state").to_str().unwrap(),
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(
-            &mut child.stdin.take().unwrap(),
-            replay.to_string().as_bytes(),
-        )
+async fn replay_registered_lane_ask(item: &str, plan: Value) {
+    let (world, server) = registered_lane(plan).await;
+    world.add("code", item, "초안").await;
+    let run = actual_lane_maker(&world, "code", item, 0).await;
+    let settled = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
+    assert_eq!(world.steps("code", item).await, PASSED);
+    let calls = world.called("lane-host", 2).await;
+    let start = &calls[0];
+    let ask = &calls[1];
+    assert_eq!(start["action"], "start");
+    assert_eq!(ask["action"], "ask");
+    assert_eq!(start["args"], ask["args"]);
+    let mut replay = ask["input"].clone();
+    let entry = replay["run"].take();
+    replay["runs"] = json!([entry]);
+    replay["mode"] = json!("ask");
+    replay["ask_id"] = settled["evidence"]["ask_id"].clone();
+    replay["accounts"] = json!({"running": null, "blocked": null});
+    let mut child = std::process::Command::new(world.tools.path().join("lane_run.sh"))
+        .args([
+            "mac",
+            world.tools.path().join("worker.py").to_str().unwrap(),
+            world.tools.path().join("lane-state").to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let result = &result["results"][settled["id"].as_str().unwrap()];
-        assert_eq!(result["status"], "ok");
-        assert_eq!(result["ask_id"], settled["evidence"]["ask_id"]);
-        world.called("lane-host", count).await;
-    }
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        replay.to_string().as_bytes(),
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &result["results"][settled["id"].as_str().unwrap()];
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["ask_id"], settled["evidence"]["ask_id"]);
+    world.called("lane-host", 2).await;
+    world.close(server).await;
+}
 
-    plan(json!({}));
+#[tokio::test]
+async fn a_registered_lane_replays_the_ask_for_missing_report_pg() {
+    replay_registered_lane_ask("missing", json!({"omit": true})).await;
+}
+
+#[tokio::test]
+async fn a_registered_lane_replays_the_ask_for_invalid_outputs_pg() {
+    replay_registered_lane_ask("invalid", json!({"invalid": true})).await;
+}
+
+#[tokio::test]
+async fn a_registered_lane_replays_the_ask_for_nonfinite_json_pg() {
+    replay_registered_lane_ask("nonfinite", json!({"nonfinite": true})).await;
+}
+
+#[tokio::test]
+async fn an_orphaned_registered_lane_keeps_ownership_until_worker_exit_pg() {
+    let (world, server) = registered_lane(json!({})).await;
     world.flag("host-hold");
     world.add("code", "orphan", "초안").await;
     let orphan = actual_lane_maker(&world, "code", "orphan", 0).await;
@@ -749,59 +771,61 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
         run["state"] == "started" && !run["check_after"].is_null()
     })
     .await;
-    count += 1;
-    let calls = world.called("lane-host", count).await;
-    let child = &calls[count - 1];
+    let calls = world.called("lane-host", 1).await;
+    let child = &calls[0];
     actual_lane_kill(child, "parent");
     let old = held["check_after"].as_str().unwrap();
     actual_lane_finished(&world, &orphan, |run| {
         run["state"] == "started" && run["check_after"].as_str().is_some_and(|next| next > old)
     })
     .await;
-    world.called("lane-host", count).await;
+    world.called("lane-host", 1).await;
     actual_lane_kill(child, "pid");
     let errored = actual_lane_finished(&world, &orphan, |run| run["outcome"].is_string()).await;
     assert_eq!(errored["outcome"], "errored");
-    world.called("lane-host", count).await;
-    world
-        .site
-        .done(
-            "POST",
-            "/projects/code/items/orphan/actions",
-            cancel.clone(),
-        )
-        .await;
+    world.called("lane-host", 1).await;
+    cancel_lane(&world, "orphan").await;
     world.lift("host-hold");
+    world.close(server).await;
+}
 
+#[tokio::test]
+async fn cancelling_a_live_registered_lane_starts_no_replacement_pg() {
+    let (world, server) = registered_lane(json!({})).await;
     world.flag("host-hold");
     world.add("code", "cancel-live", "초안").await;
     let stopped = actual_lane_maker(&world, "code", "cancel-live", 0).await;
     actual_lane_finished(&world, &stopped, |run| run["state"] == "started").await;
-    count += 1;
-    world.called("lane-host", count).await;
-    world
-        .site
-        .done(
-            "POST",
-            "/projects/code/items/cancel-live/actions",
-            cancel.clone(),
-        )
-        .await;
+    world.called("lane-host", 1).await;
+    cancel_lane(&world, "cancel-live").await;
     let ended = actual_lane_finished(&world, &stopped, |run| run["outcome"].is_string()).await;
     assert_eq!(ended["outcome"], "cancelled");
-    world.called("lane-host", count).await;
+    world.called("lane-host", 1).await;
     world.lift("host-hold");
+    world.close(server).await;
+}
 
+#[tokio::test]
+async fn a_registered_lane_starts_once_when_its_host_recovers_pg() {
+    let (world, server) = registered_lane(json!({})).await;
     world.flag("host-unavailable");
     world.add("code", "unreachable", "초안").await;
     let unreachable = actual_lane_maker(&world, "code", "unreachable", 0).await;
     actual_lane_finished(&world, &unreachable, |run| run["state"] == "unknown").await;
-    world.called("lane-host", count).await;
+    world.called("lane-host", 0).await;
     world.lift("host-unavailable");
     actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
     assert_eq!(world.steps("code", "unreachable").await, PASSED);
-    world.called("lane-host", count + 1).await;
-    count += 1;
+    world.called("lane-host", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn registered_lanes_use_the_same_model_and_effort_on_mac_and_wsl_pg() {
+    let (world, server) = registered_lane(json!({})).await;
+    world.add("code", "mac-host", "초안").await;
+    let mac = actual_lane_maker(&world, "code", "mac-host", 0).await;
+    actual_lane_finished(&world, &mac, |run| run["outcome"].is_string()).await;
 
     let mut writer = headless();
     writer["lane"] = json!("lane-wsl");
@@ -811,10 +835,11 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     let finished = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
     assert_eq!(finished["handle"]["host"], "wsl");
     assert_eq!(world.steps("wsl", "other-host").await, PASSED);
-    let calls = world.called("lane-host", count + 1).await;
-    assert_eq!(calls[count]["args"]["--host"], "wsl");
-    assert_eq!(calls[count]["args"]["--model"], first["--model"]);
-    assert_eq!(calls[count]["args"]["--effort"], first["--effort"]);
+    let calls = world.called("lane-host", 2).await;
+    let first = &calls[0]["args"];
+    assert_eq!(calls[1]["args"]["--host"], "wsl");
+    assert_eq!(calls[1]["args"]["--model"], first["--model"]);
+    assert_eq!(calls[1]["args"]["--effort"], first["--effort"]);
     let snapshots = world.calls("lane-snapshot");
     assert!(snapshots.iter().any(|by| by["host"] == "mac"));
     assert!(snapshots.iter().any(|by| by["host"] == "wsl"));

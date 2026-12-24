@@ -1,9 +1,6 @@
 //! PostgreSQL-backed task-card state and lease authority (#4055).
 
 mod card_claim;
-mod memory_claim;
-#[cfg(any(test, feature = "test-support"))]
-use memory_claim::claim_card_memory;
 mod inline_claim;
 pub(super) mod monitor;
 pub(super) use inline_claim::claim_event;
@@ -11,13 +8,6 @@ mod retired_metadata;
 pub(super) use retired_metadata::claim_retired_metadata;
 mod retention;
 mod terminal_footer;
-
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::HashMap;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::{LazyLock, Mutex};
-#[cfg(any(test, feature = "test-support"))]
-use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -37,49 +27,10 @@ const LEASE_SECONDS: i64 = 30;
 const RETENTION_DAYS: i64 = 7;
 const RETENTION_DELETE_LIMIT: i64 = 64;
 
-enum Store<'a> {
-    Postgres(&'a PgPool),
-    #[cfg(any(test, feature = "test-support"))]
-    Memory,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) struct MemoryStore;
-
-pub(super) struct Sources<'a> {
-    pub(super) pool: Option<&'a PgPool>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) memory: Option<MemoryStore>,
-}
-
-impl<'a> From<Option<&'a PgPool>> for Sources<'a> {
-    fn from(pool: Option<&'a PgPool>) -> Self {
-        Self {
-            pool,
-            #[cfg(any(test, feature = "test-support"))]
-            memory: Some(MemoryStore),
-        }
-    }
-}
-
-fn select_store<'a>(sources: impl Into<Sources<'a>>) -> Option<Store<'a>> {
-    let sources = sources.into();
-    if let Some(pool) = sources.pool {
-        return Some(Store::Postgres(pool));
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(MemoryStore) = sources.memory {
-        return Some(Store::Memory);
-    }
-    None
-}
-
-fn required_store<'a>(sources: impl Into<Sources<'a>>) -> Result<Store<'a>, String> {
-    select_store(sources).ok_or_else(memory_fallback_unavailable)
-}
-
-fn memory_fallback_unavailable() -> String {
-    "task card PostgreSQL authority is unavailable without a database pool".to_string()
+fn required_store(pool: Option<&PgPool>) -> Result<&PgPool, String> {
+    pool.ok_or_else(|| {
+        "task card PostgreSQL authority is unavailable without a database pool".to_string()
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,11 +73,7 @@ pub(super) async fn record_footer_only(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => record_footer_only_pg(pool, scope, content, content_hash).await,
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => record_footer_only_memory(scope, content, content_hash),
-    }
+    record_footer_only_pg(required_store(pool)?, scope, content, content_hash).await
 }
 
 pub(super) async fn claim_card(
@@ -136,13 +83,14 @@ pub(super) async fn claim_card(
     seed_content: &str,
     seed_hash: &str,
 ) -> Result<CardClaim, String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => {
-            claim_card_pg(pool, scope, preferred_bot_key, seed_content, seed_hash).await
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash),
-    }
+    claim_card_pg(
+        required_store(pool)?,
+        scope,
+        preferred_bot_key,
+        seed_content,
+        seed_hash,
+    )
+    .await
 }
 
 pub(super) async fn mark_posted(
@@ -152,24 +100,21 @@ pub(super) async fn mark_posted(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => {
-            mark_posted_pg(pool, claimed, message_id, content, content_hash).await
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => mark_posted_memory(claimed, message_id, content, content_hash),
-    }
+    mark_posted_pg(
+        required_store(pool)?,
+        claimed,
+        message_id,
+        content,
+        content_hash,
+    )
+    .await
 }
 
 pub(super) async fn begin_card_post(
     pool: Option<&PgPool>,
     claimed: &ClaimedCard,
 ) -> Result<CardPostAttempt, String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => begin_card_post_pg(pool, claimed).await,
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => begin_card_post_memory(claimed),
-    }
+    begin_card_post_pg(required_store(pool)?, claimed).await
 }
 
 pub(super) async fn mark_edited(
@@ -179,13 +124,14 @@ pub(super) async fn mark_edited(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => {
-            mark_edited_pg(pool, claimed, message_id, content, content_hash).await
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => mark_edited_memory(claimed, message_id, content, content_hash),
-    }
+    mark_edited_pg(
+        required_store(pool)?,
+        claimed,
+        message_id,
+        content,
+        content_hash,
+    )
+    .await
 }
 
 pub(super) async fn mark_post_failure(
@@ -193,11 +139,7 @@ pub(super) async fn mark_post_failure(
     claimed: &ClaimedCard,
     error: &str,
 ) -> Result<(), String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => mark_failure_memory(claimed, None, MemoryState::Posting, error),
-    }
+    mark_failure_pg(required_store(pool)?, claimed, None, "posting", error).await
 }
 
 pub(super) async fn mark_edit_failure(
@@ -206,15 +148,14 @@ pub(super) async fn mark_edit_failure(
     message_id: u64,
     error: &str,
 ) -> Result<(), String> {
-    match required_store(pool)? {
-        Store::Postgres(pool) => {
-            mark_failure_pg(pool, claimed, Some(message_id), "card_posted", error).await
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => {
-            mark_failure_memory(claimed, Some(message_id), MemoryState::CardPosted, error)
-        }
-    }
+    mark_failure_pg(
+        required_store(pool)?,
+        claimed,
+        Some(message_id),
+        "card_posted",
+        error,
+    )
+    .await
 }
 
 pub(super) async fn prepare_replacement(
@@ -224,15 +165,14 @@ pub(super) async fn prepare_replacement(
     content: &str,
     content_hash: &str,
 ) -> Result<ClaimedCard, String> {
-    let mut replacement = match required_store(pool)? {
-        Store::Postgres(pool) => {
-            prepare_replacement_pg(pool, claimed, missing_message_id, content, content_hash).await
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        Store::Memory => {
-            prepare_replacement_memory(claimed, missing_message_id, content, content_hash)
-        }
-    }?;
+    let mut replacement = prepare_replacement_pg(
+        required_store(pool)?,
+        claimed,
+        missing_message_id,
+        content,
+        content_hash,
+    )
+    .await?;
     replacement.monitor = claimed.monitor.clone();
     replacement.update_count = claimed.update_count;
     replacement.scope.terminal_delivery_fingerprint =
@@ -534,359 +474,4 @@ fn exact_change(changed: u64, action: &str) -> Result<(), String> {
     (changed == 1)
         .then_some(())
         .ok_or_else(|| format!("{action} changed {changed} rows; exact lease ownership was lost"))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MemoryState {
-    FooterOnly,
-    Posting,
-    CardPosted,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Debug)]
-struct MemoryRow {
-    state: MemoryState,
-    bot_key: String,
-    nonce: String,
-    message_id: Option<u64>,
-    revision: i32,
-    update_count: u64,
-    rendered_content: String,
-    content_hash: String,
-    terminal_delivery_fingerprint: Option<String>,
-    lease_owner: Option<String>,
-    lease_expires_at: Option<Instant>,
-    post_started_at: Option<DateTime<Utc>>,
-    last_error: Option<String>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static MEMORY_STORE: LazyLock<Mutex<HashMap<TaskCardScope, MemoryRow>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Debug)]
-struct MemoryTerminalDelivery {
-    channel_id: u64,
-    provider: String,
-    session_key: String,
-    event_key: String,
-    terminal_delivery_fingerprint: Option<String>,
-    message_id: u64,
-    bot_key: String,
-    content_hash: String,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static MEMORY_TERMINAL_DELIVERIES: LazyLock<Mutex<Vec<MemoryTerminalDelivery>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-fn find_terminal_delivery_memory(
-    scope: &TaskCardScope,
-    content_hash: &str,
-) -> Result<Option<(u64, String)>, String> {
-    let Some(fingerprint) = scope.terminal_delivery_fingerprint.as_deref() else {
-        return Ok(None);
-    };
-    let mut deliveries = MEMORY_TERMINAL_DELIVERIES
-        .lock()
-        .map_err(|_| "task card memory terminal ledger poisoned".to_string())?;
-    let Some(delivered) = deliveries
-        .iter_mut()
-        .filter(|delivered| {
-            delivered.channel_id == scope.channel_id && delivered.provider == scope.provider
-        })
-        .find(|delivered| {
-            delivered.terminal_delivery_fingerprint.as_deref() == Some(fingerprint)
-                || (delivered.terminal_delivery_fingerprint.is_none()
-                    && delivered.event_key == scope.event_key
-                    && delivered.content_hash == content_hash)
-        })
-    else {
-        return Ok(None);
-    };
-    delivered.terminal_delivery_fingerprint = Some(fingerprint.to_string());
-    let message_id = delivered.message_id;
-    let bot_key = delivered.bot_key.clone();
-    let delivered_session_key = delivered.session_key.clone();
-    let delivered_event_key = delivered.event_key.clone();
-    drop(deliveries);
-
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    if let Some((_, row)) = rows.iter_mut().find(|(row_scope, row)| {
-        row_scope.channel_id == scope.channel_id
-            && row_scope.provider == scope.provider
-            && row_scope.session_key == delivered_session_key
-            && row_scope.event_key == delivered_event_key
-            && row.message_id == Some(message_id)
-    }) {
-        if row.terminal_delivery_fingerprint.is_none() {
-            row.terminal_delivery_fingerprint = Some(fingerprint.to_string());
-        }
-    }
-    Ok(Some((message_id, bot_key)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn record_terminal_delivery_memory(
-    claimed: &ClaimedCard,
-    message_id: u64,
-    content_hash: &str,
-) -> Result<(), String> {
-    let mut deliveries = MEMORY_TERMINAL_DELIVERIES
-        .lock()
-        .map_err(|_| "task card memory terminal ledger poisoned".to_string())?;
-    if let Some(delivered) = deliveries.iter_mut().find(|delivered| {
-        delivered.channel_id == claimed.scope.channel_id
-            && delivered.provider == claimed.scope.provider
-            && ((claimed.scope.terminal_delivery_fingerprint.is_some()
-                && delivered.terminal_delivery_fingerprint
-                    == claimed.scope.terminal_delivery_fingerprint)
-                || (delivered.session_key == claimed.scope.session_key
-                    && delivered.event_key == claimed.scope.event_key
-                    && delivered.message_id == message_id))
-    }) {
-        if delivered.terminal_delivery_fingerprint.is_none() {
-            delivered.terminal_delivery_fingerprint =
-                claimed.scope.terminal_delivery_fingerprint.clone();
-        }
-        delivered.bot_key = claimed.bot_key.clone();
-        delivered.content_hash = content_hash.to_string();
-        delivered.session_key = claimed.scope.session_key.clone();
-        delivered.event_key = claimed.scope.event_key.clone();
-        delivered.message_id = message_id;
-    } else {
-        deliveries.push(MemoryTerminalDelivery {
-            channel_id: claimed.scope.channel_id,
-            provider: claimed.scope.provider.clone(),
-            session_key: claimed.scope.session_key.clone(),
-            event_key: claimed.scope.event_key.clone(),
-            terminal_delivery_fingerprint: claimed.scope.terminal_delivery_fingerprint.clone(),
-            message_id,
-            bot_key: claimed.bot_key.clone(),
-            content_hash: content_hash.to_string(),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn record_footer_only_memory(
-    scope: &TaskCardScope,
-    content: &str,
-    content_hash: &str,
-) -> Result<(), String> {
-    if find_terminal_delivery_memory(scope, content_hash)?.is_some() {
-        return Ok(());
-    }
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    match rows.get_mut(scope) {
-        Some(row) if row.state == MemoryState::FooterOnly => {
-            row.rendered_content = content.to_string();
-            row.content_hash = content_hash.to_string();
-            if row.terminal_delivery_fingerprint.is_none() {
-                row.terminal_delivery_fingerprint = scope.terminal_delivery_fingerprint.clone();
-            }
-        }
-        Some(_) => {}
-        None => {
-            rows.insert(
-                scope.clone(),
-                MemoryRow {
-                    state: MemoryState::FooterOnly,
-                    bot_key: String::new(),
-                    nonce: stable_nonce(scope, 1),
-                    message_id: None,
-                    revision: 1,
-                    update_count: 1,
-                    rendered_content: content.to_string(),
-                    content_hash: content_hash.to_string(),
-                    terminal_delivery_fingerprint: scope.terminal_delivery_fingerprint.clone(),
-                    lease_owner: None,
-                    lease_expires_at: None,
-                    post_started_at: None,
-                    last_error: None,
-                },
-            );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn begin_card_post_memory(claimed: &ClaimedCard) -> Result<CardPostAttempt, String> {
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    let row = rows
-        .get_mut(&claimed.scope)
-        .ok_or_else(|| "memory task card row disappeared".to_string())?;
-    if row.lease_owner.as_deref() != Some(claimed.lease_owner.as_str())
-        || row.state != MemoryState::Posting
-    {
-        return Err("memory task card POST boundary lost exact ownership".to_string());
-    }
-    if let Some(started_at) = row.post_started_at {
-        return Ok(CardPostAttempt {
-            started_at,
-            resumed: true,
-        });
-    }
-    let started_at = Utc::now();
-    row.post_started_at = Some(started_at);
-    Ok(CardPostAttempt {
-        started_at,
-        resumed: false,
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn memory_claim(
-    scope: &TaskCardScope,
-    lease_owner: &str,
-    row: &MemoryRow,
-    action: ClaimAction,
-) -> ClaimedCard {
-    let mut claimed_scope = scope.clone();
-    claimed_scope.terminal_delivery_fingerprint = row.terminal_delivery_fingerprint.clone();
-    ClaimedCard {
-        scope: claimed_scope,
-        lease_owner: lease_owner.to_string(),
-        bot_key: row.bot_key.clone(),
-        discord_nonce: row.nonce.clone(),
-        revision: row.revision,
-        update_count: row.update_count,
-        rendered_content: row.rendered_content.clone(),
-        action,
-        new_terminal_completion: false,
-        monitor: None,
-        post_started: row.post_started_at.is_some(),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn mark_posted_memory(
-    claimed: &ClaimedCard,
-    message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<(), String> {
-    update_owned_memory(claimed, |row| {
-        if row.state != MemoryState::Posting {
-            return Err("memory task card is not posting".to_string());
-        }
-        row.state = MemoryState::CardPosted;
-        row.message_id = Some(message_id);
-        row.rendered_content = content.to_string();
-        row.content_hash = content_hash.to_string();
-        row.lease_owner = None;
-        row.lease_expires_at = None;
-        row.post_started_at = None;
-        row.last_error = None;
-        Ok(())
-    })?;
-    record_terminal_delivery_memory(claimed, message_id, content_hash)?;
-    monitor::record_memory(claimed, message_id)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn mark_edited_memory(
-    claimed: &ClaimedCard,
-    message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<(), String> {
-    update_owned_memory(claimed, |row| {
-        if row.state != MemoryState::CardPosted || row.message_id != Some(message_id) {
-            return Err("memory task card edit lost exact message".to_string());
-        }
-        if claimed.monitor.is_some() {
-            row.update_count = claimed.update_count;
-            row.terminal_delivery_fingerprint = claimed.scope.terminal_delivery_fingerprint.clone();
-        }
-        row.rendered_content = content.to_string();
-        row.content_hash = content_hash.to_string();
-        row.lease_owner = None;
-        row.lease_expires_at = None;
-        row.last_error = None;
-        Ok(())
-    })?;
-    monitor::record_memory(claimed, message_id)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn mark_failure_memory(
-    claimed: &ClaimedCard,
-    message_id: Option<u64>,
-    expected_state: MemoryState,
-    error: &str,
-) -> Result<(), String> {
-    update_owned_memory(claimed, |row| {
-        if row.state != expected_state || message_id.is_some_and(|id| row.message_id != Some(id)) {
-            return Err("memory task card failure lost exact state/message".to_string());
-        }
-        row.lease_owner = None;
-        row.lease_expires_at = None;
-        row.last_error = Some(error.to_string());
-        Ok(())
-    })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn prepare_replacement_memory(
-    claimed: &ClaimedCard,
-    missing_message_id: u64,
-    content: &str,
-    content_hash: &str,
-) -> Result<ClaimedCard, String> {
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    let row = rows
-        .get_mut(&claimed.scope)
-        .ok_or_else(|| "memory task card row disappeared".to_string())?;
-    if row.lease_owner.as_deref() != Some(claimed.lease_owner.as_str())
-        || row.state != MemoryState::CardPosted
-        || row.message_id != Some(missing_message_id)
-    {
-        return Err("memory task card replacement lost exact ownership".to_string());
-    }
-    row.revision = row.revision.saturating_add(1);
-    row.nonce = stable_nonce(&claimed.scope, row.revision);
-    row.state = MemoryState::Posting;
-    row.message_id = None;
-    row.post_started_at = None;
-    row.rendered_content = content.to_string();
-    row.content_hash = content_hash.to_string();
-    row.lease_expires_at = Some(Instant::now() + Duration::from_secs(LEASE_SECONDS as u64));
-    Ok(memory_claim(
-        &claimed.scope,
-        &claimed.lease_owner,
-        row,
-        ClaimAction::Post,
-    ))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn update_owned_memory(
-    claimed: &ClaimedCard,
-    update: impl FnOnce(&mut MemoryRow) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut rows = MEMORY_STORE
-        .lock()
-        .map_err(|_| "task card memory store poisoned".to_string())?;
-    let row = rows
-        .get_mut(&claimed.scope)
-        .ok_or_else(|| "memory task card row disappeared".to_string())?;
-    if row.lease_owner.as_deref() != Some(claimed.lease_owner.as_str()) {
-        return Err("memory task card lease ownership changed".to_string());
-    }
-    update(row)
 }
