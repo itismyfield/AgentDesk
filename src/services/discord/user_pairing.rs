@@ -55,7 +55,7 @@ pub(super) async fn send_waiting(pool: &PgPool, shared: &SharedData) -> Result<(
         let Some(claimed) = claimed else {
             return Ok(());
         };
-        let sending = send(&ctx.http, owner, &claimed, &button.token);
+        let sending = send(&ctx.http, &claimed, &button.token);
         let sent = match tokio::time::timeout(DM_LIMIT, sending).await {
             Ok(Ok(_)) => true,
             Ok(Err(error)) => {
@@ -73,10 +73,10 @@ pub(super) async fn send_waiting(pool: &PgPool, shared: &SharedData) -> Result<(
 
 async fn send(
     http: &discord::Http,
-    owner: discord::UserId,
     claimed: &ClaimedPairing,
     token: &str,
-) -> discord::Result<discord::Message> {
+) -> Result<discord::Message, Error> {
+    let approver = discord::UserId::new(claimed.discord_user_id.parse()?);
     let text = format!(
         "대시보드 기기 연결 요청\n확인 숫자: **{}**\n요청 시각: <t:{}:f>\n브라우저: {}\n\n화면의 숫자와 같을 때만 누르세요.",
         claimed.display_code,
@@ -93,8 +93,10 @@ async fn send(
         button("r", "거절", discord::ButtonStyle::Danger),
     ]);
     let channel =
-        adk_runtime::services::discord_http::admitted(owner.create_dm_channel(http)).await?;
-    super::http::send_channel_message_with_components(http, channel.id, &text, vec![row]).await
+        adk_runtime::services::discord_http::admitted(approver.create_dm_channel(http)).await?;
+    let sent =
+        super::http::send_channel_message_with_components(http, channel.id, &text, vec![row]).await;
+    Ok(sent?)
 }
 
 pub(super) async fn component(
@@ -113,13 +115,17 @@ pub(super) async fn component(
     let Some(pool) = data.shared.pg_pool.as_ref() else {
         return Ok(true);
     };
-    if click.user.bot || owner(&data.shared).await != Some(click.user.id) {
-        tracing::warn!(user_id = %click.user.id, "device pairing button refused: not the owner");
+    let Some(owner) = owner(&data.shared).await.filter(|_| !click.user.bot) else {
+        return Ok(true);
+    };
+    let hash = user_sessions::hash(token);
+    let (owner, presser) = (owner.get(), click.user.id.get());
+    if user_sessions::may_press(pool, &hash, owner, presser).await? == Some(false) {
+        tracing::warn!(user_id = %click.user.id, "device pairing button refused: not the approver");
         return Ok(true);
     }
     let ack = click.defer(ctx).await;
-    let hash = user_sessions::hash(token);
-    let pressed = user_sessions::press(pool, &hash, click.user.id.get(), approve).await?;
+    let pressed = user_sessions::press(pool, &hash, presser, approve).await?;
     ack?;
     let answer = match pressed {
         Press::Decided if approve => "이 기기를 연결했어요. 대시보드 화면으로 돌아가세요.",
