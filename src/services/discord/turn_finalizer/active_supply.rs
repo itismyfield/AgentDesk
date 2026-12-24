@@ -37,6 +37,9 @@ use crate::services::turn_orchestrator::native_settlement::{
 use std::collections::HashSet;
 use std::{future::Future, pin::Pin};
 
+#[path = "provider_exit.rs"]
+mod provider_exit;
+
 type Reply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type Owner = Arc<ChannelOwner>;
 
@@ -262,6 +265,11 @@ pub async fn retry_channels(shared: &Arc<SharedData>) {
     for channel in owners.delivery_channels() {
         if let Ok(Some(owner)) = owners.existing(channel).await {
             drain_reactions(shared, &owner).await;
+            if let Err(detail) =
+                provider_exit::end_exited(shared, ChannelId::new(channel), &owner).await
+            {
+                tracing::warn!(channel_id = channel, %detail, "provider exit pending");
+            }
             if let Err(detail) = recover_ended(shared, ChannelId::new(channel), &owner, None).await
             {
                 tracing::warn!(channel_id = channel, %detail, "native execution recovery pending");

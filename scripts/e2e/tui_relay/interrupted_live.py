@@ -9,12 +9,12 @@ import stat as statmod
 from . import assertions, interrupted_tool_result
 
 INCOMPLETE_NOTICE = "⚠️ 응답을 끝까지 전달하지 못했습니다. 답을 받지 못했다면 요청을 다시 보내 주세요."
-EXIT_NOTICE = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
+EXIT_NOTICE = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답이 끝났습니다."
 ALIASES = ("channel", "channel_id")
 MAX_LOG_WINDOW = 8 * 1024 * 1024
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 FIELD = re.compile(r'\b([a-z_]+)=(?:"([^"\r\n]*)"|([^\s",}]+))')
-KNOWN_SIGNALS = {s.name for s in signals.Signals} | {str(s.value) for s in signals.Signals}
+KNOWN_SIGNALS = {s.name for s in signals.Signals} | {str(s.value) for s in signals.Signals} | {"unknown"}
 HERDR_END_EVENTS = {"execution_retired", "pane_missing", "root_replaced", "provider_exited"}
 
 
@@ -119,9 +119,10 @@ def _log_evidence(log_text, identity):
     if len(exits) == 1:
         line_no, values = exits[0]
         exit_code, signal, event = (values.get(key) or "" for key in ("exit_code", "signal", "herdr_event"))
-        observed = (re.fullmatch(r"[0-9]{1,3}", exit_code) and int(exit_code) <= 255) or signal in KNOWN_SIGNALS
-        if observed and event in HERDR_END_EVENTS:
-            cause = {"window_line": line_no, "event": event, "exit_code": exit_code or None, "signal": signal or None}
+        reported = ((exit_code == "unknown" or re.fullmatch(r"[0-9]{1,3}", exit_code) and int(exit_code) <= 255)
+                    and signal in KNOWN_SIGNALS)
+        if reported and event in HERDR_END_EVENTS:
+            cause = {"window_line": line_no, "event": event, "exit_code": exit_code, "signal": signal}
     return {"alarms": alarms, "unattributed_alarms": unscoped, "exit_events": len(exits), "cause": cause}
 
 
@@ -183,8 +184,7 @@ def exit_delivery(before_rows, before_messages, post_signal_messages, exit_messa
     early_residual = {line: [mid for mid, body in post_signal.items() if body == text]
                       for line, text in residual}
     ambiguous = bool(residual) and (post_signal_messages is None or any(early_residual.values()))
-    failed = bool(restarts) or (bool(endings) or any(len(ids) != 1 for ids in published.values())
-                               if residual else len(endings) != 1)
+    failed = bool(restarts) or len(endings) != 1 or any(len(ids) != 1 for ids in published.values())
     verdict = "FAIL" if failed else "UNEVALUABLE" if ambiguous else "PASS"
     return {"case": case, "verdict": verdict,
             "residual_timing_ambiguous": ambiguous,
