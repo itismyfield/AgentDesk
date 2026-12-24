@@ -381,40 +381,6 @@ fn image(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
     Ok(json!({"type": 12, "items": [item]}))
 }
 
-fn render_option<'a>(
-    surface: &Surface,
-    option: &'a Value,
-    seen: &mut HashSet<&'a str>,
-    selected: impl FnOnce(&str) -> bool,
-) -> Result<Value, SurfaceError> {
-    fields(
-        option,
-        &["value", "label"],
-        if surface.catalog == OPENUI {
-            &["description"]
-        } else {
-            &[]
-        },
-    )?;
-    let value = limited(&option["value"], 100)?;
-    if !seen.insert(value) {
-        return Err(SurfaceError("duplicate picker option"));
-    }
-    let label = limited(surface.resolve(&option["label"])?, 100)?;
-    let mut item = json!({"value":value, "label":label, "default":selected(value)});
-    if let Some(raw) = option.get("description") {
-        let description = limited(surface.resolve(raw)?, 100)?;
-        if description
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        {
-            return Err(SurfaceError("expected a single-line option description"));
-        }
-        item["description"] = json!(description);
-    }
-    Ok(item)
-}
-
 fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Control), SurfaceError> {
     let node = fields(
         node,
@@ -444,9 +410,33 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
     let mut values = HashSet::new();
     let mut rendered = Vec::with_capacity(options.len());
     for option in options {
-        rendered.push(render_option(surface, option, &mut values, |v| {
-            selected.iter().any(|item| item == v)
-        })?);
+        fields(
+            option,
+            &["value", "label"],
+            if surface.catalog == OPENUI {
+                &["description"]
+            } else {
+                &[]
+            },
+        )?;
+        let value = limited(&option["value"], 100)?;
+        let label = limited(surface.resolve(&option["label"])?, 100)?;
+        if !values.insert(value) {
+            return Err(SurfaceError("duplicate picker option"));
+        }
+        let mut item =
+            json!({"value": value, "label": label, "default": selected.iter().any(|v| v == value)});
+        if let Some(raw) = option.get("description") {
+            let description = limited(surface.resolve(raw)?, 100)?;
+            if description
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(SurfaceError("expected a single-line option description"));
+            }
+            item["description"] = json!(description);
+        }
+        rendered.push(item);
     }
     if !selected
         .iter()
@@ -469,14 +459,13 @@ fn picker(surface: &Surface, node: &Value, strict: bool) -> Result<(Value, Contr
     ))
 }
 
-pub(super) fn modal_rows(
+fn modal_rows(
     surface: &Surface,
     inputs: &[Value],
 ) -> Result<(Vec<Value>, Vec<String>), SurfaceError> {
     let mut ids = HashSet::new();
     let mut numbers = Vec::new();
     let mut rows = Vec::new();
-    let labelled = inputs.iter().any(|field| field["type"] == "select");
     for field in inputs {
         let id = limited(&field["id"], 100)?;
         let label = limited(surface.resolve(&field["label"])?, 45)?;
@@ -487,75 +476,39 @@ pub(super) fn modal_rows(
             .get("required")
             .map_or(Some(true), Value::as_bool)
             .ok_or(SurfaceError("invalid modal required flag"))?;
-        let kind = field
-            .get("type")
-            .map_or(Some("text"), Value::as_str)
-            .ok_or(SurfaceError("invalid modal field type"))?;
-        let initial = field.get("value").map(|v| surface.resolve(v)).transpose()?;
-        let mut component = match kind {
-            "select" => {
-                let options = components(&field["options"])?.as_slice();
-                if !(1..=25).contains(&options.len()) {
-                    return Err(SurfaceError("expected 1–25 modal options"));
-                }
-                let selected = initial.map(text).transpose()?;
-                let mut seen = HashSet::new();
-                let mut rendered = Vec::new();
-                for option in options {
-                    rendered.push(render_option(surface, option, &mut seen, |v| {
-                        selected == Some(v)
-                    })?);
-                }
-                if selected.is_some_and(|value| !seen.contains(value)) {
-                    return Err(SurfaceError("invalid modal selection initial value"));
-                }
-                json!({"type":3,"custom_id":id,"min_values":u8::from(required),"max_values":1,
-                    "required":required,"options":rendered})
-            }
-            "text" | "number" => {
-                let number = kind == "number";
-                if number {
-                    numbers.push(id.to_owned());
-                }
-                let multiline = field
-                    .get("multiline")
-                    .map_or(Some(false), Value::as_bool)
-                    .ok_or(SurfaceError("invalid modal multiline flag"))?;
-                if number && multiline {
-                    return Err(SurfaceError("numeric modal input must be single-line"));
-                }
-                let mut item = json!({"type":4,"custom_id":id,"style":if multiline {2}else{1},"required":required});
-                if let Some(value) = initial {
-                    let value = if number && value.is_number() {
-                        value
-                            .as_i64()
-                            .map(|n| n.to_string())
-                            .or_else(|| value.as_u64().map(|n| n.to_string()))
-                            .or_else(|| value.as_f64().map(|n| n.to_string()))
-                            .ok_or(SurfaceError("invalid modal number initial value"))?
-                    } else if !number {
-                        value
-                            .as_str()
-                            .ok_or(SurfaceError("invalid modal text initial value"))?
-                            .to_owned()
-                    } else {
-                        return Err(SurfaceError("invalid modal number initial value"));
-                    };
-                    if discord_message_units(&value) > 4000 {
-                        return Err(SurfaceError("modal initial value too long"));
-                    }
-                    item["value"] = json!(value);
-                }
-                item
-            }
+        let number = match field.get("type").map_or(Some("text"), Value::as_str) {
+            Some("text") => false,
+            Some("number") => true,
             _ => return Err(SurfaceError("invalid modal field type")),
         };
-        if labelled {
-            rows.push(json!({"type":18,"label":label,"component":component}));
-        } else {
-            component["label"] = json!(label);
-            rows.push(json!({"type":1,"components":[component]}));
+        let multiline = field
+            .get("multiline")
+            .map_or(Some(false), Value::as_bool)
+            .ok_or(SurfaceError("invalid modal multiline flag"))?;
+        if number && multiline {
+            return Err(SurfaceError("numeric modal input must be single-line"));
         }
+        if number {
+            numbers.push(id.to_owned());
+        }
+        let mut input = json!({"type":4,"custom_id":id,"label":label,"style":if multiline {2}else{1},"required":required});
+        if let Some(value) = field.get("value") {
+            let value = match surface.resolve(value)? {
+                Value::Number(n) if number => n
+                    .as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| n.as_u64().map(|n| n.to_string()))
+                    .or_else(|| n.as_f64().map(|n| n.to_string()))
+                    .ok_or(SurfaceError("invalid modal number initial value"))?,
+                Value::String(s) if !number => s.clone(),
+                _ => return Err(SurfaceError("invalid modal initial value")),
+            };
+            if discord_message_units(&value) > 4000 {
+                return Err(SurfaceError("modal initial value too long"));
+            }
+            input["value"] = json!(value);
+        }
+        rows.push(json!({"type":1,"components":[input]}));
     }
     Ok((rows, numbers))
 }

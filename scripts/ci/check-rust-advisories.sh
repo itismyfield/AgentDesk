@@ -9,7 +9,7 @@ case "$*" in
     # The full-history PR checkout is GitHub's merge commit, with the base as
     # its first parent. Include manifests at any depth for future members.
     [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] || exit 0
-    if git diff --quiet HEAD^1 HEAD -- Cargo.lock fuzz/Cargo.lock ':(glob)**/Cargo.toml' \
+    if git diff --quiet HEAD^1 HEAD -- Cargo.lock ':(glob)**/Cargo.toml' \
         .cargo/config .cargo/config.toml rust-toolchain rust-toolchain.toml \
         "$config" scripts/ci/check-rust-advisories.sh .github/workflows/rust-advisories.yml; then
       echo "Rust advisory inputs unchanged"
@@ -23,31 +23,6 @@ case "$*" in
     exit 2
     ;;
 esac
-
-registry_manifest=$("${PYTHON:-python3}" - <<'PYTHON'
-from pathlib import Path
-import re
-import tomllib
-
-registry = "registry+https://github.com/rust-lang/crates.io-index"
-
-def serenity(path):
-    packages = [p for p in tomllib.loads(Path(path).read_text())["package"] if p["name"] == "serenity"]
-    if len(packages) != 1:
-        raise SystemExit(f"Expected one pinned Serenity package in {path}")
-    return packages[0]
-
-main = serenity("Cargo.lock")
-if main.get("source") != registry:
-    original = serenity("fuzz/Cargo.lock")
-    if (not main.get("source", "").startswith("git+")
-            or original.get("source") != registry
-            or original["version"] != main["version"]
-            or not re.fullmatch(r"[0-9a-f]{64}", original.get("checksum", ""))):
-        raise SystemExit("Forked Serenity requires an identical locked registry version in fuzz/Cargo.lock")
-    print("fuzz/Cargo.toml")
-PYTHON
-)
 
 version=0.22.2
 tool=cargo-deny
@@ -67,10 +42,4 @@ if [[ "$(cargo-deny --version 2>/dev/null)" != "cargo-deny $version" ]]; then
 fi
 
 # The PR guards job inherits RUSTC_WRAPPER=sccache without installing sccache.
-check_advisories() {
-  RUSTC_WRAPPER="" "$tool" "$@" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories
-}
-check_advisories
-if [[ -n "$registry_manifest" ]]; then
-  check_advisories --manifest-path "$registry_manifest"
-fi
+RUSTC_WRAPPER="" "$tool" --config "$config" --workspace --all-features --locked check --warn unmaintained advisories

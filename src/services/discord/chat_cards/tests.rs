@@ -532,34 +532,22 @@ fn a2ui_modal_submit_routes_through_intake_gate() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(async {
-                modal_roundtrip(false).await;
-                modal_roundtrip(true).await;
-            });
+            .block_on(modal_roundtrip());
     });
 }
 
 #[cfg(unix)]
-async fn modal_roundtrip(with_choices: bool) {
+async fn modal_roundtrip() {
     use crate::services::discord::{
         make_shared_data_for_tests_with_storage, router, tui_prompt_relay::relay_e2e::discord_mock,
     };
-    use poise::serenity_prelude::{Event, FullEvent, GatewayEvent, Interaction};
+    use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
     config.agents=serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41', a2ui_enabled: true}}}]").unwrap();
     crate::config_live_reload::install(config);
-    let mut card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
+    let card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
-            "fields":[{"id":"comment","label":"내용"}]}]}});
-    if with_choices {
-        let fields = card["createSurface"]["components"][0]["fields"]
-            .as_array_mut()
-            .unwrap();
-        fields.extend([
-            json!({"id":"amount","label":"Amount","type":"number","value":7}),
-            json!({"id":"status","label":"Status","type":"select","value":"ok","options":[{"label":"OK","value":"ok"},{"label":"Check","value":"check"}]}),
-        ]);
-    }
+            "fields":[{"id":"comment","label":"내용","value":"초안"},{"id":"amount","label":"수량","type":"number","value":7}]}]}});
     let f = fixture_for(card).await;
     let body = f.mock.lock().unwrap().sent[0].clone();
     assert_eq!(
@@ -587,68 +575,49 @@ async fn modal_roundtrip(with_choices: bool) {
         .unwrap();
     let callback = f.mock.lock().unwrap().callbacks[0].clone();
     assert_eq!(callback["type"], 9);
-    if with_choices {
-        assert_eq!(callback["data"]["components"][0]["type"], 18);
-        assert_eq!(callback["data"]["components"][2]["component"]["type"], 3);
-    } else {
-        assert_eq!(callback["data"]["components"][0]["type"], 1);
+    assert_eq!(callback["data"]["components"][0]["type"], 1);
+    assert_eq!(
+        callback["data"]["components"][0]["components"][0]["type"],
+        4
+    );
+    for (row, initial) in [(0, "초안"), (1, "7")] {
         assert_eq!(
-            callback["data"]["components"][0]["components"][0]["type"],
-            4
+            callback["data"]["components"][row]["components"][0]["value"],
+            initial
         );
     }
-    let submission = |user: u64, id: u64, status: &str| {
-        let components = if with_choices {
-            json!([
-                {"type":18,"id":3,"component":{"type":3,"custom_id":"status","values":[status]}},
-                {"type":18,"id":2,"component":{"type":4,"custom_id":"amount","value":"15.25"}},
-                {"type":18,"id":1,"component":{"type":4,"custom_id":"comment","value":"확인"}}
-            ])
-        } else {
-            json!([{"type":1,"components":[{"type":4,"custom_id":"comment","value":"확인"}]}])
-        };
-        let frame = json!({"op":0,"s":id,"t":"INTERACTION_CREATE","d":{
+    let submission = |user: u64, id: u64, amount: &str| {
+        let modal=serde_json::from_value(json!({
             "id":id.to_string(),"application_id":"99","type":5,"guild_id":"12",
-            "data":{"custom_id":callback["data"]["custom_id"],"components":components},
+            "data":{"custom_id":callback["data"]["custom_id"],"components":[{"type":1,"components":[{"type":4,"custom_id":"comment","value":"확인"}]},
+                {"type":1,"components":[{"type":4,"custom_id":"amount","value":amount}]}]},
             "channel_id":"42","user":{"id":user.to_string(),"username":"u","discriminator":null},
             "token":"t","version":1,"locale":"ko","entitlements":[],
             "attachment_size_limit":1,"message":message()
-        }});
-        let decoded: GatewayEvent = serde_json::from_value(frame).unwrap();
-        let GatewayEvent::Dispatch(_, Event::InteractionCreate(event)) = decoded else {
-            panic!("modal gateway dispatch missing");
-        };
-        if with_choices {
-            let modal = event.interaction.as_modal_submit().unwrap();
-            assert_eq!(
-                modal.data.components[0].component.as_ref().unwrap()["values"],
-                json!([status])
-            );
-        }
+        })).unwrap();
         FullEvent::InteractionCreate {
-            interaction: event.interaction,
+            interaction: Interaction::Modal(modal),
         }
     };
     super::super::internal_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
         Box::pin(router::handle_event(
             &ctx,
-            &submission(10, 9002, "ok"),
+            &submission(10, 9002, "1"),
             &data,
         ))
         .await
         .unwrap();
         assert!(f.mock.lock().unwrap().inputs.is_empty());
-        if with_choices {
-            Box::pin(router::handle_event(
-                &ctx,
-                &submission(9, 9005, "unknown"),
-                &data,
-            ))
-            .await
-            .unwrap();
+        for (id, bad) in [(9005, "1,2"), (9006, "")] {
+            Box::pin(router::handle_event(&ctx, &submission(9, id, bad), &data))
+                .await
+                .unwrap();
             assert!(f.mock.lock().unwrap().inputs.is_empty());
         }
-        let (a, b) = (submission(9, 9003, "check"), submission(9, 9004, "check"));
+        let (a, b) = (
+            submission(9, 9003, "-1,245.25"),
+            submission(9, 9004, "-1,245.25"),
+        );
         tokio::try_join!(
             Box::pin(router::handle_event(&ctx, &a, &data)),
             Box::pin(router::handle_event(&ctx, &b, &data))
@@ -658,7 +627,7 @@ async fn modal_roundtrip(with_choices: bool) {
     .await;
     {
         let m = f.mock.lock().unwrap();
-        assert_eq!(m.callbacks.len(), if with_choices { 5 } else { 4 });
+        assert_eq!(m.callbacks.len(), 6);
         assert!(
             m.callbacks[1..]
                 .iter()
@@ -669,76 +638,12 @@ async fn modal_roundtrip(with_choices: bool) {
             m.inputs[0]["origin_id"],
             format!("a2ui-modal:{}:r1:0", f.token)
         );
-        let expected = if with_choices {
-            json!({"comment":"확인","amount":15.25,"status":"check"})
-        } else {
-            json!({"comment":"확인"})
-        };
-        assert_eq!(m.inputs[0]["text"], expected.to_string());
+        assert_eq!(
+            m.inputs[0]["text"],
+            json!({"comment":"확인","amount":-1245.25}).to_string()
+        );
     }
     gateway.abort();
     drop(data);
     f.finish().await;
-}
-
-#[test]
-fn modal_choice_and_number_validate_raw_values() {
-    let surface=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"modal","catalogId":OPENUI,
-        "components":[{"id":"root","component":"Modal","title":"Report","label":"Edit","fields":[
-            {"id":"comment","label":"Comment","value":"before"},
-            {"id":"amount","label":"Amount","type":"number","value":15.25},
-            {"id":"status","label":"Status","type":"select","value":"ok",
-                "options":[{"label":"OK","value":"ok","description":"all good"},{"label":"Check","value":"check"}]}
-        ]}]}})).unwrap();
-    let rendered = surface.card("test", 0, false).unwrap();
-    let Control::Modal {
-        data: schema,
-        numbers,
-        ..
-    } = rendered.controls.values().next().unwrap()
-    else {
-        panic!("expected modal");
-    };
-    let fields = schema["components"].as_array().unwrap();
-    assert_eq!(fields.len(), 3);
-    assert_eq!(fields[0]["component"]["value"], "before");
-    assert_eq!(fields[1]["component"]["value"], "15.25");
-    assert_eq!(fields[2]["type"], 18);
-    assert_eq!(fields[2]["component"]["type"], 3);
-    assert_eq!(fields[2]["component"]["options"][0]["default"], true);
-    assert_eq!(
-        fields[2]["component"]["options"][0]["description"],
-        "all good"
-    );
-    let wire = json!([
-        {"type":18,"id":3,"component":{"type":3,"custom_id":"status","values":["ok"]}},
-        {"type":18,"id":2,"component":{"type":4,"custom_id":"amount","value":"-1,245.25"}},
-        {"type":18,"id":1,"component":{"type":4,"custom_id":"comment","value":"done"}}
-    ]);
-    assert_eq!(
-        modal_values(schema, numbers, &wire),
-        Some(json!({"amount":-1245.25,"comment":"done","status":"ok"}))
-    );
-    for (index, field, bad) in [
-        (0, "values", json!([])),
-        (0, "values", json!(["bad"])),
-        (0, "values", json!(["ok", "check"])),
-        (0, "custom_id", json!("amount")),
-        (0, "type", json!(4)),
-        (1, "value", json!("1,2")),
-        (1, "value", json!("NaN")),
-        (1, "value", json!("")),
-        (2, "value", json!("")),
-    ] {
-        let mut rejected = wire.clone();
-        rejected[index]["component"][field] = bad;
-        assert!(modal_values(schema, numbers, &rejected).is_none());
-    }
-    for (raw, expected) in [
-        ("1,000", json!(1000)),
-        ("-.5", json!(-0.5)),
-        ("1.25", json!(1.25)),
-    ] {
-        assert_eq!(modal_number(raw), Some(expected));
-    }
 }

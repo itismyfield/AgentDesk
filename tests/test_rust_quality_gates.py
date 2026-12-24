@@ -164,10 +164,6 @@ class QualityWiringTest(unittest.TestCase):
                              "scripts/ci/script_check_timing.sh", guards["run"],
                              advisory[0].relative_to(ROOT).as_posix()):
                 shutil.copy2(ROOT / filename, root / filename)
-            (root / "Cargo.lock").write_text(
-                'version = 4\n[[package]]\nname = "serenity"\nversion = "0.12.5"\n'
-                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-            )
             tool = root / "cargo-deny"
             tool.write_text(
                 '#!/bin/bash\n'
@@ -187,7 +183,6 @@ class QualityWiringTest(unittest.TestCase):
             cases = (
                 (None, "warning[unmaintained]", 0),
                 ("Cargo.lock", "error[vulnerability]", 1),
-                ("fuzz/Cargo.lock", "error[vulnerability]", 1),
                 ("crates/member/Cargo.toml", "warning[unmaintained]", 0),
                 (".config/rust-advisories.toml", "error: advisory DB update failed", 17),
                 ("scripts/ci-script-checks.sh", "", 0),
@@ -222,53 +217,6 @@ class QualityWiringTest(unittest.TestCase):
                         ])
                     else:
                         self.assertFalse(argv.exists())
-
-    def test_forked_serenity_keeps_registry_advisories(self):
-        import sys
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            entrypoint = "scripts/ci/check-rust-advisories.sh"
-            (root / entrypoint).parent.mkdir(parents=True)
-            shutil.copy2(ROOT / entrypoint, root / entrypoint)
-            (root / "fuzz").mkdir()
-            package = 'version = 4\n[[package]]\nname = "serenity"\nversion = "0.12.5"\n'
-            main = package + 'source = "git+https://example.invalid/serenity#' + "a" * 40 + '"\n'
-            registry = (package + 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-                        + 'checksum = "' + "b" * 64 + '"\n')
-            (root / "Cargo.lock").write_text(main)
-            (root / "fuzz/Cargo.lock").write_text(registry)
-            tool = root / "cargo-deny"
-            tool.write_text(
-                '#!/bin/bash\n'
-                'if [[ "$1" == --version ]]; then echo "cargo-deny 0.22.2"; exit 0; fi\n'
-                'printf "%s\\n" "$*" >> deny-args\n'
-                'if [[ "$*" == *fuzz/Cargo.toml* ]]; then exit "$REGISTRY_RC"; fi\n'
-                'exit "$MAIN_RC"\n'
-            )
-            tool.chmod(0o755)
-            command = ["bash", entrypoint]
-            env = dict(os.environ, PYTHON=sys.executable, PATH=f"{root}:{os.environ['PATH']}")
-            expected = "--config .config/rust-advisories.toml --workspace --all-features --locked check --warn unmaintained advisories"
-            for main_rc, registry_rc, status, argv in (
-                (0, 0, 0, [expected, f"--manifest-path fuzz/Cargo.toml {expected}"]),
-                (1, 0, 1, [expected]),
-                (0, 1, 1, [expected, f"--manifest-path fuzz/Cargo.toml {expected}"]),
-            ):
-                with self.subTest(main_rc=main_rc, registry_rc=registry_rc):
-                    (root / "deny-args").unlink(missing_ok=True)
-                    result = subprocess.run(command, cwd=root, capture_output=True, text=True,
-                                            env=dict(env, MAIN_RC=str(main_rc), REGISTRY_RC=str(registry_rc)))
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertEqual((root / "deny-args").read_text().splitlines(), argv)
-            wrong_registry = registry.replace('name = "serenity"\nversion = "0.12.5"',
-                                              'name = "serenity"\nversion = "0.12.4"')
-            self.assertNotEqual(wrong_registry, registry)
-            (root / "fuzz/Cargo.lock").write_text(wrong_registry)
-            result = subprocess.run(command, cwd=root, capture_output=True, text=True,
-                                    env=dict(env, MAIN_RC="0", REGISTRY_RC="0"))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Serenity", result.stderr)
 
     def test_effective_group_denies_have_crate_attributes(self):
         import tomllib

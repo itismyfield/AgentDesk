@@ -184,7 +184,7 @@ impl Chart {
         let left = scale * 6 * 7 + 6;
         let right = w - 36;
         let xlabel = axis_text(&self.x_label, 9, "X");
-        let ylabel = axis_text(&self.y_label, ((left - 10) / 12) as usize, "Y");
+        let ylabel = axis_text(&self.y_label, ((left - 10) / 12).min(9) as usize, "Y");
         let bottom = h - 14 * scale - if xlabel.is_empty() { 0 } else { 18 };
         let top = 14 * scale;
         let y =
@@ -676,6 +676,16 @@ mod tests {
                 .caption()
                 .ends_with("X: 기간\nY: Size")
         );
+        input["yLabel"] = serde_json::json!("Throughput");
+        input["series"].as_array_mut().unwrap().pop();
+        c = Canvas {
+            w: 640,
+            h: 360,
+            pixels: [18, 26, 41, 255].repeat(640 * 360),
+        };
+        Chart::parse(&input).unwrap().plot(&mut c);
+        assert!((7..21).any(|j| (6..18).any(|i| pixel(&c, i, j) != [18, 26, 41])));
+        assert!((7..21).all(|j| (18..132).all(|i| pixel(&c, i, j) == [18, 26, 41])));
     }
 
     #[test]
