@@ -195,7 +195,7 @@ impl SharedData {
         self.mailboxes.peek(channel_id)
     }
 
-    pub(super) async fn observed_mailbox(
+    pub async fn observed_mailbox(
         &self,
         channel: ChannelId,
     ) -> Result<Option<ChannelMailboxSnapshot>, MailboxUnreachable> {
