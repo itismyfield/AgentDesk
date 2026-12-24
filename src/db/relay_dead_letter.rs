@@ -52,13 +52,12 @@ pub async fn insert(pool: &PgPool, record: &RelayDeadLetterRecord) -> Result<i64
 async fn insert_with_outcome(
     pool: &PgPool,
     record: &RelayDeadLetterRecord,
-) -> Result<(i64, bool), sqlx::Error> {
+) -> Result<(i64, TooOldRecordOutcome), sqlx::Error> {
     if record.kind == KIND_CATCH_UP_TOO_OLD
         && let Some(message_id) = record.message_id.as_deref()
     {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await?;
         sqlx::query("SET LOCAL statement_timeout = '3s'")
             .execute(&mut *tx)
@@ -84,24 +83,27 @@ async fn insert_with_outcome(
         .bind(message_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let id = match existing {
-            Some(id) => id,
-            None => insert_on(&mut tx, record).await?,
+        let recorded = match existing {
+            Some(id) => (id, TooOldRecordOutcome::Existing),
+            None => (
+                insert_on(&mut tx, record).await?,
+                TooOldRecordOutcome::Inserted,
+            ),
         };
         tx.commit().await?;
-        return Ok((id, existing.is_none()));
+        return Ok(recorded);
     }
     let mut connection = pool.acquire().await?;
     insert_on(&mut connection, record)
         .await
-        .map(|id| (id, true))
+        .map(|id| (id, TooOldRecordOutcome::Inserted))
 }
 
 async fn insert_on(
     connection: &mut sqlx::PgConnection,
     record: &RelayDeadLetterRecord,
 ) -> Result<i64, sqlx::Error> {
-    let id: i64 = sqlx::query_scalar(
+    sqlx::query_scalar(
         "INSERT INTO relay_dead_letter
             (kind, channel_id, author_id, message_id, content, reason)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -114,8 +116,7 @@ async fn insert_on(
     .bind(&record.content)
     .bind(&record.reason)
     .fetch_one(connection)
-    .await?;
-    Ok(id)
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,20 +137,9 @@ pub async fn record_too_old(
     )
     .await
     {
-        Ok(Ok((_, inserted))) => {
-            let pool = pool.clone();
-            tokio::spawn(async move {
-                if let Err(error) = prune_expired(&pool).await {
-                    tracing::warn!(
-                        "[dlq] failed to prune expired relay dead-letter rows (best-effort): {error}"
-                    );
-                }
-            });
-            Some(if inserted {
-                TooOldRecordOutcome::Inserted
-            } else {
-                TooOldRecordOutcome::Existing
-            })
+        Ok(Ok((_, outcome))) => {
+            tokio::spawn(prune_expired(pool.clone()));
+            Some(outcome)
         }
         result => {
             tracing::warn!(kind = %record.kind, channel_id = %record.channel_id,
@@ -160,16 +150,19 @@ pub async fn record_too_old(
 }
 
 /// Best-effort retention sweep: DELETE rows older than [`RETENTION_DAYS`].
-/// Returns the number of pruned rows.
-pub(crate) async fn prune_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
+async fn prune_expired(pool: PgPool) {
+    if let Err(error) = sqlx::query(
         "DELETE FROM relay_dead_letter
           WHERE created_at < NOW() - ($1::BIGINT * INTERVAL '1 day')",
     )
     .bind(RETENTION_DAYS)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
+    .execute(&pool)
+    .await
+    {
+        tracing::warn!(
+            "[dlq] failed to prune expired relay dead-letter rows (best-effort): {error}"
+        );
+    }
 }
 
 /// Fire-and-forget dead-letter recording: the INSERT (and the opportunistic
@@ -203,11 +196,7 @@ pub fn record_detached_reporting(
                 on_recorded(true);
                 // Self-maintenance piggybacks on write traffic: no writes ⇒ no
                 // growth ⇒ nothing to prune.
-                if let Err(error) = prune_expired(&pool).await {
-                    tracing::warn!(
-                        "[dlq] failed to prune expired relay dead-letter rows (best-effort): {error}"
-                    );
-                }
+                prune_expired(pool).await;
             }
             Err(error) => {
                 on_recorded(false);
