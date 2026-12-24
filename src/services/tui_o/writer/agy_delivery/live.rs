@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::ops::Range;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -50,67 +49,40 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
         .collect()
 }
 
-fn system_blocks(output: &TurnOutput, terminal: bool) -> (Vec<Range<usize>>, usize) {
+fn render_speech(output: &TurnOutput, mut text: &str) -> (String, bool) {
     use pulldown_cmark::{Event, Parser, Tag};
     const OPEN: &str = "[System Message]:";
-    static MARKERS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?m)^\[System Message\]:|\[End System Message\][ \t]*\r?$(?:\n(?:Current local time:[^\n]*(?:\n|\z))?(?:[ \t]*\r?\n)*)?").unwrap()
+    static END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)\[End System Message\][ \t]*\r?$(?:\n(?:Current local time:[^\n]*(?:\n|\z))?(?:[ \t]*\r?\n)*)?").unwrap()
     });
-    let body = output.body.as_str();
-    let mut kept = Vec::new();
-    let mut ready = body.len();
-    if output.dialect.streams() {
-        return (kept, ready);
+    if output.dialect.streams() || !text.contains(OPEN) {
+        return (discord_body(text), false);
     }
-    let last = body.rsplit('\n').next().unwrap_or_default();
-    if !terminal && OPEN.starts_with(last) {
-        ready -= last.len();
+    let mut clean = String::new();
+    let mut stripped = false;
+    while let Some((start, _)) = text.match_indices(OPEN).find(|(pos, _)| {
+        (*pos == 0 || text[..*pos].ends_with('\n'))
+            && !Parser::new(text).into_offset_iter().any(|(event, span)| {
+                span.contains(pos)
+                    && matches!(
+                        event,
+                        Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote) | Event::Code(_)
+                    )
+            })
+    }) {
+        let Some(end) = END.find_at(text, start + OPEN.len()) else {
+            break;
+        };
+        clean.push_str(&text[..start]);
+        let next = end
+            .as_str()
+            .find(OPEN)
+            .map_or(end.end(), |i| end.start() + i);
+        text = &text[next..];
+        stripped = true;
     }
-    if !body.contains(OPEN) {
-        return (kept, ready);
-    }
-    let mut literals = Parser::new(body)
-        .into_offset_iter()
-        .filter_map(|(event, span)| match event {
-            Event::Start(Tag::CodeBlock(_) | Tag::BlockQuote) | Event::Code(_) => Some(span),
-            _ => None,
-        })
-        .peekable();
-    let (mut open, mut copied) = (None, 0);
-    for mark in MARKERS.find_iter(body) {
-        let pos = mark.start();
-        while literals.next_if(|r| r.end <= pos).is_some() {}
-        if literals.peek().is_some_and(|r| r.contains(&pos)) {
-            continue;
-        }
-        if mark.as_str() == OPEN {
-            open = Some(pos);
-        } else if let Some(start) = open.take() {
-            kept.push(copied..start);
-            copied = mark.end();
-            if !terminal && "Current local time:".starts_with(&body[copied..]) {
-                ready = ready.min(copied);
-            }
-        }
-    }
-    if !kept.is_empty() {
-        kept.push(copied..body.len());
-    }
-    if !terminal && let Some(start) = open {
-        ready = ready.min(start);
-    }
-    (kept, ready)
-}
-
-fn rendered_slice(full: &str, range: Range<usize>, kept: &[Range<usize>]) -> String {
-    if kept.is_empty() {
-        return discord_body(&full[range]);
-    }
-    let clean: String = kept
-        .iter()
-        .filter_map(|r| full.get(r.start.max(range.start)..r.end.min(range.end)))
-        .collect();
-    discord_body(&clean)
+    clean.push_str(text);
+    (discord_body(&clean), stripped)
 }
 
 fn discord_body(body: &str) -> String {
@@ -556,7 +528,6 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let full = &prompt.output.body;
-        let (kept, _) = system_blocks(&prompt.output, true);
         let split = self
             .cards()
             .iter()
@@ -565,11 +536,25 @@ impl<'a> LiveReplay<'a> {
             .map(|card| card.body_offset)
             .filter(|offset| full.is_char_boundary(*offset))
             .unwrap_or(0);
-        let mut body = rendered_slice(full, 0..split, &kept);
-        let posted = body.len();
-        body.push_str(&rendered_slice(full, split..full.len(), &kept));
+        let mut body = String::new();
+        let (mut start, mut posted, mut stripped) = (0, 0, false);
+        let boundaries = prompt.output.activity.iter().map(|(offset, _)| *offset);
+        for end in boundaries
+            .filter(|end| !dialect.streams() || *end == split)
+            .chain([full.len()])
+        {
+            if end > start {
+                let (part, removed) = render_speech(&prompt.output, &full[start..end]);
+                body.push_str(&part);
+                stripped |= removed;
+                start = end;
+            }
+            if end == split {
+                posted = body.len();
+            }
+        }
         if !body.trim().is_empty()
-            && (kept.is_empty() || !crate::utils::format::is_no_reply_only(&body))
+            && (!stripped || !crate::utils::format::is_no_reply_only(&body))
             && matches!(stop, StopReason::MaxTokens | StopReason::MaxTurnRequests)
         {
             let name = if dialect.streams() {
@@ -579,11 +564,13 @@ impl<'a> LiveReplay<'a> {
             };
             body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
         }
-        if (dialect.streams() || !kept.is_empty() && !prompt.followup) && body.trim().is_empty() {
+        if (dialect.streams() || stripped && !prompt.followup) && body.trim().is_empty() {
+            posted = 0;
             body = "NO_REPLY".into();
         }
         let silent = prompt.followup && body.trim().is_empty();
         if silent {
+            posted = 0;
             body.clear();
         }
         let (terminal, footer) = match stop {
@@ -1097,11 +1084,8 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let (kept, ready) = system_blocks(output, terminal.is_some());
     let cards = output.render_with_speech(finished, |ordinal, end, text| {
-        let start = end - text.len();
-        let visible = start..end.min(ready).max(start);
-        speech_cards(ordinal, end, &rendered_slice(&output.body, visible, &kept))
+        speech_cards(ordinal, end, &render_speech(output, text).0)
     });
     if cards.is_empty() {
         return Vec::new();
