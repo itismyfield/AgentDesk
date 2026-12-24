@@ -1,4 +1,3 @@
-//! Captured episode identity shared by normal finalize and operator recovery.
 use super::*;
 
 mod claim_rejection;

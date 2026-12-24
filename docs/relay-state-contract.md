@@ -488,7 +488,7 @@ that retires turn-lifetime state.
   occupancy only and never consults the re-mint fence; the fence is in-memory,
   so the restart pane-alive and boot watcher reattach refuse only releases
   the new process itself saw and cannot refuse an episode a prior process
-  released — for example `OperatorRelease::claim` commits the exact mailbox
+  released — for example `claim_episode` commits the exact mailbox
   release before it clears the durable row, so a process death between the
   two leaves a row for an already-released episode that the next boot
   re-adopts; dormant resumption stays on the unfenced claim by design,
