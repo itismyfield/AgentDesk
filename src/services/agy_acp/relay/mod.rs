@@ -290,7 +290,9 @@ fn names_protected(record: &Record, protected: &HashSet<uuid::Uuid>) -> bool {
     };
     ["params", "result"].iter().any(|key| {
         frame[*key].get("sessionId").is_some_and(|value| {
-            value.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+            value
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
                 .is_none_or(|id| id.is_nil() || protected.contains(&id))
         })
     })
@@ -304,11 +306,7 @@ impl Relay {
         Err(error)
     }
 
-    fn released(
-        dir: &Path,
-        header: &Header,
-        protected: &HashSet<uuid::Uuid>,
-    ) -> io::Result<bool> {
+    fn released(dir: &Path, header: &Header, protected: &HashSet<uuid::Uuid>) -> io::Result<bool> {
         let mut prefix = Prefix::open(dir, header)?;
         let end = prefix.durable_end()?;
         let whole = fs::symlink_metadata(dir.join(LOG))?.len() == end;

@@ -363,7 +363,9 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
 /// The relay process: reads its private spec, claims the fresh relay directory, starts the
 /// provider in its own process group and serves until the provider exits.
 pub async fn serve(spec_path: &Path) -> io::Result<()> {
-    let base = spec_path.parent().ok_or_else(|| invalid("missing relay base"))?;
+    let base = spec_path
+        .parent()
+        .ok_or_else(|| invalid("missing relay base"))?;
     let lifetime = fs::File::open(base)?;
     lifetime.lock_shared()?;
     let mut body = Vec::new();

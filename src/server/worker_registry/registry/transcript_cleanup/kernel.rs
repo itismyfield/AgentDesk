@@ -519,7 +519,9 @@ fn relay_bases(root: &Path) -> io::Result<BTreeMap<PathBuf, Stamp>> {
                 return Err(invalid());
             }
             let path = entry?.path();
-            let meta = read_optional(&path)?.filter(Metadata::is_dir).ok_or_else(invalid)?;
+            let meta = read_optional(&path)?
+                .filter(Metadata::is_dir)
+                .ok_or_else(invalid)?;
             bases.insert(path, Stamp::new(&meta)?);
         }
     }
@@ -553,8 +555,11 @@ fn runtime_candidates(
     let bases = relay_bases(root)?;
     let mut unknown = false;
     for path in bases.keys() {
-        let Some(id) = path.file_name().and_then(OsStr::to_str)
-            .and_then(|name| Uuid::parse_str(name).ok()) else {
+        let Some(id) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
             unknown = true;
             continue;
         };
@@ -589,7 +594,9 @@ fn runtime_candidates(
             continue;
         };
         for entry in entries.take(MAX_ENTRIES).flatten() {
-            found.scratch.extend(capture(entry.path(), Uuid::nil(), false));
+            found
+                .scratch
+                .extend(capture(entry.path(), Uuid::nil(), false));
         }
     }
     if !found.scratch.is_empty() {
@@ -636,7 +643,12 @@ pub(super) fn cleanup(
         .unwrap_or_default();
     let mut relinked = BTreeMap::new();
     for (candidates, known, home, _publication) in [
-        (runtime.scratch, agy_known.as_ref(), runtime_root, runtime.publication),
+        (
+            runtime.scratch,
+            agy_known.as_ref(),
+            runtime_root,
+            runtime.publication,
+        ),
         (runtime.relays, agy_known.as_ref(), runtime_root, None),
         (codex, codex_known.as_ref(), home, None),
         (agy, agy_known.as_ref(), home, None),
@@ -647,7 +659,9 @@ pub(super) fn cleanup(
                 return report;
             }
             let _lifetime = if candidate.relay {
-                let Ok(base) = open_directory(&candidate.path) else { continue };
+                let Ok(base) = open_directory(&candidate.path) else {
+                    continue;
+                };
                 if base.try_lock().is_err() {
                     continue;
                 }
