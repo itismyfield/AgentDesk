@@ -64,7 +64,6 @@ impl PieceKey {
     /// `None` for what is never posted as its own message: tool calls and Codex tool results.
     pub fn new(unit: UnitKey, piece_index: u32) -> Option<Self> {
         let postable = match (unit.provider, unit.kind) {
-            (ShadowProvider::Antigravity, _) => false,
             (_, UnitKind::Body) | (ShadowProvider::Claude, UnitKind::ToolResult) => true,
             // A tool image's bytes live in the spool, so the shared text re-post cannot send it.
             (_, UnitKind::Tool | UnitKind::InputNotice | UnitKind::Recap | UnitKind::ToolImage)
@@ -124,7 +123,6 @@ pub(crate) fn provider_name(provider: ShadowProvider) -> &'static str {
     match provider {
         ShadowProvider::Claude => "claude",
         ShadowProvider::Codex => "codex",
-        ShadowProvider::Antigravity => "antigravity",
     }
 }
 
