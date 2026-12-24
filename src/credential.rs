@@ -58,23 +58,7 @@ pub fn read_bot_token(name: &str) -> Option<String> {
 }
 
 pub fn read_utility_bot_token(role: UtilityBotRole) -> Option<String> {
-    let name = role.alias();
-    if role == UtilityBotRole::Command
-        && crate::config::runtime_config_optional().is_some_and(|config| {
-            config
-                .discord
-                .bots
-                .get(name)
-                .is_some_and(crate::config::BotConfig::runs_provider)
-        })
-    {
-        tracing::error!(
-            bot = name,
-            "utility bot credential refused: provider bot configured at command"
-        );
-        return None;
-    }
-    read_bot_token(name)
+    read_bot_token(role.alias())
 }
 
 /// Prefer a nonblank configured token, then try the runtime credential file.
@@ -195,27 +179,16 @@ mod tests {
     }
 
     #[test]
-    fn command_credential_uses_only_its_own_non_provider_slot() {
-        crate::config::snapshot_reader_support::isolated(|| {
-            let fixture = crate::config::TestRuntimeRootGuard::with_isolated_config();
-            let root = fixture.path();
-            crate::runtime_layout::ensure_credential_layout(root).unwrap();
-            let path = |name| crate::runtime_layout::credential_token_path(root, name);
-            let read = || read_utility_bot_token(UtilityBotRole::Command);
-            fs::write(path("announce"), "former").unwrap();
-            assert_eq!(read(), None);
-            fs::write(path("command"), "current").unwrap();
-            assert_eq!(read().as_deref(), Some("current"));
-            let file = crate::runtime_layout::config_file_path(root);
-            crate::config::test_env::assert_test_config_write_within_root(root, &file);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(
-                file,
-                "server: {}\ndiscord: {bots: {command: {provider: claude}}}\n",
-            )
-            .unwrap();
-            assert_eq!(read(), None);
-        });
+    fn command_credential_ignores_the_former_announce_file() {
+        let temp = TempDir::new().unwrap();
+        let _guard = crate::config::set_agentdesk_root_for_test(temp.path());
+        crate::runtime_layout::ensure_credential_layout(temp.path()).unwrap();
+        let path = |name| crate::runtime_layout::credential_token_path(temp.path(), name);
+        let read = || read_utility_bot_token(UtilityBotRole::Command);
+        fs::write(path("announce"), "former").unwrap();
+        assert_eq!(read(), None);
+        fs::write(path("command"), "current").unwrap();
+        assert_eq!(read().as_deref(), Some("current"));
     }
 
     #[test]

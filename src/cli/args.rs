@@ -454,7 +454,7 @@ mod tests {
         for group in GROUP_NAMES {
             for (category, count) in categories_for_group(all_endpoints(), group) {
                 let topic = format!("api/{group}/{category}");
-                let text = crate::cli::guide::render(Some(&topic), true, "provider").unwrap();
+                let text = crate::cli::guide::render(Some(&topic), true).unwrap();
                 let page: Value = serde_json::from_str(&text).unwrap();
                 let actual = page["endpoints"].as_array().unwrap();
                 let expected = all_endpoints()
@@ -476,30 +476,20 @@ mod tests {
             }
         }
         let render = crate::cli::guide::render;
-        assert!(
-            render(Some("health"), false, "provider")
-                .unwrap()
-                .contains("GET /")
-        );
-        assert!(render(Some("api/runtime/settings"), true, "provider").is_err());
+        assert!(render(Some("health"), false).unwrap().contains("GET /"));
+        assert!(render(Some("api/runtime/settings"), true).is_err());
         for topic in ["queue", "ops"] {
-            let page: Value =
-                serde_json::from_str(&render(Some(topic), true, "provider").unwrap()).unwrap();
+            let page: Value = serde_json::from_str(&render(Some(topic), true).unwrap()).unwrap();
             assert!(page["body"].is_string());
             let canonical = format!(
                 "api/{}/{topic}",
                 crate::server::routes::docs::category_to_group(topic)
             );
             let api: Value =
-                serde_json::from_str(&render(Some(&canonical), true, "provider").unwrap()).unwrap();
+                serde_json::from_str(&render(Some(&canonical), true).unwrap()).unwrap();
             assert_eq!(page["endpoints"], api["endpoints"]);
             assert!(page["endpoints"].is_array());
         }
-        assert!(
-            render(Some("bots"), false, "command")
-                .unwrap()
-                .contains("`command`")
-        );
     }
 
     fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
