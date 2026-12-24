@@ -620,7 +620,6 @@ reintroducing bespoke clamp expressions.
 <!-- BEGIN GENERATED: GIANT PATHS -->
 Measured giant paths (planning metadata remains manual):
 
-- `src/cli/init.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/postgres.rs`
 - `src/domain/tool_summary.rs`

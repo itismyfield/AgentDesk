@@ -1,6 +1,6 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect, recorded_steering::cancel_recovered};
 use crate::services::discord::{SharedData, serenity::Http};
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::{
     ownership,
     writer::agy_delivery::{autonomous, boot_recovery},
@@ -75,6 +75,58 @@ pub async fn recover_pending(http: &Arc<Http>, shared: &Arc<SharedData>, only: O
         let projection = o_writer_io::agy::AgyProjection(shared.clone());
         let gate = ownership::gate(provider.as_str());
         autonomous::watch(root.clone(), relay, gate, (port, lease, projection));
+    }
+}
+
+pub async fn adopt_restarted_turns(shared: &Arc<SharedData>) {
+    use crate::services::discord::{
+        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, serenity,
+    };
+    use serenity::{ChannelId, UserId};
+
+    if shared.provider != ProviderKind::Antigravity {
+        return;
+    }
+    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
+        return;
+    };
+    let scope = boot_recovery::RecoveryScope {
+        root: &root,
+        pool,
+        provider: &shared.provider,
+        token_hash: &shared.token_hash,
+    };
+    let executions = match boot_recovery::bound_executions(&scope).await {
+        Ok(executions) => executions,
+        Err(error) => {
+            tracing::warn!(%error, "agy restarted turns could not be read");
+            return;
+        }
+    };
+    let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
+    for (channel, execution) in executions {
+        let turn = match observe_turn(shared, channel).await {
+            Ok(Some(turn)) if turn.restarted && turn.execution == execution => turn,
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::warn!(channel, %error, "agy restarted turn could not be adopted");
+                continue;
+            }
+        };
+        let key = turn.lease.key;
+        let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
+        let channel = ChannelId::from(key.destination);
+        let id = Some(key.id.into());
+        let kickoff = shared
+            .mailboxes
+            .with_current_mailbox(channel, |mailbox| async move {
+                mailbox.recovery_kickoff(Arc::new(cancel), owner, id).await
+            })
+            .await;
+        if kickoff.activated_turn() {
+            increment_global_active(shared, "agy_restarted_turn");
+            mailbox_clear_recovery_marker(shared, channel).await;
+        }
     }
 }
 

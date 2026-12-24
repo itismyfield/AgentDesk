@@ -69,6 +69,7 @@
         "src/server/dashboard_provision.rs": 1,
         "src/server/routes/agents_setup.rs": 2,
         "src/services/claude/herdr_turn.rs": 1,
+        "src/services/claude/tui_session_launch/project_trust.rs": 1,
         "src/services/claude_tui/hook_relay.rs": 2,
         "src/services/claude_tui/hook_relay/ordered_queue.rs": 8,
         "src/services/claude_tui/hook_relay/queue_retention.rs": 5,

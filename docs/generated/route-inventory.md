@@ -8,16 +8,16 @@
 | Method | Path | Handler | Handler Source | Route Decl |
 | --- | --- | --- | --- | --- |
 | `GET` | `/` | `runner_entry` | `src/server/web_surface.rs:69` | `src/server/web_surface.rs:46` |
-| `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:191` | `src/server/routes/domains/agents.rs:16` |
-| `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:252` | `src/server/routes/domains/agents.rs:16` |
+| `GET` | `/api/agents` | `agents_crud::list_agents` | `src/server/routes/agents_crud.rs:190` | `src/server/routes/domains/agents.rs:16` |
+| `POST` | `/api/agents` | `agents_crud::create_agent` | `src/server/routes/agents_crud.rs:253` | `src/server/routes/domains/agents.rs:16` |
 | `GET` | `/api/agents/diag/{identifier}` | `agents::agent_diag` | `src/server/routes/agents.rs:134` | `src/server/routes/domains/agents.rs:21` |
-| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:214` | `src/server/routes/domains/agents.rs:20` |
-| `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:548` | `src/server/routes/domains/agents.rs:22` |
-| `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:240` | `src/server/routes/domains/agents.rs:22` |
-| `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:300` | `src/server/routes/domains/agents.rs:22` |
+| `POST` | `/api/agents/setup` | `agents_setup::setup_agent` | `src/server/routes/agents_setup.rs:208` | `src/server/routes/domains/agents.rs:20` |
+| `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:477` | `src/server/routes/domains/agents.rs:22` |
+| `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:242` | `src/server/routes/domains/agents.rs:22` |
+| `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:296` | `src/server/routes/domains/agents.rs:22` |
 | `GET` | `/api/agents/{id}/anchors` | `prompt_audit::anchors` | `src/server/routes/prompt_audit.rs:134` | `src/server/routes/domains/runtime.rs:144` |
 | `GET` | `/api/agents/{id}/dispatched-sessions` | `agents::agent_dispatched_sessions` | `src/server/routes/agents.rs:288` | `src/server/routes/domains/runtime.rs:114` |
-| `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:455` | `src/server/routes/domains/agents.rs:36` |
+| `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:408` | `src/server/routes/domains/agents.rs:36` |
 | `GET` | `/api/agents/{id}/execution-node` | `execution_requirements::get_node` | `src/server/routes/execution_requirements.rs:27` | `src/server/routes/domains/agents.rs:32` |
 | `PUT` | `/api/agents/{id}/execution-node` | `execution_requirements::put_node` | `src/server/routes/execution_requirements.rs:44` | `src/server/routes/domains/agents.rs:32` |
 | `POST` | `/api/agents/{id}/handoff` | `agents::agent_handoff` | `src/server/routes/agents.rs:702` | `src/server/routes/domains/agents.rs:38` |
@@ -164,7 +164,7 @@
 | `POST` | `/api/routines/{id}/resume` | `routines::resume_routine` | `src/server/routes/routines/handlers.rs:394` | `src/server/routes/domains/ops.rs:40` |
 | `POST` | `/api/routines/{id}/run-now` | `routines::run_routine_now` | `src/server/routes/routines/handlers.rs:552` | `src/server/routes/domains/ops.rs:42` |
 | `GET` | `/api/routines/{id}/runs` | `routines::list_routine_runs` | `src/server/routes/routines/handlers.rs:239` | `src/server/routes/domains/ops.rs:38` |
-| `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:564` | `src/server/routes/domains/runtime.rs:149` |
+| `GET` | `/api/sessions` | `agents_crud::list_sessions` | `src/server/routes/agents_crud.rs:492` | `src/server/routes/domains/runtime.rs:149` |
 | `GET` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::list` | `src/server/routes/herdr_terminate.rs:283` | `src/server/routes/domains/runtime.rs:216` |
 | `POST` | `/api/sessions/adopt-external` | `super::super::herdr_terminate::adopt` | `src/server/routes/herdr_terminate.rs:241` | `src/server/routes/domains/runtime.rs:216` |
 | `DELETE` | `/api/sessions/adopt-external/{thread_id}` | `super::super::herdr_terminate::unbind` | `src/server/routes/herdr_terminate.rs:302` | `src/server/routes/domains/runtime.rs:220` |
@@ -198,4 +198,4 @@
 | `GET` | `/api/workspaces` | `projects::workspaces` | `src/server/routes/projects/mod.rs:281` | `src/server/routes/domains/admin.rs:51` |
 | `GET` | `/api/workspaces/{id}/tools` | `projects::tools` | `src/server/routes/projects/mod.rs:317` | `src/server/routes/domains/admin.rs:52` |
 | `GET` | `/settings` | `runner_entry` | `src/server/web_surface.rs:69` | `src/server/web_surface.rs:47` |
-| `GET` | `/ws` | `ws::ws_handler` | `src/server/ws.rs:22` | `src/server/web_surface.rs:26` |
+| `GET` | `/ws` | `ws::ws_handler` | `src/server/ws.rs:27` | `src/server/web_surface.rs:26` |

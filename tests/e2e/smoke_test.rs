@@ -1960,6 +1960,11 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_agy_restart_mid_turn_joins_new_input_and_stops_pg() {
+        await_within(Scenario::agy_restart_mid_turn(), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_agy_active_clear_accepts_next_input_and_reports_idle_stop_pg() {
         await_within(
             async {
