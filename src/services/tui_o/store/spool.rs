@@ -16,7 +16,7 @@ use super::{
     durable,
 };
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, stat};
 use crate::services::tui_o::shadow::{
     CaptureBatch, CapturedRecord, IDENTITY_VERSION, SourceId, THINKING_LABEL_VERSION,
 };
@@ -343,7 +343,7 @@ struct SegmentScan {
 fn scan_segment(path: &Path, visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
     let mut reader = BufReader::new(File::open(path)?);
     let (header, body_offset) = read_header(path, &mut reader)?;
-    let file_inode = file_identity(&reader.get_ref().metadata()?).1;
+    let file_inode = file_identity(&stat::file(reader.get_ref())?).1;
     let (end, committed_len, torn) =
         scan_frames(path, &mut reader, (header.start_offset, body_offset), visit)?;
     Ok(SegmentScan {
@@ -399,7 +399,7 @@ fn verify_tail(cursor: &Cursor, tail: &[SpoolFrame], end: u64) -> io::Result<Opt
     let Ok(mut file) = File::open(&source.path) else {
         return Ok(None);
     };
-    let meta = file.metadata()?;
+    let meta = stat::file(&file)?;
     // A renumbered dev passes here; the prefix hash below proves the file.
     let replaced = file_match(source, file_identity(&meta)) == FileMatch::Other;
     if replaced || meta.len() < end {
@@ -465,7 +465,7 @@ fn recover_source(
     let last = paths.len().saturating_sub(1);
     let mut stable_tip = None;
     for (index, (start, path)) in paths.into_iter().enumerate() {
-        let stamp = (index == last).then(|| fs::metadata(&path)).transpose()?;
+        let stamp = (index == last).then(|| stat::path(&path)).transpose()?;
         let mut certified = match proof {
             Some(proof) => proof.probe_segment(&cursor.source, start, &path)?,
             None => None,
@@ -814,7 +814,7 @@ impl ChannelStore {
                 let mut line = serde_json::to_vec(&header)?;
                 line.push(b'\n');
                 durable::create_once(&path, &line)?;
-                let file_inode = file_identity(&fs::metadata(&path)?).1;
+                let file_inode = file_identity(&stat::path(&path)?).1;
                 let (start, end, bytes) =
                     (header.start_offset, header.start_offset, line.len() as u64);
                 spool.segments.push(Segment {

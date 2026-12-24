@@ -1,5 +1,6 @@
+use crate::services::tui_o::shadow::capture::stat;
+use stat::Metadata;
 use std::collections::HashSet;
-use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -13,7 +14,7 @@ pub fn expired_at(modified: SystemTime, now: SystemTime) -> bool {
 }
 
 pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<(Metadata, SystemTime, bool)>> {
-    let metadata = match std::fs::symlink_metadata(path) {
+    let metadata = match stat::link(path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => {
             return Err(io::Error::new(

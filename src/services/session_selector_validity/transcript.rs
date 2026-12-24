@@ -372,7 +372,11 @@ impl Probe {
     }
 }
 
-fn stamped(path: PathBuf, metadata: fs::Metadata, modified: SystemTime) -> Option<Expired> {
+fn stamped(
+    path: PathBuf,
+    metadata: crate::services::tui_o::shadow::capture::stat::Metadata,
+    modified: SystemTime,
+) -> Option<Expired> {
     let identity = crate::services::tui_o::shadow::capture::file_identity(&metadata);
     #[cfg(unix)]
     if identity.1 == 0 {

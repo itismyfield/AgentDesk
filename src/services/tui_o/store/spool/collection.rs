@@ -102,7 +102,7 @@ impl super::super::OStore {
         let init = store.read_init(channel).ok()??;
         let stamp = || {
             [LEDGER_FILE, CURSOR_DIR, SPOOL_DIR, "."].map(|name| {
-                let meta = fs::symlink_metadata(dir.join(name)).ok()?;
+                let meta = stat::link(dir.join(name)).ok()?;
                 if (name == LEDGER_FILE && meta.is_file()) || (name != LEDGER_FILE && meta.is_dir())
                 {
                     Fingerprint::of(&meta).ok()
@@ -131,7 +131,7 @@ impl super::super::OStore {
             let cursor = &stored.cursor;
             let source = &cursor.source;
             if !cursor.retired {
-                let meta = fs::metadata(&source.path)?;
+                let meta = stat::path(&source.path)?;
                 if !meta.is_file()
                     || file_match(source, file_identity(&meta)) != FileMatch::Exact
                     || meta.len() != cursor.captured_through

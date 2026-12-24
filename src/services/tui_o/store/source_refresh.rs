@@ -382,7 +382,7 @@ impl ChannelStore {
             if projected.violation().is_some() {
                 return Err(damage("source refresh changes ledger validity"));
             }
-            let file = fs::metadata(&new.path)?;
+            let file = crate::services::tui_o::shadow::capture::stat::path(&new.path)?;
             if capture::file_identity(&file) != (new.dev, new.ino) {
                 return Err(damage("transcript moved during source refresh"));
             }
