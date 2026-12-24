@@ -6,20 +6,17 @@ pub(super) const REFERENCE_FIELD: &str = "delegation_receipt_ref";
 
 pub const MAX_ORIGIN_ID_LEN: usize = 256;
 
-/// The metadata path every start carries its origin on, shared with the deliver route.
 const ORIGIN_POINTER: &str = "/human_input/origin_id";
 
 pub(super) fn raw_metadata_origin(metadata: Option<&Value>) -> Option<&str> {
     metadata?.pointer(ORIGIN_POINTER)?.as_str()
 }
 
-/// The origin a start request carried, if any.
 pub fn metadata_origin_id(metadata: Option<&Value>) -> Option<String> {
     let origin = raw_metadata_origin(metadata)?.trim();
     (!origin.is_empty() && origin.len() <= MAX_ORIGIN_ID_LEN).then(|| origin.to_string())
 }
 
-/// The public input ID and any server-owned delegation reference carried to its receipt.
 pub fn metadata_receipt_origins(metadata: Option<&Value>) -> impl Iterator<Item = String> {
     let origin = metadata_origin_id(metadata);
     let reference = origin.as_ref().and_then(|_| {
