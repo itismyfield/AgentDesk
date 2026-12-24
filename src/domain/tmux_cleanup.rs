@@ -1,5 +1,3 @@
-//! Session cleanup choice a turn stop carries: keep the tmux session, keep it with the inflight
-//! record for a restart, or tear it down with an optional termination reason.
 use crate::domain::lifecycle::InflightRestartMode;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -318,11 +318,6 @@
       "count": 1
     },
     {
-      "path": "src/services/routines/discord_log.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/scheduling.rs",
       "lint": "large_enum_variant",
       "count": 1

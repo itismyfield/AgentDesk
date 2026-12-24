@@ -1,10 +1,7 @@
-//! Caller idempotency identity and the structured outbound dedup key.
-
 use serde::{Deserialize, Serialize};
 
 use super::ids::{OutboundChannelId, OutboundMessageId};
 
-/// `correlation_id` groups related attempts; `semantic_event_id` names one event in the group.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundDeliveryId {
     pub correlation_id: String,
@@ -59,7 +56,6 @@ impl<'a> ManualOutboundDeliveryId<'a> {
     }
 }
 
-/// Typed components instead of a joined string, so `("a::b", "c")` and `("a", "b::c")` differ.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OutboundDedupKey {
     #[cfg(any(test, feature = "test-support"))]
