@@ -196,6 +196,19 @@ impl ActivationRoot {
         Ok(channel_files(&self.directory)?.into_iter().collect())
     }
 
+    pub fn has_active_turn(&self, channel: u64) -> Result<bool, StoreError> {
+        let namespace = self.namespace();
+        let stamp = read_channel_stamp(&self.directory, namespace, channel)?;
+        store::any_projected_attempt(
+            &self.directory.join(format!("{channel}.json")),
+            namespace,
+            channel,
+            self.active.lineage,
+            stamp.as_ref(),
+            |attempt| attempt.phase.holds_turn(),
+        )
+    }
+
     pub fn source_lock_key(&self, source: &super::SourceId) -> String {
         let key = format!("{}\0{}", self.runtime.display(), source.ino);
         format!("native-source-bind:{}", blake3::hash(key.as_bytes()))
@@ -516,13 +529,20 @@ pub fn claims_input(
     let manifest = store::read_owned(&dir.join("activation"))?
         .ok_or_else(|| StoreError::Corrupt("native projection activation missing".into()))?;
     let active = Activation::decode(&manifest, &namespace)?;
-    store::claims_projection(
+    store::any_projected_attempt(
         &snapshot,
         &namespace,
         channel,
         active.lineage,
         stamp.as_ref(),
-        matches,
+        |attempt| {
+            !matches!(
+                attempt.phase,
+                super::AttemptPhase::Retired { .. }
+                    | super::AttemptPhase::NotSent { .. }
+                    | super::AttemptPhase::Abandoned { .. }
+            ) && attempt.attribution.as_deref().is_some_and(&matches)
+        },
     )
 }
 

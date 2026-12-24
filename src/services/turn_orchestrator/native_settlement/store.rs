@@ -528,13 +528,13 @@ pub(super) fn source_route(
 }
 
 #[cfg(unix)]
-pub(super) fn claims_projection(
+pub(super) fn any_projected_attempt(
     path: &Path,
     namespace: &str,
     channel: u64,
     lineage: uuid::Uuid,
     stamp: Option<&BootStamp>,
-    matches: impl Fn(&super::Attribution) -> bool,
+    matches: impl FnMut(&super::Attempt) -> bool,
 ) -> Result<bool, StoreError> {
     let _unopened = if stamp.is_none() {
         Some(reserve_path(path.to_path_buf())?)
@@ -554,14 +554,7 @@ pub(super) fn claims_projection(
             "native projection owner lineage mismatch".into(),
         ));
     }
-    Ok(envelope.state.attempts.values().any(|attempt| {
-        !matches!(
-            attempt.phase,
-            super::AttemptPhase::Retired { .. }
-                | super::AttemptPhase::NotSent { .. }
-                | super::AttemptPhase::Abandoned { .. }
-        ) && attempt.attribution.as_deref().is_some_and(&matches)
-    }))
+    Ok(envelope.state.attempts.values().any(matches))
 }
 
 #[cfg(unix)]
