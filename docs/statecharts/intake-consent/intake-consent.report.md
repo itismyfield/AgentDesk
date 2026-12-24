@@ -47,7 +47,7 @@ RED cfg를 첫 위반에서 멈춘 상태 수와 혼동하지 않는다. 위 집
 않으며 기존 9 cfg의 Next에 모두 포함된다.
 
 - `SweepPreAccept(i)`: 같은 epoch의 claimed row를 pending으로 돌리고 이전
-  worker의 pc를 claimed로 남긴다. `worker_status.rs:402`의
+  worker의 pc를 claimed로 남긴다. `worker_status.rs:401`의
   `sweep_stale_pre_accept_claims`를 리더 정비 주기
   `node_registry.rs`의 `run_leader_intake_retry_maintenance_once`가
   `stale_claim_recovery_secs`로 부른다. 이 회수는 실행 중 worker를 중단시키지

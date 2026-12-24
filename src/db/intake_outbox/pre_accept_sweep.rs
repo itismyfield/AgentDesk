@@ -3,6 +3,7 @@ use sqlx::{AssertSqlSafe, Postgres, Transaction};
 
 use super::{FailedPreAcceptSweepOutcome, IntakeOutboxRow, IntakeOutboxStatus};
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+use crate::db::turns::input_recorded_sql;
 
 const SOURCE_HOME_STAMP_SQL: &str = "parent.home_epoch IS NULL";
 const LATEST_ATTEMPT_SQL: &str = "parent.attempt_no = (
@@ -12,7 +13,6 @@ const LATEST_ATTEMPT_SQL: &str = "parent.attempt_no = (
                    AND family.user_msg_id = parent.user_msg_id
            )";
 const SOURCES_UNBLOCKED_SQL: &str = "NOT replay_sources_blocked(parent.provider, parent.channel_id, COALESCE(parent.replay_source_message_ids, ARRAY[parent.user_msg_id]))";
-const EXHAUSTED_NOTICE_WINDOW_HOURS: i32 = 24;
 
 pub(crate) enum Preparation<'a> {
     Early {
@@ -191,23 +191,19 @@ pub(crate) async fn lock_exhausted(
          WHERE parent.status = 'failed_pre_accept'
            AND btrim(parent.provider) <> ''
            AND parent.exhausted_notice_outbox_id IS NULL
-           AND parent.completed_at >= NOW() - ($3::INTEGER * INTERVAL '1 hour')
            AND ($1::INTEGER IS NULL
                 OR parent.attempt_no >= $1
                 OR parent.completed_at < NOW() - ($2::BIGINT * INTERVAL '1 second'))
            AND {LATEST_ATTEMPT_SQL}
            AND {SOURCES_UNBLOCKED_SQL}
-           AND NOT EXISTS (
-                SELECT 1 FROM turns
-                 WHERE turns.turn_id = 'discord:' || parent.channel_id || ':' || parent.user_msg_id
-           )
+           AND NOT {}
          ORDER BY parent.updated_at ASC, parent.id ASC
          LIMIT 1
-         FOR UPDATE OF parent SKIP LOCKED"
+         FOR UPDATE OF parent SKIP LOCKED",
+        input_recorded_sql("('discord:' || parent.channel_id || ':' || parent.user_msg_id)"),
     )))
     .bind(max_attempts.map(|value| value.clamp(1, i32::MAX as u32) as i32))
     .bind(retry_after_secs.map(|value| value.max(1) as i64))
-    .bind(EXHAUSTED_NOTICE_WINDOW_HOURS)
     .fetch_optional(&mut **tx)
     .await
 }

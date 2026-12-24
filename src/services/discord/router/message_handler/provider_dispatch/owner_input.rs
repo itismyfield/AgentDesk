@@ -30,7 +30,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::HerdrTarget;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_host::TurnHost;
-use crate::services::turn_orchestrator::queued_head::v2;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use poise::serenity_prelude::MessageId;
 use serde_json::{Value, json};
@@ -184,7 +183,7 @@ pub(in crate::services::discord) fn owner_drive(
             }
             #[cfg(unix)]
             if let Some(settled) =
-                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                crate::services::discord::router::intake_dispatch::fail_unstartable_front(
                     runtime.as_ref(),
                     &mailbox,
                     &provider,
@@ -757,27 +756,11 @@ impl OwnerTurn {
 
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
-        self.settle_locally(|owner, claim| {
-            owner.complete_claimed_locally((claim.front(), claim.number()), claim.followers().len())
-        })
-        .await;
-    }
-
-    pub(in crate::services::discord) async fn fail_front_locally(self) {
-        self.settle_locally(|owner, claim| {
-            owner.fail_claimed_locally((claim.front(), claim.number()), 0)
-        })
-        .await;
-    }
-
-    async fn settle_locally(
-        self,
-        settle: fn(&mut v2::Owner, &FrontClaim) -> Result<(), v2::BeforeEffect>,
-    ) {
         let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(settle(owner, &claim))
+            Ok(owner
+                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
         let result = match done.await {
             Ok(outcome) => outcome.map_err(Failure::from),

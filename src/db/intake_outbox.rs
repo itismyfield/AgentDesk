@@ -249,7 +249,7 @@ pub async fn exhausted_notice_sent(
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM intake_outbox
           WHERE channel_id = $1 AND user_msg_id = $2 AND provider = $3
-            AND exhausted_notice_outbox_id IS NOT NULL)",
+            AND exhausted_notice_outbox_id > 0)",
     )
     .bind(channel_id.to_string())
     .bind(user_msg_id.to_string())

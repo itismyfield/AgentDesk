@@ -479,7 +479,7 @@ async fn an_exhausted_forward_leaves_the_front_with_one_resend_reply_pg() {
 #[tokio::test]
 async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
     use super::{Cause, Failure, InputOrigin, OwnerTurn, Refusal};
-    use crate::services::discord::router::intake_dispatch::fail_writer_front;
+    use crate::services::discord::router::intake_dispatch::fail_unstartable_front;
     use crate::services::tui_o::{cutover::test_override, writer::host};
 
     if !test_override::isolated_binding_case(concat!(
@@ -524,7 +524,7 @@ async fn i9101_revoked_local_and_writer_claims_stay_unsent() {
     let _site = test_override::force_channels(&[(CHANNEL, RuntimeHandoffKind::ClaudeTui)]);
     let (posts, _rest) = rest_with_revocation(Some(mailbox.clone())).await;
     let writer = || async {
-        fail_writer_front(
+        fail_unstartable_front(
             Some(&shared),
             &mailbox,
             &ProviderKind::Claude,

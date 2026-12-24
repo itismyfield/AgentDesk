@@ -348,9 +348,8 @@ async fn queued_agy_input(
     .ok_or_else(|| "agy iMessage queue binding or writer changed".into())
 }
 
-/// Settle a Discord front whose writer cannot start, using the owner's existing claim.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn fail_writer_front(
+pub(in crate::services::discord) async fn fail_unstartable_front(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -359,9 +358,11 @@ pub(in crate::services::discord) async fn fail_writer_front(
 ) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
-    if !crate::services::tui_input::input_key::is_discord_key(input)
-        || !super::intake_route::startup_failed(provider.as_str(), channel)
-    {
+    if !crate::services::tui_input::input_key::is_discord_key(input) {
+        return None;
+    }
+    let resend_requested = resend_requested(shared, provider, channel, input).await;
+    if !resend_requested && !super::intake_route::startup_failed(provider.as_str(), channel) {
         return None;
     }
     Some(
@@ -386,13 +387,15 @@ pub(in crate::services::discord) async fn fail_writer_front(
                     .copied()
                     .map(serenity::MessageId::new),
             );
-            super::notice::notify_failed_writer_custody(
-                &http,
-                provider.as_str(),
-                serenity::ChannelId::new(channel),
-                serenity::MessageId::new(input),
-            )
-            .await?;
+            if !resend_requested {
+                super::notice::notify_failed_writer_custody(
+                    &http,
+                    provider.as_str(),
+                    serenity::ChannelId::new(channel),
+                    serenity::MessageId::new(input),
+                )
+                .await?;
+            }
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -421,10 +424,6 @@ pub(crate) async fn start_owner_front(
         && turn_completed(deps, channel_id, intervention.message_id).await
     {
         owner.complete_locally().await;
-        return Ok(super::super::IntakeExecution::Executed);
-    }
-    if resend_requested(deps, &provider, channel_id, intervention.message_id).await {
-        owner.fail_front_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
     }
     let at = (intervention.author_id, request_owner_name);
@@ -472,16 +471,16 @@ async fn turn_completed(
     }
 }
 
+#[cfg(unix)]
 async fn resend_requested(
-    deps: &super::super::message_handler::IntakeDeps<'_>,
+    shared: &crate::services::discord::SharedData,
     provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-    message_id: serenity::MessageId,
+    channel: u64,
+    message: u64,
 ) -> bool {
-    let Some(pool) = deps.shared.pg_pool.as_ref() else {
+    let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let (channel, message) = (channel_id.get(), message_id.get());
     match crate::db::intake_outbox::exhausted_notice_sent(pool, provider.as_str(), channel, message)
         .await
     {
