@@ -157,6 +157,13 @@ pub(crate) async fn prepare_locked(
     })))
 }
 
+fn unrecorded_sql() -> String {
+    format!(
+        "NOT {}",
+        input_recorded_sql("('discord:' || parent.channel_id || ':' || parent.user_msg_id)")
+    )
+}
+
 fn source_candidate_sql(retry_after: &str, capability: &str) -> String {
     format!(
         "SELECT parent.*
@@ -173,10 +180,12 @@ fn source_candidate_sql(retry_after: &str, capability: &str) -> String {
            )
            AND {SOURCES_UNBLOCKED_SQL}
            AND {SOURCE_HOME_STAMP_SQL}
+           AND {}
            {capability}
          ORDER BY parent.updated_at ASC, parent.id ASC
          LIMIT 1
-         FOR UPDATE OF parent SKIP LOCKED"
+         FOR UPDATE OF parent SKIP LOCKED",
+        unrecorded_sql(),
     )
 }
 
@@ -196,11 +205,11 @@ pub(crate) async fn lock_exhausted(
                 OR parent.completed_at < NOW() - ($2::BIGINT * INTERVAL '1 second'))
            AND {LATEST_ATTEMPT_SQL}
            AND {SOURCES_UNBLOCKED_SQL}
-           AND NOT {}
+           AND {}
          ORDER BY parent.updated_at ASC, parent.id ASC
          LIMIT 1
          FOR UPDATE OF parent SKIP LOCKED",
-        input_recorded_sql("('discord:' || parent.channel_id || ':' || parent.user_msg_id)"),
+        unrecorded_sql(),
     )))
     .bind(max_attempts.map(|value| value.clamp(1, i32::MAX as u32) as i32))
     .bind(retry_after_secs.map(|value| value.max(1) as i64))
