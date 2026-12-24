@@ -83,7 +83,7 @@ async fn release(
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
     let owner = match settler {
-        Settler::Native(owner) => owner,
+        Settler::Native(owner, _) => owner,
         #[cfg(any(test, feature = "test-support"))]
         Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
@@ -120,19 +120,6 @@ pub(super) async fn run_with_owner(
     };
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
-        let native_ticket = if let Some(native) = outcome.settled.native() {
-            let mut store = native.owner.lock().await;
-            let ticket = store
-                .native_ticket(&native.id)
-                .ok_or("native no-key ticket unavailable")?;
-            store
-                .confirm_no_first_key(&native.id, &proof)
-                .await
-                .map_err(|error| format!("native no-key settlement held: {error:?}"))?;
-            Some(ticket)
-        } else {
-            None
-        };
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let readiness_held = matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
@@ -144,14 +131,29 @@ pub(super) async fn run_with_owner(
                         proof.reason(),
                     ),
                 });
-        let held = readiness_held || matches!(&completion, Completion::Held(_));
+        let held = readiness_held
+            || proof.refused_by_shutdown()
+            || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
+        let stopped = proof.herdr_user_stop();
+        let native_ticket = if let Some(native) = outcome.settled.native() {
+            let mut store = native.owner.lock().await;
+            let ticket = store
+                .native_ticket(&native.id)
+                .ok_or("native no-key ticket unavailable")?;
+            store
+                .confirm_no_first_key(&native.id, &proof, held && !stopped)
+                .await
+                .map_err(|error| format!("native no-key settlement held: {error:?}"))?;
+            Some(ticket)
+        } else {
+            None
+        };
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
         }
         let watch = held.then(|| proof.take_preparation_watch()).flatten();
         let at = clock.clone();
-        let stopped = proof.herdr_user_stop();
         let ended = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
