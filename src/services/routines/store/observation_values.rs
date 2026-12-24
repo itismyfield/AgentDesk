@@ -123,43 +123,6 @@ fn default_observation_source(source_kind: &str) -> &'static str {
     }
 }
 
-/// Build one observation item from a `kv_meta` precomputed digest row.
-///
-/// # kv_meta digest ingestion surface contract
-///
-/// **Key format**: `routine_observation:{source_kind}:{topic}`
-///   - `source_kind` maps to a human-readable `source` label (e.g. `memento_digest`,
-///     `release_freshness`). Unknown kinds fall back to `precomputed_digest`.
-///   - `topic` becomes the observation `signature` base when no explicit `signature` field
-///     is present in the payload.
-///
-/// **TTL / expiry**: rows with `expires_at IS NOT NULL AND expires_at <= NOW()` are
-/// excluded by the SQL query in `fetch_recent_run_observations`. Callers must set
-/// `expires_at` in `kv_meta` to control observation lifetime. There is no default TTL —
-/// omitting `expires_at` keeps the row permanently eligible.
-///
-/// **Dedup policy**: `evidence_ref` is set to `kv_meta:{key}`. Because `key` is unique
-/// in `kv_meta`, two rows with the same logical key cannot produce duplicate observations.
-/// The recommender's cross-tick `seen_evidence` map will further prevent re-scoring the
-/// same key within the 25-hour dedup window.
-///
-/// **Payload fields** (all optional, sensible defaults apply):
-/// - `topic` — display name / signature base
-/// - `count` — occurrence count; drives `occurrences` and `weight` (≥5 → weight=2)
-/// - `category` — overrides the source_kind default category
-/// - `source` — overrides the source_kind default source label
-/// - `signature` — explicit signature; defaults to `{category}:{topic}`
-/// - `timestamp` — ISO8601; defaults to now
-/// - `weight` — 1 or 2; auto-set from count if absent
-/// - `latest_examples` / `examples` — string array, up to 3 items kept, each ≤80 chars
-///
-/// The returned observation also carries the original `key` and a bounded,
-/// allowlisted `value` projection so JS routines can match
-/// candidate_review/candidate_approved markers without reverse-parsing
-/// `evidence_ref` or receiving raw kv_meta payloads.
-///
-/// **Role**: this is an internal precomputed digest surface. It is NOT a JS injection
-/// endpoint. Callers must write to `kv_meta` directly (Rust service / maintenance job).
 pub(super) fn precomputed_observation_from_kv(
     key: &str,
     raw_value: Option<&str>,
