@@ -37,8 +37,13 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
     let mut proofs = if let Some(seed) = live.notice_projection(cursor, source_stamp) {
         seed.notice_absorptions(&registrations, consumed).ok()?
     } else {
-        let (capture, projection) =
-            Projection::reopen(binding, cursor.captured_through, &cursor.prefix_hash).ok()?;
+        let (capture, projection) = Projection::reopen_with_ends(
+            binding,
+            cursor.captured_through,
+            &cursor.prefix_hash,
+            live.native_failed_ends(source),
+        )
+        .ok()?;
         let proofs = projection
             .ok()?
             .notice_absorptions(&registrations, consumed)

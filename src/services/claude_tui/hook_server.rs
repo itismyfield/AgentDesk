@@ -21,7 +21,8 @@ mod rehydration_ingress_tests;
 pub mod relay_receipts;
 pub use adoption_retry::retry_deferred_claude_adoptions;
 pub use observation_ingress::{
-    boot_discovery_done, mark_boot_discovery_complete, note_claude_pane_registration,
+    EndFailedTurn, FailedStop, boot_discovery_done, install_failed_stop,
+    mark_boot_discovery_complete, note_claude_pane_registration,
 };
 use relay_receipts::{RelayReceiptBegin, RelayReceiptLedger, RelayReceiptPin, RelayReceiptTicket};
 
@@ -47,7 +48,7 @@ fn should_signal_prompt_ready(provider: &str, kind: &HookEventKind) -> bool {
         (provider, kind),
         (
             "claude" | "codex",
-            HookEventKind::Stop | HookEventKind::SubagentStop
+            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         )
     )
 }
@@ -58,6 +59,7 @@ pub enum HookEventKind {
     SessionStart,
     UserPromptSubmit,
     Stop,
+    StopFailure,
     PreToolUse,
     PermissionRequest,
     PostToolUse,
@@ -74,6 +76,7 @@ impl HookEventKind {
             "session_start" => Self::SessionStart,
             "user_prompt_submit" => Self::UserPromptSubmit,
             "stop" => Self::Stop,
+            "stop_failure" => Self::StopFailure,
             "pre_tool_use" => Self::PreToolUse,
             "permission_request" => Self::PermissionRequest,
             "post_tool_use" => Self::PostToolUse,
@@ -90,6 +93,7 @@ impl HookEventKind {
             Self::SessionStart => "session_start",
             Self::UserPromptSubmit => "user_prompt_submit",
             Self::Stop => "stop",
+            Self::StopFailure => "stop_failure",
             Self::PreToolUse => "pre_tool_use",
             Self::PermissionRequest => "permission_request",
             Self::PostToolUse => "post_tool_use",
@@ -272,8 +276,10 @@ pub(super) fn note_claude_activity(
         kind,
         payload,
         at,
-        matches!(kind, HookEventKind::UserPromptSubmit | HookEventKind::Stop)
-            && at >= *super::readiness::STARTED,
+        matches!(
+            kind,
+            HookEventKind::UserPromptSubmit | HookEventKind::Stop | HookEventKind::StopFailure
+        ) && at >= *super::readiness::STARTED,
         continuing,
     ) && observation_ingress::before_pin(&ctx, channel, native, path)
     {
@@ -363,6 +369,25 @@ async fn receive_hook(
     ) {
         return refused;
     }
+    let hook_kind = HookEventKind::from_path(&event);
+    let activity_accepted = matches!(
+        ingress,
+        observation_ingress::IngressOutcome::Proceed(_)
+            | observation_ingress::IngressOutcome::Durable(_)
+    );
+    if activity_accepted
+        && provider == "claude"
+        && hook_kind == HookEventKind::StopFailure
+        && let Some(refused) = observation_ingress::refusal(
+            &state.relay_receipts,
+            receipt_ticket.clone(),
+            observation_ingress::record_failed_stop(&headers, &payload, ingress).await,
+            &provider,
+            &event,
+        )
+    {
+        return refused;
+    }
     // The sender stopped waiting: a late reply or wake-up would reach the next turn instead.
     if relay_receipts::reply_window_closed(&headers, Utc::now()) {
         tracing::info!(provider, event, ?ingress, "late hook observed detached");
@@ -370,11 +395,6 @@ async fn receive_hook(
             "binding_observation": format!("{ingress:?}") });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
-    let activity_accepted = matches!(
-        ingress,
-        observation_ingress::IngressOutcome::Proceed(_)
-            | observation_ingress::IngressOutcome::Durable(_)
-    );
     // Keep the launch-time query UUID as the hook wait/routing identity while
     // it is registered; replacing it would strand callers already waiting on
     // that stable key. After restart or a partial artifact cutover, fall back
@@ -405,7 +425,6 @@ async fn receive_hook(
         );
     };
 
-    let hook_kind = HookEventKind::from_path(&event);
     if provider == "claude"
         && matches!(hook_kind, HookEventKind::Stop | HookEventKind::SubagentStop)
         && !crate::services::claude_tui::memento_feedback::stop_hook_active(&payload)
@@ -547,7 +566,7 @@ async fn receive_hook(
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
-            HookEventKind::Stop | HookEventKind::SubagentStop
+            HookEventKind::Stop | HookEventKind::StopFailure | HookEventKind::SubagentStop
         );
     if !should_drop_broadcast {
         if let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(

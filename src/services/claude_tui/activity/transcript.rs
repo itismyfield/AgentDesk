@@ -43,6 +43,12 @@ impl Frame {
     pub(super) fn caught_up(&self) -> bool {
         self.through == self.stamp.len && self.partial.is_empty()
     }
+
+    pub(super) fn end_turn(&mut self) {
+        self.terminal = self.through;
+        self.uses.clear();
+        self.progress = None;
+    }
 }
 fn time(row: &Value) -> Option<DateTime<Utc>> {
     row["timestamp"].as_str()?.parse().ok()
@@ -163,9 +169,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             || (row["type"] == "system" && row["subtype"] == "turn_duration")
             || interrupted;
         if terminal {
-            frame.terminal = offset;
-            frame.uses.clear();
-            frame.progress = None;
+            frame.end_turn();
             continue;
         }
         if row["type"] == "user" && results.is_empty() && row["isMeta"] != true {

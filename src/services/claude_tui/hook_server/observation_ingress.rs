@@ -260,6 +260,86 @@ pub(super) fn wake_writer(accepted: bool, event: &super::HookEvent) {
     }
 }
 
+pub struct FailedStop {
+    pub channel: u64,
+    pub tmux_session: String,
+    pub execution_nonce: String,
+    pub session_id: String,
+    pub transcript: std::path::PathBuf,
+    pub error: Option<String>,
+    pub published_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub type EndFailedTurn = Box<dyn FnOnce() -> Result<bool, String> + Send>;
+pub type PrepareFailedStop = fn(FailedStop) -> Result<Option<EndFailedTurn>, String>;
+
+const TRANSCRIPT_FLUSH_WINDOW: chrono::Duration = chrono::Duration::seconds(10);
+static PREPARE_FAILED_STOP: std::sync::OnceLock<PrepareFailedStop> = std::sync::OnceLock::new();
+
+pub fn install_failed_stop(prepare: PrepareFailedStop) {
+    let _ = PREPARE_FAILED_STOP.set(prepare);
+}
+
+pub(super) async fn record_failed_stop(
+    headers: &HeaderMap,
+    payload: &Value,
+    ingress: IngressOutcome,
+) -> IngressOutcome {
+    let Some((context, published_at)) = super::hook_event::original_context(headers)
+        .zip(super::activity_published_at(headers))
+        .filter(|(context, at)| {
+            *at <= chrono::Utc::now()
+                && *at >= context.created_at
+                && current_context("claude", context)
+        })
+    else {
+        return ingress;
+    };
+    let (Some(channel), Some(session_id), Some(transcript)) = (
+        context.channel_id,
+        payload["session_id"].as_str(),
+        payload["transcript_path"]
+            .as_str()
+            .map(std::path::PathBuf::from),
+    ) else {
+        return ingress;
+    };
+    if payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string() {
+        return ingress;
+    }
+    let stop = FailedStop {
+        channel,
+        tmux_session: context.tmux_session,
+        execution_nonce: context.execution_nonce,
+        session_id: session_id.to_owned(),
+        transcript,
+        error: payload["error"].as_str().map(str::to_owned),
+        published_at,
+    };
+    let prepared = match PREPARE_FAILED_STOP.get() {
+        Some(prepare) => prepare(stop),
+        None => Err("failed stop recorder is not installed".into()),
+    };
+    let recorded = match prepared {
+        Ok(Some(end)) => tokio::task::spawn_blocking(end)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string())),
+        Ok(None) => Ok(false),
+        Err(error) => Err(error),
+    };
+    match recorded {
+        Ok(closed) => tracing::info!(channel, session_id, closed, "Claude failed stop observed"),
+        Err(error) if chrono::Utc::now() - published_at < TRANSCRIPT_FLUSH_WINDOW => {
+            tracing::debug!(channel, session_id, %error, "Claude failed stop held");
+            return IngressOutcome::NotDurable(NotDurableReason::Append);
+        }
+        Err(error) => {
+            tracing::warn!(channel, session_id, %error, "Claude failed stop closed no turn");
+        }
+    }
+    ingress
+}
+
 fn classify_skip(
     skip: AdoptSkip,
     command_session_id: &str,

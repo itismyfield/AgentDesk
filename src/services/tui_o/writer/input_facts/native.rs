@@ -382,6 +382,26 @@ mod projection {
         notice_absorption: Option<Box<notice_absorption::Removal>>,
         interrupt: Option<Vec<String>>,
     }
+    impl Fact {
+        fn closing(range: (u64, u64), aborted: bool) -> Self {
+            Self {
+                range,
+                row: None,
+                meta: false,
+                typed: false,
+                notification: false,
+                event: None,
+                boundaries: vec![Edge::Closed {
+                    range,
+                    aborted,
+                    partial_refusal: None,
+                }],
+                receipt: None,
+                notice_absorption: None,
+                interrupt: None,
+            }
+        }
+    }
     /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
         rollout: codex::Rollout,
@@ -394,6 +414,9 @@ mod projection {
         state: super::super::TurnState,
         through: u64,
         closed_through: u64,
+        open_after: u64,
+        settled: (u64, u64),
+        failed_ends: Vec<(u64, u64)>,
     }
     struct Decoder {
         projection: Projection,
@@ -417,6 +440,14 @@ mod projection {
             through: u64,
             hash: &str,
         ) -> io::Result<(SourceCapture, Result<Self, String>)> {
+            Self::reopen_with_ends(binding, through, hash, Vec::new())
+        }
+        pub(crate) fn reopen_with_ends(
+            binding: SourceBinding,
+            through: u64,
+            hash: &str,
+            failed_ends: Vec<(u64, u64)>,
+        ) -> io::Result<(SourceCapture, Result<Self, String>)> {
             let decoder = Decoder {
                 projection: Self {
                     binding: binding.clone(),
@@ -429,12 +460,16 @@ mod projection {
                     state: super::super::TurnState::Unknown,
                     through: 0,
                     closed_through: 0,
+                    open_after: 0,
+                    settled: (0, 0),
+                    failed_ends,
                 },
                 partial: Vec::new(),
                 error: None,
             };
-            let (capture, decoder) =
+            let (capture, mut decoder) =
                 SourceCapture::reopen_with_prefix(binding.source.clone(), through, hash, decoder)?;
+            decoder.projection.close_failed();
             let result = if let Some(error) = decoder.error {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
@@ -505,22 +540,7 @@ mod projection {
                 return Ok(self.rollout.analyze(&self.binding, registrations));
             }
             let raw = self.raw_closer(raw);
-            let closer = raw.map(|raw| Fact {
-                range: raw.range(),
-                row: None,
-                meta: false,
-                typed: false,
-                notification: false,
-                event: None,
-                boundaries: vec![Edge::Closed {
-                    range: raw.range(),
-                    aborted: raw.aborted,
-                    partial_refusal: None,
-                }],
-                receipt: None,
-                notice_absorption: None,
-                interrupt: None,
-            });
+            let closer = raw.map(|raw| Fact::closing(raw.range(), raw.aborted));
             let facts = (self.facts.as_slice(), closer.as_ref());
             let mut analysis = reduce(
                 &self.binding,
@@ -635,6 +655,33 @@ mod projection {
             }
             self.read(&record.line)
         }
+        pub(crate) fn install_failed_ends(&mut self, ends: Vec<(u64, u64)>) -> bool {
+            self.failed_ends = ends;
+            self.close_failed()
+        }
+        fn close_failed(&mut self) -> bool {
+            let mut closed = false;
+            for (open_after, cutoff) in std::mem::take(&mut self.failed_ends) {
+                if cutoff > self.through {
+                    self.failed_ends.push((open_after, cutoff));
+                } else if matches!(self.state, super::super::TurnState::Open { .. })
+                    && self.open_after == open_after
+                    && self.settled.1 <= cutoff
+                {
+                    let at = self
+                        .facts
+                        .partition_point(|fact| fact.range.1 <= self.settled.1);
+                    self.facts.insert(at, Fact::closing(self.settled, false));
+                    self.state = super::super::TurnState::Idle;
+                    self.tracker = TurnTracker::starting_at(0);
+                    self.prompts = OpenPrompts::default();
+                    self.awaiting_first_reply = None;
+                    self.closed_through = self.settled.1;
+                    closed = true;
+                }
+            }
+            closed
+        }
         pub(crate) fn closed_through(&self) -> u64 {
             self.closed_through.max(self.rollout.closed_through)
         }
@@ -645,6 +692,7 @@ mod projection {
             self.through
         }
         fn read(&mut self, line: &[u8]) -> Result<(), String> {
+            self.close_failed();
             let range = (self.through, self.through + line.len() as u64 + 1);
             self.through = range.1;
             if line.iter().all(u8::is_ascii_whitespace) {
@@ -679,6 +727,9 @@ mod projection {
             let row = row_key(value);
             let mut boundaries = Vec::new();
             let strict = terminal::strict(&facts);
+            if !facts.is_empty() {
+                self.settled = range;
+            }
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
@@ -723,6 +774,7 @@ mod projection {
                             partial_refusal: partial.clone(),
                         }),
                         super::super::TurnState::Open { native_turn_id } => {
+                            self.open_after = range.1;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),

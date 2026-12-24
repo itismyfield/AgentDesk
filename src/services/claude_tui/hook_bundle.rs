@@ -20,6 +20,7 @@ const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
     "Stop",
+    "StopFailure",
     "PreToolUse",
     "PostToolUse",
     "PreCompact",
@@ -198,7 +199,7 @@ mod tests {
         for event in CLAUDE_HOOK_EVENTS {
             assert!(hooks.contains_key(*event), "missing {event}");
         }
-        assert_eq!(hooks.len(), 9);
+        assert_eq!(hooks.len(), 10);
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "*");
         assert_eq!(hooks["PostToolUse"][0]["matcher"], "*");
         assert!(hooks["Stop"][0]["matcher"].is_null());

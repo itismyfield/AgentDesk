@@ -14,7 +14,7 @@ use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
-use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
+use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd, TurnFailure};
 
 pub mod native;
 mod queued;
@@ -86,6 +86,11 @@ pub struct PreparedPhysicalEnd {
 impl PreparedPhysicalEnd {
     pub fn end(&self) -> &RestartEnd {
         &self.end
+    }
+
+    pub(super) fn failed(mut self, failure: TurnFailure) -> Self {
+        self.end.failure = Some(failure);
+        self
     }
 
     pub fn verified(&self, previous: u64) -> Result<VerifiedEnd, String> {
@@ -523,6 +528,7 @@ impl InputFacts {
             prefix_hash,
             open_after,
             native_turn_id,
+            failure: None,
         };
         if !super::restart_end::scope_matches(&end, event, &self.binding) {
             return Err("restart binding changed".into());

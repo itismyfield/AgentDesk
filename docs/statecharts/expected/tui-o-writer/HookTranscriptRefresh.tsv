@@ -1,4 +1,6 @@
 tui-o-writer/HookTranscriptRefreshAfter.cfg	HookTranscriptRefresh	-	-
 tui-o-writer/HookTranscriptRefreshBefore.cfg	HookTranscriptRefresh	-	OwnedHookSettles
+tui-o-writer/HookTranscriptRefreshFailureIgnored.cfg	HookTranscriptRefresh	-	FailureCloses
+tui-o-writer/HookTranscriptRefreshFailureUnscoped.cfg	HookTranscriptRefresh	OnlyOwnFailureCloses	-
 tui-o-writer/HookTranscriptRefreshReviewBefore.cfg	HookTranscriptRefresh	-	BootStopApplied,OldTicketSettles
 tui-o-writer/HookTranscriptRefreshUnregisteredBefore.cfg	HookTranscriptRefresh	FirstPinIsVerified	-
