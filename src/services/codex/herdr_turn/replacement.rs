@@ -145,11 +145,7 @@ impl TurnSettings<'_> {
         };
         let effort = match &self.options.reasoning_effort {
             None if changed("reasoning_effort") || model.is_some() => {
-                let profile = crate::services::discord::org_schema::overlay_from_tmux_session(
-                    ProviderKind::Codex,
-                    self.logical,
-                );
-                configured_effort(&codex_herdr_home(&profile.ok()?)?)?
+                configured_effort(&provider_home(self.logical)?)?
             }
             None => None,
             effort => effort.clone(),

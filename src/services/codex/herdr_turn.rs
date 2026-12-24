@@ -330,6 +330,14 @@ pub fn launch_options(turn: &CodexHerdrTurn<'_>) -> CodexLaunchOptions {
         )
 }
 
+fn provider_home(logical: &str) -> Option<PathBuf> {
+    let profile = crate::services::discord::org_schema::overlay_from_tmux_session(
+        ProviderKind::Codex,
+        logical,
+    );
+    codex_herdr_home(&profile.ok()?)
+}
+
 fn launch_of(
     turn: &CodexHerdrTurn<'_>,
     provider_root: Option<PathBuf>,
