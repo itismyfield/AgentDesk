@@ -20,14 +20,14 @@ use binding_events::codex::{Claim, ClaimEvidence, Decision, Fold, VerifiedProof}
 use std::{io, path::Path};
 
 mod observation;
-pub mod provenance;
 
 pub(super) use observation::CanonicalObservation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedSourceSnapshot {
     context: BindingContext,
-    execution: provenance::ExecutionProofRef,
+    proof_seq: u64,
+    source: binding_events::SourceId,
 }
 
 impl VerifiedSourceSnapshot {
@@ -40,22 +40,19 @@ impl VerifiedSourceSnapshot {
         let binding =
             TuiRuntimeBinding::codex_claim(&proof.source.path, Some(&proof.source.session_id));
         let proof = proof_for_binding(authority, &context, &binding)?;
-        let execution = provenance::ExecutionProofRef {
-            owner_runtime_root: context.owner_runtime_root.clone(),
-            tmux_session: context.tmux_session.clone(),
-            execution_nonce: context.execution_nonce.clone(),
+        Ok(Self {
+            context,
             proof_seq: proof.seq,
             source: proof.source,
-        };
-        Ok(Self { context, execution })
+        })
     }
 
     pub fn context(&self) -> &BindingContext {
         &self.context
     }
 
-    pub fn execution(&self) -> &provenance::ExecutionProofRef {
-        &self.execution
+    pub fn source(&self) -> &binding_events::SourceId {
+        &self.source
     }
 
     pub fn recheck(&self, authority: &TmuxSourceAuthority<'_>) -> io::Result<()> {

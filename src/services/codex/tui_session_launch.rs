@@ -67,8 +67,8 @@ impl CodexHerdrLaunchable {
 #[cfg(unix)]
 pub(super) fn codex_herdr_launch_admissible()
 -> Result<CodexHerdrLaunchable, CodexHerdrLaunchRefused> {
-    // Herdr launches are outside the tmux canary.
-    let policy = crate::services::codex_tui::canary::launch_policy("", None)
+    let policy = codex_source_mode_snapshot()
+        .herdr_launch_policy()
         .map_err(CodexHerdrLaunchRefused::SourceModeInvalid)?;
     let resolution = resolve_codex_binary();
     let codex_bin = resolution.resolved_path.clone();

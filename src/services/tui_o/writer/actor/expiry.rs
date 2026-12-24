@@ -46,13 +46,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let coord = self.deriver.owed_coord(item).or_else(|| replied_at(item))?;
             Some((key, coord))
         });
-        let verified = self.verified.iter().flat_map(|log| &log.work);
-        let verified = verified.filter_map(|work| {
-            let coord = SettledCoord::new(work.source.clone(), work.range.clone());
-            Some((unposted(ledger, &work.derived)?, coord))
-        });
-        owed.chain(verified)
-            .filter(|(_, coord)| sources.contains(&coord.source))
+        owed.filter(|(_, coord)| sources.contains(&coord.source))
             .collect()
     }
 
@@ -106,9 +100,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let closed = |key: &UnitKey| ledger.excluded(key) == Some(OUTPUT_EXPIRED);
         let kept = |item: &Derived| piece(item).is_none_or(|piece| !closed(&piece.unit_key));
         self.owed.retain(kept);
-        if let Some(log) = &mut self.verified {
-            log.work.retain(|work| kept(&work.derived));
-        }
         self.deriver.retain_owed_coords(&self.owed);
         let open = ledger.unresolved();
         if open.is_some_and(|(_, piece)| closed(&piece.unit_key)) {

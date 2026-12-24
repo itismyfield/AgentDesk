@@ -45,7 +45,6 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
         tui_o: Some(TuiOConfig::default()),
         ..crate::config::Config::default()
     });
-    admission::set_ready_for_tests(channel, false);
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<_> = harness
         .channel()
@@ -279,7 +278,6 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
         tui_o: Some(TuiOConfig::default()),
         ..crate::config::Config::default()
     });
-    admission::set_ready_for_tests(channel, false);
     append_backlog_turn(&path, 1, "first final answer", session);
     append_backlog_stop(&path, 1, session);
     append_backlog_turn(&path, 2, "second final answer", session);

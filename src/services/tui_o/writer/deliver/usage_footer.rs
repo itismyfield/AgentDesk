@@ -21,7 +21,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) async fn deliver_piece(
         &mut self,
         piece: &PieceWork,
-        admission: Option<Admission<'_>>,
         settled_coord: Option<SettledCoord>,
     ) -> Step {
         let ledger = self.store.ledger();
@@ -62,12 +61,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .as_ref()
                     .is_some_and(|boot| boot.is_stale(piece, settled_coord.as_ref())) =>
             {
-                return match admission {
-                    Some((permission, origin)) => permission
-                        .admit(origin, || self.record_stale_piece(piece, settled_coord))
-                        .unwrap_or(Step::Withheld),
-                    None => self.record_stale_piece(piece, settled_coord),
-                };
+                return self.record_stale_piece(piece, settled_coord);
             }
             PieceDisposition::Authorized { rejected_serial } => {
                 let Some(original) = ledger.piece(rejected_serial) else {
@@ -137,10 +131,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
             }
         }
-        let local_retry =
-            (approved.is_none() && admission.is_none() && retry_owner == OriginalGate::SendLocal)
-                .then_some(LocalRetryMark::Budget);
-        self.send_piece(&piece, admission, local_retry, approved, settled_coord)
+        let local_retry = (approved.is_none() && retry_owner == OriginalGate::SendLocal)
+            .then_some(LocalRetryMark::Budget);
+        self.send_piece(&piece, local_retry, approved, settled_coord)
             .await
     }
 }

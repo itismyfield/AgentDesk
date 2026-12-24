@@ -333,11 +333,9 @@ impl Tick {
         self.native.checked_at = Some(tokio::time::Instant::now());
     }
 
-    pub(super) async fn wait<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents>(
+    pub(super) async fn wait(
         &mut self,
-        actor: &mut Actor<P, L, A, B>,
         demand: &Demand,
-        commands: &mut Option<codex_submission::Receiver>,
         stop: &mut watch::Receiver<bool>,
         delay: Duration,
     ) -> Wake {
@@ -345,13 +343,6 @@ impl Tick {
             biased;
             result = stop.changed() => {
                 if result.is_err() || *stop.borrow() { return Wake::Stop; }
-                false
-            },
-            request = command(commands) => {
-                match request {
-                    Some(request) => commands.as_ref().unwrap().apply(&mut actor.writer, request),
-                    None => *commands = None,
-                }
                 false
             },
             () = changed(&mut self.binding) => true,
@@ -380,15 +371,6 @@ async fn changed<T>(receiver: &mut Option<watch::Receiver<T>>) {
     }
     *receiver = None;
     std::future::pending().await
-}
-
-async fn command(
-    receiver: &mut Option<codex_submission::Receiver>,
-) -> Option<codex_submission::Request> {
-    match receiver {
-        Some(receiver) => receiver.next().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]
