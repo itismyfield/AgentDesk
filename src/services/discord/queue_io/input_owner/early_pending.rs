@@ -6,6 +6,7 @@ use crate::services::discord::turn_view_reconciler::{
     TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
 };
 use crate::services::discord::{Intervention, SharedData};
+use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
 
 pub(super) fn eligible(input: &Intervention) -> bool {
     crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
@@ -63,10 +64,10 @@ pub async fn after_handoff<E>(
             shared,
             target,
             || async {
-                match mailbox.v2_has_queued_input(message).await {
-                    Ok(true) => Some(TurnViewState::Queued),
-                    Ok(false) => Some(TurnViewState::None),
-                    Err(_) => None,
+                match mailbox.v2_input_location(message).await {
+                    Ok(InputLocation::Queued) => Some(TurnViewState::Queued),
+                    Ok(InputLocation::Left) => Some(TurnViewState::None),
+                    Ok(InputLocation::Held | InputLocation::Unobserved) | Err(_) => None,
                 }
             },
             "owner_handoff_accept_pending_settle",
@@ -90,9 +91,12 @@ pub(crate) async fn clear_left(
             || async {
                 let left = match shared.mailbox_peek(channel) {
                     Some(mailbox) => {
-                        matches!(mailbox.v2_has_queued_input(message.get()).await, Ok(false))
+                        matches!(
+                            mailbox.v2_input_location(message.get()).await,
+                            Ok(InputLocation::Left)
+                        )
                     }
-                    None => true,
+                    None => false,
                 };
                 left.then_some(TurnViewState::None)
             },

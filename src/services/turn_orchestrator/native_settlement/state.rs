@@ -1707,6 +1707,15 @@ impl Attribution {
 
 #[cfg(unix)]
 impl ChannelSettlement {
+    fn control_holds_input(&self, id: &AttemptId, attempt: &Attempt) -> bool {
+        self.committed.clear.as_ref().is_some_and(|clear| {
+            clear.withholds_wake(id) || attempt.originals().any(|input| clear.protects_input(input))
+        }) || self.committed.controls.has_intent(id)
+            || attempt
+                .originals()
+                .any(|input| self.committed.controls.cancelled(input))
+    }
+
     pub(super) fn inherit_keyed(
         reg: &native::EvidenceRegistration,
         key: &AttemptRef,
@@ -2192,15 +2201,41 @@ impl ChannelStore {
             .attribution
             .as_ref()
             .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
-        let (key, originals) = (
-            attr.key.clone(),
-            attr.members().cloned().collect::<Vec<_>>(),
-        );
+        let (key, originals) = attr.original_group();
         mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
                     .ok_or("native queue owner unavailable")?
                     .retain_native_custody(&key, &originals)
+            })
+            .await
+            .map_err(StoreError::Reservation)
+    }
+
+    #[cfg(unix)]
+    pub async fn refresh_restart_notices(
+        &self,
+        mailbox: &ChannelMailboxHandle,
+    ) -> Result<(), StoreError> {
+        let state = self.settlement();
+        let restart_notices = state
+            .attempts()
+            .filter_map(|(id, input)| {
+                let attr = input.attribution.as_ref()?;
+                (attr.channel.is_some()
+                    && attr.planned_epoch < state.epoch()
+                    && matches!(input.phase, AttemptPhase::Keyed { .. })
+                    && attr.receipts.is_empty()
+                    && attr.absorbed_membership.is_none()
+                    && !state.control_holds_input(id, input))
+                .then(|| (id.key.clone(), attr.original_group()))
+            })
+            .collect();
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut().map_or(Ok(()), |owner| {
+                    owner.reconcile_restart_keyed_notices(&restart_notices)
+                })
             })
             .await
             .map_err(StoreError::Reservation)
@@ -2235,6 +2270,7 @@ impl ChannelStore {
         for id in live {
             self.retain_native_custody(mailbox, &id).await?;
         }
+        self.refresh_restart_notices(mailbox).await?;
         let previous_epoch: Vec<_> = self
             .settlement()
             .committed
@@ -2248,19 +2284,7 @@ impl ChannelStore {
                         a.phase,
                         AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
                     )
-                    && !self
-                        .settlement()
-                        .committed
-                        .clear
-                        .as_ref()
-                        .is_some_and(|clear| {
-                            clear.withholds_wake(id)
-                                || a.originals().any(|input| clear.protects_input(input))
-                        })
-                    && !self.settlement().committed.controls.has_intent(id)
-                    && !a
-                        .originals()
-                        .any(|input| self.settlement().committed.controls.cancelled(input)))
+                    && !self.settlement().control_holds_input(id, a))
                 .then(|| id.clone())
             })
             .collect();
