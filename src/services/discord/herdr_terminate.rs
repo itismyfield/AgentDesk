@@ -37,7 +37,9 @@ use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
-use adk_runtime::services::session_host::registry::{CoreExecution, NotEnded};
+use adk_runtime::services::session_host::registry::{
+    CoreExecution, Execution, NotEnded, execution_host,
+};
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -289,7 +291,7 @@ pub async fn capture_turn(
 const PROVIDER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const PROVIDER_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-pub(super) async fn read_end(
+async fn read_end(
     target: HerdrTarget,
     record: HostedExecution,
 ) -> Result<&'static str, TerminationResult> {
@@ -358,18 +360,22 @@ pub enum ExecutionEnd {
     Unconfirmed,
 }
 
-pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
-    if let Some(core) = CoreExecution::of(&record) {
-        let gone = tokio::task::spawn_blocking(move || core.gone()).await;
-        return match gone {
-            Ok(true) => ExecutionEnd::Ended,
-            _ => ExecutionEnd::Unconfirmed,
-        };
+pub(super) async fn ended_as(record: HostedExecution) -> Result<&'static str, TerminationResult> {
+    use TerminationResult::Indeterminate;
+    match execution_host(&record) {
+        Some(Execution::Core(core)) => {
+            match tokio::task::spawn_blocking(move || core.gone()).await {
+                Ok(true) => Ok("session_ended"),
+                _ => Err(Indeterminate("the session core reports no end".into())),
+            }
+        }
+        Some(Execution::Herdr(target)) => read_end(target, record).await,
+        None => Err(Indeterminate("no local endpoint".into())),
     }
-    let Some(target) = herdr_endpoints().target(&record) else {
-        return ExecutionEnd::Unconfirmed;
-    };
-    match read_end(target, record).await {
+}
+
+pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
+    match ended_as(record).await {
         Ok(_) => ExecutionEnd::Ended,
         Err(TerminationResult::ProviderSurvivedClose) => ExecutionEnd::ProviderAlive,
         Err(_) => ExecutionEnd::Unconfirmed,
