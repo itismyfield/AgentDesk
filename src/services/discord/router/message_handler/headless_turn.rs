@@ -599,7 +599,12 @@ async fn start_reserved_headless_turn_admitted(
         memory_scope_channel_id,
         token,
         role_binding.as_ref(),
-        PromptProfiles::headless(dispatch_profile),
+        PromptProfiles::headless(dispatch_profile)
+            .in_thread(
+                shared.pg_pool.as_ref(),
+                early_thread_parent.as_ref().map(|_| channel_id),
+            )
+            .await,
         sak_for_system,
         None,
         Some(&memory_settings),

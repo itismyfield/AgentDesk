@@ -834,7 +834,9 @@ pub(super) async fn handle_text_message(
             memory_scope_channel_id,
             token,
             role_binding.as_ref(),
-            PromptProfiles::foreground(dispatch_profile),
+            PromptProfiles::foreground(dispatch_profile)
+                .in_thread(shared.pg_pool.as_ref(), final_thread_parent.as_ref().map(|_| channel_id))
+                .await,
             sak_for_system,
             None,
             Some(&memory_settings),

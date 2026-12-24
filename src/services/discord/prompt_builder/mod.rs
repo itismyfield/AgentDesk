@@ -106,6 +106,7 @@ pub struct PromptProfiles {
     dispatch: DispatchProfile,
     shared: SharedPromptProfile,
     inspection: bool,
+    delegation_worker: bool,
 }
 
 impl PromptProfiles {
@@ -114,6 +115,25 @@ impl PromptProfiles {
             dispatch,
             shared,
             inspection: false,
+            delegation_worker: false,
+        }
+    }
+
+    pub async fn in_thread(self, pool: Option<&sqlx::PgPool>, thread: Option<ChannelId>) -> Self {
+        use crate::services::agents::delegation::thread_worker::is_thread_worker;
+        let (Some(pool), Some(thread)) = (pool, thread) else {
+            return self;
+        };
+        let delegation_worker =
+            is_thread_worker(pool, thread.get())
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%thread, %error, "delegation worker could not be checked");
+                    false
+                });
+        Self {
+            delegation_worker,
+            ..self
         }
     }
 
@@ -191,6 +211,7 @@ pub fn build_system_prompt_with_manifest(
         dispatch: profile,
         shared: shared_prompt_profile,
         inspection,
+        delegation_worker,
     } = profiles;
     let view_model = runtime_guide::PromptViewModel::new(
         channel_id,
@@ -451,7 +472,7 @@ pub fn build_system_prompt_with_manifest(
         }
     }
 
-    if profile == DispatchProfile::Full {
+    if profile == DispatchProfile::Full && !delegation_worker {
         let role_id = role_binding.map(|binding| binding.role_id.as_str());
         let reason = role_id.map(|id| format!("agent_id={id}"));
         if let Some(secretary) = render_secretary_delegation(channel_id, role_id) {

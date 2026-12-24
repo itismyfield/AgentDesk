@@ -39,6 +39,8 @@ pub trait RuntimeHealth: Any + ChannelRuntimeLookup {
 
     fn utility_bot_user_id(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<u64>>;
 
+    fn original_reply_http(&self, user: u64) -> BoxFuture<'_, Option<Arc<Http>>>;
+
     fn unbound_runtime_snapshot(&self) -> BoxFuture<'_, UnboundRuntimeSnapshot>;
 
     fn with_unbound_membership(

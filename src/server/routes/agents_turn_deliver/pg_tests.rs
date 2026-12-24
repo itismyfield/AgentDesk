@@ -93,12 +93,14 @@ async fn provider_channels_antigravity_new_session_pg() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_refusals_and_new_session_contract_pg() {
     use crate::services::discord::admin_host_guard::tests::api_child;
-    use crate::services::discord::health::{queue_texts, test_support::HeadlessHost};
+    use crate::services::discord::health::{
+        queue_texts,
+        test_support::{HeadlessHost, admit_child_thread},
+    };
     use crate::services::discord::{
         OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test, input_owner_installed_for_test,
     };
-    use crate::services::herdr_admission::{Admission, force_for_test};
-    use crate::services::tui_o::cutover::{intake_route, test_override};
+    use crate::services::tui_o::cutover::intake_route;
     use poise::serenity_prelude::ChannelId;
 
     if !api_child(concat!(
@@ -116,33 +118,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         &[(parent.get(), "test-node")],
     );
     let kind = intake_route::provider_kind(provider.as_str()).unwrap();
-    let _boot = test_override::force_channels(&[(parent.get(), kind)]);
-    let root = crate::config::runtime_root().unwrap();
-    let (store, era) =
-        crate::services::herdr_launch::o_store_for_test(&root, &[parent.get(), thread.get()]);
-    for id in [parent.get(), thread.get()] {
-        store
-            .open_channel(&era, id)
-            .unwrap()
-            .unwrap()
-            .set_binding_checkpoint(1)
-            .unwrap();
-    }
-    let _intake = intake_route::test_probe::answer_with(move |id| {
-        if id == parent.get() {
-            return true;
-        }
-        id == thread.get()
-            && store.peek_binding_checkpoint(id).unwrap().is_some()
-            && test_override::with_channels(|boot| {
-                boot.and_then(|boot| boot.child(id))
-                    .and_then(Result::ok)
-                    .is_some_and(|child| child.candidate.confirm_store_for_test())
-            })
-    });
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
-    let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
-    let _admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
+    let _admitted = admit_child_thread(parent, thread, kind);
     let agent = "thread-start-agent";
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, $1, $2, $3)",

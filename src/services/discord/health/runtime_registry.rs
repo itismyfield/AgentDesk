@@ -41,6 +41,11 @@ impl RuntimeRegistrySlot {
 static REGISTRY: RuntimeRegistrySlot = RuntimeRegistrySlot(Mutex::new(None));
 
 pub(crate) fn publish_runtime_registry(registry: &Arc<HealthRegistry>) {
+    if let Some(config) = crate::config::snapshot()
+        && (!config.remote_agents.is_empty() || crate::config::remote_agents::has_work())
+    {
+        registry.init_reply_bots(&config);
+    }
     install_runtime_registry_accessor(registry_port);
     REGISTRY.publish(registry);
 }

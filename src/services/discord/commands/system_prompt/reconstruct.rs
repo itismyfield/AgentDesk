@@ -57,7 +57,9 @@ pub(super) async fn build(
         role_channel,
         &ctx.data().token,
         role.as_ref(),
-        PromptProfiles::inspection(profile),
+        PromptProfiles::inspection(profile)
+            .in_thread(shared.pg_pool.as_ref(), is_thread.then_some(channel))
+            .await,
         shared_knowledge.as_deref(),
         None,
         Some(&memory),
