@@ -1,4 +1,3 @@
-//! A worker leaves an O channel's rows to its ready gateway and keeps draining other channels.
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -37,12 +36,10 @@ async fn seed(pool: &PgPool, channel: u64, message: u64) -> i64 {
         provider: "claude".into(),
     };
     let id = insert_pending(pool, &payload, 1, None).await.unwrap();
-    // Claims go oldest first; keep creation times apart.
     tokio::time::sleep(Duration::from_millis(15)).await;
     id
 }
 
-/// Status and claim owner; a row the O check held carries no failure.
 async fn state(pool: &PgPool, id: i64) -> (String, Option<String>, Option<String>) {
     sqlx::query_as("SELECT status::TEXT, claim_owner, last_error FROM intake_outbox WHERE id = $1")
         .bind(id)
@@ -55,8 +52,6 @@ fn pending() -> (String, Option<String>, Option<String>) {
     ("pending".into(), None, None)
 }
 
-/// Refuses any move to `accepted` in this test database, so an accept attempt fails the tick
-/// before a turn could start.
 async fn refuse_accepts(pool: &PgPool) {
     sqlx::query(
         "CREATE FUNCTION refuse_accept() RETURNS trigger AS $$
@@ -74,13 +69,11 @@ async fn refuse_accepts(pool: &PgPool) {
     .unwrap();
 }
 
-/// This process's writer readiness is global, so the case runs in a child of its own.
 fn in_own_process(name: &str) -> bool {
     const CHILD: &str = "ADK_TEST_O_TOPOLOGY_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
-    // Without PostgreSQL the child cannot run; fail here with the reason every PG test gives.
     crate::db::postgres::postgres_test_database_url_base()
         .expect("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests");
     let root = tempfile::tempdir().unwrap();
@@ -101,7 +94,6 @@ fn in_own_process(name: &str) -> bool {
     false
 }
 
-/// The hook's answer for `channel` with routing disabled: run it here, or hold it.
 async fn routed_locally(pool: &PgPool, channel: u64) -> bool {
     use crate::services::cluster::intake_router_hook::{
         IntakeRouterContext, IntakeRouterDecision, try_route_intake,
@@ -139,12 +131,10 @@ async fn routed_locally(pool: &PgPool, channel: u64) -> bool {
     }
 }
 
-/// The tick refused by `refuse_accepts` got as far as its accept attempt.
 fn reached_accept_attempt(outcome: Result<TickOutcome, sqlx::Error>) -> bool {
     matches!(outcome, Err(error) if error.to_string().contains("accept attempted"))
 }
 
-/// Status and whether accept and spawn were recorded.
 async fn transitions(pool: &PgPool, id: i64) -> (String, bool, bool) {
     sqlx::query_as(
         "SELECT status::TEXT, accepted_at IS NOT NULL, spawned_at IS NOT NULL
@@ -156,8 +146,6 @@ async fn transitions(pool: &PgPool, id: i64) -> (String, bool, bool) {
     .unwrap()
 }
 
-/// One canary and one Legacy row on a runner, then on the canary's gateway. `commit` lets
-/// accept and spawn land with the TUI turn stood in; otherwise the database refuses the accept.
 async fn canary_topology(commit: bool) {
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
@@ -190,14 +178,12 @@ async fn canary_topology(commit: bool) {
         true => matches!(outcome, Ok(TickOutcome::Processed)),
         false => reached_accept_attempt(outcome),
     };
-    // A refused accept leaves the claim in place with nothing recorded after it.
     let settled = match commit {
         true => ("done".to_string(), true, true),
         false => ("claimed".to_string(), false, false),
     };
     let _selected = test_override::force_channels(&[(O, ClaudeTui)]);
 
-    // No writer is hosted here, as on a runner: the Legacy row runs, the canary row waits.
     let canary = seed(&pool, O, 1).await;
     let legacy = seed(&pool, LEGACY, 2).await;
     assert!(!routed_locally(&pool, O).await && routed_locally(&pool, LEGACY).await);
@@ -216,7 +202,6 @@ async fn canary_topology(commit: bool) {
         "held rows record nothing"
     );
 
-    // The gateway hosts the canary's writer; it takes the row only once Owned and ready.
     let runtime = tempfile::tempdir().unwrap();
     let transcript = runtime.path().join("canary.jsonl");
     std::fs::write(&transcript, b"").unwrap();
@@ -228,7 +213,6 @@ async fn canary_topology(commit: bool) {
         gate: Arc::clone(&gate),
         readiness: host::process_readiness(),
     };
-    // The gateway boots with the canary pending; it adopts it only once Owned, before any message.
     let _pending = test_override::force_candidates(&[(O, ClaudeTui)]);
     let _hosts = host::start(ShadowProvider::Claude, true, parts);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -254,7 +238,6 @@ async fn canary_topology(commit: bool) {
         "one turn per committed row"
     );
 
-    // One open route per channel: clear the canary row before the next message.
     sqlx::query("DELETE FROM intake_outbox WHERE id = $1")
         .bind(canary)
         .execute(&pool)

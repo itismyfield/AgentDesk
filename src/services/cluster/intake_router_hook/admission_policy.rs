@@ -1,4 +1,3 @@
-//! One fresh row supplies both policies; ambiguous bindings keep their legacy lookup behavior.
 use super::{ExecutionRequirements, IntakeBlockedReason, IntakeRoutingMode};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -35,7 +34,6 @@ pub(super) async fn for_intake(
             String::new(),
             Value::Null,
         ))),
-        // A combined query must not change legacy LIMIT 1 selection or error precedence.
         Err(error) if crate::db::retryable_pg_read(&error) => {
             return Err(IntakeBlockedReason::postgres(
                 "execution policy lookup failed",

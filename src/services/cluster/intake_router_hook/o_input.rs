@@ -1,5 +1,3 @@
-//! Input placement preserves router fences ahead of fresh writer admission.
-
 use super::*;
 
 pub mod fallback_route;
@@ -8,7 +6,6 @@ pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> Intak
     if let Some(decision) = fallback_route::route(pool, ctx).await {
         return decision;
     }
-    // The actual Discord destination decides O ownership, never the policy channel.
     match intake_route::classify_text_input_placement(ctx.provider, ctx.channel_id).await {
         Err(reason) => IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::Transient(reason),

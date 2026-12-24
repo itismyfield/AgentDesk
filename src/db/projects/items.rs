@@ -14,6 +14,8 @@ use crate::domain::pipeline::{Criterion, ItemStatus, Spec};
 use crate::utils::dag::{self, DagError};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemPriority"))]
 pub enum Priority {
     #[serde(rename = "0")]
     Now,
@@ -27,6 +29,8 @@ pub enum Priority {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemRecord"))]
 pub struct Item {
     pub uid: Uuid,
     pub project_id: String,

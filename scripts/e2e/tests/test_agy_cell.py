@@ -164,13 +164,14 @@ class E65Verdict(unittest.TestCase):
         calls = []
         def request(role, method, path, body=None):
             calls.append((role, method, path))
-            return {"id": "77", "channel_id": CHANNEL, "author": {"id": COMMAND if body["content"] == "ok" else BOT}}
+            return {"id": "77", "channel_id": CHANNEL, "author": {"id": BOT if body["content"] == "spoofed" else COMMAND,
+                    "bot": body["content"] != "user"}, **({"webhook_id":"100"} if body["content"] == "webhook" else {})}
         client = discord_rest.Client(ADMITTED, 0, request=request)
         self.assertEqual(client.send_command(CHANNEL, "ok"), "77")
-        for channel, text in [("900099", "ok"), (CHANNEL, "spoofed")]:
+        for channel, text in [("900099", "ok"), (CHANNEL, "spoofed"), (CHANNEL, "user"), (CHANNEL, "webhook")]:
             with self.subTest(channel=channel, text=text), self.assertRaises(InstanceError):
                 client.send_command(channel, text)
-        self.assertEqual([call[:2] for call in calls], [("command", "POST")] * 2)
+        self.assertEqual([call[:2] for call in calls], [("command", "POST")] * 4)
 
 
 def fixture_credential_ref(field):

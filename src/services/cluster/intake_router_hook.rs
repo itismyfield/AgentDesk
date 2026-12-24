@@ -1,18 +1,3 @@
-//! Leader-side intake-routing hook. Phase 4 of intake-node-routing
-//! (docs/design/intake-node-routing.md).
-//!
-//! Sits in the leader's Discord intake gate immediately before
-//! `handle_text_message`. For each incoming message, decides:
-//!
-//! In `Enforce`, durable live session ownership wins over `/node` and
-//! preferred labels. Unknown, stale, or conflicting ownership fails safe:
-//! the gateway must not start a same-named tmux on another host. A distinct
-//! already-open route is deferred instead of executed locally.
-//!
-//! `cluster.intake_routing` is the primary authority for disabled /
-//! observe / enforce mode. `ADK_INTAKE_ROUTING_MODE` remains as an
-//! emergency override and is surfaced in health.
-
 use super::execution_requirements::ExecutionRequirements;
 use crate::db::intake_outbox::{
     IntakeInsertConflict, classify_insert_pending_error, insert_pending,
@@ -56,7 +41,6 @@ use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, r
 use placement::{route_by_preference, route_node_override_without_owner};
 pub use routine_placement::routine_execution_target;
 
-/// How long a fallback switch waits for the old owner before its cleanup fallback.
 fn switch_timeout() -> i32 {
     i32::try_from(
         effective_intake_routing_config()
@@ -123,8 +107,6 @@ async fn check_required_target(
     }
 }
 
-/// Run the leader-side placement hook. Enforce mode fails safe whenever a
-/// local execution could split an existing session or duplicate an open route.
 pub async fn try_route_intake(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
@@ -267,9 +249,6 @@ async fn resolve_target(
                 reason: RanLocalReason::NodeOverrideRoutingDisabled,
             });
         }
-        // Disabled-but-preference-set is reported separately so Phase 5
-        // operators can spot agents whose label preferences are set
-        // but the global mode hasn't been flipped yet.
         let preference_set = match ctx.agent(pool).await {
             Ok(Some((_, _, labels))) => !labels.is_empty(),
             _ => false,
@@ -484,9 +463,6 @@ async fn remote(
     requirements: &ExecutionRequirements,
 ) -> Resolution {
     let agent_id = selected.agent_id.as_deref().unwrap_or_default();
-    // Recheck immediately before creating work, including explicit overrides
-    // and sticky owners. A stalled owner stays the owner; it is never replaced
-    // by an incompatible local execution because its readiness expired.
     let readiness = match ctx.nodes(pool).await {
         Ok(nodes) => nodes
             .iter()
@@ -656,8 +632,6 @@ async fn route_to_instance(
     }
 }
 
-/// Look up the agent_id + provider + `preferred_intake_node_labels` for a channel.
-/// Returns `Ok(None)` when the channel isn't mapped to any agent.
 async fn agent_id_and_preferred_labels(
     pool: &PgPool,
     channel_id: &str,
@@ -1354,8 +1328,6 @@ pub mod pg_tests {
             &ctx_for_channel(IntakeRoutingMode::Observe, "ch-preference-error"),
         )
         .await;
-        // A missing agent table also makes hard execution policy unknowable.
-        // Neither mode may execute locally without proving the requirements.
         assert!(matches!(
             &enforce,
             IntakeRouterDecision::Blocked {
@@ -1398,16 +1370,12 @@ pub mod pg_tests {
         let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, "ch-node-override-dup");
         ctx.node_override_instance_id = Some("worker-selected-dup");
 
-        // First call should forward.
         let first = try_route_intake(&pool, &ctx).await;
         match first {
             IntakeRouterDecision::Forwarded { .. } => {}
             other => panic!("expected first Forwarded, got {other:?}"),
         }
 
-        // Drive the existing row to terminal so the partial unique
-        // index doesn't catch the second insert; only the 3-tuple
-        // constraint should remain.
         sqlx::query(
             "UPDATE intake_outbox SET status='done', completed_at=NOW()
              WHERE channel_id='ch-node-override-dup' AND user_msg_id='9999' AND attempt_no=1",
@@ -1416,7 +1384,6 @@ pub mod pg_tests {
         .await
         .expect("terminate first");
 
-        // Second call (same Discord message) — must report SkippedDuplicate.
         let second = try_route_intake(&pool, &ctx).await;
         assert_eq!(
             second,
@@ -1451,8 +1418,6 @@ pub mod pg_tests {
         )
         .await;
 
-        // Insert one OPEN row directly so the partial unique index
-        // already holds for this channel.
         sqlx::query(
             "INSERT INTO intake_outbox (
                 target_instance_id, forwarded_by_instance_id, required_labels,
@@ -1473,10 +1438,6 @@ pub mod pg_tests {
             &ctx_for_channel(IntakeRoutingMode::Enforce, "ch-conflict"),
         )
         .await;
-        // The seeded row is a real pending route, so the decision must carry its
-        // identity and age: those are exactly what the admission boundary needs to
-        // decide whether the route is stale. Match instead of comparing a literal so
-        // the assertion does not depend on the serial id or on wall-clock age.
         match decision {
             IntakeRouterDecision::DeferredOpenRoute {
                 target_instance_id,
@@ -1506,11 +1467,6 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enforce_mode_with_duplicate_message_returns_skipped_duplicate() {
-        // Codex Phase 4 blocker #3: live ingress always inserts as
-        // attempt_no=1. If Discord redelivers the same message, the
-        // 3-tuple constraint fires and the hook MUST skip local
-        // execution — running it would double-emit. Pin that the
-        // attempt_no logic doesn't allocate `family_max + 1`.
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
@@ -1518,7 +1474,6 @@ pub mod pg_tests {
             .await;
         seed_worker_node(&pool, "worker-dup", serde_json::json!(["unreal"]), "online").await;
 
-        // First call should forward.
         let first = try_route_intake(
             &pool,
             &ctx_for_channel(IntakeRoutingMode::Enforce, "ch-dup"),
@@ -1529,9 +1484,6 @@ pub mod pg_tests {
             other => panic!("expected first Forwarded, got {other:?}"),
         }
 
-        // Drive the existing row to terminal so the partial unique
-        // index doesn't catch the second insert; only the 3-tuple
-        // constraint should remain.
         sqlx::query(
             "UPDATE intake_outbox SET status='done', completed_at=NOW()
              WHERE channel_id='ch-dup' AND user_msg_id='9999' AND attempt_no=1",
@@ -1540,7 +1492,6 @@ pub mod pg_tests {
         .await
         .expect("terminate first");
 
-        // Second call (same Discord message) — must report SkippedDuplicate.
         let second = try_route_intake(
             &pool,
             &ctx_for_channel(IntakeRoutingMode::Enforce, "ch-dup"),
@@ -1553,7 +1504,6 @@ pub mod pg_tests {
             }
         );
 
-        // CRITICAL: the family did NOT grow — only one row exists.
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = 'ch-dup'",
         )

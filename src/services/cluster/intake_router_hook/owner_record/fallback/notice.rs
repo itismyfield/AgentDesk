@@ -1,5 +1,3 @@
-//! Stable transition identity and message preparation, without an event producer or sender.
-
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use crate::services::message_outbox::dedupe_key_for_message;
 

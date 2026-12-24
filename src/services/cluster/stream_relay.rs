@@ -1,49 +1,3 @@
-//! `StreamRelay` — per-session task that forwards provider stream frames into
-//! the Discord-side delivery path, regardless of provider (claude / codex /
-//! Antigravity).
-//!
-//! Epic #2285 / E3 (issue #2345). The relay's lifetime is **session-bound,
-//! NOT turn-bound** — see the epic for the rationale. Sub-agent invocation,
-//! tool calls, planning blocks and intermediate "done" markers are recorded
-//! as part of the inflight audit trail but do NOT terminate the relay. The
-//! only termination signal is:
-//!
-//! 1. The owning [`WatcherSupervisor`] told us the session disappeared
-//!    (graceful shutdown via [`StreamRelayHandle::shutdown_with_result`]).
-//! 2. The relay's runtime shutdown flag flipped.
-//! 3. The upstream frame source returned None (queue closed).
-//!
-//! ## Provider-agnostic
-//!
-//! The relay accepts `StreamFrame`s — opaque payloads tagged with their
-//! origin session — from any source (rollout/jsonl tail, ad-hoc test feed,
-//! future tmux pipe-pane). The Discord-side delivery is abstracted behind
-//! the [`RelaySink`] trait so:
-//! - Production wires a Discord delivery adapter (E4 migration, #2346).
-//! - Tests wire a `Vec<StreamFrame>` collector with no I/O.
-//!
-//! This deliberately replaces the case-by-case provider branching that the
-//! legacy turn-bridge spreads across `turn_bridge/`, `tmux_watcher.rs`, etc.
-//! E3 lands the new infrastructure alongside the legacy path; E4 (#2346)
-//! migrates the call-sites and removes the branching.
-//!
-//! ## Backpressure
-//!
-//! Discord delivery is comparatively slow. The relay must NEVER block the
-//! upstream watcher — a stuck Discord side would silently freeze observation
-//! of the live tmux session. We therefore use a bounded in-memory queue between
-//! the producer and the relay task; when the queue is full, the oldest
-//! frame is dropped and a counter increments. The watcher API is purely
-//! non-blocking ([`StreamRelayHandle::try_send_frame`]).
-//!
-//! ## Why this lives in `services::cluster`
-//!
-//! It is the runtime peer of [`super::session_registry::SessionRegistry`] and
-//! the [`super::watcher_supervisor::WatcherSupervisor`] that drives it. None
-//! of the three reach into Discord directly — they expose generic sinks so
-//! the (much larger) Discord-side modules can compose them in E4 without
-//! creating an import cycle.
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,24 +21,10 @@ use frame_admission::try_send_frame_inner;
 pub use identity::*;
 pub use terminal_resolution::{DeliveryOutcome, RelaySinkOutcome};
 
-/// Default size of the producer → relay queue. Generous enough to absorb a
-/// burst of provider output (e.g. a long planning block dumping thousands of
-/// lines at once) without losing data, bounded so a stuck consumer cannot
-/// exhaust memory — we drop the oldest frame and bump
-/// [`RelayMetrics::dropped_frames`] when full.
 pub const DEFAULT_RELAY_BUFFER: usize = 1024;
 
-/// #3041 P1-3 R5 (per-sequence terminal-ACK correlation): how many recent
-/// terminal sequences' resolved outcomes the relay retains for exact-sequence
-/// ACK lookup. The watcher waits ~10s for its terminal frame's own outcome, so
-/// only the most recent handful of terminal sequences can ever be queried; we
-/// keep a small bounded ring so a busy session cannot grow this without bound.
-/// Older entries are evicted FIFO — an evicted sequence reads back as `None`
-/// (treated by the watcher as "not yet resolved" → it keeps waiting / eventually
-/// times out → reconciles, never a false ACK).
 pub const TERMINAL_OUTCOME_RING_CAPACITY: usize = 64;
 
-/// Per-session counters. Exposed via the supervisor for diagnostics.
 #[derive(Debug, Default)]
 pub struct RelayMetrics {
     pub frames_received: AtomicU64,
@@ -96,12 +36,6 @@ pub struct RelayMetrics {
     last_delivered_sequence_plus_one: AtomicU64,
     last_dropped_sequence_plus_one: AtomicU64,
     last_sink_error_sequence_plus_one: AtomicU64,
-    /// #3041 P1-3 R5: bounded ring of recently-resolved per-sequence terminal
-    /// outcomes. ADDITIVE to the high-water-mark fields above (which other
-    /// consumers — drop/diagnostics/tests — still read). Queried by the watcher
-    /// for the EXACT `target.sequence` so B's tail committing at seq N+1 never
-    /// satisfies A's ACK at seq N. Bounded FIFO (`TERMINAL_OUTCOME_RING_CAPACITY`):
-    /// an evicted/never-recorded sequence reads back `None`.
     terminal_outcomes: Mutex<VecDeque<(u64, DeliveryOutcome)>>,
 }
 
@@ -128,14 +62,6 @@ impl RelayMetrics {
         }
     }
 
-    /// #3041 P1-3 R5 / P1-5: record THIS terminal frame's resolved outcome keyed
-    /// by its exact sequence, in a bounded FIFO ring. Called from `deliver_frame`
-    /// for a result-bearing terminal delivery (`Delivered`/`NotDelivered`) and may
-    /// also carry an explicit cross-actor `Unknown` (sink POSTed but could not
-    /// confirm the commit) so the watcher reconciles immediately instead of waiting
-    /// for the 10s ACK timeout. Idempotent-ish: a re-record of the same sequence
-    /// overwrites the prior entry in place (a sequence is delivered once, but this
-    /// keeps the ring free of duplicates).
     pub(crate) fn record_terminal_outcome(&self, sequence: u64, outcome: DeliveryOutcome) {
         let mut ring = self
             .terminal_outcomes
@@ -151,12 +77,6 @@ impl RelayMetrics {
         }
     }
 
-    /// #3041 P1-3 R5: the EXACT-sequence terminal-ACK query. Returns this
-    /// sequence's recorded outcome, or `None` if it was never terminally
-    /// resolved on this frame (non-terminal / dropped / evicted from the ring).
-    /// The watcher resolves its ACK on its OWN terminal frame's sequence via this
-    /// — NOT the `>=` high-water-mark — so a co-chunked higher-sequence terminal
-    /// can never satisfy it.
     pub fn terminal_outcome_for_sequence(&self, sequence: u64) -> Option<DeliveryOutcome> {
         let ring = self
             .terminal_outcomes
@@ -218,15 +138,8 @@ impl RelaySendOutcome {
     }
 }
 
-/// Abstract destination for relayed frames. E3 keeps this trait
-/// intentionally tiny so the (much larger) Discord delivery modules can
-/// implement it from their existing entry points without changing those
-/// modules — they merely register an adapter when the flag is on.
 #[async_trait]
 pub trait RelaySink: Send + Sync + 'static {
-    /// Deliver a single frame. Returning `Err` increments the sink-error
-    /// counter and skips this frame; the relay does NOT terminate — a
-    /// transient Discord HTTP error must not stop session observation.
     async fn deliver(&self, frame: &StreamFrame) -> Result<RelaySinkOutcome, RelaySinkError>;
 }
 
@@ -234,9 +147,6 @@ pub trait RelaySink: Send + Sync + 'static {
 pub enum RelaySinkError {
     #[error("transient sink failure: {0}")]
     Transient(String),
-    // Permanent means non-transient failure, not confirmed transport. Card/history
-    // paths can produce it before a Discord POST, so consumers must not treat the
-    // variant itself as delivery evidence.
     #[error("permanent sink failure: {0}")]
     Permanent(String),
 }
@@ -252,33 +162,16 @@ impl RelaySink for DiscardSink {
     }
 }
 
-/// Handle returned by [`spawn_stream_relay`]. The supervisor holds one of
-/// these per active session and uses [`Self::shutdown_with_result`] when the session
-/// disappears from the [`super::session_registry::SessionRegistry`].
 pub struct StreamRelayHandle {
     matched: MatchedChannel,
     queue: Arc<RelayFrameQueue>,
     shutdown: Arc<AtomicBool>,
-    /// Receiver-side cancellation. The relay loop selects on this alongside
-    /// `rx.recv()` so a shutdown forces the loop to exit even if cached
-    /// [`RelayProducer`] clones (held outside the supervisor's
-    /// `StreamRelayHandle`, e.g. in the tmux watcher) are still alive — they
-    /// would otherwise keep the queue alive and wedge `recv().await` forever.
-    /// E5 (#2412) hardening: see the supervisor `Removed`/`Updated` paths.
     shutdown_notify: Arc<Notify>,
     metrics: Arc<RelayMetrics>,
     sequence: Arc<AtomicU64>,
     task: Option<JoinHandle<()>>,
 }
 
-/// Clonable producer-side handle for a [`StreamRelay`]. Owned by the
-/// [`super::relay_producer_registry::RelayProducerRegistry`] so the
-/// production tmux frame producer (`tmux_watcher`) can `try_send_frame`
-/// without holding the supervisor-owned [`StreamRelayHandle`] (which owns the
-/// [`JoinHandle`] and cannot be cloned). The producer shares the same
-/// underlying queue, `shutdown`, `metrics`, and `sequence` atomics — so a
-/// shutdown initiated by the supervisor is immediately visible to every
-/// producer attempt (E5 #2412).
 #[derive(Clone)]
 pub struct RelayProducer {
     matched: MatchedChannel,
@@ -305,16 +198,10 @@ impl RelayProducer {
         self.try_send_frame_with_sequence(payload).is_alive()
     }
 
-    /// Non-blocking enqueue with the assigned relay sequence. Watchers use
-    /// the sequence to distinguish "handed to relay" from "Discord sink has
-    /// actually accepted the terminal frame" before clearing inflight state.
     pub fn try_send_frame_with_sequence(&self, payload: String) -> RelaySendOutcome {
         self.try_send_frame_with_sequence_and_identity(payload, None)
     }
 
-    /// Frames built here never name a source range: the byte-range identity a
-    /// rewind resend needs (#5948 / I18) is only known to the watcher paths that
-    /// go through [`RelayProducer::try_send_frame_with_source`].
     fn enqueue(
         &self,
         payload: String,
@@ -336,7 +223,6 @@ impl RelayProducer {
         })
     }
 
-    /// Consume one owned frame request with the usual drop-oldest behavior.
     pub fn try_send_request(&self, request: RelayFrameRequest) -> RelaySendOutcome {
         try_send_frame_inner(
             &self.matched,
@@ -348,10 +234,6 @@ impl RelayProducer {
         )
     }
 
-    /// Non-blocking enqueue for a non-terminal frame with optional turn identity.
-    /// The identity is inert for sink commits (`terminal_consumed_end` stays None)
-    /// but lets a later backpressure eviction degrade the affected turn's mirror
-    /// state instead of reporting a false fully-mirrored path.
     pub fn try_send_frame_with_sequence_and_identity(
         &self,
         payload: String,
@@ -360,11 +242,6 @@ impl RelayProducer {
         self.enqueue(payload, None, frame_identity, None, None, None)
     }
 
-    /// #3041 P1-3 (Part a, B1): forward the RESULT-bearing chunk as a terminal
-    /// frame carrying the commit fence (`terminal.consumed_end` + the pinned turn
-    /// identity). The frame both triggers the sink's terminal delivery AND is the
-    /// unit the sink consumes, so the commit data MUST ride on it (a separate
-    /// later frame would arrive after the FIFO sink already dispatched delivery).
     pub fn try_send_terminal_frame_with_sequence(
         &self,
         payload: String,
@@ -482,19 +359,11 @@ impl RelayFrameQueue {
     }
 }
 
-/// #3041 P1-3 (Part a, B1): the commit-fence data the producer rides on the
-/// RESULT-bearing frame. The watcher computes the authoritative consumed-terminal
-/// `end` and pins the delegating turn's identity (from the inflight loaded BEFORE
-/// the relay, matching #3141 pinned-id semantics) so the sink can advance the
-/// offset authority identity-gated on a confirmed delivery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalCommitFence {
     pub consumed_end: u64,
     pub turn_user_msg_id: u64,
     pub turn_started_at: String,
-    /// #3041 P1-3 (codex P1-3 issue 2): the turn's `turn_start_offset` — added to
-    /// the sink's identity gate so two consecutive `user_msg_id == 0` turns started
-    /// in the same `now_string` second (identical `started_at`) cannot collide.
     pub turn_start_offset: Option<u64>,
 }
 
@@ -503,10 +372,6 @@ impl StreamRelayHandle {
         &self.matched
     }
 
-    /// Return a clonable [`RelayProducer`] sharing the relay's underlying
-    /// queue and atomics. Used by E5 (#2412) to expose `try_send_frame` to
-    /// the production tmux frame producer via
-    /// [`super::relay_producer_registry::RelayProducerRegistry`].
     pub fn producer(&self) -> RelayProducer {
         RelayProducer {
             matched: self.matched.clone(),
@@ -517,8 +382,6 @@ impl StreamRelayHandle {
         }
     }
 
-    /// Test helper: synchronously check whether the underlying relay task is
-    /// still alive (handle not yet shut down).
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
         !self.shutdown.load(Ordering::Acquire)
@@ -535,14 +398,10 @@ impl std::fmt::Debug for StreamRelayHandle {
     }
 }
 
-/// Spawn a relay task for `matched`. The returned handle is the only stable
-/// reference the supervisor needs — drop it (or call `shutdown_with_result`) to wind the
-/// relay down.
 pub fn spawn_stream_relay(matched: MatchedChannel, sink: Arc<dyn RelaySink>) -> StreamRelayHandle {
     spawn_stream_relay_with_buffer(matched, sink, DEFAULT_RELAY_BUFFER)
 }
 
-/// Variant with an explicit buffer size — test-only knob.
 pub fn spawn_stream_relay_with_buffer(
     matched: MatchedChannel,
     sink: Arc<dyn RelaySink>,
@@ -599,11 +458,6 @@ async fn run_relay_loop(
         "stream-relay entering"
     );
     loop {
-        // Fail-closed shutdown check BEFORE entering select!. Guards the
-        // pre-waiter race where shutdown lands between the previous
-        // iteration's `deliver_frame()` return and the new `notified()`
-        // future construction. AtomicBool is loaded unconditionally, so a
-        // shutdown set during prior frame delivery is observed here.
         if shutdown.load(Ordering::Acquire) {
             tracing::debug!(
                 session = %session_name,
@@ -613,12 +467,6 @@ async fn run_relay_loop(
             break;
         }
         tokio::select! {
-            // Receiver-side cancellation. `notify_one` stores a single
-            // permit so the wakeup survives even when it lands before
-            // `notified()` is armed (closes the pre-waiter race that
-            // `notify_waiters` would have lost). Selecting on it makes the
-            // loop exit even when external sender clones (E5 #2412 cached
-            // `RelayProducer` clones in `tmux_watcher`) stay alive.
             _ = shutdown_notify.notified() => {
                 tracing::debug!(
                     session = %session_name,
@@ -636,10 +484,6 @@ async fn run_relay_loop(
                         session = %session_name,
                         "stream-relay observed shutdown flag mid-loop; draining and exiting"
                     );
-                    // Deliver the frame we just received plus any pending
-                    // siblings — turn-boundary events MUST land in Discord
-                    // even during shutdown so operators see the last bytes
-                    // of a dying session.
                     deliver_frame(&sink, &frame, &metrics, &session_name).await;
                     drain_pending(&queue, &sink, &metrics, &session_name).await;
                     break;
@@ -656,9 +500,6 @@ async fn run_relay_loop(
     );
 }
 
-/// Best-effort drain of any frames already queued in `rx`. Used on the
-/// shutdown path so counters reflect what the upstream watcher had handed
-/// off, and so operators see the last bytes of a dying session in Discord.
 async fn drain_pending(
     queue: &Arc<RelayFrameQueue>,
     sink: &Arc<dyn RelaySink>,
@@ -742,9 +583,6 @@ mod tests {
         }
     }
 
-    /// Captures every delivered frame in memory. The Mutex is fine here —
-    /// each test spawns its own sink and the relay only emits one frame at
-    /// a time per session.
     #[derive(Default)]
     struct CapturingSink {
         frames: Mutex<Vec<StreamFrame>>,
@@ -812,9 +650,6 @@ mod tests {
     }
 
     async fn flush_pending() {
-        // Yield enough times for the relay task to drain the queue under
-        // the current-thread runtime used by `#[tokio::test]`. A few yields
-        // is more reliable than a sleep across CI hosts.
         for _ in 0..32 {
             tokio::task::yield_now().await;
         }
@@ -877,17 +712,12 @@ mod tests {
         handle.shutdown().await;
     }
 
-    // #3041 P1-3 (Part a, B1): the terminal frame carries the commit fence
-    // (`terminal_consumed_end` + turn identity); non-terminal frames carry None/0/"".
     #[tokio::test]
     async fn terminal_frame_carries_consumed_end_and_turn_identity() {
         let sink = Arc::new(CapturingSink::default());
         let handle = spawn_stream_relay(matched_for("c-fence"), sink.clone());
 
-        // A normal (non-terminal) frame: no commit fence.
         assert!(handle.try_send_frame("non-terminal".into()));
-        // The producer-side terminal send (the watcher uses the RelayProducer
-        // clone; the handle exposes the same path for tests).
         let producer = handle.producer();
         let outcome = producer.try_send_terminal_frame_with_sequence(
             "result-bearing".into(),
@@ -904,14 +734,12 @@ mod tests {
         let delivered = sink.delivered();
         assert_eq!(delivered.len(), 2);
 
-        // Non-terminal frame carries no fence.
         assert_eq!(delivered[0].payload, "non-terminal");
         assert_eq!(delivered[0].terminal_consumed_end, None);
         assert_eq!(delivered[0].turn_user_msg_id, 0);
         assert_eq!(delivered[0].turn_started_at, "");
         assert_eq!(delivered[0].turn_start_offset, None);
 
-        // Terminal frame carries the consumed_end + pinned identity.
         assert_eq!(delivered[1].payload, "result-bearing");
         assert_eq!(delivered[1].terminal_consumed_end, Some(512));
         assert_eq!(delivered[1].turn_user_msg_id, 77);
@@ -1052,21 +880,6 @@ mod tests {
         drop_handle.shutdown().await;
     }
 
-    // #3041 P1-3 R5: the load-bearing invariant — outcome[N] is INDEPENDENT of
-    // outcome[N+1]. Turn A (seq N) SKIPPED + turn B (seq N+1) COMMITTED sharing a
-    // chunk: A's per-sequence query reads Skipped (NOT Delivered from the bumped
-    // high-water-mark), so the watcher reconciles A → no black-hole.
-
-    // #3041 P1-3 R5: the ring is bounded; an evicted sequence reads back None
-    // (treated by the watcher as "not yet resolved" → it waits / times out →
-    // reconciles, never a false ACK).
-
-    // #3041 P1-5: the ring carries the cross-actor `Unknown` outcome and an
-    // explicit `Some(Unknown)` is DISTINCT from a never-recorded `None`. A sink
-    // that POSTed-without-confirming (or the watcher's reconcile path) records
-    // `Unknown` so the watcher reconciles immediately instead of waiting out the
-    // 10s ACK timeout — while a sequence that was never resolved still reads
-    // `None` ("keep waiting"). This pins the additive third variant.
     #[test]
     fn terminal_outcome_ring_carries_unknown() {
         let metrics = RelayMetrics::default();
@@ -1081,7 +894,6 @@ mod tests {
             None,
             "Some(Unknown) (resolved-but-unconfirmed) is DISTINCT from None (not yet resolved)"
         );
-        // A never-recorded sequence still reads None ("keep waiting"), not Unknown.
         assert_eq!(metrics.terminal_outcome_for_sequence(8), None);
     }
 
@@ -1125,12 +937,6 @@ mod tests {
         }
     }
 
-    // #3089 A0 — characterization of `RelaySinkOutcome` / `RelaySinkError`
-    // (design §5 A0 item 3, signals #2 and #4 of 5). ONLY `TerminalDelivered`
-    // is a delegation success; `TerminalNotDelivered`/`TerminalUnknown` route
-    // the watcher through reconciliation (no blind skip/re-send); `FrameAccepted`
-    // is non-terminal; `RelaySinkError::Transient` is retryable. Pinned inline
-    // in this `#[cfg(test)] mod tests` block => ZERO production LoC.
     mod a0_characterization_tests {
         use super::super::RelaySinkOutcome;
 

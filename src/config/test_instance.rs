@@ -19,6 +19,7 @@ pub struct TestInstance {
     pub root: PathBuf,
     config_path: PathBuf,
     pub instance_id: String,
+    pub(crate) node_id: String,
     #[cfg(unix)]
     pub(crate) head: String,
     #[cfg(unix)]
@@ -176,10 +177,11 @@ fn load_instance_declaration(
     config_path: &Path,
 ) -> Result<TestInstance, String> {
     checked_path(root)?;
+    let home_path = crate::runtime_layout::config_file_path(root);
+    let standby = config_path == root.join("config/standby.yaml");
     if std::fs::canonicalize(root).map_err(|_| rejected("declaration.root_canonical"))? != root
         || path != root.join("manifest.json")
-        || config_path.parent() != Some(crate::runtime_layout::config_dir(root).as_path())
-        || config_path.file_name() != Some(std::ffi::OsStr::new("agentdesk.yaml"))
+        || (config_path != home_path && !standby)
     {
         return Err(rejected("declaration.root_layout"));
     }
@@ -239,7 +241,7 @@ fn load_instance_declaration(
     if !uuid::Uuid::parse_str(id).is_ok_and(|id_value| id_value.hyphenated().to_string() == id)
         || root.file_name() != Some(std::ffi::OsStr::new(id))
         || manifest["root"] != root.to_string_lossy().as_ref()
-        || manifest["config_path"] != config_path.to_string_lossy().as_ref()
+        || manifest["config_path"] != home_path.to_string_lossy().as_ref()
         || manifest["schema_version"] != 1
         || manifest["execution_node_id"] != id
         || manifest["live_ready"] != false
@@ -302,24 +304,55 @@ fn load_instance_declaration(
                 .clone(),
         );
     }
-    let config = read_yaml(config_path)?;
+    let config = read_yaml(&home_path)?;
     if read_json(&root.join("receipt.json"))? != Value::Object(receipt)
         || config["cluster"]["instance_id"] != id
         || config["cluster"]["gateway_preferred_instance_id"] != id
     {
         return Err(rejected("declaration.receipt"));
     }
+    let node_id = if standby {
+        format!("{id}-standby")
+    } else {
+        id.into()
+    };
+    let config = if standby {
+        if manifest["profile"]["name"] != "agy-acp"
+            || manifest["profile"]["features"]["preferred_node"] != "test-home"
+            || manifest["profile"]["features"]["capacity_aware"] != true
+            || config["cluster"]["enabled"] != true
+            || config["cluster"]["nodes"]
+                .as_object()
+                .is_none_or(|nodes| !nodes.is_empty())
+        {
+            return Err(rejected("declaration.standby_profile"));
+        }
+        let mut expected = config;
+        expected["cluster"]["instance_id"] = Value::String(node_id.clone());
+        if read_yaml(config_path)? != expected {
+            return Err(rejected("declaration.standby_config"));
+        }
+        expected
+    } else {
+        config
+    };
+    let mut environment = environment::Environment::load(root, &manifest, &config)?;
+    environment.required.insert(
+        "AGENTDESK_CONFIG".into(),
+        config_path.to_string_lossy().into_owned(),
+    );
     Ok(TestInstance {
         root: root.into(),
         config_path: config_path.into(),
         instance_id: id.into(),
+        node_id,
         #[cfg(unix)]
         head: head.into(),
         #[cfg(unix)]
         worktree: worktree.into(),
         tmux,
         herdr,
-        environment: environment::Environment::load(root, &manifest, &config)?,
+        environment,
     })
 }
 
@@ -578,7 +611,7 @@ mod owner {
             return Ok(None);
         };
         validate_herdr_create_target(cwd, label)?;
-        if endpoint.execution_node != instance.instance_id
+        if endpoint.execution_node != instance.node_id
             || endpoint.config_key != instance.herdr.endpoint_key
             || endpoint.socket_addr != instance.herdr.socket.to_string_lossy()
             || endpoint.herdr_session != instance.herdr.session

@@ -17,7 +17,6 @@ impl GpuSampler {
         if let Some(devices) = macos::collect().await {
             self.previous = devices;
         } else {
-            // Retain static device names across driver errors, never old load.
             for gpu in &mut self.previous {
                 gpu.usage_percent = None;
                 gpu.memory_used_bytes = None;
