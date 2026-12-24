@@ -554,9 +554,6 @@ async fn receive_hook(
     // detection, future telemetry pipelines) do not see the noise.
     //
     // Drop logic:
-    // * `Stop` / `SubagentStop` events ARE useful even with empty bodies
-    //   (they carry their semantics in the path), so they bypass the
-    //   filter.
     // * Every other event kind with `is_informational_empty_payload(payload) == true`
     //   is dropped at the broadcast boundary. The HTTP response stays 202
     //   so the relay CLI cannot tell — that contract is one-way fire-and-forget.

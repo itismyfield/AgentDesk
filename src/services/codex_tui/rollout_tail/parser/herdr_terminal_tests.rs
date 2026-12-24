@@ -110,8 +110,6 @@ pub(in crate::services::codex_tui::rollout_tail) fn terminal_frames(
         .collect()
 }
 
-/// A Herdr Codex read ends only on its own turn's record: never at the drain, an abort typed at its
-/// end, a completion after a stop typed too; unnamed aborts and dead panes end nothing.
 #[test]
 fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
     let dir = tempfile::tempdir().unwrap();
