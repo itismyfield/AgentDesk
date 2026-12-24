@@ -1,5 +1,3 @@
-//! Host telemetry is collected off the heartbeat path. Publishing a cached
-//! sample never extends its lifetime or affects execution admission.
 use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
@@ -17,9 +15,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-// Five-second sampling keeps the panel responsive without polling processes.
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
-// Allow three heartbeat opportunities, including slow/default 10-second peers.
 const MIN_SAMPLE_TTL: Duration = Duration::from_secs(30);
 static SNAPSHOT: LazyLock<RwLock<Option<MachineResources>>> = LazyLock::new(|| RwLock::new(None));
 
@@ -67,7 +63,6 @@ pub(crate) struct GpuResources {
     pub usage_percent: Option<f32>,
     pub memory_used_bytes: Option<u64>,
     pub memory_total_bytes: Option<u64>,
-    /// Apple integrated GPUs share system memory; it is not dedicated VRAM.
     pub shared_memory: bool,
 }
 
@@ -104,8 +99,6 @@ pub(crate) fn spawn(heartbeat_interval_secs: u64, api_base_url: Option<&str>) {
         loop {
             interval.tick().await;
             let wired = wired.clone();
-            // One collector owns the CPU delta history. Never accumulate
-            // detached collectors when a host filesystem is slow.
             let result = tokio::task::spawn_blocking(move || {
                 let mut sampler =
                     sampler.unwrap_or_else(|| sampler::Sampler::new(advertised_ip, wired));

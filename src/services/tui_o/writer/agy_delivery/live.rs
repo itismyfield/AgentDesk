@@ -544,7 +544,8 @@ impl<'a> LiveReplay<'a> {
             .chain([full.len()])
         {
             if end > start {
-                let (part, removed) = render_speech(&prompt.output, &full[start..end]);
+                let (part, removed) =
+                    render_speech(&prompt.output, &prompt.output.reply_text(start, end));
                 body.push_str(&part);
                 stripped |= removed;
                 start = end;
@@ -640,6 +641,7 @@ impl<'a> LiveReplay<'a> {
             },
             steered,
             prompt.output.token_usage(),
+            prompt.output.model.as_ref().map(|model| model.id.clone()),
         )
     }
 
@@ -662,7 +664,14 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
+        self.save_seal(
+            0,
+            Terminal::Failed,
+            FAILED_FOOTER.into(),
+            Vec::new(),
+            None,
+            None,
+        )
     }
 
     fn save_seal(
@@ -672,6 +681,7 @@ impl<'a> LiveReplay<'a> {
         footer: String,
         steered: Vec<u64>,
         usage: Option<crate::db::turns::TurnTokenUsage>,
+        model: Option<String>,
     ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
@@ -684,7 +694,8 @@ impl<'a> LiveReplay<'a> {
             Some(footer),
             usage,
         )
-        .map_err(damage)?;
+        .map_err(damage)?
+        .with_model(model);
         self.gate
             .admit(|now| (now == self.epoch).then(|| self.journal.seal(plan.stamp())))
             .flatten()

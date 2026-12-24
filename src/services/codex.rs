@@ -37,9 +37,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::services::agent_protocol::{StreamMessage, is_valid_session_id};
-use crate::services::claude_tui::hook_bundle::{
-    HookBundleConfig, codex_hook_config_overrides, run_codex_hook_launch_self_check_with_exec_path,
-};
+use crate::services::claude_tui::hook_bundle::{HookBundleConfig, codex_hook_config_overrides};
 use crate::services::claude_tui::hook_server::current_hook_endpoint;
 use crate::services::process::{kill_child_tree, shell_escape};
 use crate::services::provider::restart_report_env::{
@@ -380,8 +378,6 @@ fn current_agentdesk_exe_for_hook_bundle() -> String {
 fn prepare_codex_tui_hook_overrides(
     tmux_session_name: &str,
     session_id: Option<&str>,
-    codex_bin: &str,
-    exec_path: Option<&str>,
 ) -> Vec<String> {
     let Some(endpoint) = current_hook_endpoint() else {
         tracing::debug!(
@@ -390,15 +386,6 @@ fn prepare_codex_tui_hook_overrides(
         );
         return Vec::new();
     };
-
-    // Issue #2210: re-run the hook trust hash self-check against the binary
-    // actually selected for this session. The startup-time check in
-    // `server/mod.rs` only sees `resolve_codex_path()`; per-agent registry
-    // channels / env overrides can resolve to a different binary here. The
-    // launch-time check is deduped by (canonical_path, version-or-mtime) so
-    // an in-place upgrade is still observed, and probes run with the same
-    // PATH augmentation the launch will use so npm-shim installs probe ok.
-    let _ = run_codex_hook_launch_self_check_with_exec_path(codex_bin, exec_path);
 
     let hook_session_id = session_id
         .map(str::trim)
@@ -1010,7 +997,7 @@ fn handle_codex_json_line(
                 .unwrap_or("Unknown Codex error");
             let _ = sender.send(StreamMessage::Error {
                 message: message.to_string(),
-                stdout: String::new(),
+                recorded_limit: None,
                 stderr: String::new(),
                 exit_code: None,
             });

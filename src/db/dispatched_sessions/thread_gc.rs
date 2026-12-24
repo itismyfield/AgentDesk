@@ -12,14 +12,14 @@ const EXACT: &str = "s.id = $1 AND s.hosted_execution::TEXT IS NOT DISTINCT FROM
     AND s.discord_token_hash IS NOT DISTINCT FROM $5 AND s.channel_id IS NOT DISTINCT FROM $6
     AND s.session_key IS NOT DISTINCT FROM $7 AND agentdesk_hosted_execution_deletable(s.hosted_execution)";
 
-fn retain_routine_resume_selector() -> String {
+fn retain_resume_selector() -> String {
     format!(
         "(
         s.hosted_execution->>'state' = 'retired'
-        AND COALESCE(s.last_heartbeat, s.created_at) >= NOW() - INTERVAL '7 days'
         AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
              OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
-        AND {ROUTINE_THREAD_PROVENANCE}
+        AND (COALESCE(s.last_heartbeat, s.created_at) >= NOW() - INTERVAL '7 days'
+             OR {ROUTINE_THREAD_PROVENANCE} IS NOT TRUE)
     ) IS TRUE"
     )
 }
@@ -34,7 +34,7 @@ pub async fn load_stale_thread_cleanup_rows_pg(
                       WHERE a.session_id = s.id) AS aliases
          FROM sessions s
          WHERE {STALE} AND {UNOCCUPIED} AND s.hosted_execution->'ownership' IS NULL",
-        retain_routine_resume_selector(),
+        retain_resume_selector(),
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query))
         .fetch_all(pool)
@@ -54,7 +54,7 @@ pub async fn child_retirement_is_current_pg(
         "SELECT CASE WHEN $9 THEN COUNT(*) = 1 AND bool_and(({STALE} AND {UNOCCUPIED} AND {EXACT} AND {}) IS TRUE)
                      ELSE COUNT(*) = 0 END
          FROM sessions s WHERE s.thread_channel_id = $8",
-        retain_routine_resume_selector(),
+        retain_resume_selector(),
     );
     let read = sqlx::query(sqlx::AssertSqlSafe(query)).bind(row.id);
     row.bind_recheck(read)
@@ -72,7 +72,7 @@ pub async fn delete_stale_thread_cleanup_row_pg(
     let query = format!(
         "DELETE FROM sessions s
              WHERE {STALE} AND {UNOCCUPIED} AND {EXACT} AND NOT ({})",
-        retain_routine_resume_selector(),
+        retain_resume_selector(),
     );
     let delete = sqlx::query(sqlx::AssertSqlSafe(query)).bind(row.id);
     row.bind_recheck(delete)

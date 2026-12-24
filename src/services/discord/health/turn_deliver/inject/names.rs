@@ -8,11 +8,9 @@ pub(super) fn veto_name(veto: Veto) -> &'static str {
         Veto::InvalidInput => "invalid_input",
         Veto::LockContended => "lock_contended",
         Veto::PaneUnavailable => "pane_unavailable",
-        Veto::Modal => "modal",
         Veto::NotBusy => "not_busy",
         Veto::TranscriptUnavailable => "transcript_unavailable",
         Veto::LoadFailed => "load_failed",
-        Veto::CopyMode => "copy_mode",
     }
 }
 

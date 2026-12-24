@@ -30,6 +30,8 @@ pub struct Definition {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectCandidate"))]
 pub struct Candidate {
     pub agent: Option<String>,
     pub lane: Option<String>,
@@ -101,6 +103,8 @@ pub enum Work {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectToolCall"))]
 pub struct ToolCall {
     pub tool: String,
     #[serde(default)]
@@ -131,6 +135,8 @@ pub enum ChoiceResult {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectOutputKind"))]
 pub enum OutputKind {
     Commit,
     File,
@@ -165,6 +171,8 @@ pub enum Criteria {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectCriterion"))]
 pub struct Criterion {
     pub id: String,
     pub text: String,

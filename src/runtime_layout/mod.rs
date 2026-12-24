@@ -19,7 +19,6 @@ pub use paths::{
     org_schema_path, resolve_memory_path, shared_agent_knowledge_dir, shared_prompt_path,
 };
 
-/// Source checkout root at build time, set by this crate's build script from its manifest location.
 pub const REPO_ROOT: &str = env!("ADK_REPO_ROOT");
 
 const DEFAULT_MEMORY_BACKEND: &str = "auto";
@@ -79,10 +78,6 @@ pub fn load_memory_backend(root: &Path) -> MemoryConfig {
     with_memory_defaults(MemoryConfig::default())
 }
 
-/// Returns `true` only for the first caller of the given [`std::sync::Once`]
-/// (process-global once guard, same pattern as
-/// `runtime_bootstrap::recover_orphan_pending_dispatches`). Used to bound a
-/// hot-path log statement to a single emission per process (#3280).
 fn once_should_fire(once: &std::sync::Once) -> bool {
     let mut first = false;
     once.call_once(|| first = true);
@@ -161,15 +156,11 @@ pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
     skill_sync::sync_managed_skills(root)
 }
 
-/// Copies a skill tree as the refresh path does, for the shipped-tree test in the root test host.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn copy_skill_dir_resolving_symlinks_for_test(src: &Path, dest: &Path) -> Result<(), String> {
     skill_sync::copy_skill_dir_resolving_symlinks(src, dest)
 }
 
-/// Workspace directory names the skill distributor actually walks. Manifest
-/// workspace names are resolved against these and silently dropped otherwise,
-/// so this set - not the configured roster - decides delivery (#5720).
 pub fn distributed_workspace_names(root: &Path) -> Result<Vec<String>, String> {
     skill_sync::discover_workspaces(root)
 }
@@ -376,7 +367,6 @@ fn remove_link_or_path(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("Failed to remove '{}': {error}", path.display()))
 }
 
-/// Accept the lowercase hexadecimal Git object names used by review markers.
 pub fn is_valid_commit_sha(commit: &str) -> bool {
     let len = commit.len();
     (7..=64).contains(&len)
@@ -407,9 +397,6 @@ mod warn_once_tests {
 
     #[test]
     fn once_should_fire_only_for_first_caller() {
-        // #3280: the memory-backend YAML fallback WARN must fire exactly once
-        // per process; test the guard with a local Once (the process-global
-        // static at the call site shares this exact code path).
         let once = std::sync::Once::new();
         assert!(once_should_fire(&once));
         assert!(!once_should_fire(&once));

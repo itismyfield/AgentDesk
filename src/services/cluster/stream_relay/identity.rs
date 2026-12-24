@@ -1,6 +1,5 @@
 use super::StreamFrame;
 
-/// Observer-only process-local order; may reset, be a hybrid, and never authorizes delivery.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SourceEpoch(u64);
 
@@ -56,8 +55,6 @@ impl SourceFileIdentity {
     }
 }
 
-/// Where a watcher frame's bytes were read: the opened file's identity and the
-/// process-monotonic generation of the watcher that read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadSource {
     pub file: SourceFileIdentity,
@@ -71,9 +68,6 @@ pub struct SourceStamp {
     pub witness: SourceWitness,
 }
 
-/// The turn identity stamped on a relayed frame. Terminal frames use this as the
-/// commit-fence identity gate; non-terminal frames may also carry it so producer
-/// backpressure can attribute an evicted frame to the affected turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelayTurnIdentity {
     pub turn_user_msg_id: u64,
@@ -81,7 +75,6 @@ pub struct RelayTurnIdentity {
     pub turn_start_offset: Option<u64>,
 }
 
-/// A frame evicted from the producer queue before the relay task consumed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayDroppedFrame {
     pub sequence: u64,
@@ -121,9 +114,6 @@ impl super::RelayProducer {
         .is_alive()
     }
 
-    /// `source_span` is the absolute JSONL byte range `payload` was read from
-    /// (#5948 / I18). Pass `None` when the caller cannot name one; the sink then
-    /// folds the payload unconditionally rather than guessing.
     pub fn try_send_frame_with_source(
         &self,
         payload: String,

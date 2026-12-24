@@ -145,7 +145,7 @@ async fn process_locked(
     if request.publication.publication != Disabled {
         return Ok(());
     }
-    if request.scan_due {
+    if !request.post_deleted && request.scan_due {
         match replies::catch_up(pool, &ctx.http, &request, audience).await {
             Ok(()) => {
                 followup::remind_unanswered(pool, id).await?;
@@ -160,8 +160,11 @@ async fn process_locked(
     {
         tracing::warn!(%id, %error, "decision input left for the next sweep");
     }
-    followup::notify_settled(pool, id).await?;
     let request = load().await?;
+    if request.post_deleted {
+        return Ok(());
+    }
+    followup::notify_settled(pool, id).await?;
     let projected =
         publication::project(pool, registry, &ctx.http, &request, audience.recipient).await;
     if request.lifecycle == Lifecycle::Closed && projected.is_err() {

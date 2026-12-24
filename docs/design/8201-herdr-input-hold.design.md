@@ -5,8 +5,19 @@
 
 Claude와 Codex의 tmux·Herdr 입력은 초안 유무를 확인하지 않는다. 기존 문자열을 지우거나 보관하지 않아 전송할 내용이나 명령이 그 뒤에 붙을 수 있다. 세션 소유, 프로바이더 준비, 모달, copy-mode, 전송 펜스는 유지한다. 이전 설계의 초안 보류·해제·알림 및 빈 입력창 조건은 폐기했다.
 
+## #8081 적용 기준 (2026-12-24)
+
+Claude 입력 보류의 정산에서 화면 판독을 모두 뺐다. 아래 본문에서 입력창·모달·footer·stash를 읽어 정하는 부분(3.1의 `screen_exact`와 정리 단계, 3.3의 화면 규칙, 3.5의 화면 근거 탐침)은 이력이다. 지금 규칙은 다음과 같다.
+
+- 전달: 같은 파일의 `offset_before` 뒤에 같은 본문의 user 기록이 있으면 전달됨으로 해제한다.
+- 기록이 없으면 receipt 창 15초 뒤 알림 row를 먼저 확보하고 "미전달"로 해제한다. 알림 row를 확보하지 못했으면 보류를 유지하고 30초 뒤 다시 판정한다.
+- 정산은 키를 보내지 않는다. 입력창에 남은 글이 있으면 다음 글과 함께 들어간다. 지우는 키는 권한 창의 명령을 승인할 수 있어 쓰지 않는다.
+- 첫 키 전에 표지를 쓰는 순서, 보류별 알림 키, 예약 맡김, 해제 단위(3.1·3.4·3.5)는 그대로다.
+
+모델은 [claude-input-signal.report.md](../statecharts/input-single-path/claude-input-signal.report.md)의 `ClaudeInputSignal`이다. 옛 `HerdrInputHold` 규칙이 어느 규칙으로 옮겨졌는지도 그 보고서에 있다.
+
 - 코드 기준: `934a49997e95ffb0d54ae8eed2d7653ea6c1e4bf` (origin/main, 2026-11-16). 읽기 전용 조사이며 코드·시험은 바꾸지 않았다.
-- 상태 차트: [herdr-input-hold.report.md](../statecharts/input-single-path/herdr-input-hold.report.md), 모델 `docs/statecharts/input-single-path/HerdrInputHold.tla`.
+- 상태 차트(#8081에서 삭제, 삭제 전 판): [herdr-input-hold.report.md](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/docs/statecharts/input-single-path/herdr-input-hold.report.md), 모델 [HerdrInputHold](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/docs/statecharts/input-single-path/HerdrInputHold.tla).
 - 개정 2 (2026-11-16 20시): pro 설계 리뷰 ISSUES(P1 4·P2 2) 반영.
 - 개정 3 (2026-11-16 21시): pro 재리뷰 2 ISSUES(P1 3·P2 4) 반영.
 - 개정 4 (2026-11-16 22시): xh 재리뷰 3(P1 1·P2 2) 반영. 송신 결과를 모르는 `in_flight` 단계, 정리 뒤 receipt 창의 모델화, 알림 의도·enqueue·확보 기록의 분리. 
@@ -122,7 +133,7 @@ Claude와 Codex의 tmux·Herdr 입력은 초안 유무를 확인하지 않는다
 | `transcript`, `dev`/`ino`, `offset_before`, `started_at` | 전달 판정은 같은 파일 identity의 `offset_before` 뒤에서만 찾는다. user 기록 본문 바이트의 sha256이 `frame_sha256`과 같아야 한다 |
 | `send_outcome` | `in_flight`(표지를 만든 쓰기가 아직 결과를 기록하지 않음. 붙여넣기·Enter가 갔을 수 있음)에서 시작해 **최종 결과로 한 번만** 바뀌고, 그 뒤로는 바뀌지 않는다. 최종 결과: `enter_refused`(Enter admit 거절, 키 미송신), `cancelled_before_enter`(`Cancelled { confirmed: 1 }`: paste 뒤 Enter 전 취소), `paste_send_failed`(Enter 시도 없음), `enter_send_failed`(Enter가 나갔을 수 있음) |
 | `unsent_proof` | 한 번 생기면 지우지 않는다. `none` / `send_outcome`(앞의 세 최종 결과. 결과 기록과 같은 쓰기에서만 생김) / `exact_text_seen`(정착 창과, `enter_send_failed`·`in_flight`이면 receipt 창까지 지난 뒤 우리 본문이 정확히 보였음. Enter가 원문을 제출했다면 입력창에 남을 수 없다). `in_flight`는 언제나 `none`으로 시작한다 |
-| `cleanup_phase`, `cleanup_at` | (이전 정책) `none` → `clearing`(지우기 직전) → `cleared`(지운 뒤 재판독 확인). 정리 단계는 증거 필드를 건드리지 않는다. **현행**: 만료 정리는 `none`만 쓰고 묶음별 잔류 프레임(`residue`)으로 진행을 기록한다. 이전 판이 남긴 `clearing`·`cleared`는 그대로 읽어 `status`에 보인다(`herdr-input-hold.report.md` 화면 판독 진입점 전수표) |
+| `cleanup_phase`, `cleanup_at` | (이전 정책) `none` → `clearing`(지우기 직전) → `cleared`(지운 뒤 재판독 확인). 정리 단계는 증거 필드를 건드리지 않는다. **현행**: 언제나 `none`이다. 이전 판이 남긴 `clearing`·`cleared`는 그대로 읽어 `status`에 보인다 |
 | `reservation` | `{ boot_id, source(session·nonce·native·path), revision }`. 같은 프로세스에서만 정산 대상과 연결한다 |
 | `unclear_passes`, `notice_intent_at`, `notice_enqueued_at` | 판정 실패 횟수, 알림 의도, 그 보류 키의 outbox row 확보. 재시작 뒤에도 남는다 |
 
@@ -304,7 +315,7 @@ Claude와 Codex의 tmux·Herdr 입력은 초안 유무를 확인하지 않는다
 
 | 조각 | 내용 | 예상 prod 파일 / 순증 |
 |---|---|---|
-| **S1 Claude 판정** | 표지 v2와 원자적 재기록(`herdr_turn.rs`), 건드린 결과의 예약 맡김과 `settle_unsent`(`composer.rs`, `readiness/mod.rs`), 판정 모듈 `src/services/claude/herdr_turn/hold_resolve.rs` (제안), R1/R2 제거와 `write` 키 직전 판정(`first_input.rs`), 판독 가능 관문과 무손실 본문 복원(`busy_inject/screen.rs` 옆), `in_flight` 기록과 결과 원자 확정, 규칙 7 미확인 해제(알림 row 확보 → 해제 단위)와 알림 문구, 판정·`hold()`·결과 기록을 한 잠금 구간으로 옮김, 근거 변화 탐침과 자체 재시도, busy 뒤 P2(`busy/herdr.rs`), 보류 키 알림 source(outbox source·registry·`retained_notice.rs` 계열), 디렉터리 fsync 재시도 helper, CLI·health 표시. 시험 A1~A12, A15, A16 | 약 15~17개 / +1250 |
+| **S1 Claude 판정** | 표지 v2와 원자적 재기록(`herdr_turn.rs`), 건드린 결과의 예약 맡김과 `settle_unsent`(`composer.rs`, `readiness/mod.rs`), 판정 모듈 `src/services/claude/herdr_turn/hold_resolve.rs` (제안), R1/R2 제거와 `write` 키 직전 판정(`first_input.rs`), 판독 가능 관문과 무손실 본문 복원([당시 화면 판독기](https://github.com/itismyfield/AgentDesk/blob/934a49997e95ffb0d54ae8eed2d7653ea6c1e4bf/src/services/claude_tui/busy_inject/screen.rs) 옆), `in_flight` 기록과 결과 원자 확정, 규칙 7 미확인 해제(알림 row 확보 → 해제 단위)와 알림 문구, 판정·`hold()`·결과 기록을 한 잠금 구간으로 옮김, 근거 변화 탐침과 자체 재시도, busy 뒤 P2(`busy/herdr.rs`), 보류 키 알림 source(outbox source·registry·`retained_notice.rs` 계열), 디렉터리 fsync 재시도 helper, CLI·health 표시. 시험 A1~A12, A15, A16 | 약 15~17개 / +1250 |
 | **S2 Enter 재판독** | `Plan::step` Enter re-admit(`host_input.rs`), 일시 gap 표지(`herdr_gate.rs`, `pane_probe.rs`), 마지막 send witness 기록, info 로그. 시험 A13 | 약 4~5개 / +250 |
 | **S3 Codex** | R3/R4·W2/W3·C3/C4에 같은 판정 적용. 첫 입력의 source 미확정 단계(A14), Codex 판독기(접힌 `[Pasted Content N chars]`는 증명 불가 → 보류·알림), rollout user 기록 digest | 약 8~10개 / +550 |
 

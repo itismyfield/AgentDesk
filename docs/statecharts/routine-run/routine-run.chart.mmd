@@ -17,3 +17,11 @@ stateDiagram-v2
     Admitted --> Terminal: crash before commit; interrupted, receipt may survive
     Admitted --> Completed: commit one-shot result and pause
     Terminal --> Due: next run if still active
+    Claimed --> ScreenWait: screen gate and checkpoint saved atomically
+    ScreenWait --> ScreenReady: matching completion
+    ScreenWait --> Terminal: screen or routine deadline expires
+    ScreenReady --> Terminal: routine deadline expires
+    ScreenReady --> ScreenResuming: claim the same run on its placed executor
+    ScreenResuming --> Claimed: resume script without repeating check
+    ScreenResuming --> Terminal: interrupted, no automatic replay
+    Claimed --> Terminal: resumed script finishes

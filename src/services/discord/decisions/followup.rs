@@ -114,7 +114,8 @@ async fn lock_owned(
     .await?;
     let conclusion = held.ok_or(Refused::NotOwner)?;
     let posted: Option<String> = sqlx::query_scalar(
-        "SELECT state FROM decision_publications WHERE request_id = $1 AND state <> 'post_failed'",
+        "SELECT p.state FROM decision_publications p JOIN decision_requests r USING (request_id)
+         WHERE p.request_id = $1 AND p.state <> 'post_failed' AND r.forum_deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -346,6 +347,7 @@ pub(crate) async fn send(
             let receipt = serde_json::json!({"ok": true, "message_id": message.id.to_string()});
             ("200 OK".into(), receipt.to_string())
         }
+        Err(Post::Deleted) => ("404 Not Found".into(), "Discord 결정 글 삭제".into()),
         Err(Post::NotSent(error)) => deferred(error.to_string()),
         Err(Post::Answered) => (
             "422 Unprocessable Entity".into(),
@@ -359,6 +361,7 @@ pub(crate) async fn send(
 }
 
 enum Post {
+    Deleted,
     NotSent(Error),
     Answered,
     Replied(discord::Error),
@@ -390,6 +393,9 @@ async fn post(
     let request = requests::load(pool, request)
         .await?
         .ok_or("decision request unavailable")?;
+    if request.post_deleted {
+        return Err(Post::Deleted);
+    }
     let (logical, provider) = runtime::binding(pool, &request).await?;
     let shared = registry.bound(logical, &provider).await?;
     let ctx = shared

@@ -1,16 +1,16 @@
 use std::io::Write;
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use futures::StreamExt;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeFile;
 
-use super::super::respond::{Reply, ok};
 use super::{Author, Scope, Site, error};
 use crate::db::projects::{artifacts, conflict, invalid, missing};
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -21,6 +21,12 @@ const LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 #[derive(Deserialize)]
 pub struct Named {
     name: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectArtifactResponse {
+    artifact: artifacts::Stored,
 }
 
 fn root() -> AppResult<std::path::PathBuf> {
@@ -36,7 +42,7 @@ pub async fn put(
     Query(named): Query<Named>,
     headers: HeaderMap,
     body: Body,
-) -> AppResult<Reply> {
+) -> AppResult<Json<ProjectArtifactResponse>> {
     let media = headers.get(header::CONTENT_TYPE);
     let media = media.and_then(|value| value.to_str().ok());
     let (Some(media), false) = (media, named.name.trim().is_empty()) else {
@@ -76,8 +82,8 @@ pub async fn put(
         media_type: media.to_owned(),
         name: named.name,
     };
-    let stored = artifacts::put(&scope.pool, &new).await.map_err(error)?;
-    Ok(ok(json!({"artifact": stored})))
+    let artifact = artifacts::put(&scope.pool, &new).await.map_err(error)?;
+    Ok(Json(ProjectArtifactResponse { artifact }))
 }
 
 pub async fn get(

@@ -105,20 +105,10 @@ impl RoutineStore {
         error: &str,
         result_json: Option<Value>,
     ) -> Result<bool> {
-        self.close_run(
-            run_id,
-            CloseRun {
-                run_status: "failed",
-                result_json,
-                error: Some(error),
-                last_result: Some(error),
-                next_due_at: NextDueAtUpdate::Clear,
-                pause_routine: true,
-                pause_reason: Some(PAUSE_REASON_FAILURE),
-                ..Default::default()
-            },
-        )
-        .await
+        Ok(self
+            .fail_claimed_run(run_id, error, result_json, true, None)
+            .await?
+            != CloseOutcome::Unchanged)
     }
 
     pub(in crate::services::routines) fn validate_agent_input_checkpoint(
@@ -209,19 +199,19 @@ impl RoutineStore {
         .await
     }
 
-    pub(in crate::services::routines) async fn fail_agent_run(
+    pub(in crate::services::routines) async fn fail_claimed_run(
         &self,
         run_id: &str,
         error: &str,
         result_json: Option<Value>,
         pause: bool,
-        claimed_input: bool,
+        claimed_input: Option<bool>,
     ) -> Result<CloseOutcome> {
         self.close_run_guarded(
             run_id,
             CloseRun {
                 run_status: "failed",
-                action: Some("agent"),
+                action: claimed_input.map(|_| "agent"),
                 result_json,
                 error: Some(error),
                 last_result: Some(error),
@@ -234,7 +224,7 @@ impl RoutineStore {
                 pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
                 ..Default::default()
             },
-            Some(claimed_input),
+            Some(claimed_input.unwrap_or(false)),
             false,
         )
         .await

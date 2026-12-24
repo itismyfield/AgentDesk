@@ -234,6 +234,8 @@ mod forum {
         initial: Value,
         wire: Vec<u8>,
         starter_edits: usize,
+        history_reads: usize,
+        history_error: Option<(StatusCode, u32)>,
         last_edit_target: Option<(u64, u64)>,
         posts: usize,
         lose_post: bool,
@@ -338,8 +340,16 @@ mod forum {
         after: u64,
     }
 
-    async fn history(State(mock): State<Mock>, Query(query): Query<After>) -> Json<Value> {
-        let forum = mock.lock().unwrap();
+    async fn history(State(mock): State<Mock>, Query(query): Query<After>) -> Response {
+        let mut forum = mock.lock().unwrap();
+        forum.history_reads += 1;
+        if let Some((status, code)) = forum.history_error {
+            return (
+                status,
+                Json(json!({"code": code, "message": "history unavailable"})),
+            )
+                .into_response();
+        }
         let newer = forum
             .messages
             .iter()
@@ -347,7 +357,7 @@ mod forum {
         let page: Vec<_> = newer
             .map(|(id, author, text)| message_json(*id, *author, text))
             .collect();
-        Json(page.into_iter().rev().collect())
+        Json(page.into_iter().rev().collect::<Vec<_>>()).into_response()
     }
 
     async fn starter(State(mock): State<Mock>) -> Json<Value> {
@@ -1159,6 +1169,76 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(ended.moderated_at.is_some() && ended.moderation_error.is_none());
         assert_eq!(rig.mock.lock().unwrap().posts, 1);
         rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deleted_decision_post_closes_once_without_rereading_or_losing_inputs_pg() {
+        for missing in [10003, 10008] {
+            let rig = Rig::new().await;
+            let id = rig.ask().await;
+            rig.sweep().await;
+            rig.says(OWNER, "원래 의견");
+            rig.sweep().await;
+            let pending = store::pending(&rig.pool, id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            followup::reply(&rig.pool, (id, CAPABILITY), Some("earlier"), "앞선 답글")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE message_outbox SET status = 'held', transport_state = 'unknown' WHERE content = '앞선 답글'")
+                .execute(&rig.pool).await.unwrap();
+
+            for (status, code) in [
+                (StatusCode::FORBIDDEN, missing),
+                (StatusCode::TOO_MANY_REQUESTS, 0),
+                (StatusCode::BAD_GATEWAY, missing),
+                (StatusCode::NOT_FOUND, 10062),
+            ] {
+                rig.mock.lock().unwrap().history_error = Some((status, code));
+                let before = rig.mock.lock().unwrap().history_reads;
+                rig.sweep().await;
+                assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+                assert_eq!(rig.mock.lock().unwrap().history_reads, before + 1);
+            }
+            let before = rig.mock.lock().unwrap().history_reads;
+            rig.mock.lock().unwrap().history_error = Some((StatusCode::NOT_FOUND, missing));
+            rig.sweep().await;
+            let closed = rig.read(id).await;
+            assert_eq!(closed.lifecycle, Lifecycle::Closed);
+            assert_eq!(closed.conclusion.as_deref(), Some("Discord 결정 글 삭제"));
+            assert!(closed.closed_at.is_some());
+            assert_eq!(rig.mock.lock().unwrap().history_reads, before + 1);
+            rig.sweep().await;
+            assert_eq!(store::pending(&rig.pool, id).await.unwrap(), pending);
+            let event = pending[0].0;
+            assert!(
+                decisions::reserve_first_attempt(&rig.pool, event, "t")
+                    .await
+                    .unwrap()
+            );
+            assert!(decisions::begin_write(&rig.pool, event).await.unwrap());
+            assert!(
+                decisions::advance(
+                    &rig.pool,
+                    event,
+                    (AttemptState::MayHaveSent, AttemptState::NormalWait),
+                    None,
+                    None
+                )
+                .await
+                .unwrap()
+            );
+            rig.settle_as(id, "opinion", "delivered").await;
+            rig.sweep().await;
+            assert_eq!(rig.mock.lock().unwrap().history_reads, before + 1);
+            let bot = discord_mock::BOT_ID;
+            assert!(
+                !store::live_requests(&rig.pool, bot, bot)
+                    .await
+                    .unwrap()
+                    .contains(&id)
+            );
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

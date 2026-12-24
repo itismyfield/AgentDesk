@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, _open_dir, read_regular_text, safe_absolute
-from .profile import AGY_ACP_PROFILE, profile_spec
+from .profile import home_cycle, AGY_ACP_PROFILE, profile_spec
 
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
 HERDR_HOME = Path("herdr-home")
@@ -390,7 +390,9 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
-                 instance_id: str) -> dict:
+                 instance_id: str, *, standby=False) -> dict:
+    if standby and not home_cycle(profile):
+        raise InstanceError("standby requires the isolated ACP home-cycle profile")
     recorded_acp = profile["name"] == AGY_ACP_PROFILE
     features = profile["features"]
     channels = profile["channels"]
@@ -408,6 +410,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     for provider, channel in zip(providers, channels):
         agents.append({
             "id": provider,
+            **({"o_home": instance_id} if home_cycle(profile) else {}),
             "name": f"Test {provider.title()}",
             "provider": provider,
             "auth_profile": f"test-{provider}",
@@ -462,7 +465,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         },
         "cluster": {
             "enabled": capacity,
-            "instance_id": instance_id,
+            "instance_id": instance_id + "-standby" if standby else instance_id,
             "role": "hub", "runtime_profile": "full",
             "execution_slots": 1 if capacity else None,
             "api_base_url": api_url,

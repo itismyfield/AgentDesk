@@ -1,4 +1,3 @@
-//! Ownerless placement: per-agent primary, compatible fallback, and bounded capacity.
 use super::*;
 use crate::services::cluster::intake_routing::{
     IntakeRouteTarget, LocalRouteReason, candidates_from_worker_nodes_json, pick_intake_target,
@@ -20,16 +19,7 @@ pub(super) async fn route_by_preference(
     preferred_node: Option<&str>,
     excluded: &[String],
 ) -> Resolution {
-    // A per-agent primary opts only this agent into bounded compatible fallback.
-    // Agents without it retain the existing global/label routing policy.
     let capacity_aware = preferred_node.is_some() || execution_capacity::automatic_enabled();
-    // Resolve agent + preference. NoAgentForChannel is NOT an error —
-    // many channels (DMs, ad-hoc cross-bot) have no agent row.
-    //
-    // #4349: the agent's own `provider` column is deliberately ignored for
-    // routing. It is a single value shared by the agent's cc and cdx
-    // channels, so on a paired agent it disagrees with the bot that is
-    // actually handling this message. `ctx.provider` is that bot.
     let (agent_id, _agent_provider, preferred_labels) = match ctx.agent(pool).await {
         Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
         Ok(None) => {

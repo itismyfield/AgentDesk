@@ -1,0 +1,36 @@
+---
+title: "Claude input on Herdr: SessionStart, the hold file and the transcript"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Path to the ComposerGetsInput or EveryInputEnds bug
+    lg1: Repeats forever, so ComposerGetsInput or EveryInputEnds breaks
+  }
+  class lg0 bugPath
+  class lg1 repeats
+  s0: A turn runs: type the first input at once
+  s1: Claude is idle: type the first input at once
+  s2: A turn runs: type the next input at once
+  s3: Permission or question window read from the screen: the input waits
+  s4: Hold file written, text pasted into the idle composer
+  s5: Both inputs typed: the transcript decides
+  s6: Claude is idle: type the next input at once
+  s7: Both inputs ended
+  [*] --> s0
+  s0 --> s1: the turn ends
+  s0 --> s2: paste and Enter into the turn
+  s0 --> s3: a window opens
+  s1 --> s4: write the hold file and paste
+  s1 --> s3: a window opens
+  s2 --> s5: paste and Enter into the turn
+  s2 --> s3: a window opens
+  s4 --> s3: a window opens
+  s2 --> s6: the turn ends
+  s6 --> s4: write the hold file and paste
+  s6 --> s3: a window opens
+  s4 --> s2: the Enter is confirmed, the hold ends
+  s4 --> s6: the Enter is confirmed, the hold ends
+  s5 --> s7: the text is found in the transcript
+  s4 --> s5: the Enter is confirmed, the hold ends
+  class s0 bugPath
+  class s3 repeats
