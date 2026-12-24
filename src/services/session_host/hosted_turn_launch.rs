@@ -55,8 +55,9 @@ use crate::services::herdr_launch::{
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
-use crate::services::tmux_common::CORE_OPENING_TEMP_EXT;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+
+const OPENING_TEMP_EXT: &str = "core_opening";
 
 pub fn claude(
     turn: HerdrTurn<'_>,
@@ -262,7 +263,7 @@ impl<'a> Place<'a> {
     }
 
     fn opening_path(&self) -> PathBuf {
-        session_temp_path(&self.owner.logical_key, CORE_OPENING_TEMP_EXT).into()
+        session_temp_path(&self.owner.logical_key, OPENING_TEMP_EXT).into()
     }
 
     fn opening(&self, nonce: &str) -> Result<Option<Opening>, String> {
