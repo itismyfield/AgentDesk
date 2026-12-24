@@ -44,7 +44,7 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_worker_dispatch_and_recursion_guard_pg() {
-    use super::thread_worker::{ThreadWorkerHandoff, start_thread_worker};
+    use super::ThreadWorkerHandoff;
     use crate::services::agents::delegation::thread_worker::refuse_worker_delegation;
     use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
     use crate::services::discord;
@@ -102,7 +102,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             delegation: &delegation.unwrap(),
             parent: PARENT,
         };
-        if let Err(error) = start_thread_worker(&registry, &pool, handoff, route).await {
+        if let Err(error) = handoff.start(&registry, &pool, route).await {
             assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
         }
     }

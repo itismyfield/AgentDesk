@@ -17,7 +17,7 @@ use crate::services::discord::outbound::send_gate::{
 use crate::services::provider::ProviderKind;
 
 mod js_handoff;
-pub(crate) mod thread_worker;
+mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentHandoffResponse {
@@ -228,6 +228,18 @@ pub(crate) fn build_agent_handoff_content(
         ));
     }
     content
+}
+
+pub(crate) struct ThreadWorkerHandoff<'a> {
+    pub(crate) agent_id: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) prefix: bool,
+    pub(crate) expect_reply: Option<bool>,
+    pub(crate) source: Option<String>,
+    pub(crate) metadata: Option<Value>,
+    pub(crate) terms: DelegationTerms,
+    pub(crate) delegation: &'a crate::services::agents::delegation::Delegation,
+    pub(crate) parent: u64,
 }
 
 /// Successful outcome of a turn-trigger handoff (#3556). Unlike
