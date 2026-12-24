@@ -140,6 +140,14 @@ No giant admission, decomposition deadline, or numeric growth allowance is neede
 Review a split when introducing an independent responsibility; existing cohesive
 responsibilities may grow for fixes and clarification. The hotfile check also
 warns on raw growth for every tracked file, regardless of production line count.
+A new `module_layers` cycle has no approval path, and edges from `#[cfg(test)]` children and re-exports count.
+Break it in code: keep shared items in a leaf module, or put a trait in the lower module and its impl upstream.
+
+Reproduce one CI script check with `./scripts/ci-script-checks.sh --check "<title>"` (titles are in `scripts/ci/checks.d/`)
+and `TEST_LANE_BASELINE_REF` set to the merge-base SHA, because `origin/main` can move during the run.
+
+After committing, `python3 scripts/ci/statecharts_tlc.py --base <base> --head HEAD --java <java> --jar <jar>` checks
+the models PR CI selects. Parallel bare `tlc2.TLC` runs each need their own `-Djava.io.tmpdir`.
 
 For new tuple-style JSON route handlers, prefer the light helpers in
 `crate::utils::api` for common simple responses and API query bounds:
