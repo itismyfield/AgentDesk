@@ -1,4 +1,3 @@
-//! Shared custody is acknowledged only after the full regular delivery commits.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::db::intake_outbox::IntakeOutboxRow;
@@ -136,7 +135,6 @@ pub enum SwitchReadiness {
     Unavailable,
 }
 
-/// Readiness comes from the control plane; unavailable requires the stored deadline and old stamp.
 pub async fn promote(
     pool: &PgPool,
     delivery: i64,
@@ -184,7 +182,6 @@ pub async fn promote(
     if readiness == SwitchReadiness::Wait && closing {
         return Ok(false);
     }
-    // A planned switch proves its home before it may retire, transfer or admit anything.
     let plan = super::plan::read_on_tx(&mut tx, &id, delivery).await?;
     if let Some(plan) = plan.as_ref() {
         if plan.target != target || !plan.proof_holds_on_tx(&mut tx, &id).await? {
@@ -230,7 +227,6 @@ pub async fn promote(
         .bind(generation)
         .execute(&mut *tx)
         .await?;
-    // Retired inputs that now head the queue are re-planned by advance_pending before promotion.
     if let Some(plan) = plan.as_ref() {
         announce_on_tx(&mut tx, &id, plan, target, prior_generation, generation).await?;
     }
@@ -255,7 +251,6 @@ pub async fn promote(
     Ok(true)
 }
 
-/// The routing notice rides the owner change itself, so an early commit cannot drop it.
 async fn announce_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -264,12 +259,10 @@ async fn announce_on_tx(
     prior_generation: Option<i64>,
     generation: i64,
 ) -> Result<(), sqlx::Error> {
-    // Input admitted to the owner that already held the channel is not a transition.
     let unchanged = prior_generation == Some(generation);
     if unchanged {
         return Ok(());
     }
-    // An earlier event's home tells a /node change apart from a home that came back.
     let previous_home: Option<String> = sqlx::query_scalar("SELECT COALESCE(routing_notice->>'home',owner_instance_id) FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND generation<$3 ORDER BY generation DESC LIMIT 1")
         .bind(id.provider()).bind(id.raw_channel_id()).bind(generation).fetch_optional(&mut **tx).await?;
     super::event::reserve_on_tx(
@@ -298,7 +291,6 @@ pub struct StoredDelivery {
     matches_input: bool,
 }
 
-/// Read prior custody even while new routing producers are disabled.
 pub async fn lookup_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
@@ -400,7 +392,6 @@ async fn retire_open_on_tx(
     Ok(())
 }
 
-/// Refreshes only unstarted held custody. The caller commits; repeat observations never extend a deadline.
 pub async fn refresh_stage_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     delivery: i64,

@@ -19,7 +19,6 @@ async fn ready_primary_without_slots_starts_there_but_unbounded_others_never_abs
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     seed_agent_with_preference(&pool, "default-agent", "8661", json!([])).await;
-    // No node advertises execution_capacity, as when cluster.execution_slots is unset.
     for (id, os) in [
         ("leader-1", "macos"),
         ("win", "windows"),
@@ -50,7 +49,6 @@ async fn ready_primary_without_slots_starts_there_but_unbounded_others_never_abs
         }
     ));
 
-    // An unready primary does not let other unbounded nodes take its work.
     set_primary(&pool, "win").await;
     sqlx::query("UPDATE worker_nodes SET status='offline' WHERE instance_id='win'")
         .execute(&pool)

@@ -8,7 +8,6 @@ fn identity() -> AttachmentMessageIdentity {
     }
 }
 
-/// A well-formed entry: the digest matches `bytes`.
 fn entry(filename: &str, bytes: Vec<u8>) -> AttachmentEntryV1 {
     AttachmentEntryV1 {
         filename: filename.to_string(),
@@ -17,7 +16,6 @@ fn entry(filename: &str, bytes: Vec<u8>) -> AttachmentEntryV1 {
     }
 }
 
-/// A bundle whose declared source count matches the entries it carries.
 fn bundle(entries: Vec<AttachmentEntryV1>) -> AttachmentBundleV1 {
     AttachmentBundleV1 {
         version: ATTACHMENT_BUNDLE_V1,
@@ -29,8 +27,6 @@ fn bundle(entries: Vec<AttachmentEntryV1>) -> AttachmentBundleV1 {
 
 #[test]
 fn bundle_roundtrip_preserves_order_and_binary() {
-    // A PNG header with embedded NULs, an all-byte-values blob, and a 0-byte
-    // file: the three shapes a naive text-oriented envelope would corrupt.
     let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x00, 0x1a, 0x0a, 0x00];
     let blob: Vec<u8> = (0..=u8::MAX).collect();
     let entries = vec![
@@ -57,8 +53,6 @@ fn bundle_roundtrip_preserves_order_and_binary() {
 
 #[test]
 fn bundle_rejects_corrupted_bytes_and_unknown_version() {
-    // A single flipped bit keeps every length and count intact, so only the
-    // digest can catch it.
     let mut corrupted = bundle(vec![entry("a.bin", vec![1, 2, 3, 4])]);
     corrupted.entries[0].bytes[2] ^= 0x01;
     assert_eq!(
