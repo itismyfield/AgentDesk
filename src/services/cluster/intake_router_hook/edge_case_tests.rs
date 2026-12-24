@@ -75,9 +75,7 @@ fn open_route_precheck_preserves_the_fence_in_enforce_and_observe() {
 }
 
 fn capabilities(id: &str, os: &str) -> Value {
-    let mut caps = ready_node(id, os)["capabilities"].clone();
-    caps["execution_capacity"] = json!({"version":1,"slots":1});
-    caps
+    ready_node(id, os)["capabilities"].clone()
 }
 
 async fn fixture(channel: &str) -> (TestPostgresDb, PgPool) {

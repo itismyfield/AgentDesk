@@ -1372,8 +1372,6 @@ fn take_owned(
         }
         return Some(Taken::Launch(Launch { guard, attempted }));
     }
-    // An idle pane runs a new turn, so it holds the node's execution capacity until that AI turn
-    // ends; a busy pane writes into the turn that already holds it.
     let idle = matches!(route, target::Route::HerdrIdle);
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
@@ -1384,27 +1382,6 @@ fn take_owned(
             )))));
         }
         (_, until_done) => until_done,
-    };
-    let capacity = match route {
-        target::Route::HerdrIdle => {
-            let cancel = std::sync::Arc::clone(&turn.cancel);
-            let (pool, provider) = (turn.pool, turn.provider.as_str());
-            match crate::services::cluster::execution_capacity::acquire(
-                pool,
-                provider,
-                turn.channel_id,
-                cancel,
-            ) {
-                Ok(guard) => guard,
-                Err(refused) => {
-                    return Some(Taken::Done(Err(Failure::veto(NoKey::new(
-                        Cause::Other,
-                        refused,
-                    )))));
-                }
-            }
-        }
-        _ => None,
     };
     // Only adapters that consume the first-key gate can supply its stopped-before-key proof.
     let gate =
@@ -1444,8 +1421,6 @@ fn take_owned(
     reply(&result);
     let result = match (result, until_done) {
         (Ok(()), Some(until_done)) => until_done().map_err(Failure::from),
-        // A write that may have landed starts an AI turn, so the capacity is held to its end too;
-        // a stop that took the Claude writer's gate before its first key started none.
         (Err(error), Some(until_done))
             if !error.proof().surely_unsent()
                 && !gate.as_ref().is_some_and(|gate| gate.stopped_before_key()) =>
@@ -1454,7 +1429,6 @@ fn take_owned(
         }
         (result, _) => result,
     };
-    drop(capacity);
     Some(Taken::Done(result))
 }
 

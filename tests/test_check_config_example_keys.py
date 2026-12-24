@@ -196,6 +196,21 @@ struct Entry {
                 for needle in needles:
                     self.assertIn(needle, diagnostic)
 
+    def test_only_read_and_dropped_unit_fields_may_be_absent_from_the_example(self):
+        for attribute, expected in (
+            ('#[serde(deserialize_with = "ignore", skip_serializing)] ', (0, "")),
+            ("", (1, "missing top-level keys: marker")),
+            ("#[serde(skip_serializing)] ", (1, "missing top-level keys: marker")),
+            ('#[serde(deserialize_with = "read")] ', (1, "missing top-level keys: marker")),
+        ):
+            with self.subTest(attribute=attribute):
+                code, diagnostic = self.run_fixture(
+                    f"#[derive(Deserialize)] struct Config {{ enabled: bool, {attribute}marker: () }}",
+                    "enabled: true\n",
+                )
+                self.assertEqual(code, expected[0], diagnostic)
+                self.assertIn(expected[1], diagnostic)
+
     def test_structured_collection_rows_supply_keys_as_a_union(self):
         rust = """
 #[derive(Deserialize)]

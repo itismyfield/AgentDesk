@@ -100,7 +100,7 @@ fn standby_requires_the_receipted_acp_profile_and_unchanged_home_resources() {
     let receipt = root.join("receipt.json");
     let path = root.join("config/standby.yaml");
     let home = root.join("config/agentdesk.yaml");
-    let features = json!({"preferred_node":"test-home","capacity_aware":true});
+    let features = json!({"preferred_node":"test-home"});
     let mut original = read_json(&home).unwrap();
     original["cluster"]["nodes"] = json!({});
     original["cluster"]["enabled"] = json!(true);
