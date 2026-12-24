@@ -301,6 +301,10 @@ async fn a_failed_middle_page_keeps_items_and_reports_stale_pg() {
         (json!("unavailable"), json!("not_synced_yet"))
     );
     site.synced(&children).await;
+    site.sql("UPDATE projects SET control = 'stopping'").await;
+    site.synced(&children).await;
+    assert_eq!(source().await, (json!("ok"), Value::Null));
+    site.sql("UPDATE projects SET control = 'running'").await;
     site.sql("UPDATE project_items SET pr_from_stage = true, pr_url = 'https://github.com/owner/repo/pull/20', pr_number = 20, pr_state = 'open' WHERE id = 'issue-2'").await;
     let before = site.pages("limit=200").await;
     assert_eq!(
@@ -348,10 +352,17 @@ async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
     site.synced(&[child(2), child(3), child(4)]).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
     site.finish("issue-2", "make", made).await;
+    let revision = site.item("issue-2").await["revision"].take();
+    let mut listener = site.listen().await;
     site.synced(&[]).await;
+    let mut told = site.heard(&mut listener).await;
+    told.retain(|event| event["topic"] == "project_item");
+    assert_eq!(seqs(&json!(told)), ["issue-3"]);
     let left = site.pages("limit=50").await;
     assert_eq!(seqs(&json!(left)), ["issue-4", "issue-2"]);
     assert_eq!(left[1]["board_stage"], "make");
+    assert_eq!(left[1]["revision"], revision);
+    drop(listener);
     site.close().await;
 }
 
@@ -545,7 +556,6 @@ async fn board_stage_follows_each_engine_transition_pg() {
     assert_eq!(at().await.0, "make");
     site.sql("UPDATE project_items SET board_stage = 'ship'")
         .await;
-    site.sql("UPDATE projects SET repo = 'owner/repo'").await;
     site.hub(|_, _| Value::Null).await;
     assert_eq!(at().await.0, "make");
     let remade = json!({"status": "ok", "outputs": {"doc": 2}});
@@ -836,7 +846,7 @@ async fn rejected_observation_rolls_back_the_whole_project_sync_pg() {
     assert!(site.pages("limit=50").await.is_empty());
     assert_eq!(
         site.get("/projects/code/items").await["sources"]["github"]["error"]["reason"],
-        "github_unreachable"
+        "github_sync_failed"
     );
     site.close().await;
 }
@@ -849,6 +859,17 @@ async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
         .await;
     site.synced(&[child(2)]).await;
     assert!(site.pages("limit=50").await.is_empty());
+    let mine = json!({"id": "mine", "title": "손으로", "repo": "Owner/Repo", "issue_number": 4});
+    site.done("POST", "/projects/code/items", mine).await;
+    site.sql("UPDATE projects SET repo = NULL, umbrella_issue = NULL")
+        .await;
+    site.sql(
+        "UPDATE project_items SET pending_parent = '{\"issue\": 4, \"from\": 1}', pr_number = 20,
+             pr_url = 'https://github.com/owner/repo/pull/20', pr_state = 'open'",
+    )
+    .await;
+    site.hub(|_, _| panic!("a disabled repository was read"))
+        .await;
     site.close().await;
 }
 

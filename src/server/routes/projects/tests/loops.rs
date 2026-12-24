@@ -473,7 +473,10 @@ async fn a_moved_item_takes_its_issue_to_the_new_parent_pg() {
     for id in ["code", "tools"] {
         world.project(id, headless()).await;
     }
-    let bare = |body: &mut Value| body["project"]["umbrella_issue"] = Value::Null;
+    let bare = |body: &mut Value| {
+        body["project"]["repo"] = Value::Null;
+        body["project"]["umbrella_issue"] = Value::Null;
+    };
     world.shaped("alone", headless(), bare).await;
     assert!(world.sync("OPEN", "", "").await.is_empty());
     for (from, to, parent, changed) in [
