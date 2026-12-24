@@ -497,7 +497,7 @@ impl TurnOutput {
                 model: Model {
                     name,
                     effort: model.and_then(|model| model.effort.as_deref()),
-                    ..Model::default()
+                    fast: false,
                 },
                 context_pct,
                 quota,
