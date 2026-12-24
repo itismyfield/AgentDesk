@@ -1,4 +1,5 @@
 use std::future::ready;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,10 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::eventbus::{BroadcastTx, DASHBOARD_RESYNC, ResyncReason, emit_event};
-use crate::services::discord::pg_wakeup::{DashboardNotice, subscribe_dashboard};
+use crate::server::dashboard_reads::DashboardReads;
+use crate::services::discord::pg_wakeup::{
+    DashboardNotice, dashboard_listening, subscribe_dashboard,
+};
 
 #[derive(Deserialize, Serialize)]
 struct Changed {
@@ -25,14 +29,24 @@ enum Hint {
     Agent { working: bool },
 }
 
-pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) {
-    let relay = subscribe_dashboard(pool).for_each(move |notice| {
+pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) -> Arc<DashboardReads> {
+    let notices = subscribe_dashboard(pool);
+    let reads = DashboardReads::new(dashboard_listening(pool));
+    let relayed = Arc::clone(&reads);
+    let relay = notices.for_each(move |notice| {
         match notice {
             DashboardNotice::Changed(payload) => match serde_json::from_str::<Changed>(&payload) {
-                Ok(changed) => emit_event(&events, "dashboard_changed", json!(changed)),
-                Err(error) => tracing::warn!(%error, "dashboard change notice is unreadable"),
+                Ok(changed) => {
+                    relayed.changed(&changed.topic);
+                    emit_event(&events, "dashboard_changed", json!(changed));
+                }
+                Err(error) => {
+                    relayed.all_changed();
+                    tracing::warn!(%error, "dashboard change notice is unreadable");
+                }
             },
             DashboardNotice::Missed => {
+                relayed.all_changed();
                 let reason = ResyncReason::ListenerReconnected;
                 emit_event(&events, DASHBOARD_RESYNC, json!({ "reason": reason }));
             }
@@ -40,4 +54,5 @@ pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) {
         ready(())
     });
     tokio::spawn(relay);
+    reads
 }

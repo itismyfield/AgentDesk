@@ -132,8 +132,8 @@ pub use queued_head::RetryWaitCause;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use queued_head::assert_original_and_ticket_kept;
 pub use queued_head::{
-    DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, RoutineInputSettlement, SeedStatus,
-    SeedStopAuthority, TurnBind, Waiting, v2_queue, waiting_origin,
+    DecisionHeld, OwedDrop, RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority, TurnBind, Waiting,
+    v2_queue, waiting_origin,
 };
 #[cfg(unix)]
 pub mod restart_operation;

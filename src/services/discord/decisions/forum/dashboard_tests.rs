@@ -308,6 +308,8 @@ async fn dashboard_pairing_by_dm_button_gives_only_the_asking_browser_one_sessio
         assert!(!won.body.to_string().contains(secret));
     }
     assert_eq!(rig.mock.lock().unwrap().dms.len(), 1);
+    let recipients = rig.mock.lock().unwrap().dm_recipients.clone();
+    assert_eq!(recipients, [OWNER.to_string()]);
 
     let shown = http(&app, ("GET", SESSION), &token, Value::Null).await;
     assert_eq!(shown.body["authenticated"], true);
@@ -849,4 +851,136 @@ async fn dashboard_inbox_revalidates_pages_and_never_shows_requester_secrets_pg(
 
 async fn http_owned(app: &Router, path: String) -> Reply {
     http(app, ("GET", &path), "", Value::Null).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg() {
+    const USERS: &str = "/users";
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    rig.start_bot();
+    let owner = rig.login(&app).await;
+    let person = |name: &str, id: u64| json!({"name": name, "color": "#404040", "discord_user_id": id.to_string()});
+    let create = async |cookie: &str, body: Value| http(&app, ("POST", USERS), cookie, body).await;
+    let unowned = create("", person("동료", STRANGER)).await;
+    assert_eq!(
+        (unowned.status.as_u16(), unowned.reason()),
+        (403, "user_session_required")
+    );
+    let foreign = [("origin", "https://other")];
+    let body = person("동료", STRANGER);
+    let foreign = http_with(&app, ("POST", USERS), &owner, body, &foreign).await;
+    assert_eq!(foreign.reason(), "origin_mismatch");
+    let mut second_owner = person("동료", STRANGER);
+    second_owner["role"] = json!("owner");
+    let mut colorless = person("동료", STRANGER);
+    colorless["color"] = json!("red");
+    for (body, status, reason) in [
+        (second_owner, 400, "invalid_body"),
+        (colorless, 422, "color_invalid"),
+        (person(" ", STRANGER), 422, "name_invalid"),
+        (person("동료", 0), 422, "discord_user_id_invalid"),
+        (person("나", OWNER), 409, "discord_user_exists"),
+    ] {
+        let refused = create(&owner, body).await;
+        assert_eq!(
+            (refused.status.as_u16(), refused.reason()),
+            (status, reason)
+        );
+    }
+    let added = create(&owner, person("동료", STRANGER)).await;
+    assert_eq!(added.status, 201, "{}", added.body);
+    let member = added.body["user"].clone();
+    assert_eq!(member["role"], "member");
+    let owner_path = format!("{USERS}/u_owner");
+    let member_path = format!("{USERS}/{}", member["id"].as_str().unwrap());
+
+    let patch = async |path: &str, body: Value| http(&app, ("PATCH", path), &owner, body).await;
+    for (path, role) in [(&*owner_path, "member"), (&*member_path, "owner")] {
+        let refused = patch(path, json!({"expected_revision": 1, "role": role})).await;
+        assert_eq!(
+            (refused.status.as_u16(), refused.reason()),
+            (400, "invalid_body")
+        );
+    }
+    let renamed = patch(
+        &member_path,
+        json!({"expected_revision": 1, "name": "새 이름"}),
+    )
+    .await;
+    assert_eq!(renamed.body["user"]["revision"], 2, "{}", renamed.body);
+    let late = patch(
+        &member_path,
+        json!({"expected_revision": 1, "name": "늦음"}),
+    )
+    .await;
+    assert_eq!(
+        (late.status.as_u16(), late.reason()),
+        (409, "user_revision_conflict")
+    );
+    assert_eq!(late.body["context"]["current_revision"], 2);
+
+    let nobody = json!({"user_id": "u_nobody"});
+    let nobody = http(&app, ("POST", PAIRINGS), "", nobody).await;
+    assert_eq!(
+        (nobody.status.as_u16(), nobody.reason()),
+        (404, "user_not_found")
+    );
+    let asked = http(
+        &app,
+        ("POST", PAIRINGS),
+        "",
+        json!({"user_id": member["id"]}),
+    )
+    .await;
+    assert_eq!(asked.status, 201, "{}", asked.body);
+    let id = asked.body["pairing"]["pairing_id"].clone();
+    let opened = Opened {
+        path: format!("{PAIRINGS}/{}", id.as_str().unwrap()),
+        id,
+        cookie: asked.issued("adk_pairing"),
+    };
+    assert_eq!(rig.dm_settled(&app, &opened).await["dm_state"], "sent");
+    let recipients = rig.mock.lock().unwrap().dm_recipients.clone();
+    assert_eq!(recipients, [OWNER.to_string(), STRANGER.to_string()]);
+    let proof = json!({"pairing_id": opened.id});
+    let [approve, _] = rig.buttons();
+    rig.press(&approve, OWNER, false).await;
+    let early = http(&app, ("POST", SESSION), &opened.cookie, proof.clone()).await;
+    assert_eq!(early.reason(), "pairing_pending");
+    rig.press(&approve, STRANGER, false).await;
+    let session = http(&app, ("POST", SESSION), &opened.cookie, proof).await;
+    assert_eq!(session.status, 200, "{}", session.body);
+    let session = session.issued("adk_user_session");
+    let shown = http(&app, ("GET", SESSION), &session, Value::Null).await;
+    assert_eq!(shown.body["user"]["id"], member["id"]);
+    let refused = create(&session, person("셋째", 102)).await;
+    assert_eq!(
+        (refused.status.as_u16(), refused.reason()),
+        (403, "owner_required")
+    );
+
+    let moved = rig.api(Some(STRANGER));
+    let paired = http(&moved, ("POST", PAIRINGS), "", json!({})).await;
+    assert_eq!(paired.status, 201, "{}", paired.body);
+    let listed = http(&moved, ("GET", USERS), "", Value::Null).await;
+    let listed = listed.body["users"].as_array().unwrap().clone();
+    let shape = |user: &Value| {
+        json!([
+            user["id"],
+            user["role"],
+            user["name"],
+            user["discord_user_id"]
+        ])
+    };
+    assert_eq!(
+        listed.iter().map(shape).collect::<Vec<_>>(),
+        [
+            json!(["u_owner", "owner", "새 이름", STRANGER.to_string()]),
+            json!([member["id"], "member", "소유자", OWNER.to_string()]),
+        ]
+    );
+    let ended = http(&moved, ("GET", SESSION), &session, Value::Null).await;
+    assert_eq!(ended.body["authenticated"], false);
+    rig.close().await;
 }

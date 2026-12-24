@@ -11,6 +11,10 @@ use tokio::time::{self, Instant};
 use tracing::Instrument as _;
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    spawn_with_tick(shared, provider, TICK);
+}
+
+fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Duration) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -35,7 +39,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                     () = &mut maintenance => return,
                     () = wake.changed(), if cadence.idle.is_some() => false,
                     () = time::sleep_until(cadence.deadline()), if cadence.idle.is_some() => false,
-                    () = time::sleep(TICK) => true,
+                    () = time::sleep(tick) => true,
                 };
                 let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
                 let config = crate::config_live_reload::current();
@@ -327,7 +331,8 @@ mod tests {
             ]
             .map(&count)
         };
-        spawn(&shared, &provider);
+        let tick = Duration::from_millis(500);
+        spawn_with_tick(&shared, &provider, tick);
         poll_within(
             async || {
                 reads()
@@ -355,12 +360,12 @@ mod tests {
         poll_within(
             async || {
                 assert_eq!(reads(), before, "settled control issued idle SQL");
-                (start.elapsed() >= Duration::from_secs(10))
+                (start.elapsed() >= tick * 5)
                     .then_some(())
                     .ok_or_else(|| "idle window".into())
             },
             WAIT_CAP,
-            "ten seconds of idle control",
+            "five ticks of idle control",
         )
         .await
         .unwrap();
@@ -383,7 +388,7 @@ mod tests {
         poll_within(
             async || {
                 assert_eq!(reads(), before);
-                (silent.elapsed() > Duration::from_secs(2))
+                (silent.elapsed() > tick)
                     .then_some(())
                     .ok_or_else(|| "muted wake".into())
             },
@@ -417,7 +422,7 @@ mod tests {
                         since = Instant::now();
                         seen = reads();
                     }
-                    (since.elapsed() > bound + Duration::from_millis(250))
+                    (since.elapsed() > tick + Duration::from_millis(250))
                         .then_some(())
                         .ok_or_else(|| format!("{seen:?}"))
                 },

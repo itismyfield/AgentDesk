@@ -1,6 +1,5 @@
 //! Physical record boundaries are read checkpoints, never delivery receipts.
 use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
-use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -38,26 +37,6 @@ impl Source {
         };
         source.check(tmux)?;
         Ok((source, file))
-    }
-
-    pub fn record(&self, tmux: &str, end: u64) -> io::Result<serde_json::Value> {
-        let mut file = self.reader(tmux)?;
-        if end == 0 || boundary(&mut file, end)? != end {
-            return Err(io::Error::other("Codex record is not sealed"));
-        }
-        let start = boundary(&mut file, end - 1)?;
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        let observed_file = file.try_clone()?;
-        file.take(end - start).read_to_end(&mut bytes)?;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::source_io::read(
-            &observed_file,
-            "checkpoint_record",
-            bytes.len() as u64,
-        );
-        serde_json::from_slice(&bytes).map_err(io::Error::other)
     }
 
     pub fn check(&self, tmux: &str) -> io::Result<()> {
@@ -119,19 +98,6 @@ pub fn at(path: &Path, offset: u64) -> io::Result<u64> {
     boundary(&mut File::open(path)?, offset)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Advance {
-    Advanced {
-        source: SourceFileIdentity,
-        start: u64,
-        end: u64,
-    },
-    AlreadyAdvanced,
-    SourceChanged,
-    StartMismatch,
-    PersistFailed,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScanStats {
     pub assistant_records: u64,
@@ -187,64 +153,6 @@ impl ScanStats {
             self.assistant_bytes += payload["message"]
                 .as_str()
                 .map_or(0, |text| text.len() as u64);
-        }
-    }
-}
-
-pub type ParkedOwnerKey = (u64, String, String, String, u64, u64);
-
-#[derive(Clone, Debug)]
-pub struct RestorePlan<C> {
-    pub source: Source,
-    pub input_start: u64,
-    pub held: Option<C>,
-    pub observed_end: u64,
-    pub owners: HashMap<String, ParkedOwnerKey>,
-    pub settled_inputs: HashSet<usize>,
-}
-
-impl<C> RestorePlan<C> {
-    pub(crate) fn new(source: Source, input_start: u64, held: Option<C>) -> Self {
-        Self {
-            observed_end: source.complete_end,
-            source,
-            input_start,
-            held,
-            owners: HashMap::new(),
-            settled_inputs: HashSet::new(),
-        }
-    }
-}
-
-pub(crate) fn first_user_record_created_since(
-    rollout_path: &Path,
-    since: chrono::DateTime<chrono::Utc>,
-) -> Option<u64> {
-    use std::io::BufRead;
-    let file = std::fs::File::open(rollout_path).ok()?;
-    let mut reader = std::io::BufReader::new(file);
-    let (mut offset, mut line) = (0_u64, String::new());
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).ok()?;
-        #[cfg(all(any(test, feature = "test-support"), unix))]
-        crate::services::codex::source_io::read(reader.get_ref(), "checkpoint_scan", read as u64);
-        if read == 0 || !line.ends_with('\n') {
-            return None;
-        }
-        let start = offset;
-        offset += read as u64;
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-            continue;
-        };
-        if crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt_with_entry_id(
-            &json,
-        )
-        .is_some()
-            && crate::services::tui_prompt_dedupe::RecordEvidence::from_record(&json)
-                .created_since(since)
-        {
-            return Some(start);
         }
     }
 }

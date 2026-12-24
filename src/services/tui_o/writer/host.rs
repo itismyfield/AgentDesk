@@ -388,28 +388,6 @@ impl Readiness {
         }
     }
 
-    pub(super) fn with_submission<T>(
-        &self,
-        channel: u64,
-        consume: impl FnOnce(&actor::codex_submission::Port) -> Result<T, &'static str>,
-    ) -> Result<T, &'static str> {
-        let live = locked(&self.live);
-        let live = live.get(&channel).ok_or("actor_unavailable")?;
-        if *live.stopping.borrow()
-            || live.resumed.has_changed().is_err()
-            || !self.is_ready(channel)
-            || !*live.resumed.borrow()
-            || !owned_now(&live.gate)
-        {
-            return Err("actor_unavailable");
-        }
-        let port = live.submission.as_ref().ok_or("actor_unavailable")?;
-        if !port.sources_unsuspended() {
-            return Err("suspended_sources");
-        }
-        consume(port)
-    }
-
     /// Hosts `owed` for `channel` as a running actor would publish it, with no actor behind it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn track_owed_for_test(&self, channel: u64, owed: OwedView) {

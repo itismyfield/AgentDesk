@@ -37,8 +37,6 @@ pub(in crate::services::routines) fn after_confirmed_delivery(checkpoint: Value)
     }
 }
 
-/// The pending checkpoint travels with the Agent run, including owner deferrals and retries.
-/// Terminal empty responses save the detection checkpoint without consuming the window.
 pub(in crate::services::routines) fn settled_checkpoint(
     checkpoint: Option<Value>,
     agent_completion: Option<&Value>,
@@ -81,7 +79,6 @@ pub(in crate::services::routines) fn with_quiet_until(
             object.insert("$adk".into(), json!({"quiet_until": until}));
             Value::Object(object)
         }
-        // An array with zero or one entries preserves absence and arbitrary JSON values.
         payload => {
             json!({"$adk": {"quiet_until": until, "checkpoint": payload.into_iter().collect::<Vec<_>>()}})
         }

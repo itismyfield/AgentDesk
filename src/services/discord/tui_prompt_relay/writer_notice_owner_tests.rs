@@ -8,8 +8,6 @@ fn observed(tmux: &str, body: &str) -> ObservedTuiPrompt {
         prompt: body.to_string(),
         source_event_id: Some(format!("{tmux}-row")),
         observed_at: chrono::Utc::now(),
-        external_input_lease_generation:
-            crate::services::tui_prompt_dedupe::EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
         ssh_direct_observation_generation:
             crate::services::tui_prompt_dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
         hook_prompt_id: None,

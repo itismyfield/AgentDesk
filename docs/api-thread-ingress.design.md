@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs -->
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs -->
 <!-- doc-path-refs: removed src/services/discord/gateway/headless.rs src/services/discord/gateway/headless_exact.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs -->

@@ -10,6 +10,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, BindingContext, decode_binding_header, execution_context,
 };
 pub(super) use crate::services::tui_prompt_dedupe::pane_registration::claude_source_before_pin as before_pin;
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::services::tui_prompt_dedupe::pane_registration::note_claude_pane_registration;
 use crate::services::tui_prompt_dedupe::pane_registration::pane_registration_failed;
 use axum::Json;
@@ -99,11 +100,6 @@ pub fn mark_boot_discovery_complete() {
     DISCOVERY_DONE.store(true, Ordering::Release);
     #[cfg(any(test, feature = "test-support"))]
     TEST_DISCOVERY_CLOCK.set((true, Duration::ZERO));
-}
-
-/// Whether a rehydrate pass has listed tmux in this process; the grace expiry does not count.
-pub fn boot_discovery_done() -> bool {
-    DISCOVERY_DONE.load(Ordering::Acquire)
 }
 
 /// `(a rehydrate pass listed tmux, time since the receiver started)`.

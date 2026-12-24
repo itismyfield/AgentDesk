@@ -270,7 +270,6 @@ fn load_dir_recurses_into_nested_script_dirs() {
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 1);
     assert!(!logs.contains("loaded routine script"), "logs={logs}");
 
-    // Equal-length source changes must not be mistaken for unchanged content.
     let source = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, source.replace("Nested", "수정")).unwrap();
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 1);
@@ -286,7 +285,6 @@ fn load_dir_recurses_into_nested_script_dirs() {
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 2);
 
-    // Restoring the last good bytes clears failure state without evaluation.
     std::fs::write(&path, "throw new Error('broken');").unwrap();
     assert_eq!(loader.load_dir(dir.path()).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
@@ -701,7 +699,6 @@ fn load_dirs_supports_operator_override_dirs() {
     assert_eq!(loader.load_dirs(&roots).unwrap(), 0);
     assert_eq!(loader.state.evaluation_attempts.load(Relaxed), 3);
 
-    // The selected path changes even when both files have identical bytes.
     let source = std::fs::read_to_string(operator_nested.join("shared.js")).unwrap();
     std::fs::write(bundled_nested.join("shared.js"), &source).unwrap();
     std::fs::remove_file(operator_nested.join("shared.js")).unwrap();
@@ -1282,8 +1279,6 @@ fn rejects_cyclic_action_result_payloads() {
 
 #[test]
 fn bundled_sample_routines_load_and_validate() {
-    // Operator routines live in gitignored `routines/` in real deployments.
-    // Keep this battery hermetic by validating the tracked fixture contract.
     let root = fixture_routines_root();
     let loader = RoutineScriptLoader::new().unwrap();
     assert_eq!(loader.load_dir(&root).unwrap(), 8);
@@ -1363,7 +1358,6 @@ fn bundled_sample_routines_load_and_validate() {
             .unwrap(),
         crate::services::routines::RoutineAction::Agent { .. }
     ));
-    // Spot-check one of the migrated launchd routines: must return Agent.
     assert!(matches!(
         loader
             .execute_tick(
