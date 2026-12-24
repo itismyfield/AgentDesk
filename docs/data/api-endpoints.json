@@ -1550,7 +1550,7 @@
   },
   {
     "category": "agents",
-    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. Overlapping turns count once and the states are exclusive in the order tool_calls, working, waiting_human, idle, so the four states plus unknown_ms equal window_ms. tool_calls_ms covers only tool calls with a recorded execution time; other calls stay in working_ms and are counted in coverage.tool_untimed_count. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
+    "description": "Time an agent spent in each state over a rolling window, with a 60s cache and ETag. window_end is the start of the current minute. working_ms includes all turn time, including tools, and counts overlapping turns once. The states are exclusive in the order working, waiting_human, idle; their durations plus unknown_ms equal window_ms. tool_calls_count counts all recorded tool_use events in the overlapping turns, with or without timing. It equals coverage.tool_timed_count (positive execution time and nonnegative offset) plus coverage.tool_untimed_count. waiting_human_ms is an open Decision until its selection or close, excluding record-only Decisions and time covered by turns. idle_ms is recorded session time outside the other states; unknown_ms has no record. Coverage counts describe the turns and Decisions that overlap the window. 404 when the agent does not exist, 400 for another window.",
     "example": {
       "request": {
         "path": {
@@ -1572,14 +1572,14 @@
         "idle_ms": 30600000,
         "source": "turns+session_transcripts+decision_requests+sessions",
         "timezone": "Asia/Seoul",
-        "tool_calls_ms": 1200000,
+        "tool_calls_count": 142,
         "unknown_ms": 36000000,
         "waiting_human_ms": 3600000,
         "window": "24h",
         "window_end": "2026-12-03T10:30:00Z",
         "window_ms": 86400000,
         "window_start": "2026-12-02T10:30:00Z",
-        "working_ms": 15000000
+        "working_ms": 16200000
       },
       "scenario": "happy",
       "status": 200

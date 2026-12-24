@@ -63,7 +63,8 @@ manifest의 `codex/herdr` 공백은 회전 묶음을 계속 막고, `E-51/herdr`
   `<provider>-herdr`이고, preflight는 `/api/health/detail`의 Herdr 블록과 릴리스 바이너리의 `herdr status`로 입력 hold가
   0인지 본다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 서버의 Herdr 채널 목록에 없는 채널은 host를
   `unconfigured`로 읽는다. 관측한 host가 계획한 칸과 다르면 `HOST_MISMATCH`,
-  Herdr endpoint가 하나로 정해지지 않으면 `HERDR_ENDPOINT_AMBIGUOUS`로 입력 전에 거절한다.
+  대상 채널의 `herdr.channel_endpoints` 값이 없거나 로컬 endpoint가 아니면 `HERDR_ENDPOINT_AMBIGUOUS`로 입력 전에 거절한다.
+  다른 채널의 endpoint는 이 판정에 영향을 주지 않는다.
   이 경로는 서버 상태가 `healthy`일 때만 idle로 본다(degraded 사유 허용 목록 없음).
 - **하네스는 driver 프로세스 안에서 돈다.** 채널 lease를 가진 프로세스가 곧 입력을 보내는 프로세스다. driver가 죽으면
   입력도 같이 끝나고, lease가 풀린 뒤 남아서 보내는 프로세스가 없다.
