@@ -451,7 +451,7 @@ pub(super) async fn handle_stream_content_message(
                             done = true;
                             terminal_control_drain_until = None;
                         }
-        StreamContentArmMessage::Error { message, stderr } => {
+        StreamContentArmMessage::Error { message, recorded_limit, stderr } => {
                             let budget = provider == ProviderKind::Antigravity
                                 && crate::services::agy_acp::turn_outcome::inline_media_budget_exceeded(&message, &stderr);
                             let recover_budget = budget && ctx.resumed && !done && !any_tool_used && !inflight_state.any_tool_used
@@ -466,7 +466,7 @@ pub(super) async fn handle_stream_content_message(
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
                             recovery_retry = recovery_retry || (ordinary && !budget && !done && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, expected_identity, inflight_state, super::provider_recovery::FailedAttempt { any_tool_used: any_tool_used || !active_background_child_session_ids.is_empty(), partial_response: &full_response, message: &message, stderr: &stderr }));
                             let session_reset_required = ordinary && ((budget && !recover_budget) || stream_error_requires_terminal_session_reset(&message, &stderr));
-                            let error_resolution = resolve_tui_error(&provider, &message, &stderr, || {
+                            let (presentation, classification) = resolve_tui_error(&provider, &message, recorded_limit, &stderr, || {
                                 inflight_state.tui_terminal_error.as_ref()?;
                                 if let Some(generation) = inflight_state.tui_terminal_generation_mtime_ns {
                                     return admitted_rollout_reset(inflight_state, generation);
@@ -480,10 +480,9 @@ pub(super) async fn handle_stream_content_message(
                                     start.submitted_at.unwrap_or(now), now,
                                 )
                             });
-                            tui_error_classification =
-                                error_resolution.tui_error_classification;
+                            tui_error_classification = classification;
                             transport_error = !recovery_retry;
-                            match error_resolution.presentation {
+                            match presentation {
                                 _ if !ordinary => { transport_error &= !is_stale_resume; resume_failure_detected |= is_stale_resume; }
                                 ProviderErrorPresentation::PromptTooLong(guidance) => {
                                     // Prompt too long is not a terminal failure — user can retry

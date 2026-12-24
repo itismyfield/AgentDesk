@@ -1,6 +1,3 @@
-//! One anonymous `[intake-timing]` line per Discord message: stage offsets, SQLx statement and
-//! acquire counts under its trace (never SQL, binds or ids); an unseen stage prints `null`.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,14 +15,11 @@ use tracing_subscriber::registry::LookupSpan;
 use super::intake_stage::DISCORD_EPOCH_MS;
 
 pub(crate) const TARGET: &str = "agentdesk::intake_timing";
-/// Carries the sample number of the caller's trace over a loopback API request.
 pub(crate) const LOOPBACK_HEADER: &str = "x-agentdesk-intake-sample";
 const SPAN_NAME: &str = "intake_trace";
-/// Traces with no terminal by then are closed as `expired`; bounds memory for routed-away messages.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 const MAX_OPEN: usize = 256;
 
-/// Intake waypoints in path order; `Route` lands on the first free of `route1`/`route2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Recv,
@@ -66,11 +60,8 @@ impl Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The owner settled a write whose first input was applied.
     Applied,
-    /// The owner settled a paste into a busy session.
     BusyPaste,
-    /// The owner settled a submission without an applied first-input mark.
     Submitted,
     NotSent,
     Uncertain,
@@ -80,7 +71,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Classifies a terminal error string; a pool timeout or closure also counts an acquire error.
     pub(crate) fn from_error(error: &str) -> (Self, bool) {
         let acquire = [sqlx::Error::PoolTimedOut, sqlx::Error::PoolClosed]
             .iter()
@@ -117,7 +107,6 @@ struct Trace {
     message: u64,
     started: Instant,
     gateway_ms: Option<u64>,
-    /// Offset in ms plus one; 0 means unobserved.
     marks: [AtomicU64; SLOTS.len()],
     db_ops: AtomicU64,
     tx_controls: AtomicU64,
@@ -189,7 +178,6 @@ impl Trace {
         line
     }
 
-    /// Emits the line once; later terminals for the same trace are ignored.
     fn finish(&self, outcome: Outcome) {
         if !self.done.swap(true, Ordering::AcqRel) {
             tracing::info!(target: TARGET, "{}", self.line(outcome));
@@ -217,7 +205,6 @@ impl Open {
     }
 }
 
-/// Collects the open traces; installed beside the fmt layer by `layer()`.
 #[derive(Clone, Default)]
 pub(crate) struct IntakeTimingLayer {
     open: Arc<Open>,
@@ -285,7 +272,6 @@ fn installed() -> Option<Arc<Open>> {
     })
 }
 
-/// A span carrying `trace`; `root` detaches it from the caller's spans for a thread hop.
 fn span_with(trace: Arc<Trace>, root: bool) -> Span {
     let span = if root {
         tracing::debug_span!(target: TARGET, parent: None, SPAN_NAME)
@@ -314,8 +300,6 @@ fn current() -> Option<Arc<Trace>> {
         .flatten()
 }
 
-/// Opens the trace of a message that passed the gateway guards, timed from `event_started`, and
-/// returns the span its intake runs under. A repeated message keeps its first trace.
 pub fn begin(message: u64, event_started: Instant) -> Span {
     let Some(open) = installed() else {
         return Span::none();
@@ -370,13 +354,11 @@ pub fn begin(message: u64, event_started: Instant) -> Span {
     span_with(trace, false)
 }
 
-/// The span of `message`'s open trace for work another task runs on its behalf.
 pub fn span_for(message: u64) -> Span {
     let trace = installed().and_then(|open| open.lock().get(&message).cloned());
     trace.map_or_else(Span::none, |trace| span_with(trace, false))
 }
 
-/// A root span on the current trace, to enter on the other side of a thread hop.
 pub fn carry() -> Span {
     current().map_or_else(Span::none, |trace| span_with(trace, true))
 }
@@ -393,7 +375,6 @@ pub fn mark_message(message: u64, stage: Stage) {
     }
 }
 
-/// Marks the current trace's input as a paste into a busy session.
 pub fn note_busy() {
     if let Some(trace) = current() {
         trace.busy.store(true, Ordering::Release);
@@ -416,8 +397,6 @@ fn close(trace: &Trace, open: Option<Arc<Open>>, outcome: Outcome, acquire_error
     trace.finish(outcome);
 }
 
-/// Ends the current trace once the owner settled its write; `refused` names a settled write that
-/// did not submit.
 pub fn settle(refused: Option<Outcome>) {
     if let Some(trace) = current() {
         trace.mark(Stage::Settled);
@@ -431,7 +410,6 @@ pub fn settle(refused: Option<Outcome>) {
     }
 }
 
-/// Ends the current trace when the owner kept the original unsent for `reason`.
 pub fn not_sent(reason: &str) {
     if let Some(trace) = current() {
         let outcome = match Outcome::from_error(reason).0 {
@@ -442,7 +420,6 @@ pub fn not_sent(reason: &str) {
     }
 }
 
-/// Ends `message`'s trace with the result its owner front handoff returned, unless a settle did.
 pub fn finish_message(message: u64, result: &Result<(), String>) {
     let Some(open) = installed() else { return };
     let Some(trace) = open.take(message) else {
@@ -457,12 +434,10 @@ pub fn finish_message(message: u64, result: &Result<(), String>) {
     }
 }
 
-/// The loopback header naming the current trace, when there is one.
 pub fn loopback_header() -> Option<(&'static str, String)> {
     current().map(|trace| (LOOPBACK_HEADER, trace.sample.to_string()))
 }
 
-/// Runs a loopback API request under the trace its header names, so the handler's DB work counts.
 pub async fn api_trace_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,

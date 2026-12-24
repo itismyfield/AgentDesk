@@ -283,6 +283,26 @@ impl Case {
         };
         self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":3,"truncated":false}}));
     }
+    pub fn show_approval_text(&self) {
+        self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":"Approval required\n› 1. Allow command\n  2. Deny\nenter select · esc back","revision":3,"truncated":false}}));
+    }
+    pub fn screen_reads(&self) -> usize {
+        let requests = self.rig.requests();
+        requests
+            .iter()
+            .filter(|request| request["method"] == "pane.read")
+            .count()
+    }
+    pub fn next_codex_turn(&self) -> Box<dyn FnOnce() + Send> {
+        let path = self.path.clone();
+        Box::new(move || {
+            let mut rollout = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            for (kind, turn) in [("task_complete", "turn-a"), ("task_started", "turn-b")] {
+                let row = json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":kind,"turn_id":turn}});
+                writeln!(rollout, "{row}").unwrap();
+            }
+        })
+    }
     pub fn append_claude_row(&self, row: serde_json::Value) {
         let mut file = std::fs::OpenOptions::new()
             .append(true)

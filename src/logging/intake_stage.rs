@@ -1,6 +1,3 @@
-//! One `intake_stage` line per intake waypoint of a Discord message, timed from its snowflake
-//! creation; stage gaps come from subtracting lines that share a `msg_id`.
-
 use std::fmt::Write as _;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -11,7 +8,6 @@ use crate::services::tui_input::input_key::is_discord_key;
 
 pub(super) const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 
-/// A line captured while a lock may be held: message, stage, capture time in ms, wait in ms.
 struct Line<'a> {
     message: u64,
     stage: &'a str,
@@ -46,15 +42,11 @@ pub struct Reaction {
 }
 
 tokio::task_local! {
-    /// The gateway message whose event handler runs on this task, for waypoints that see no id.
     static GATEWAY_MESSAGE: Option<u64>;
-    /// A queued item's representative id and the source ids merged into it.
     static MERGED: (u64, Arc<[u64]>);
-    /// Lines [`defer`] captured for the enclosing [`after`] to write.
     static DEFERRED: Arc<Mutex<Vec<Line<'static>>>>;
 }
 
-/// Milliseconds from `message`'s snowflake creation to `now_ms`; a clock behind creation reads 0.
 fn since_created_ms(message: u64, now_ms: u64) -> u64 {
     now_ms.saturating_sub((message >> 22) + DISCORD_EPOCH_MS)
 }
@@ -65,7 +57,6 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// `merged` names the queued representative and the message the stage acted on.
 fn write_line(message: u64, note: &Line<'_>, merged: Option<(u64, u64)>) {
     let since = since_created_ms(message, note.at_ms);
     let stage = note.stage;
@@ -181,14 +172,12 @@ impl Span {
     }
 }
 
-/// Marks the gateway message running on this task, if any.
 pub fn mark_current(stage: &str) {
     if let Some(message) = GATEWAY_MESSAGE.try_with(|m| *m).ok().flatten() {
         mark(message, stage, None);
     }
 }
 
-/// Marks the user message of a `discord:<channel>:<message>` turn id.
 pub fn mark_turn(turn_id: &str, stage: &str) {
     let message = turn_id
         .strip_prefix("discord:")
@@ -199,7 +188,6 @@ pub fn mark_turn(turn_id: &str, stage: &str) {
     }
 }
 
-/// Runs a gateway event handler with `message` visible to [`mark_current`] and [`lock_wait`].
 pub fn gateway<F: Future>(message: Option<u64>, handler: F) -> impl Future<Output = F::Output> {
     if let Some(message) = message {
         mark(message, "gateway", None);
@@ -207,8 +195,6 @@ pub fn gateway<F: Future>(message: Option<u64>, handler: F) -> impl Future<Outpu
     GATEWAY_MESSAGE.scope(message, handler)
 }
 
-/// Runs a queued item's handling with its merged source ids, so each source gets the
-/// representative's lines.
 pub fn merged<F: Future>(
     representative: u64,
     sources: Vec<u64>,
@@ -217,8 +203,6 @@ pub fn merged<F: Future>(
     MERGED.scope((representative, sources.into()), run)
 }
 
-/// Captures a line for the enclosing [`after`]; outside one it is dropped rather than written
-/// where a lock may be held.
 pub fn defer(message: u64, stage: &'static str, wait_ms: Option<u64>) {
     defer_line(Line::new(message, stage, wait_ms));
 }
@@ -233,7 +217,6 @@ pub fn defer_reaction(message: u64, stage: &'static str, wait_ms: Option<u64>, r
     defer_line(line);
 }
 
-/// Runs `locked`, which may hold locks, and writes the lines it deferred once it returns.
 pub fn after<F: Future>(locked: F) -> impl Future<Output = F::Output> {
     after_if(true, locked)
 }
@@ -252,7 +235,6 @@ pub fn after_if<F: Future>(observe: bool, locked: F) -> impl Future<Output = F::
     }
 }
 
-/// A lock guard that logs its acquisition wait after release, so the line never lengthens a hold.
 pub struct Waited<G> {
     guard: Option<G>,
     line: Option<(Line<'static>, Instant)>,
@@ -281,7 +263,6 @@ impl<G> Drop for Waited<G> {
     }
 }
 
-/// Awaits `acquire`; under a gateway message the wait is logged as `stage` once the guard drops.
 pub async fn lock_wait<F: Future>(stage: &'static str, acquire: F) -> Waited<F::Output> {
     let message = GATEWAY_MESSAGE.try_with(|m| *m).ok().flatten();
     lock_wait_for_message(message, stage, acquire).await

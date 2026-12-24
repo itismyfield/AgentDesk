@@ -26,8 +26,15 @@ pub(super) fn into_content_message(message: StreamMessage) -> Option<StreamConte
             Some(StreamContentArmMessage::Done { result, session_id })
         }
         StreamMessage::Error {
-            message, stderr, ..
-        } => Some(StreamContentArmMessage::Error { message, stderr }),
+            message,
+            recorded_limit,
+            stderr,
+            ..
+        } => Some(StreamContentArmMessage::Error {
+            message,
+            recorded_limit,
+            stderr,
+        }),
         StreamMessage::StatusUpdate {
             input_tokens,
             cache_create_tokens,

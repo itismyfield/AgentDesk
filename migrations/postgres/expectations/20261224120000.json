@@ -1,0 +1,12 @@
+[
+  "column:routine_runs.screen_generation",
+  "column:routine_runs.screen_ref",
+  "column:routine_runs.screen_state",
+  "column:routine_runs.screen_expires_at",
+  "column:routine_runs.screen_checkpoint",
+  "column:routine_runs.screen_quiet_until",
+  "constraint:routine_runs_screen_wait",
+  "index:idx_routine_runs_screen_ref",
+  "index:idx_routine_runs_screen_expiry",
+  "index:idx_routine_runs_screen_ready"
+]
