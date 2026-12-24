@@ -9,7 +9,7 @@ import stat
 import time
 import uuid
 
-from . import host, keeper, lifecycle, resources
+from . import discord_rest, host, keeper, lifecycle, resources
 from .files import (
     AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, codex_arg0_link, codex_arg0_path,
     credential_alias, instance_root, read_regular_text, recorded_relay_socket,
@@ -222,19 +222,28 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         raise InstanceError("invalid cleanup ownership witness") from None
     descriptor = _open_dir(root)
     parent = _open_dir(root.parent)
-    lease = None
+    lease = records = None
     try:
         root_identity = _inode(os.fstat(descriptor))
         _scan(descriptor, relative_sockets, root=root)
         deadline = until or time.monotonic() + lifecycle.MAX_STOP_GRACE_SECONDS
-        owner = _quiesce(manifest, owner, run, deadline)
-        while lease is None and held is None:
+        try:
+            owner = _quiesce(manifest, owner, run, deadline)
+            while lease is None and held is None:
+                try:
+                    lease = acquire(root, instance_id)
+                except LeaseBusy:
+                    if time.monotonic() >= deadline:
+                        raise lifecycle.CleanupPending(None) from None
+                    time.sleep(.02)
+        finally:
             try:
-                lease = acquire(root, instance_id)
-            except LeaseBusy:
-                if time.monotonic() >= deadline:
-                    raise lifecycle.CleanupPending(None) from None
-                time.sleep(.02)
+                records = discord_rest.lock_thread_records(manifest, deadline)
+            except FileNotFoundError:
+                pass
+            except InstanceError:
+                raise lifecycle.CleanupPending(None) from None
+            threads = discord_rest.archive_created_threads(manifest, (run or {}).get('identities', []))
         retired = owner and owner.get('purpose', 'gateway') == 'gateway' and _retired_owner(owner)
         remaining = {path: token for path, token in sockets.items() if retired and Path(path).exists()}
         validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True,
@@ -257,10 +266,12 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         os.rmdir(root.name, dir_fd=parent)
         os.fsync(parent)
         return {'status':'REMOVED', 'instance_id':instance_id, 'root':str(root),
-                'known_resources_closed':True, 'credential_files':0,
+                'known_resources_closed':True, 'credential_files':0, 'threads':threads,
                 'resources':(owner or {}).get('resources', []), 'reaped_owner':(owner or {}).get('reaped', False)}
     finally:
         if lease is not None:
             lease.close()
+        if records is not None:
+            os.close(records)
         os.close(descriptor)
         os.close(parent)
