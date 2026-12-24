@@ -6,8 +6,6 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
-pub mod carried;
-#[cfg(unix)]
 mod channel_views;
 mod collision;
 mod journal;
@@ -605,12 +603,9 @@ impl Registry {
         .ok()
         .flatten()
     }
-    fn snapshot_json(&self) -> Result<Value, String> {
-        self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
-    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn json(&self) -> Result<Value, String> {
-        self.snapshot_json()
+        self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
     }
 }
 
