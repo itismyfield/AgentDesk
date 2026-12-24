@@ -55,7 +55,6 @@ use crate::services::herdr_launch::{
 };
 use crate::services::platform::merged_runtime_path;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
-use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 use crate::services::tmux_common::CORE_OPENING_TEMP_EXT;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
@@ -90,7 +89,7 @@ pub fn claude(
             launch(&turn, child, lineage)
         };
         if record.state == HostedState::Bound {
-            if !place.retired_for_model(turn, ports, record)? {
+            if !place.retired_for_model(turn, record)? {
                 return Ok((bound_source(turn, ports, record)?, Lineage::Existing));
             }
             let previous_nonce = record.execution_nonce.clone();
@@ -278,7 +277,6 @@ impl<'a> Place<'a> {
     fn retired_for_model(
         &self,
         turn: &HerdrTurn<'_>,
-        ports: &dyn HerdrTurnPorts,
         record: &HostedExecution,
     ) -> Result<bool, String> {
         let nonce = &record.execution_nonce;
@@ -292,17 +290,9 @@ impl<'a> Place<'a> {
                 return Ok(false);
             }
             not_held(nonce)?;
-            let row = self.row(record)?;
-            let retire = ports.owner_port().retire_bound;
-            let retired = retire(self.pool, &row, CloseAuthority::Operator);
-            match self.runtime.block_on(retired) {
-                Ok(()) => Ok(true),
-                Err(
-                    RetireFailure::Refused(why)
-                    | RetireFailure::Unconfirmed(why)
-                    | RetireFailure::Ended(why),
-                ) => Err(why),
-            }
+            self.row(record)?;
+            core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
+            self.retire(record).map(|()| true)
         })
     }
 
