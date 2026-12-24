@@ -2236,7 +2236,7 @@ enum ClaudeResultBatch {
     MismatchedSource,
     OrdinaryReordered,
     OrdinarySharedUuid,
-    ChildClaimPastLimit,
+    PastLimitClaimsChild,
 }
 
 #[tokio::test]
@@ -2263,7 +2263,7 @@ async fn native_claude_result_uuid_survives_reordering_pg() {
         (855610, "herdr", None, true, MismatchedSource),
         (855611, "herdr", None, true, OrdinaryReordered),
         (855612, "herdr", None, true, OrdinarySharedUuid),
-        (855613, "herdr", None, true, ChildClaimPastLimit),
+        (855613, "herdr", None, true, PastLimitClaimsChild),
     ])
     .await;
 }
@@ -2330,8 +2330,8 @@ async fn check_native_claude_tool_offsets(
             agent_call("toolu_agent_a", "Agent", "first child"),
             Some("2026-12-05T03:00:00.300Z"),
         );
-        let padded = matches!(batch, OrdinaryReordered | ChildClaimPastLimit);
-        let ordinary = padded || batch == OrdinarySharedUuid;
+        let past_limit = matches!(batch, OrdinaryReordered | PastLimitClaimsChild);
+        let ordinary = past_limit || batch == OrdinarySharedUuid;
         let shared_uuid = matches!(batch, SharedUuid | OrdinarySharedUuid);
         let b = if ordinary {
             json!({"type":"tool_use","id":"toolu_agent_b","name":"Bash","input":{"command":"pwd"}})
@@ -2351,7 +2351,7 @@ async fn check_native_claude_tool_offsets(
             "agent-a"
         } else {
             records.push(a);
-            if padded {
+            if past_limit {
                 records.extend((0..64).map(|i| {
                     let call = agent_call(&format!("toolu_pad_{i}"), "Agent", "pad");
                     assistant(&format!("pad-{i}"), call, None)
@@ -2370,12 +2370,12 @@ async fn check_native_claude_tool_offsets(
         }
         let content = match batch {
             Reordered => vec![result_b, result_a],
-            OrdinaryReordered | ChildClaimPastLimit => {
-                let mut past_limit = json!({"type":"tool_result","tool_use_id":"toolu_pad_63"});
-                if batch == ChildClaimPastLimit {
-                    past_limit["toolUseResult"] = json!({"agentId":"child-a"});
+            OrdinaryReordered | PastLimitClaimsChild => {
+                let mut pad = json!({"type":"tool_result","tool_use_id":"toolu_pad_63"});
+                if batch == PastLimitClaimsChild {
+                    pad["toolUseResult"] = json!({"agentId":"child-a"});
                 }
-                vec![result_b, past_limit, result_a]
+                vec![result_b, pad, result_a]
             }
             SingleWithoutUuid => vec![result_a],
             DuplicateResult => vec![result_a.clone(), result_b, result_a],
