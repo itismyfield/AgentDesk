@@ -1009,6 +1009,68 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert!(unfinished().is_empty());
         }
 
+        pub(crate) async fn agy_restart_mid_turn() {
+            let mut t = Self::start_for(
+                "antigravity",
+                "agy-clear",
+                json!({
+                    "running8339":{"events":[{"hold_tool":"parked8339"}]},
+                    "offline8339":{"answer":"offline-answer8339"},
+                    "joined8339":{"answer":"joined-answer8339"}
+                }),
+            )
+            .await;
+            t.send("running8339");
+            t.until("running tool", || t.evidence.join("parked8339").is_file())
+                .await;
+            t.server.take();
+            t.seed_input(discord_mock::history_message_json(
+                t.mock.message_id(),
+                "offline8339",
+                false,
+            ));
+            let booted = t.runtime_log().len();
+            let log_path = t.root.path().join("logs/dcserver.stdout.log");
+            let log_without_refusal = || {
+                let log = fs::read_to_string(&log_path).unwrap();
+                for refused in [
+                    "agy previous output still has custody",
+                    "cancel_token_missing_runtime_target",
+                    "no_verified_process_backend_target",
+                ] {
+                    assert!(!log.contains(refused), "{refused}");
+                }
+                log
+            };
+            t.restart().await;
+            t.until("boot recovery finished", || {
+                log_without_refusal()[booted..]
+                    .lines()
+                    .any(|line| line.contains("Reconcile complete") && line.contains("antigravity"))
+            })
+            .await;
+            t.expect_mailbox("restarted turn shown active", |mailbox| {
+                mailbox["agent_turn_status"] == "active" && mailbox["has_cancel_token"] == true
+            })
+            .await;
+            t.send("joined8339");
+            t.until("new input joined the running turn", || {
+                log_without_refusal();
+                t.receipts("inputs")
+                    .iter()
+                    .any(|input| input["current"].as_str().unwrap().contains("joined8339"))
+            })
+            .await;
+            assert_eq!(t.receipts("starts").len(), 1);
+            let stop = t.slash("stop", "fixture-agy-restarted-stop").await;
+            assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
+            t.until("provider cancelled the running turn", || {
+                t.evidence.join("cancelled.json").is_file()
+            })
+            .await;
+            log_without_refusal();
+        }
+
         pub(crate) async fn agy_owner_restart() {
             use crate::mock_support::{BOT_ID, discord_user_json};
             use adk_engine::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
@@ -1582,16 +1644,20 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             ))
         }
 
-        fn dispatch_input(&self, mut message: Value) -> Value {
+        fn dispatch_input(&self, message: Value) -> Value {
+            let event = self.seed_input(message);
+            self.mock.dispatch.send(event.clone()).unwrap();
+            event
+        }
+
+        fn seed_input(&self, mut message: Value) -> Value {
             let now = chrono::Utc::now();
             self.first_sent.get_or_init(|| now);
             message["channel_id"] = json!(self.channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
             self.mock.seed_history_message(message.clone());
-            let event = json!({"op":0,"t":"MESSAGE_CREATE","d":message});
-            self.mock.dispatch.send(event.clone()).unwrap();
-            event
+            json!({"op":0,"t":"MESSAGE_CREATE","d":message})
         }
 
         pub(crate) fn agy_delivery_dir(&self) -> PathBuf {
@@ -2158,6 +2224,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         async fn expect_idle_queue_hold(&self, held: bool) {
+            self.expect_mailbox(&format!("idle queue hold={held}"), |mailbox| {
+                mailbox["agent_turn_status"] == "idle"
+                    && mailbox["has_cancel_token"] == false
+                    && mailbox["queue_depth"] == 0
+                    && mailbox["queue_holds_input"] == held
+            })
+            .await;
+        }
+
+        async fn expect_mailbox(&self, what: &str, ready: impl Fn(&Value) -> bool) {
             let origin = self.health_url.strip_suffix("/api/health").unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             poll_within(
@@ -2182,15 +2258,12 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                             })
                         })
                         .ok_or("expected mailbox missing")?;
-                    (mailbox["agent_turn_status"] == "idle"
-                        && mailbox["has_cancel_token"] == false
-                        && mailbox["queue_depth"] == 0
-                        && mailbox["queue_holds_input"] == held)
+                    ready(mailbox)
                         .then_some(())
-                        .ok_or_else(|| format!("waiting for idle queue hold={held}: {mailbox}"))
+                        .ok_or_else(|| format!("waiting for {what}: {mailbox}"))
                 },
                 FAKE_E2E_WAIT_CAP,
-                "idle queue hold",
+                what,
             )
             .await
             .unwrap();
