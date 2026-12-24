@@ -750,8 +750,8 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
-        require_superseded_stopped, thread_worker::runs_in_own_thread,
+        DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
+        thread_worker::runs_in_own_thread,
     };
     use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
@@ -907,9 +907,9 @@ pub async fn agent_handoff(
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
     if let (true, Some(delegation)) = (never_started && minted, &delegation)
-        && let Err(error) = forget_next_check(pool, &delegation.origin).await
+        && let Err(error) = forget_refused(pool, &delegation.origin).await
     {
-        tracing::warn!(%error, "refused delegation keeps its next check");
+        tracing::warn!(%error, "refused delegation keeps its record");
     }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.

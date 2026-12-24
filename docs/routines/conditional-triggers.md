@@ -98,7 +98,7 @@ Pass `requester_channel_id` when an agent turn registers a routine. It must be a
 {"action":"stop","scope":"requester","caller_channel_id":"123"}
 ```
 
-Send this body to `POST /api/automations/control` to stop all of it, or use `"scope":"item"` with an `id` from the list. Watches and schedules end. Recurring routines pause. The calling turn is kept. HTTP 207 means some results are `failed` or `unconfirmed`; send the same request again.
+Send this body to `POST /api/automations/control` to stop all of it, or use `"scope":"item"` with an `id` from the list. Watches and schedules end. Recurring routines pause. The calling turn is kept. A stopped delegation no longer wakes its requester for `next_check_at`. HTTP 207 means some results are `failed` or `unconfirmed`; send the same request again. A repeated request checks an open input admission again.
 
 The caller channel narrows a request, but it does not authenticate a person. Anyone who holds the API token can act as the operator. Do not give the token to users who must not see or stop each other's work.
 

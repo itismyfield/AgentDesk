@@ -82,15 +82,15 @@ impl RoutineStore {
     pub async fn stop_routine(&self, id: &str) -> Result<RoutineStop> {
         for _ in 0..3 {
             let mut tx = self.pool.begin().await?;
-            let current: Option<(Option<String>, bool)> = sqlx::query_as(concat!(
-                "SELECT in_flight_run_id, one_shot FROM routines WHERE id = $1 AND ",
+            let current: Option<Option<String>> = sqlx::query_scalar(concat!(
+                "SELECT in_flight_run_id FROM routines WHERE id = $1 AND ",
                 stoppable!()
             ))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-            let Some((run, one_shot)) = current else {
-                return Ok(RoutineStop::AlreadyEnded);
+            let Some(run) = current else {
+                return self.admission_settled(id, RoutineStop::AlreadyEnded).await;
             };
             sqlx::query(
                 "UPDATE routine_runs
@@ -124,19 +124,31 @@ impl RoutineStore {
                 continue;
             }
             tx.commit().await?;
-            let Some(run) = run else {
-                return Ok(RoutineStop::Stopped);
-            };
-            let origin = routine_input_origin(id, &run, one_shot);
-            let settled = async {
-                let lock = PooledAdvisoryLock::acquire(self.pool(), INPUT_LOCK, &origin).await?;
-                lock.unlock().await
-            };
-            return Ok(match tokio::time::timeout(ADMISSION_WAIT, settled).await {
-                Ok(Ok(())) => RoutineStop::Stopped,
-                _ => RoutineStop::AdmissionUnsettled,
-            });
+            return self.admission_settled(id, RoutineStop::Stopped).await;
         }
         Err(anyhow!("routine {id} kept changing while it was stopped"))
+    }
+
+    async fn admission_settled(&self, id: &str, stop: RoutineStop) -> Result<RoutineStop> {
+        let stopped: Option<(String, bool)> = sqlx::query_as(
+            "SELECT run.id, r.one_shot FROM routine_runs run JOIN routines r ON r.id = run.routine_id
+             WHERE r.id = $1 AND run.result_json->>'reason' = 'stopped'
+             ORDER BY run.started_at DESC LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((run, one_shot)) = stopped else {
+            return Ok(stop);
+        };
+        let origin = routine_input_origin(id, &run, one_shot);
+        let settled = async {
+            let lock = PooledAdvisoryLock::acquire(self.pool(), INPUT_LOCK, &origin).await?;
+            lock.unlock().await
+        };
+        Ok(match tokio::time::timeout(ADMISSION_WAIT, settled).await {
+            Ok(Ok(())) => stop,
+            _ => RoutineStop::AdmissionUnsettled,
+        })
     }
 }

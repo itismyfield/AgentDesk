@@ -3,14 +3,15 @@ use super::{Arc, ChannelId, HealthRegistry, ProviderKind, SharedData};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::automation::list::{LiveInput, LiveInputKind, LiveInputs};
 use crate::services::discord::queue_io::waiting_inputs::{
-    WaitingInput, adopt_waiting_queue, list_waiting_inputs, loaded_waiting_inputs,
+    WaitingInput, adopt_waiting_queue, list_waiting_inputs, load_waiting_queue,
+    loaded_waiting_inputs,
 };
 use crate::services::discord::queue_io::{
     CancelledInput, cancel_queued_with_audit, mailbox_cancel_all_waiting,
 };
 use crate::services::turn_orchestrator::{
-    QueuedCancelTarget, live_origins, load_channel_pending_dispatch_marker_checked,
-    load_channel_pending_queue_checked,
+    QueuedCancelTarget, boot_queue_channels, live_origins,
+    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
 };
 
 /// No queue file on disk and no mailbox in memory: the runtime has nothing for the channel.
@@ -137,6 +138,13 @@ impl LiveInputs for HealthRegistry {
                         .collect()
                 }
                 None => {
+                    let (queues, owners) =
+                        boot_queue_channels(&shared.provider, &shared.token_hash);
+                    for channel in queues.into_iter().chain(owners) {
+                        let load = load_waiting_queue(&shared, &shared.provider, channel);
+                        let loaded = tokio::time::timeout_at(deadline, load).await;
+                        loaded.map_err(|_| format!("channel {channel} queue load timed out"))??;
+                    }
                     let all = shared.mailboxes.try_snapshot_all_for_health([], deadline);
                     let all = all.await.into_iter();
                     all.map(|(channel, snapshot)| (channel, snapshot.map_err(|_| ())))

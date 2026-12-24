@@ -229,6 +229,12 @@ pub struct DelegationRow {
     pub outcome: Option<String>,
 }
 
+pub fn delegations_of(origins: &[String]) -> impl Iterator<Item = &String> {
+    origins.iter().filter(|origin| {
+        DelegationOrigin::parse(origin).is_some() || origins.contains(&receipt_reference(origin))
+    })
+}
+
 pub async fn delegation_rows(
     pool: &PgPool,
     origin_id: Option<&str>,
@@ -248,6 +254,8 @@ pub async fn delegation_rows(
                   WHERE entity_type = $1
                     AND CASE WHEN $2::TEXT[] IS NULL
                              THEN timestamp > NOW() - make_interval(days => $3)
+                               OR to_timestamp((detail->>'next_check_at_ms')::BIGINT / 1000.0)
+                                  > NOW() - make_interval(hours => $5)
                              ELSE entity_id = ANY($2) END
                   ORDER BY entity_id, id) asked
            LEFT JOIN kv_meta route
@@ -266,31 +274,56 @@ pub async fn delegation_rows(
     .bind(entities)
     .bind(LISTED_DAYS)
     .bind(REFERENCE_PREFIX)
+    .bind(PUBLISH_WINDOW_HOURS)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("read delegations failed: {error}"))?;
-    let rows = rows
-        .into_iter()
-        .filter_map(|(entity, action, terms, route, outcome)| {
-            let origin = match &route {
-                Some(route) => route.0.origin(),
-                None => DelegationOrigin::parse(&entity)?,
-            };
-            let terms = terms.map(|terms| terms.0).unwrap_or_default();
-            Some(DelegationRow {
-                origin_id: origin.id(),
-                requester_agent: route.map(|r| r.0.requester_agent).or(terms.requester_agent),
-                worker_agent: origin.worker_agent,
-                requester_user: terms.requester_user,
-                channel: recorded_target(&action),
-                next_check_at_ms: terms.next_check_at_ms,
-                outcome,
-            })
+    let mut listed = Vec::with_capacity(rows.len());
+    for (entity, action, terms, route, outcome) in rows {
+        let minted = || DelegationOrigin::parse(&entity);
+        let Some(origin) = route.as_ref().map(|route| route.0.origin()).or_else(minted) else {
+            continue;
+        };
+        let terms = terms.map(|terms| terms.0).unwrap_or_default();
+        let own_thread = terms.thread_parent.is_some();
+        let recorded = RecordedDelegation {
+            origin,
+            requester_agent: route.map(|r| r.0.requester_agent).or(terms.requester_agent),
+            requester_user: terms.requester_user,
+            channel: recorded_target(&action).map(|id| DelegatedChannel { id, own_thread }),
+        };
+        let outcome = match outcome {
+            None => recorded.ended_as(pool).await,
+            ended => ended,
+        };
+        listed.push(DelegationRow {
+            origin_id: recorded.origin.id(),
+            worker_agent: recorded.origin.worker_agent,
+            requester_agent: recorded.requester_agent,
+            requester_user: recorded.requester_user,
+            channel: recorded.channel.map(|channel| channel.id),
+            next_check_at_ms: terms.next_check_at_ms,
+            outcome,
         });
-    Ok(rows.collect())
+    }
+    Ok(listed)
 }
 
 impl RecordedDelegation {
+    async fn ended_as(&self, pool: &PgPool) -> Option<String> {
+        match self.state(pool).await {
+            Ok(Some(InputResult::Terminal(ended) | InputResult::Retained(ended))) => {
+                Some(ended.terminal_outcome)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                let origin = self.origin.id();
+                tracing::warn!(origin, %error, "delegation end could not be read");
+                None
+            }
+        }
+    }
+
     async fn state(&self, pool: &PgPool) -> Result<Option<InputResult>, String> {
         let worker = &self.origin.worker_agent;
         let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, worker)
@@ -687,13 +720,24 @@ pub async fn keep_accept_card(
     .map_err(|error| format!("keep delegation accept card failed: {error}"))
 }
 
-pub async fn forget_next_check(pool: &PgPool, origin: &DelegationOrigin) -> Result<(), String> {
+pub async fn forget_refused(pool: &PgPool, origin: &DelegationOrigin) -> Result<(), String> {
+    sqlx::query("DELETE FROM audit_logs WHERE entity_type = $1 AND entity_id = $2")
+        .bind(TARGET_AUDIT_TYPE)
+        .bind(origin.reference())
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("forget refused delegation failed: {error}"))
+}
+
+pub async fn forget_next_check(pool: &PgPool, origin_id: &str) -> Result<(), String> {
     sqlx::query(
         "UPDATE audit_logs SET detail = detail - 'next_check_at_ms'
-          WHERE entity_type = $1 AND entity_id = $2 AND detail ? 'next_check_at_ms'",
+          WHERE entity_type = $1 AND entity_id IN ($2, $3) AND detail ? 'next_check_at_ms'",
     )
     .bind(TARGET_AUDIT_TYPE)
-    .bind(origin.reference())
+    .bind(origin_id)
+    .bind(receipt_reference(origin_id))
     .execute(pool)
     .await
     .map(|_| ())
@@ -795,12 +839,7 @@ impl Actor {
 #[async_trait::async_trait]
 pub trait DelegationControl {
     async fn input_result(&self, agent_id: &str, origin_id: &str) -> Result<Value, String>;
-    async fn stop(
-        &self,
-        channel_id: &str,
-        origin_id: &str,
-        expected_execution_id: Option<&str>,
-    ) -> Result<Value, String>;
+    async fn stop(&self, origin_id: &str) -> Result<Value, String>;
 }
 
 pub async fn click_reply(
@@ -832,23 +871,22 @@ pub async fn click_reply(
         Some("consumed") => state["terminal"].is_null() && execution.is_some(),
         _ => false,
     };
-    let channel = state["channel_id"]
-        .as_str()
-        .filter(|id| stoppable && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-    let Some(channel) = channel else {
+    if !stoppable {
         return format!("중단할 실행이 없습니다.\n{line}");
+    }
+    let refused = |reason: &str| format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}");
+    let answer = match control.stop(&origin.id()).await {
+        Ok(answer) => answer,
+        Err(error) => return refused(&error),
     };
-    match control.stop(channel, &origin.id(), execution).await {
-        Ok(answer) if answer["turn_status"] == "refused" => {
-            let reason = answer["reason"].as_str().or(answer["intent"].as_str());
-            let reason = reason.unwrap_or("refused");
-            format!("중단 요청이 받아들여지지 않았습니다: {reason}\n{line}")
-        }
-        Ok(answer) if answer["turn_status"] == "cancelled_before_start" => {
-            "⏹ 시작 전에 취소했습니다.".to_string()
-        }
-        Ok(_) => format!("⏹ 중단을 요청했습니다.\n{line}"),
-        Err(error) => format!("중단 요청이 받아들여지지 않았습니다: {error}\n{line}"),
+    match answer["result"].as_str() {
+        Some("stopped") => "⏹ 중단했습니다.".to_string(),
+        Some("cancelled_before_start") => "⏹ 시작 전에 취소했습니다.".to_string(),
+        Some("already_ended") => "이미 끝난 위임입니다.".to_string(),
+        Some("unconfirmed") => format!(
+            "⚠️ 중단을 요청했지만 끝났는지 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.\n{line}"
+        ),
+        _ => refused(answer["reason"].as_str().unwrap_or("result_missing")),
     }
 }
 

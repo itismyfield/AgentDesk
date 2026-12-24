@@ -7,7 +7,6 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::ChannelId;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::app_state::AppState;
 use crate::db::agents::{
@@ -17,14 +16,13 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agents::delegation::{self, DelegationRow, channel_owner};
 use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::cluster::node_registry::list_worker_nodes;
-use crate::services::routines::RoutineStore;
 use crate::services::routines::store::{AutomationRow, RoutineRequester};
+use crate::services::routines::{RoutineStore, builtin_check};
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, resolve_forward_target, trusted_request,
 };
 
 const NODE_LIMIT: Duration = Duration::from_secs(3);
-const OFFLINE_NODE_HOURS: i64 = 24;
 pub(crate) const INPUTS_PATH: &str = "/api/automations/inputs";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -88,6 +86,15 @@ pub(crate) struct Item {
     pub(crate) allowed_actions: &'static [&'static str],
     #[serde(skip)]
     pub(crate) input: Option<(String, LiveInput)>,
+    #[serde(skip)]
+    pub(crate) stopped_run: bool,
+}
+
+pub(crate) fn stop_key(id: &str) -> &str {
+    let input = id
+        .strip_prefix("turn:")
+        .or_else(|| id.strip_prefix("input:"));
+    input.unwrap_or(id)
 }
 
 impl Item {
@@ -148,12 +155,12 @@ fn routine_id(origin: &str) -> Option<&str> {
     origin.strip_prefix("routine:")?.split(':').next()
 }
 
-fn parent_id(input: &LiveInput) -> Option<String> {
-    let origin = input.origins.first()?;
-    Some(match routine_id(origin) {
-        Some(id) => format!("routine:{id}"),
-        None => format!("delegation:{origin}"),
-    })
+pub(crate) fn parent_ids(input: &LiveInput) -> Vec<String> {
+    let routines = input.origins.iter().filter_map(|origin| routine_id(origin));
+    let delegations = delegation::delegations_of(&input.origins);
+    (routines.map(|id| format!("routine:{id}")))
+        .chain(delegations.map(|origin| format!("delegation:{origin}")))
+        .collect()
 }
 
 fn known(user_id: Option<String>, agent_id: Option<String>) -> Option<Requester> {
@@ -176,15 +183,6 @@ fn routine_state(row: &AutomationRow) -> &'static str {
     }
 }
 
-fn watch_target(input: Option<&Value>) -> Option<String> {
-    let input = input?;
-    if let Some(repo) = input["repo"].as_str() {
-        return Some(repo.to_string());
-    }
-    let url = reqwest::Url::parse(input["url"].as_str()?).ok()?;
-    url.host_str().map(str::to_string)
-}
-
 fn resolved(channel: &str) -> Option<u64> {
     crate::config::resolve_channel_alias(channel).or_else(|| channel.trim().parse().ok())
 }
@@ -201,7 +199,8 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
         },
         state: routine_state(&row),
         requester: known(row.requester_user_id, row.requester_agent_id),
-        target: watch_target(row.check_input.as_ref()),
+        target: (row.script_ref.as_deref().zip(row.check_input.as_ref()))
+            .and_then(|(script, input)| builtin_check::public_target(script, input)),
         next_check_at: row.next_due_at.filter(|_| row.status == "enabled"),
         name: Some(row.name),
         agent_id: row.agent_id,
@@ -211,22 +210,20 @@ fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindin
         expires_at: row.expires_at,
         allowed_actions: actions(row.stoppable),
         input: None,
+        stopped_run: row.run_reason.as_deref() == Some("stopped"),
     }
 }
 
-fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)], complete: bool) -> Item {
-    let held = inputs
-        .iter()
-        .find(|(_, input)| input.origins.contains(&row.origin_id));
-    let unnamed = inputs.iter().any(|(_, input)| {
-        Some(input.channel_id) == row.channel && input.user_id.is_none() && input.origins.is_empty()
+fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)]) -> Item {
+    let held = inputs.iter().find(|(_, input)| {
+        delegation::delegations_of(&input.origins).any(|origin| *origin == row.origin_id)
     });
     let (state, live) = match (held.map(|(_, input)| input.kind), row.outcome.as_deref()) {
         (Some(LiveInputKind::Turn), _) => ("running", true),
         (Some(LiveInputKind::QueuedInput), _) => ("queued", true),
         (None, Some("cancelled")) => ("stopped", false),
         (None, Some(_)) => ("completed", false),
-        (None, None) => ("unconfirmed", unnamed || !complete),
+        (None, None) => ("unconfirmed", true),
     };
     Item {
         id: format!("delegation:{}", row.origin_id),
@@ -244,6 +241,7 @@ fn delegation_item(row: DelegationRow, inputs: &[(String, LiveInput)], complete:
         expires_at: None,
         allowed_actions: actions(live),
         input: None,
+        stopped_run: false,
     }
 }
 
@@ -319,13 +317,10 @@ impl Automations {
         if self.nodes.config.cluster.enabled {
             let ttl = self.nodes.config.cluster.lease_ttl_secs;
             let nodes = list_worker_nodes(self.store.pool(), ttl).await;
-            let recent = Utc::now() - chrono::Duration::hours(OFFLINE_NODE_HOURS);
             let peers = nodes.map_err(|error| anyhow!(error))?.into_iter();
             let peers = peers.filter_map(|node| {
-                let seen = node["last_heartbeat_at"].as_str()?;
-                let seen = DateTime::parse_from_rfc3339(seen).ok()?;
                 let id = node["instance_id"].as_str()?.to_string();
-                (seen > recent && id != local).then_some(id)
+                (id != local).then_some(id)
             });
             let remote = futures::future::join_all(peers.map(|node| async move {
                 let read = tokio::time::timeout(NODE_LIMIT, self.node_inputs(&node)).await;
@@ -357,13 +352,13 @@ impl Automations {
         if input.user_id.is_some() {
             return Ok(known(input.user_id.clone(), None));
         }
-        let Some(origin) = input.origins.first() else {
-            return Ok(None);
-        };
-        if let Some(id) = routine_id(origin) {
+        if let Some(id) = input.origins.iter().find_map(|origin| routine_id(origin)) {
             let requester = self.store.requester(id).await?.unwrap_or_default();
             return Ok(known(requester.user_id, requester.agent_id));
         }
+        let Some(origin) = delegation::delegations_of(&input.origins).next() else {
+            return Ok(None);
+        };
         let user = delegation::requester_user(self.store.pool(), origin).await;
         Ok(known(user.map_err(|error| anyhow!(error))?, None))
     }
@@ -428,7 +423,6 @@ impl Automations {
     pub(crate) async fn list(&self, viewer: &Viewer, filter: &Filter) -> Result<Listing> {
         let pool = self.store.pool();
         let (inputs, sources) = self.inputs().await?;
-        let complete = sources.iter().all(|source| source.status == "ok");
         let agents = load_all_agent_channel_bindings_pg(pool).await?;
         let only = filter.id.as_deref();
         let named = |prefix: &str| only.map(|id| id.strip_prefix(prefix));
@@ -442,7 +436,7 @@ impl Automations {
             let id = named("delegation:").flatten();
             let rows = delegation::delegation_rows(pool, id).await;
             let rows = rows.map_err(|error| anyhow!(error))?.into_iter();
-            let shown = rows.map(|row| delegation_item(row, &inputs, complete));
+            let shown = rows.map(|row| delegation_item(row, &inputs));
             items
                 .extend(shown.filter(|item| only.is_some() || filter.include_ended || item.live()));
         }
@@ -458,8 +452,10 @@ impl Automations {
                 LiveInputKind::QueuedInput => (Kind::QueuedInput, "input", "queued"),
             };
             let id = format!("{tag}:{}:{}", input.channel_id, input.message_id);
-            let parent = parent_id(&input);
-            if only.is_some_and(|only| id != only && parent.as_deref() != Some(only)) {
+            let parents = parent_ids(&input);
+            if only.is_some_and(|only| {
+                stop_key(&id) != stop_key(only) && !parents.iter().any(|parent| parent == only)
+            }) {
                 continue;
             }
             items.push(Item {
@@ -470,13 +466,14 @@ impl Automations {
                 channel_id: Some(input.channel_id.to_string()),
                 requester: self.input_requester(&input).await?,
                 state,
-                parent_id: parent,
+                parent_id: parents.into_iter().next(),
                 target: None,
                 one_shot: false,
                 next_check_at: None,
                 expires_at: None,
                 allowed_actions: actions(true),
                 input: Some((node, input)),
+                stopped_run: false,
             });
         }
         items.retain(|item| {

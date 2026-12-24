@@ -3115,7 +3115,7 @@
   },
   {
     "category": "routines",
-    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
+    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
     "example": {
       "request": {
         "query": {
@@ -3199,7 +3199,7 @@
   },
   {
     "category": "routines",
-    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
+    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
     "example": {
       "request": {
         "body": {

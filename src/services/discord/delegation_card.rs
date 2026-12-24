@@ -4,7 +4,7 @@
 use crate::services::discord::text_reply;
 
 use poise::serenity_prelude as serenity;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::health::HealthRegistry;
 use super::{Data, Error};
@@ -130,24 +130,13 @@ impl DelegationControl for Loopback {
         super::internal_api::get_input_result(agent_id, origin_id).await
     }
 
-    async fn stop(
-        &self,
-        _channel_id: &str,
-        origin_id: &str,
-        _expected_execution_id: Option<&str>,
-    ) -> Result<Value, String> {
+    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         let id = format!("delegation:{origin_id}");
-        let answer = super::internal_api::stop_automation(&id).await?;
-        let results = answer["results"].as_array().into_iter().flatten();
-        let refused = results.clone().find(|r| r["result"] == "failed");
-        let own = results.clone().find(|r| r["id"] == id.as_str());
-        Ok(match (refused, own) {
-            (Some(refused), _) => json!({"turn_status": "refused", "reason": refused["reason"]}),
-            (None, Some(own)) if own["result"] == "already_ended" => {
-                json!({"turn_status": "refused", "reason": "delegation_already_ended"})
-            }
-            (None, Some(own)) => json!({"turn_status": own["result"]}),
-            (None, None) => json!({"turn_status": "refused", "reason": "result_missing"}),
-        })
+        let mut answer = super::internal_api::stop_automation(&id).await?;
+        let results = answer["results"].as_array_mut().into_iter().flatten();
+        let own = results
+            .into_iter()
+            .find(|result| result["id"] == id.as_str());
+        Ok(own.map(Value::take).unwrap_or_default())
     }
 }

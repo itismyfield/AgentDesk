@@ -1,13 +1,17 @@
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::Serialize;
 
-use super::list::{Automations, Filter, Item, Kind, Listing, LiveInput, Viewer};
+use super::list::{
+    Automations, Filter, Item, Kind, Listing, LiveInput, Viewer, parent_ids, stop_key,
+};
+use crate::services::agents::delegation;
 use crate::services::routines::store::RoutineStop;
 
 const ROUNDS: usize = 3;
 const SETTLE: Duration = Duration::from_secs(1);
+const END_UNRECORDED: &str = "delegation_execution_unconfirmed";
 
 pub(crate) enum Scope {
     Item(String),
@@ -31,8 +35,13 @@ pub(crate) struct Outcome {
 struct Outcomes(Vec<Outcome>);
 
 impl Outcomes {
+    fn find(&mut self, id: &str) -> Option<&mut Outcome> {
+        let mut known = self.0.iter_mut();
+        known.find(|outcome| stop_key(&outcome.id) == stop_key(id))
+    }
+
     fn set(&mut self, id: &str, result: &'static str, reason: Option<String>) {
-        match self.0.iter_mut().find(|outcome| outcome.id == id) {
+        match self.find(id) {
             Some(outcome) => (outcome.result, outcome.reason) = (result, reason),
             None => self.0.push(Outcome {
                 id: id.to_string(),
@@ -70,29 +79,35 @@ impl Automations {
             if listing.items.is_empty() {
                 return Ok(None);
             }
-            if listing.items.iter().any(|item| item.id == *id) {
+            if (listing.items.iter()).any(|item| stop_key(&item.id) == stop_key(id)) {
                 outcomes.set(id, "already_ended", None);
             }
         }
         for _ in 0..ROUNDS {
-            listing.items.retain(Item::live);
-            if self.stop_routines(&listing, &mut outcomes).await? {
-                listing = self.targets(&scope, viewer, false).await?;
-                listing.items.retain(Item::live);
-            }
             let kept = kept_by_caller(&listing.items, caller.as_deref());
-            let mut asked = false;
+            if self.close(&listing, &kept, &mut outcomes).await? {
+                listing = self.targets(&scope, viewer, false).await?;
+            }
+            listing.items.retain(Item::live);
+            let kept = kept_by_caller(&listing.items, caller.as_deref());
             listing.items.sort_by_key(|item| item.kind == Kind::Turn);
             for item in listing.items.iter().filter(|item| !kept.contains(&item.id)) {
                 if let Some((node, input)) = &item.input {
-                    asked = true;
                     match control.stop(node, input).await {
-                        Ok(result) => outcomes.set(&item.id, result, None),
+                        Ok(result) => {
+                            outcomes.set(&item.id, result, None);
+                            for parent in parent_ids(input) {
+                                let parent = parent.starts_with("delegation:").then_some(parent);
+                                if let Some(own) = parent.and_then(|id| outcomes.find(&id)) {
+                                    (own.result, own.reason) = (result, None);
+                                }
+                            }
+                        }
                         Err(reason) => outcomes.set(&item.id, "failed", Some(reason)),
                     }
                 }
             }
-            if asked {
+            if listing.items.iter().any(|item| !kept.contains(&item.id)) {
                 tokio::time::sleep(SETTLE).await;
             }
             listing = self.targets(&scope, viewer, false).await?;
@@ -103,27 +118,16 @@ impl Automations {
             }
         }
         let kept = kept_by_caller(&listing.items, caller.as_deref());
-        for outcome in &mut outcomes.0 {
-            let live = listing.items.iter().any(|item| item.id == outcome.id);
-            if outcome.result == "failed" && !live {
-                (outcome.result, outcome.reason) = ("already_ended", None);
-            }
-        }
         for item in &listing.items {
             if kept.contains(&item.id) {
                 outcomes.set(&item.id, "caller_turn", None);
-            } else if !(outcomes.0.iter()).any(|o| o.id == item.id && o.result == "failed") {
-                outcomes.set(&item.id, "unconfirmed", Some("still_running".into()));
+            } else if (outcomes.find(&item.id)).is_none_or(|own| own.result != "failed") {
+                let reason = match item.state {
+                    "unconfirmed" => END_UNRECORDED,
+                    _ => "still_running",
+                };
+                outcomes.set(&item.id, "unconfirmed", Some(reason.into()));
             }
-        }
-        if let Scope::Item(id) = &scope
-            && id.starts_with("delegation:")
-            && let Some(child) = (outcomes.0.iter())
-                .find(|o| o.id != *id && matches!(o.result, "stopped" | "cancelled_before_start"))
-                .map(|o| o.result)
-            && !listing.items.iter().any(|item| item.id == *id)
-        {
-            outcomes.set(id, child, None);
         }
         for source in listing.sources.iter().filter(|s| s.status != "ok") {
             let id = format!("node:{}", source.node);
@@ -132,15 +136,31 @@ impl Automations {
         Ok(Some(outcomes.0))
     }
 
-    async fn stop_routines(&self, listing: &Listing, outcomes: &mut Outcomes) -> Result<bool> {
-        let mut stopped = false;
-        for item in &listing.items {
+    async fn close(
+        &self,
+        listing: &Listing,
+        kept: &[String],
+        outcomes: &mut Outcomes,
+    ) -> Result<bool> {
+        let mut closed = false;
+        for item in listing.items.iter().filter(|item| !kept.contains(&item.id)) {
+            if let Some(origin) = item.id.strip_prefix("delegation:")
+                && item.next_check_at.is_some()
+            {
+                let forgotten = delegation::forget_next_check(self.store.pool(), origin).await;
+                forgotten.map_err(|error| anyhow!(error))?;
+                outcomes.set(&item.id, "unconfirmed", Some(END_UNRECORDED.into()));
+            }
             let Some(id) = item.id.strip_prefix("routine:") else {
                 continue;
             };
-            stopped = true;
+            if !item.live() && !item.stopped_run {
+                continue;
+            }
+            closed = true;
             match self.store.stop_routine(id).await? {
                 RoutineStop::Stopped => outcomes.set(&item.id, "stopped", None),
+                RoutineStop::AlreadyEnded if !item.live() => {}
                 RoutineStop::AlreadyEnded => outcomes.set(&item.id, "already_ended", None),
                 RoutineStop::AdmissionUnsettled => {
                     let reason = Some("input_admission_in_progress".into());
@@ -148,7 +168,7 @@ impl Automations {
                 }
             }
         }
-        Ok(stopped)
+        Ok(closed)
     }
 }
 
