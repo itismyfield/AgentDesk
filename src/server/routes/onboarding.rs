@@ -1,7 +1,7 @@
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, extract::State};
 use serde_json::Value;
 
-use super::{AppState, pg_pool};
+use super::{AppState, pg_pool, respond::Reply};
 use crate::cluster_join::{PostgresTarget, tailnet_url, valid_id};
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
@@ -11,56 +11,55 @@ use serde::Serialize;
 
 pub async fn status(
     state: State<AppState>,
-) -> AppResult<(StatusCode, Json<service::OnboardingConnectionStatus>)> {
+) -> AppResult<Reply<service::OnboardingConnectionStatus>> {
     service::status(&state).await
 }
 
 pub async fn draft_get(
     state: State<AppState>,
-) -> AppResult<(StatusCode, Json<service::OnboardingDraftResponse>)> {
+) -> AppResult<Reply<service::OnboardingDraftResponse>> {
     service::draft_get(&state).await
-}
-
-pub async fn draft_put(
-    body: Json<service::OnboardingDraft>,
-) -> AppResult<(StatusCode, Json<service::OnboardingDraftSavedResponse>)> {
-    service::draft_put(body.0).await
-}
-
-pub async fn draft_delete() -> AppResult<(StatusCode, Json<service::OnboardingDraftDeletedResponse>)>
-{
-    service::draft_delete().await
-}
-
-pub async fn validate_token(
-    body: Json<service::ValidateTokenBody>,
-) -> (StatusCode, Json<service::OnboardingValidateTokenResponse>) {
-    service::validate_token(body.0).await
-}
-
-pub async fn channels_post(
-    body: Json<service::ChannelsBody>,
-) -> AppResult<(StatusCode, Json<service::OnboardingChannelsResponse>)> {
-    service::channels_post(body.0).await
 }
 
 pub async fn complete(
     state: State<AppState>,
     body: Json<service::CompleteBody>,
-) -> (StatusCode, Json<Box<service::OnboardingCompleteResponse>>) {
+) -> Reply<Box<service::OnboardingCompleteResponse>> {
     service::complete(&state, body.0).await
 }
 
+pub async fn draft_put(
+    Json(body): Json<service::OnboardingDraft>,
+) -> AppResult<Reply<service::OnboardingDraftSavedResponse>> {
+    service::draft_put(body).await
+}
+
+pub async fn draft_delete() -> AppResult<Reply<service::OnboardingDraftDeletedResponse>> {
+    service::draft_delete().await
+}
+
+pub async fn validate_token(
+    Json(body): Json<service::ValidateTokenBody>,
+) -> Reply<service::OnboardingValidateTokenResponse> {
+    service::validate_token(body).await
+}
+
+pub async fn channels_post(
+    Json(body): Json<service::ChannelsBody>,
+) -> AppResult<Reply<service::OnboardingChannelsResponse>> {
+    service::channels_post(body).await
+}
+
 pub async fn check_provider(
-    body: Json<service::CheckProviderBody>,
-) -> (StatusCode, Json<service::OnboardingProviderCheckResponse>) {
-    service::check_provider(body.0).await
+    Json(body): Json<service::CheckProviderBody>,
+) -> Reply<service::OnboardingProviderCheckResponse> {
+    service::check_provider(body).await
 }
 
 pub async fn generate_prompt(
-    body: Json<service::GeneratePromptBody>,
-) -> (StatusCode, Json<service::OnboardingPromptResponse>) {
-    service::generate_prompt(body.0).await
+    Json(body): Json<service::GeneratePromptBody>,
+) -> Reply<service::OnboardingPromptResponse> {
+    service::generate_prompt(body).await
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
