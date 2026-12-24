@@ -123,21 +123,8 @@ impl ClaudeTools {
     fn observe_call(&mut self, span: &str, record: &Value, agent: bool) {
         if let Some(existing) = self.calls.get_mut(span) {
             existing.ambiguous = true;
-        } else if !agent {
-            if let Some(origin) = self.other_origins.get_mut(span) {
-                *origin = None;
-            } else if span.len() <= MAX_ORIGIN_ID_BYTES
-                && self.calls.len() + self.other_origins.len() < MAX_AGENTS
-            {
-                let origin = tool_id(&record["uuid"]).filter(|id| id.len() <= MAX_ORIGIN_ID_BYTES);
-                self.other_origins
-                    .insert(span.to_owned(), origin.map(str::to_owned));
-            }
-        } else if self.calls.len() < MAX_AGENTS {
+        } else if agent && self.calls.len() < MAX_AGENTS {
             let duplicate = self.other_origins.remove(span).is_some();
-            if self.calls.len() + self.other_origins.len() == MAX_AGENTS {
-                self.other_origins.pop_last();
-            }
             self.calls.insert(
                 span.into(),
                 AgentCall {
@@ -149,6 +136,12 @@ impl ClaudeTools {
                     conflicting_usage: false,
                 },
             );
+        } else if let Some(origin) = self.other_origins.get_mut(span) {
+            *origin = None;
+        } else if span.len() <= MAX_ORIGIN_ID_BYTES {
+            let origin = tool_id(&record["uuid"]).filter(|id| id.len() <= MAX_ORIGIN_ID_BYTES);
+            self.other_origins
+                .insert(span.to_owned(), origin.map(str::to_owned));
         }
     }
 
