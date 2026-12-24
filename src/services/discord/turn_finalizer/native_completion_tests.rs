@@ -2574,6 +2574,10 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
     };
     let (dispatch, acquires) = acquire_census();
     let pool = &fixture.pool;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('live-agent', 'Live agent')")
+        .execute(pool)
+        .await
+        .unwrap();
     for (index, (case, primary, channel_offset, records)) in [
         ("primary", "primary", 0, true),
         ("alias", "new-primary", 0, true),
@@ -2604,8 +2608,8 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             "{case}"
         );
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3) RETURNING id",
+            "INSERT INTO sessions (session_key, agent_id, provider, status, identity_kind, discord_token_hash, channel_id)
+             VALUES ($1, 'live-agent', 'claude', 'idle', 'discord_channel', $2, $3) RETURNING id",
         )
         .bind(format!("fixture-host:{primary}")).bind(&shared.token_hash)
         .bind((run.channel_id + channel_offset).to_string()).fetch_one(pool).await.unwrap();
@@ -2624,8 +2628,12 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             let registry = crate::services::discord::health::HealthRegistry::new();
             registry.register("claude".into(), shared.clone()).await;
             let live = registry.live_turns(&ProviderKind::Claude, run.channel_id, None);
-            let live = format!("{:?}", live.await);
-            assert_eq!(live.contains(&turn_id), records, "{case}: {live}");
+            let (live, unreadable) = live.await;
+            let shown: Vec<_> = (live.iter())
+                .map(|live| (live.turn.turn_id.as_str(), live.turn.agent_id.as_deref()))
+                .collect();
+            let owned = records.then_some((turn_id.as_str(), Some("live-agent")));
+            assert_eq!(shown, Vec::from_iter(owned), "{case}: {unreadable:?}");
         }
         fixture
             .commit(&owner, &attempt, &f, Some("restored answer"))
@@ -2649,6 +2657,13 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
                 stored.is_some_and(|(body, context)| body.contains("restored answer") && context),
                 "dynamic channel loses its transcript at boot: {case}"
             );
+            let owner: Option<String> =
+                sqlx::query_scalar("SELECT agent_id FROM session_transcripts WHERE turn_id = $1")
+                    .bind(&turn_id)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(owner.as_deref(), Some("live-agent"), "{case}");
         } else {
             assert_eq!(stored, None, "{case}");
         }
