@@ -509,3 +509,5 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 - 단계 4는 600초를 기다린다. 그동안 입력은 사유가 붙은 보류로 남는다.
 - dcserver 재시작은 메모리의 Stop·UserPromptSubmit 훅 증거를 지운다. 그 뒤에는 단계 3·4에 기댄다(`CodexReadyAfterRestart`는 busy 경로가 있어 GREEN이고, 없으면 R1이다).
 - 부팅 직후에는 묶인 source가 없어 첫 입력(herdr)에 축소된 화면 확인이 남는다. Codex가 부팅 시점 훅을 내는 버전이 확인되면 그 훅으로 바꾼다.
+
+<!-- doc-path-refs: removed herdr_cancel.rs input/herdr_cancel.rs -->

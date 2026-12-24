@@ -215,3 +215,5 @@ Entry points. Every one sends at most one key and none reads the screen.
 TLC 1.7.4 on the `CodexStop*` configs: 9 of 9 as expected before the change, 10 of 10 after it, `STEP_RC=0` both times. `InputNativeStop` models who owns the native turn and has no screen input, so it did not change.
 
 Remaining product call of `capture_screen`: `dispatched_sessions/output.rs` through `capture_execution`. It only shows the session screen to a person.
+
+<!-- doc-path-refs: removed codex_tui/input/herdr_cancel.rs -->
