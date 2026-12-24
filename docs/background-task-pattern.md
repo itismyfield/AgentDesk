@@ -24,9 +24,8 @@ completions.
 
 - Background-task completions and other info-only updates are delivered via
   the **notify bot**, never via a bot used to deliver directives.
-- The stream parsers emit `StreamMessage::TaskNotification` for Claude
-  `system/task_notification` events and Codex `background_event` events
-  with a summary.
+- The stream parser emits `StreamMessage::TaskNotification` for Claude
+  `system/task_notification` events with a summary.
 - Agents call the existing `/api/discord/send` endpoint with `bot: "notify"`:
 
   ```bash
@@ -82,7 +81,6 @@ chain so the user can intervene before steps fire.
   same file, around the `mailbox_try_start_turn` call site.
 - Claude task notifications — `parse_stream_message_with_state` in
   `src/services/session_backend/stream_line.rs`
-- Codex background events — `handle_codex_json_line` in `src/services/codex.rs`
 - Notify bot id resolution — `resolve_notify_bot_user_id` in
   `src/services/discord/mod.rs` (delegates to
   `HealthRegistry::utility_bot_user_id("notify")`).
