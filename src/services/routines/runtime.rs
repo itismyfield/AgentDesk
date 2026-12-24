@@ -370,13 +370,7 @@ async fn load_tick_agent_context(
         r#"
         SELECT a.id,
                COALESCE(NULLIF(BTRIM(a.status), ''), 'idle') AS status,
-               (SELECT td2.id
-                  FROM task_dispatches td2
-                  JOIN kanban_cards kc ON kc.latest_dispatch_id = td2.id
-                 WHERE td2.to_agent_id = a.id
-                   AND kc.status = 'in_progress'
-                 ORDER BY td2.created_at DESC NULLS LAST, td2.id DESC
-                 LIMIT 1) AS current_task_id,
+               NULL::TEXT AS current_task_id,
                (SELECT s.thread_channel_id
                   FROM sessions s
                  WHERE s.agent_id = a.id

@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
-const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 3600);
+pub(super) const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Default)]
 pub(super) struct Phase1ChannelOutcome {
@@ -173,45 +173,40 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         phase1_read_through.insert(channel_id, newest.id.get());
     }
 
-    let known_snapshot = mailbox_snapshot(shared, channel_id).await;
-    let (mut known_arms, mut existing_ids) = recovery_known_arms_and_ids(&known_snapshot);
-    let fence = crate::services::discord::queue_io::held_sources::merge_v2_held_sources;
-    fence(shared, channel_id, &mut known_arms, &mut existing_ids).await;
-    let ledger = settled_ledger_consult::read(provider, channel_id);
-    let mut settled_ids = ledger.settle(&known_snapshot, &mut known_arms, &mut existing_ids);
-    settled_ids.extend(shared_delivered_ids);
-    let injected = inject_disposition::scan_view(provider);
-    injected.merge(&mut known_arms, &mut existing_ids);
-    channel_scan.merge_dispatched(&mut known_arms, &mut existing_ids);
-    injected.log_hits(
-        "phase1",
-        channel_id,
-        messages.iter().map(|msg| msg.id.get()),
-    );
-    let consumed = consumed_commands::read(provider, channel_id);
-
-    let (frontier, retry_exhausted, stats, actionable_too_old_count) = recover_messages(
+    let mut progress = recovery::Checkpoint {
+        scan_checkpoint,
+        recovery_after,
+        stats: CatchUpScanStats {
+            returned: messages.len(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let retry_state = recovery::recover_messages(
         context,
         channel_id,
-        retry_state,
-        scan_checkpoint,
-        &messages,
-        MessageEvidence {
-            recovery_after,
-            known_snapshot: &known_snapshot,
-            known_arms: &known_arms,
-            existing_ids: &existing_ids,
-            settled_ids: &settled_ids,
-            consumed: &consumed,
-            allowed_bot_ids: &bots.allowed,
-            command_resolution: bots.command,
-            notify_resolution: bots.notify,
-            command_bot_id: bots.command.user_id(),
-            notify_bot_id: bots.notify.user_id(),
+        &mut channel_scan,
+        bots,
+        recovery::History {
+            scanned: &messages,
+            delivered: shared_delivered_ids,
+            consumed_retry: retry_state,
         },
-        ttl_retired_channels,
+        messages.iter(),
+        recovery::Phase::Checkpoint(&mut progress),
     )
     .await;
+    let recovery::Checkpoint {
+        frontier,
+        retry_exhausted,
+        stats,
+        actionable_too_old_count,
+        ttl_retired,
+        ..
+    } = progress;
+    if ttl_retired {
+        ttl_retired_channels.insert(channel_id);
+    }
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     if stats.recovered > 0 {
@@ -493,393 +488,4 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     }
     messages.sort_by_key(|msg| msg.id.get());
     ControlFlow::Continue(messages)
-}
-
-struct MessageEvidence<'a> {
-    recovery_after: Option<u64>,
-    known_snapshot: &'a ChannelMailboxSnapshot,
-    known_arms: &'a HashMap<u64, RecoveryKnownIdArm>,
-    existing_ids: &'a HashSet<u64>,
-    settled_ids: &'a HashSet<u64>,
-    consumed: &'a consumed_commands::ConsumedCommands,
-    allowed_bot_ids: &'a [u64],
-    command_resolution: health::UtilityBotUserIdResolution,
-    notify_resolution: health::UtilityBotUserIdResolution,
-    command_bot_id: Option<u64>,
-    notify_bot_id: Option<u64>,
-}
-
-// Recover one oldest-first batch without crossing its first unresolved frontier.
-async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
-    context: &SweepContext<'_, A>,
-    channel_id: ChannelId,
-    retry_state: Option<CatchUpRetryState>,
-    scan_checkpoint: Option<u64>,
-    messages: &[serenity::Message],
-    evidence: MessageEvidence<'_>,
-    ttl_retired_channels: &mut HashSet<ChannelId>,
-) -> (SettledFrontier, bool, CatchUpScanStats, usize) {
-    let CatchUpDeps {
-        api, shared, clock, ..
-    } = context.deps;
-    let scan_wall_time = context.scan_wall_time;
-    let scan_instant = context.scan_instant;
-    let current_bot_user_id = context.current_bot_user_id;
-    let phase2_range = retry_state.and_then(|state| state.phase2_range);
-    // Newest id this oldest-first scan durably settled; the first message it
-    // leaves open (un-evidenced duplicate, cap, defer) seals it for the scan.
-    let mut frontier = SettledFrontier::default();
-    let mut retry_exhausted = false;
-    let mut stats = CatchUpScanStats::default();
-    stats.returned = messages.len();
-    // Keep the human-drop warning count separate from all TooOld DLQ records.
-    let mut actionable_too_old_count = 0usize;
-
-    // Codex P2 on #1301: the 50-message fetch can exceed
-    // `MAX_INTERVENTIONS_PER_CHANNEL` (30) on a long restart gap. Without
-    // a cap `enqueue_intervention` would silently supersede older
-    // queued entries while catch-up still advances the checkpoint to the
-    // newest recovered id — meaning the evicted messages are lost. Cap
-    // recovery to the queue's remaining capacity at scan-start; the
-    // overflow stays unrecovered with the OLD checkpoint, so the next
-    // catch-up cycle picks it up from the same `after` cursor.
-    let queue_initial_len = mailbox_snapshot(shared, channel_id)
-        .await
-        .intervention_queue
-        .len();
-    let remaining_capacity = catch_up_remaining_queue_capacity(queue_initial_len);
-    let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
-    let agy = context.deps.provider == &ProviderKind::Antigravity;
-
-    let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
-        shared.pg_pool.as_ref(),
-        messages
-            .iter()
-            .filter_map(adk_runtime::services::remote_agent_mailbox::candidate_message_id)
-            .collect(),
-    )
-    .await;
-    for msg in messages {
-        let remote_id = msg.id.get();
-        match &owned {
-            Ok(ids) if ids.contains(&remote_id) => {
-                stats.record(CatchUpClassification::Duplicate);
-                frontier.settle(remote_id);
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, %channel_id, remote_id, "remote mailbox custody lookup deferred");
-                frontier.seal(remote_id);
-                retry_exhausted |= rearm_catch_up_retry_after_defer(
-                    shared,
-                    channel_id,
-                    frontier.retry_after(scan_checkpoint, remote_id),
-                    retry_state,
-                    clock,
-                )
-                .is_none();
-                break;
-            }
-        }
-        let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
-            msg,
-            current_bot_user_id,
-            shared.known_slash_commands.get(),
-            evidence.allowed_bot_ids,
-            evidence.command_resolution,
-            evidence.notify_resolution,
-        );
-        if let Some(reason) = rejection {
-            use router::TurnMessageRejection::{
-                HumanMention, RegisteredSlash, SelfAuthored, SystemKind,
-            };
-            let outcome = match reason {
-                SystemKind => CatchUpClassification::SystemKind,
-                SelfAuthored => CatchUpClassification::SelfAuthored,
-                HumanMention { .. } | RegisteredSlash => CatchUpClassification::NotAllowed,
-            };
-            frontier.record_skipped(msg.id.get(), outcome, None);
-            stats.record(outcome);
-            continue;
-        }
-        let text = msg.content.trim().to_string();
-        let intervention_text = catch_up_intervention_text(&text);
-        let msg_ts = msg.id.created_at();
-        let age_reference = tenure_gate::credited_reference(
-            shared,
-            catch_up_message_age_reference_time(scan_wall_time, scan_instant, retry_state),
-            *msg_ts,
-        );
-        let age_secs = age_reference.signed_duration_since(*msg_ts).num_seconds();
-        let human = !msg.author.bot
-            && msg.webhook_id.is_none()
-            && !evidence.allowed_bot_ids.contains(&msg.author.id.get())
-            && evidence.command_bot_id != Some(msg.author.id.get())
-            && evidence.notify_bot_id != Some(msg.author.id.get());
-        let held = (human || agy)
-            && evidence
-                .recovery_after
-                .is_some_and(|after| msg.id.get() > after);
-        let max_age = if held {
-            RECOVERY_WINDOW
-        } else if phase2_range.is_some_and(|(first, last)| (first..=last).contains(&msg.id.get())) {
-            context
-                .max_age
-                .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
-        } else {
-            context.max_age
-        };
-        let view = CatchUpMessageView {
-            message_id: msg.id.get(),
-            author_id: msg.author.id.get(),
-            author_is_bot: msg.author.bot,
-            deferred_human_rejection,
-            age_secs,
-            trimmed_text: o_threads::classification_text(&text, msg),
-        };
-        let outcome = match classify_catch_up_message_with_utility_resolution(
-            &view,
-            evidence.existing_ids,
-            evidence.settled_ids,
-            max_age.as_secs() as i64,
-            evidence.allowed_bot_ids,
-            hold_utility_resolution(
-                retry_state.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > max_age.as_secs() as i64,
-                evidence.command_resolution,
-                (view.author_is_bot && view.trimmed_text.starts_with("DISPATCH:"))
-                    .then_some(view.author_id),
-            ),
-            hold_utility_resolution(
-                retry_state.is_some_and(|state| state.hold_expired_at(scan_instant))
-                    && age_secs > max_age.as_secs() as i64,
-                evidence.notify_resolution,
-                None,
-            ),
-            discord_io::author_authorized(shared, msg.author.id.get()).await,
-        ) {
-            CatchUpClassificationDecision::Determinate(outcome) => outcome,
-            CatchUpClassificationDecision::UtilityIdentityUnavailable => {
-                let mid = msg.id.get();
-                frontier.seal(mid);
-                let retry_after = rearm_catch_up_retry_after_defer(
-                    shared,
-                    channel_id,
-                    frontier.retry_after(scan_checkpoint, mid),
-                    retry_state,
-                    clock,
-                );
-                retry_exhausted |= retry_after.is_none();
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(target: "agentdesk::services::discord::catch_up",
-                    channel_id = channel_id.get(),
-                    message_id = mid,
-                    retry_after,
-                    "  [{ts}] 🔁 catch-up: utility bot identity unavailable; preserving checkpoint before ambiguous message"
-                );
-                break;
-            }
-        };
-        let mid = msg.id.get();
-        // A replied command was consumed live; replaying it would prompt the provider.
-        let command =
-            evidence
-                .consumed
-                .evidence(&intervention_text, msg.id, messages, current_bot_user_id);
-        let outcome = match (outcome, command) {
-            (
-                CatchUpClassification::Recover | CatchUpClassification::TooOld,
-                TextCommandEvidence::Consumed,
-            ) => CatchUpClassification::Settled,
-            (CatchUpClassification::Recover, TextCommandEvidence::ReplierUnknown) => {
-                let retry_after = defer_unrecognized_command(&mut frontier, scan_checkpoint, mid);
-                retry_exhausted |= rearm_catch_up_retry_after_defer(
-                    shared,
-                    channel_id,
-                    retry_after,
-                    retry_state,
-                    clock,
-                )
-                .is_none();
-                break;
-            }
-            (outcome, _) => outcome,
-        };
-        // Check the cap before counting a recover so refused work is not tallied.
-        // Keep the checkpoint at the last queued message so newer ids stay retryable.
-        if outcome == CatchUpClassification::Recover && stats.recovered >= remaining_capacity {
-            frontier.seal(mid);
-            let retry_after = frontier.retry_after(scan_checkpoint, mid);
-            let retry_after = arm_catch_up_retry_preserving_prior(
-                shared,
-                channel_id,
-                retry_after,
-                retry_state,
-                clock,
-            );
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(target: "agentdesk::services::discord::catch_up",
-                "  [{ts}] 🔁 catch-up: queue cap reached for channel {}; retry armed after checkpoint {}",
-                channel_id,
-                retry_after
-            );
-            break;
-        }
-        if outcome != CatchUpClassification::Recover {
-            if outcome == CatchUpClassification::TooOld {
-                let notify = match shared
-                    .pg_pool
-                    .as_ref()
-                    .filter(|_| held && human && command != TextCommandEvidence::ReplierUnknown)
-                {
-                    Some(pool) => {
-                        match crate::db::turns::discord_input_recorded(pool, channel_id.get(), mid)
-                            .await
-                        {
-                            Ok(recorded) => !recorded,
-                            Err(error) => {
-                                tracing::warn!(%channel_id, mid, %error, "catch-up: expiry notice evidence unread; preserving checkpoint");
-                                frontier.seal(mid);
-                                arm_catch_up_retry_preserving_prior(
-                                    shared,
-                                    channel_id,
-                                    frontier.retry_after(scan_checkpoint, mid),
-                                    retry_state,
-                                    clock,
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    None => false,
-                };
-                let newly_recorded;
-                let hold_expired =
-                    retry_state.is_some_and(|state| state.hold_expired_at(scan_instant));
-                if hold_expired {
-                    if frontier.retained_barrier(scan_checkpoint, false).is_some() {
-                        frontier.seal(mid);
-                        break;
-                    }
-                    let Some(recorded) =
-                        record_exhausted_hold_expiry(api, shared, retry_state, msg).await
-                    else {
-                        frontier.seal(mid);
-                        break;
-                    };
-                    newly_recorded =
-                        recorded == crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted;
-                    ttl_retired_channels.insert(channel_id);
-                } else {
-                    let recorded = api
-                        .record_too_old_dead_letter(
-                            shared.pg_pool.as_ref(),
-                            crate::db::relay_dead_letter::RelayDeadLetterRecord {
-                                kind: crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD
-                                    .to_string(),
-                                channel_id: channel_id.to_string(),
-                                author_id: Some(msg.author.id.get().to_string()),
-                                message_id: Some(mid.to_string()),
-                                content: text.clone(),
-                                reason: format!(
-                                    "age_secs={age_secs} > max_age_secs={}",
-                                    max_age.as_secs()
-                                ),
-                            },
-                        )
-                        .await;
-                    let Some(recorded) = recorded else {
-                        frontier.seal(mid);
-                        arm_catch_up_retry_preserving_prior(
-                            shared,
-                            channel_id,
-                            frontier.retry_after(scan_checkpoint, mid),
-                            retry_state,
-                            clock,
-                        );
-                        break;
-                    };
-                    newly_recorded =
-                        recorded == crate::db::relay_dead_letter::TooOldRecordOutcome::Inserted;
-                }
-                if newly_recorded {
-                    actionable_too_old_count += 1;
-                    if notify {
-                        api.reply_to_expired(msg, super::restart_notice::expired(agy, 1))
-                            .await;
-                    }
-                }
-            }
-            frontier.record_skipped(mid, outcome, evidence.known_arms.get(&mid).copied());
-            stats.record(outcome);
-            if ttl_retired_channels.contains(&channel_id) {
-                break;
-            }
-            continue;
-        }
-
-        let enqueue = o_threads::enqueue_recovered_message(
-            context,
-            (channel_id, evidence.known_snapshot.claim_observation),
-            msg,
-            &intervention_text,
-            (evidence.allowed_bot_ids, evidence.command_resolution),
-            noticed.contains(&mid),
-            evidence.consumed,
-        )
-        .await;
-        match classify_phase2_enqueue_commit(&enqueue) {
-            Phase2EnqueueCommit::Accepted => {
-                stats.record(CatchUpClassification::Recover);
-                api.cleanup_recovered_catch_up_hourglass(shared, msg);
-                frontier.settle(mid);
-            }
-            // Only the active-turn refusal is dispatch evidence (#6035); the rest seal.
-            commit @ (Phase2EnqueueCommit::DuplicateActiveTurn
-            | Phase2EnqueueCommit::DuplicateQueued
-            | Phase2EnqueueCommit::NotYetEvidenced) => {
-                stats.record(CatchUpClassification::Duplicate);
-                frontier.record_duplicate_commit(mid, commit);
-            }
-            Phase2EnqueueCommit::LastItemDedup => {
-                let snapshot = mailbox_snapshot(shared, channel_id).await;
-                if catch_up_last_item_dedup_is_checkpoint_safe(
-                    snapshot.intervention_queue.last(),
-                    msg.id,
-                ) {
-                    stats.record(CatchUpClassification::Duplicate);
-                    frontier.settle(mid);
-                } else {
-                    log_catch_up_enqueue_not_accepted("phase1", channel_id, msg.id, &enqueue);
-                    frontier.seal(mid);
-                    let retry_after = frontier.retry_after(scan_checkpoint, mid);
-                    retry_exhausted |= rearm_catch_up_retry_after_defer(
-                        shared,
-                        channel_id,
-                        retry_after,
-                        retry_state,
-                        clock,
-                    )
-                    .is_none();
-                    break;
-                }
-            }
-            Phase2EnqueueCommit::Deferred => {
-                log_catch_up_enqueue_not_accepted("phase1", channel_id, msg.id, &enqueue);
-                frontier.seal(mid);
-                let retry_after = frontier.retry_after(scan_checkpoint, mid);
-                retry_exhausted |= rearm_catch_up_retry_after_defer(
-                    shared,
-                    channel_id,
-                    retry_after,
-                    retry_state,
-                    clock,
-                )
-                .is_none();
-                break;
-            }
-        }
-    }
-    (frontier, retry_exhausted, stats, actionable_too_old_count)
 }

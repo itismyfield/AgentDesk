@@ -392,97 +392,15 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
 
 #[tokio::test]
 async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    for statement in [
-        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7)",
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-old', 'card-7', 'implementation', 'completed', NOW() - INTERVAL '1 hour'),
-                ('d-new', 'card-7', 'review', 'dispatched', NOW())",
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
-        "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
-         VALUES ('entry-1', 'run-1', 'card-7', 'dispatched')",
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-7', 'turn_active', 'd-new', NOW())",
-    ] {
-        sqlx::query(statement)
-            .execute(&pool)
-            .await
-            .expect("seed live status");
-    }
-    let mut document = input();
-    document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
-    document.nodes[1].issue_url = Some("https://github.com/owner/repo/issues/8".into());
-    let campaign = create(&pool, "live".into(), document)
-        .await
-        .expect("create");
+    use crate::db::{agent_read, test_postgres_db::relation_scans};
+    use sqlx::Row;
 
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status");
-    let nodes = &live["live"];
-    assert_eq!(nodes.len(), 1, "issue 8 has no card");
-    let status = &nodes["implement"];
-    let session_id: String =
-        sqlx::query_scalar("SELECT id::TEXT FROM sessions WHERE session_key = 'session-7'")
-            .fetch_one(&pool)
-            .await
-            .expect("session id");
-    assert_eq!(
-        NodeLiveStatus {
-            session_seen_at: None,
-            working_session_seen_at: None,
-            ..status.clone()
-        },
-        NodeLiveStatus {
-            card_id: "card-7".into(),
-            card_status: "in_progress".into(),
-            dispatch_id: Some("d-new".into()),
-            dispatch_type: Some("review".into()),
-            dispatch_status: Some("dispatched".into()),
-            session_status: Some("turn_active".into()),
-            session_seen_at: None,
-            working_dispatch_id: Some("d-new".into()),
-            working_dispatch_type: Some("review".into()),
-            working_session_id: Some(session_id),
-            working_session_status: Some("turn_active".into()),
-            working_session_seen_at: None,
-            running: true,
-            queue_status: Some("dispatched".into()),
-        }
-    );
-    assert!(status.session_seen_at.is_some());
-    assert_eq!(status.working_session_seen_at, status.session_seen_at);
-
-    // A dispatched row whose session went quiet is not running work.
-    sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '1 hour'")
-        .execute(&pool)
-        .await
-        .expect("age heartbeat");
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status");
-    assert!(!live["live"]["implement"].running);
-    assert_eq!(
-        get(&pool, "live").await.expect("ledger").revision,
-        campaign.revision
-    );
-    pool.close().await;
-    fixture.drop().await;
-}
-
-#[tokio::test]
-async fn postgres_live_status_scans_empty_dispatch_and_queue_once_pg() {
-    use crate::db::test_postgres_db::relation_scans;
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate_with_max_connections(1).await;
     for statement in [
+        "INSERT INTO agents(id,name) VALUES ('agent-1','One')",
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7),
-                ('card-8', 'Eight', 'in_progress', 'Owner/Repo', 8)",
-        "ANALYZE task_dispatches, sessions, kanban_cards, auto_queue_entries",
+         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7)",
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
@@ -490,161 +408,69 @@ async fn postgres_live_status_scans_empty_dispatch_and_queue_once_pg() {
     document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
     document.nodes[1].issue_url = Some("https://github.com/owner/repo/issues/8".into());
     let campaign = create(&pool, "live".into(), document).await.unwrap();
-
     let tables = ["task_dispatches", "auto_queue_entries"];
-    let before = relation_scans(&pool, tables).await;
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .unwrap();
-    let after = relation_scans(&pool, tables).await;
-    for ((table, old), new) in tables.into_iter().zip(before).zip(after) {
-        assert!(new - old <= 1, "{table}: more than one empty-table probe");
-    }
-    let nodes = &live["live"];
-    assert_eq!(nodes.len(), 2);
-    for node in nodes.values() {
-        assert_eq!(node.dispatch_id, None);
-        assert!(!node.running);
-        assert_eq!(node.working_dispatch_id, None);
-        assert_eq!(node.queue_status, None);
-    }
-
-    for statement in [
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
-        "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
-         VALUES ('entry-1', 'run-1', 'card-7', 'pending')",
-    ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
-    }
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .unwrap();
-    assert_eq!(
-        live["live"]["implement"].queue_status.as_deref(),
-        Some("pending")
-    );
-    assert_eq!(live["live"]["implement"].dispatch_id, None);
-    assert_eq!(live["live"]["review"].queue_status, None);
-    pool.close().await;
-    fixture.drop().await;
-}
-
-async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_session_status: &str) {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    for statement in [
-        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-7', 'Seven', 'in_progress', 'Owner/Repo', 7)",
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-working', 'card-7', 'implementation', 'dispatched', NOW() - INTERVAL '1 hour'),
-                ('d-stale', 'card-7', 'review', 'dispatched', NOW() - INTERVAL '30 minutes'),
-                ('d-unseen', 'card-7', 'review-decision', 'dispatched', NOW() - INTERVAL '20 minutes')",
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-stale', 'turn_active', 'd-stale', NOW() - INTERVAL '1 hour'),
-                ('session-unseen', 'turn_active', 'd-unseen', NULL)",
-    ] {
-        sqlx::query(statement)
-            .execute(&pool)
+    for populated in [false, true] {
+        if populated {
+            for statement in [
+                "INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, dispatch_type, status, created_at)
+                 VALUES ('d-new', 'card-7', 'agent-1', 'review', 'dispatched', NOW())",
+                "UPDATE kanban_cards SET latest_dispatch_id = 'd-new' WHERE id = 'card-7'",
+                "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
+                 VALUES ('run-1', 'Owner/Repo', 'agent-1', 'active')",
+                "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, status)
+                 VALUES ('entry-1', 'run-1', 'card-7', 'dispatched')",
+                "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
+                 VALUES ('session-7', 'turn_active', 'd-new', NOW())",
+            ] {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
+        }
+        let before = relation_scans(&pool, tables).await;
+        let live = live_status(&pool, std::slice::from_ref(&campaign))
             .await
-            .expect("seed older worker");
+            .unwrap();
+        let rows = agent_read::list_agent_rows(&pool).await.unwrap();
+        let detail = agent_read::load_agent_row(&pool, "agent-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let after = relation_scans(&pool, tables).await;
+        assert_eq!(
+            after, before,
+            "{tables:?} scanned with populated={populated}"
+        );
+        assert_eq!(rows.len(), 1);
+        for row in [&rows[0], &detail] {
+            assert_eq!(row.get::<Option<String>, _>("current_task"), None);
+        }
+        let nodes = &live["live"];
+        assert_eq!(nodes.len(), 1, "issue 8 has no card");
+        assert_eq!(
+            nodes["implement"],
+            NodeLiveStatus {
+                card_id: "card-7".into(),
+                card_status: "in_progress".into(),
+                dispatch_id: None,
+                dispatch_type: None,
+                dispatch_status: None,
+                session_status: None,
+                session_seen_at: None,
+                working_dispatch_id: None,
+                working_dispatch_type: None,
+                working_session_id: None,
+                working_session_status: None,
+                working_session_seen_at: None,
+                running: false,
+                queue_status: None,
+            }
+        );
     }
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status, created_at)
-         VALUES ('d-sidecar', 'card-7', 'consultation', $1, NOW())",
-    )
-    .bind(sidecar_status)
-    .execute(&pool)
-    .await
-    .expect("seed latest sidecar");
-    let working_session_id: String = sqlx::query_scalar(
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-working', $1, 'd-working', NOW() - INTERVAL '1 second')
-         RETURNING id::TEXT",
-    )
-    .bind(working_session_status)
-    .fetch_one(&pool)
-    .await
-    .expect("seed working session");
-    // A fresh session cannot make a pending or completed sidecar count as work.
-    sqlx::query(
-        "INSERT INTO sessions (session_key, status, active_dispatch_id, last_heartbeat)
-         VALUES ('session-sidecar', 'turn_active', 'd-sidecar', NOW()),
-                ('session-idle', 'idle', 'd-working', NOW())",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed sidecar session");
-    let mut document = input();
-    document.nodes[0].status = NodeStatus::Pending;
-    document.nodes[0].issue_url = Some("https://github.com/owner/repo/issues/7".into());
-    let campaign = create(&pool, "live-sidecar".into(), document)
-        .await
-        .expect("create");
-    assert_eq!(campaign.nodes[0].input.status, NodeStatus::Pending);
-
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status with sidecar");
-    let status = &live["live-sidecar"]["implement"];
-    assert!(status.running);
-    assert_eq!(status.dispatch_id.as_deref(), Some("d-sidecar"));
-    assert_eq!(status.dispatch_type.as_deref(), Some("consultation"));
-    assert_eq!(status.dispatch_status.as_deref(), Some(sidecar_status));
-    assert_eq!(status.session_status.as_deref(), Some("turn_active"));
-    assert!(status.session_seen_at.is_some());
-    assert_eq!(status.working_dispatch_id.as_deref(), Some("d-working"));
     assert_eq!(
-        status.working_dispatch_type.as_deref(),
-        Some("implementation")
-    );
-    assert_eq!(
-        status.working_session_id.as_deref(),
-        Some(working_session_id.as_str())
-    );
-    assert_eq!(
-        status.working_session_status.as_deref(),
-        Some(working_session_status)
-    );
-    assert!(status.working_session_seen_at.is_some());
-
-    // Once the only working session goes stale, the other rows must not keep it running.
-    sqlx::query(
-        "UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '1 hour'
-         WHERE session_key = 'session-working'",
-    )
-    .execute(&pool)
-    .await
-    .expect("age working heartbeat");
-    let live = live_status(&pool, std::slice::from_ref(&campaign))
-        .await
-        .expect("live status without a worker");
-    let status = &live["live-sidecar"]["implement"];
-    assert!(!status.running);
-    assert_eq!(status.dispatch_id.as_deref(), Some("d-sidecar"));
-    assert_eq!(status.dispatch_status.as_deref(), Some(sidecar_status));
-    assert_eq!(status.working_dispatch_id, None);
-    assert_eq!(status.working_dispatch_type, None);
-    assert_eq!(status.working_session_id, None);
-    assert_eq!(status.working_session_status, None);
-    assert_eq!(status.working_session_seen_at, None);
-    assert_eq!(
-        serde_json::to_value(get(&pool, "live-sidecar").await.expect("ledger")).unwrap(),
-        serde_json::to_value(&campaign).unwrap()
-    );
-    assert_eq!(
-        history(&pool, "live-sidecar").await.expect("history").len(),
-        1
+        get(&pool, "live").await.unwrap().revision,
+        campaign.revision
     );
     pool.close().await;
     fixture.drop().await;
-}
-
-#[tokio::test]
-async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg() {
-    for (sidecar, worker) in [("pending", "turn_active"), ("completed", "awaiting_bg")] {
-        assert_live_status_keeps_older_worker(sidecar, worker).await;
-    }
 }
 
 #[tokio::test]

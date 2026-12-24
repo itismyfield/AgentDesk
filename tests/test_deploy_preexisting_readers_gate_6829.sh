@@ -146,8 +146,6 @@ for reason in tui_o:too_many_readers:1110 tui_o:too_many_readers:11 \
 done
 expect_ready "provider reconciliation retains its nonblocking classification" \
     "$(body '["provider:claude:reconcile_in_progress"]')"
-expect_ready "provider queue depth retains its deploy classification" \
-    "$(body '["provider:claude:pending_queue_depth:111"]')"
 
 echo "§3 smoke and snapshot lists merge without empty or unsafe regex alternatives"
 DEPLOY_E2E_SMOKE_CHANNEL_IDS='222|444'

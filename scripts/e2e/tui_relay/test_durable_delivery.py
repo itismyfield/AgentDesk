@@ -409,6 +409,21 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         self.assertEqual(result["status"], "unevaluable", result)
         self.assertIn("E2E cell lease is not held by this probe", result["reasons"])
 
+    def test_explicit_foreign_session_does_not_alias_target_workspace(self):
+        mailbox = {"provider":"claude","channel_id":"99","agent_turn_status":"idle","queue_holds_input":False}
+        for channel, provider, blocked in (("100","claude",False),("99","codex",False),
+                                           ("99","claude",True),(None,"claude",True)):
+            row = {"channel_id":channel,"provider":provider,
+                   "session_key":driver.cell_workspace_substring("claude-pipe"),"status":"active"}
+            with self.subTest(channel=channel,provider=provider), tempfile.TemporaryDirectory() as root, \
+                    patch.object(driver,"_read_api_json",side_effect=[(200,{"cluster_standby":False}),(200,{"sessions":[row]})]), \
+                    patch.object(driver,"_read_health_detail",return_value={"mailboxes":[mailbox]}), \
+                    patch.object(driver,"_runtime_queue_violations",return_value=[]), \
+                    patch.object(driver.lease,"_read_lease",return_value={"run_id":"fixture"}):
+                result = driver.durable_probe_safety_gate(base_url="http://offline.invalid",cell="claude-pipe",
+                    channel_id="99",runtime_root=Path(root),lease_run_id="fixture")
+                self.assertEqual(result["status"],"unevaluable" if blocked else "idle",result)
+
     def test_idle_gate_pass_never_enters_reset_for_durable_probe(self):
         with tempfile.TemporaryDirectory() as root, patch.object(
             driver,
