@@ -398,7 +398,6 @@ pub async fn mark_failed_post_accept(
     .await
 }
 
-/// Each row commits independently; an error can leave earlier rows rearmed.
 pub async fn sweep_stale_pre_accept_claims(
     pool: &PgPool,
     stale_after_secs: i64,
