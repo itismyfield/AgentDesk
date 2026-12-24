@@ -1014,7 +1014,7 @@ mod native_redesign_red {
         let previous = r3_boot(&root, &singleton, &pool, 1);
         let (a, id, key, turn) = bound_fixture(&previous, &dir, channel(0)).await;
         r3_keyed(&previous, channel(0), &id, &key).await;
-        drop(previous);
+        stop_shared(previous).await;
         let shared = r3_boot(&root, &singleton, &pool, 2);
         r3_channel(&shared, channel(0)).await;
         let mut wakes = subscribe_turn_completion_events(&shared);
@@ -1612,7 +1612,7 @@ mod native_redesign_red {
         db.drop().await;
     }
 
-    async fn stop_shared(shared: Arc<SharedData>) {
+    pub(super) async fn stop_shared(shared: Arc<SharedData>) {
         let running = Arc::downgrade(&shared);
         drop(shared);
         let ended = async {
@@ -1995,7 +1995,7 @@ mod native_redesign_red {
         assert!(old.lock().await.settlement().input_not_sent(b + 1));
         drop(old);
 
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 2);
         let (interrupted, _) =
             r3_reserve(&shared, b, "interrupted-handoff", &successor, false, false).await;
@@ -2070,7 +2070,7 @@ mod native_redesign_red {
             assert!(after.source_route(&physical).is_none());
             assert!(after.settlement().native_retry_pending());
         }
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 3);
         {
             let owner = r3_channel(&shared, b).await;
@@ -2106,7 +2106,7 @@ mod native_redesign_red {
             .unwrap();
         r3_keyed(&shared, b, &right, &right_key).await;
 
-        drop(shared);
+        stop_shared(shared).await;
         shared = r3_boot(&root, &singleton, &pool, 4);
         let right_owner = r3_channel(&shared, b).await;
         let ticket = right_owner.lock().await.native_ticket(&right).unwrap();
@@ -2283,7 +2283,7 @@ mod native_redesign_red {
         }
         drop(right_owner);
         drop(a_owner);
-        drop(shared);
+        stop_shared(shared).await;
         let shared = r3_boot(&root, &singleton, &pool, 5);
         assert!(matches!(
             make_port(&shared, b + 1000).inner.notice_owner(
@@ -2459,7 +2459,9 @@ mod renumber {
     }
 
     async fn verified_device_refresh(restart: bool) {
-        use super::native_redesign_red::{bound_fixture, r3_boot, r3_channel, r3_keyed, r3_poll};
+        use super::native_redesign_red::{
+            bound_fixture, r3_boot, r3_channel, r3_keyed, r3_poll, stop_shared,
+        };
         use crate::services::turn_orchestrator::native_settlement::{
             AttemptPhase, Disposition as DurableDisposition,
         };
@@ -2499,7 +2501,7 @@ mod renumber {
         let old_cursor = capture.writer.store().cursor(&old).unwrap().clone();
         if restart {
             drop(capture);
-            drop(shared);
+            stop_shared(shared).await;
             shared = r3_boot(&root, &singleton, &pool, 2);
             capture = SupplyCapture::resume_at_dev(
                 &f,
