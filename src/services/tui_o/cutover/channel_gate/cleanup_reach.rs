@@ -20,8 +20,8 @@ pub fn cleanup_reach(channel: u64) -> CleanupReach {
         };
         let peeked = BodyClaim::new(channel, snapshot.kind(channel)).quiet_peek(Some(snapshot));
         match peeked {
-            Ok(peeked) if peeked.owned => CleanupReach::O,
-            Ok(_) | Err(IdentityError::UnselectedTui | IdentityError::MissingSnapshot) => {
+            Ok(true) => CleanupReach::O,
+            Ok(false) | Err(IdentityError::UnselectedTui | IdentityError::MissingSnapshot) => {
                 CleanupReach::Legacy
             }
             Err(_) => CleanupReach::Unknown,

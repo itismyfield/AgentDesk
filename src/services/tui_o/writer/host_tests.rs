@@ -215,7 +215,7 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
         let _boot = test_override::force_boot(boot);
         if !registered {
             assert_eq!(
-                cutover::o_owns_tui_output_for_channel(CHANNEL, None),
+                cutover::peek_o_owns_tui_output_for_channel(CHANNEL, None),
                 Ok(true)
             );
             assert_eq!(
@@ -224,7 +224,7 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
             );
         }
         assert_eq!(
-            cutover::o_owns_tui_output_for_channel(CHANNEL, Some(ClaudeTui)),
+            cutover::peek_o_owns_tui_output_for_channel(CHANNEL, Some(ClaudeTui)),
             Ok(true)
         );
         let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));

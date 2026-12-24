@@ -70,7 +70,6 @@ pub struct CancelTurnSessionInfo {
     pub match_rank: i64,
 }
 
-/// Narrow state needed by session-control callers outside HTTP route handlers.
 #[derive(Clone)]
 pub struct ForwardCallerContext {
     pub pg_pool: Option<PgPool>,
@@ -1114,7 +1113,6 @@ mod tests {
         assert!(followed.is_err(), "{operation} followed the redirect");
     }
 
-    /// Every session forwarder, named by the operation it reports.
     const FORWARDERS: [&str; 4] = [
         "force-kill",
         "idle-cleanup",
@@ -1122,7 +1120,6 @@ mod tests {
         "cancel-turn",
     ];
 
-    /// Upper bound for one forwarded request/response exchange on loopback.
     const EXCHANGE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
     async fn call_forwarder(
@@ -1157,7 +1154,6 @@ mod tests {
         }
     }
 
-    /// Accepts one request, answers `{"ok":true}`, and returns the lowercased request head.
     async fn answer_one_request(listener: tokio::net::TcpListener) -> String {
         let (mut socket, _) = listener.accept().await.expect("accept forwarded request");
         let mut request = Vec::new();
@@ -1348,7 +1344,6 @@ mod tests {
         ));
     }
 
-    // PostgreSQL cases below pin sessions.instance_id as cancel authority.
     async fn insert_cancel_owner_fixture(
         pool: &sqlx::PgPool,
         session_key: &str,

@@ -433,8 +433,6 @@ fn ipv6_is_allowed(address: Ipv6Addr, allow_private: bool) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod loopback_seam {
-    //! One exact loopback socket the registering thread treats as an operator-allowed private
-    //! address, so a test can forward to an owner server on 127.0.0.1; consent checks still apply.
 
     use std::cell::Cell;
     use std::net::SocketAddr;
@@ -443,10 +441,8 @@ pub mod loopback_seam {
         static ADMITTED: Cell<Option<SocketAddr>> = const { Cell::new(None) };
     }
 
-    /// The registration; dropping it restores the address policy on its thread.
     pub struct LoopbackGuard(());
 
-    /// Admits loopback `address` on this thread only; registering a second one panics.
     pub fn allow_loopback_for_test(address: SocketAddr) -> LoopbackGuard {
         assert!(
             address.ip().is_loopback(),
@@ -471,12 +467,10 @@ pub mod loopback_seam {
         ADMITTED.with(Cell::get) == Some(address)
     }
 
-    /// The registered socket passes only where private addresses are allowed.
     pub(super) fn admits(address: SocketAddr, allow_private: bool) -> bool {
         allow_private && registered(address)
     }
 
-    /// `pinned` without the registered socket, which counts as a configured private address.
     pub(super) fn unregistered(pinned: &[SocketAddr]) -> Vec<SocketAddr> {
         let unregistered = |address: &&SocketAddr| !registered(**address);
         pinned.iter().filter(unregistered).copied().collect()
