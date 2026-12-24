@@ -16,8 +16,6 @@ const summary = {
   dashboard_required: true,
   degraded: false,
   degraded_reasons: [],
-  expired_relay_ledgers: [],
-  idle_unobserved_relays: [],
   startup_status: "doctor_passed",
   startup_degraded: false,
   startup_degraded_reasons: [],

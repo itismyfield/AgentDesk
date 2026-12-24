@@ -30,8 +30,6 @@ pub(super) struct PublicHealthSummary {
     pub(super) dashboard_required: Option<bool>,
     pub(super) degraded: bool,
     pub(super) degraded_reasons: Vec<Value>,
-    pub(super) expired_relay_ledgers: Vec<String>,
-    pub(super) idle_unobserved_relays: Vec<String>,
     #[cfg_attr(test, ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) delivery_record_rollout: Option<Value>,

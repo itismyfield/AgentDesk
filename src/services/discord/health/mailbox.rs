@@ -12,11 +12,6 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 
 use super::HealthRegistry;
-// #5071 T4-B6: `health::reachability` is `#[cfg(unix)]`, so every item this file
-// takes from it — the `RelayVerdictReport` import and the field typed by it — is
-// gated the same way. Windows keeps the pre-B6 entry, which had no such field.
-#[cfg(unix)]
-use super::reachability::composite::RelayVerdictReport;
 use super::recovery::ProviderMailboxState;
 
 #[derive(Debug, Serialize)]
@@ -34,11 +29,6 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) active_user_message_id: Option<u64>,
     pub(super) agent_turn_status: &'static str,
     pub(super) watcher_attached: bool,
-    /// #5071 T4-B6 (4987 §4.4): the composed relay verdict for this channel.
-    /// Published in both `RelayVerdictSource` modes; its
-    /// `governs_health_polarity` field says whether it also decided anything.
-    #[cfg(unix)]
-    pub(super) reachability: RelayVerdictReport,
     /// #5071 relay-tail S1 (I-4): which witnesses produced this channel's
     /// frontier reading, and which E2 hypothesis the pair is consistent with.
     /// Published beside the relay-health snapshot rather than inside it: this
