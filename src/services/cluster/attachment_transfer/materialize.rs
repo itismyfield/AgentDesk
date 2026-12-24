@@ -1,4 +1,3 @@
-//! Files live for the actual provider invocation, not the queue-delivery tick.
 use super::uploads::Upload;
 
 #[derive(Debug)]
@@ -21,7 +20,6 @@ impl MaterializedUploads {
         !self.files.is_empty()
     }
 
-    /// Copies private bundle files into an existing upload retention policy, keeping local records.
     pub fn copy_into(self, directory: &std::path::Path) -> Result<Vec<String>, String> {
         let Self {
             mut records,
@@ -161,8 +159,6 @@ pub async fn prepare(
                         .parse::<u64>()
                         .map_err(|_| "invalid attachment channel")?;
                     for entry in &bundle.entries {
-                        // No client-controlled component enters a path. Retain only
-                        // a short alphanumeric extension for image/tool detection.
                         let extension = entry
                             .filename
                             .rsplit_once('.')

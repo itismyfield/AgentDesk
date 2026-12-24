@@ -1,55 +1,8 @@
-//! `RelayProducerRegistry` — global lookup table mapping a tmux session name
-//! to the producer-side handle of its supervisor-owned [`StreamRelay`].
-//!
-//! Epic #2285 / E5 (issue #2412). E3 (#2408) shipped the supervisor that
-//! owns one [`super::stream_relay::StreamRelayHandle`] per matched session,
-//! and E4 (#2411/#2346) wires the sink side through Discord delivery. The
-//! missing piece before E5 was giving the **production tmux frame producer**
-//! (`services::discord::tmux_watcher`) a way to push frames into those relays:
-//! `StreamRelayHandle` owns a `JoinHandle` and cannot be cloned, and the
-//! supervisor's `ActiveRelays` map is private to the supervisor loop.
-//!
-//! This registry resolves that — the supervisor registers a clonable
-//! [`RelayProducer`] for each spawned relay, and the tmux watcher does a
-//! cheap `O(1)` lookup keyed by `tmux_session_name` to forward the bytes it
-//! just read off disk into the supervisor-owned relay pipeline.
-//!
-//! # Why a side registry rather than inverting the dataflow
-//!
-//! The supervisor-owns-the-tmux-read refactor (issue's design option B) is a
-//! much bigger surface change — it requires moving file tailing, offset
-//! bookkeeping, pause/resume gating, and TUI completion gating out of the
-//! per-turn watcher. E5's contract is more modest: keep the existing tmux
-//! consumer in place, but **also** mirror its output into the
-//! supervisor-owned relay so session-bound sinks can consume the same stream.
-//! Production now uses that relay for Discord terminal delivery when inflight
-//! metadata marks the session-bound relay as the delivery owner.
-//!
-//! # Concurrency
-//!
-//! The map sits behind a `RwLock`; reads (one per tmux read chunk on a hot
-//! path) dominate writes (only on session add / remove). The tmux watcher
-//! holds the read lock for the duration of a single `get_producer` call —
-//! `RelayProducer` itself is cheap to clone (a handful of `Arc`s) so we
-//! release the lock before issuing `try_send_frame`.
-//!
-//! # Lifetime
-//!
-//! The supervisor registers a producer in [`Self::register`] before storing
-//! the corresponding `StreamRelayHandle` in its `ActiveRelays` map; it
-//! deregisters via [`Self::deregister`] **before** awaiting the relay's
-//! shutdown so an in-flight `try_send_frame` either sees a still-live
-//! producer (frame queued and drained during shutdown) or `None` (producer
-//! gone — the watcher silently drops the frame, no panic).
-
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use super::stream_relay::RelayProducer;
 
-/// Process-wide registry mapping `tmux_session_name -> RelayProducer`. There
-/// is exactly one instance, populated by the [`WatcherSupervisor`] running on
-/// this node. Other modules access it via [`global_relay_producer_registry`].
 #[derive(Default)]
 pub struct RelayProducerRegistry {
     by_session: RwLock<HashMap<String, RelayProducer>>,
@@ -60,19 +13,12 @@ impl RelayProducerRegistry {
         Self::default()
     }
 
-    /// Register a producer under the given tmux session name. Overwrites any
-    /// previous entry — the supervisor's `Updated` path tears down the old
-    /// relay before spawning the replacement, so an overlap window only
-    /// exists if the supervisor's `apply_change` ordering is broken (which
-    /// would already be a bug elsewhere).
     pub fn register(&self, session_name: String, producer: RelayProducer) {
         if let Ok(mut guard) = self.by_session.write() {
             guard.insert(session_name, producer);
         }
     }
 
-    /// Remove a producer. Returns whether an entry existed — useful for
-    /// supervisor logging on the teardown path.
     pub fn deregister(&self, session_name: &str) -> bool {
         if let Ok(mut guard) = self.by_session.write() {
             guard.remove(session_name).is_some()
@@ -81,10 +27,6 @@ impl RelayProducerRegistry {
         }
     }
 
-    /// Cheap clone of the producer for the given session, if registered.
-    /// Returns `None` when the session has no live relay (e.g. flag is off,
-    /// the relay was torn down, or this node never matched the session) so
-    /// callers can no-op without erroring.
     pub fn get_producer(&self, session_name: &str) -> Option<RelayProducer> {
         self.by_session
             .read()
@@ -92,10 +34,6 @@ impl RelayProducerRegistry {
             .and_then(|guard| guard.get(session_name).cloned())
     }
 
-    /// Return a registered producer only if its relay is still alive. Shutdown
-    /// producer clones can outlive supervisor teardown; using this gate for
-    /// ownership decisions prevents new turns from being stamped
-    /// `SessionBoundRelay` when no producer can commit them.
     pub fn get_live_producer(&self, session_name: &str) -> Option<RelayProducer> {
         let producer = self.get_producer(session_name)?;
         if producer.is_alive() {
@@ -112,7 +50,6 @@ impl RelayProducerRegistry {
         None
     }
 
-    /// Number of currently-registered producers. Test-only convenience.
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_session.read().map(|guard| guard.len()).unwrap_or(0)
@@ -121,8 +58,6 @@ impl RelayProducerRegistry {
 
 static GLOBAL: OnceLock<Arc<RelayProducerRegistry>> = OnceLock::new();
 
-/// Returns the process-wide registry. Idempotent — first call initializes,
-/// subsequent calls return the same `Arc`. Safe to call from any worker.
 pub fn global_relay_producer_registry() -> Arc<RelayProducerRegistry> {
     GLOBAL
         .get_or_init(|| Arc::new(RelayProducerRegistry::new()))

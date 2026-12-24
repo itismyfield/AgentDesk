@@ -1,4 +1,3 @@
-//! One hard capability contract shared by dispatch and human intake.
 use serde_json::Value;
 
 pub use crate::domain::cluster_policy::ExecutionRequirements;

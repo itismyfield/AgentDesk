@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn compressed_memory_counts_as_used_without_zeroing_available() {
-    // vm_stat on a 48 GiB M4 Pro: 21.5 GB in the compressor exceeded
-    // free + inactive + purgeable, which sysinfo's formula turns into 0 B.
     let pages = memory::VmPages {
         internal: 830_977,
         purgeable: 23,

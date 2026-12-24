@@ -49,7 +49,6 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
             .contains("different bytes")
     );
 
-    // The durable queue survives a process restart using only typed references.
     let encoded = serde_json::to_vec(&vec![Upload::Bundle(reference.clone())]).unwrap();
     let restored: uploads::PendingUploads = serde_json::from_slice(&encoded).unwrap();
     let materialized = materialize::prepare(&restored, Some(&pool)).await.unwrap();

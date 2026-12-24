@@ -114,14 +114,6 @@ impl Pending {
         else {
             return Outcome::Pending;
         };
-        if !self
-            .target
-            .0
-            .capture_ansi(-80)
-            .is_some_and(|capture| super::control_composer_clear(&capture))
-        {
-            return Outcome::Pending;
-        }
         let reservation = super::reserve(proof);
         if reservation
             .as_ref()
@@ -142,12 +134,8 @@ impl Pending {
             pane: &self.target.0,
             current: &current,
         };
-        match host_input::run_plan(
-            &host,
-            &gate,
-            &[input::TuiInputAction::Literal("/compact".into())],
-            None,
-        ) {
+        let plan = input::TuiInputAction::command("/compact");
+        match host_input::run_plan(&host, &gate, &plan, None) {
             host_input::InputRun::Applied => {}
             host_input::InputRun::Refused(_) => {
                 if let Some(reservation) = reservation {
@@ -161,23 +149,6 @@ impl Pending {
             }
         }
         self.finished = true;
-        std::thread::sleep(Duration::from_millis(120));
-        if !self
-            .target
-            .0
-            .capture_ansi(-80)
-            .is_some_and(|capture| super::control_command_staged(&capture, "/compact"))
-            || reservation
-                .as_ref()
-                .is_none_or(|reservation| !reservation.current())
-        {
-            return Outcome::Ambiguous;
-        }
-        if host_input::run_plan(&host, &gate, &[input::TuiInputAction::Enter], None)
-            != host_input::InputRun::Applied
-        {
-            return Outcome::Ambiguous;
-        }
         if let Some(reservation) = reservation {
             self.submitted = Some(reservation.compact_submitted());
         }

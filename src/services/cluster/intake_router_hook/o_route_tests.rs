@@ -1,4 +1,3 @@
-//! An O channel is placed only on the gateway whose writer can take it; other channels as before.
 use super::pg_tests::{
     ctx_for_channel, seed_agent_with_preference, seed_session_owner,
     seed_worker_node_with_capabilities,
