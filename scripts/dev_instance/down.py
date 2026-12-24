@@ -222,7 +222,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         raise InstanceError("invalid cleanup ownership witness") from None
     descriptor = _open_dir(root)
     parent = _open_dir(root.parent)
-    lease = None
+    lease = records = None
     try:
         root_identity = _inode(os.fstat(descriptor))
         _scan(descriptor, relative_sockets, root=root)
@@ -237,6 +237,12 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
                         raise lifecycle.CleanupPending(None) from None
                     time.sleep(.02)
         finally:
+            try:
+                records = discord_rest.lock_thread_records(manifest, deadline)
+            except FileNotFoundError:
+                pass
+            except InstanceError:
+                raise lifecycle.CleanupPending(None) from None
             threads = discord_rest.archive_created_threads(manifest, (run or {}).get('identities', []))
         retired = owner and owner.get('purpose', 'gateway') == 'gateway' and _retired_owner(owner)
         remaining = {path: token for path, token in sockets.items() if retired and Path(path).exists()}
@@ -265,5 +271,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
     finally:
         if lease is not None:
             lease.close()
+        if records is not None:
+            os.close(records)
         os.close(descriptor)
         os.close(parent)

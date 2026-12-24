@@ -623,7 +623,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                 summary.update(channel_id=target, herdr_launch_log=None)
             else:
                 summary['transmission_attempts'] = 1
-                target = client.create_thread(parent, 'adk-test-'+instance_id)
+                target = client.create_thread(parent)
                 summary.update(thread_id=target, transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             prompt = f'Reply with exactly: {marker}'

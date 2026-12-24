@@ -914,7 +914,7 @@ class CreatedThreadArchiveTests(unittest.TestCase):
         manifest = manifest or self.manifest
         admitted = SimpleNamespace(manifest=manifest, observed=self.observed)
         client = discord_rest.Client(admitted, time.monotonic()+10)
-        return [client.create_thread('900004', 'adk-test-'+manifest['instance_id']) for _ in range(count)]
+        return [client.create_thread('900004') for _ in range(count)]
 
     def record_run(self):
         dead = subprocess.Popen([sys.executable, '-c', 'pass'])

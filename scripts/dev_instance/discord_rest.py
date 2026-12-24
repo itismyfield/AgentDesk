@@ -1,4 +1,5 @@
 """Direct Discord REST for admitted instance targets."""
+import fcntl
 import http.client
 import json
 import os
@@ -11,7 +12,7 @@ import urllib.request
 import uuid
 
 from .discord_http import USER_AGENT
-from .files import InstanceError, open_attempt_text, read_regular_text
+from .files import InstanceError, _open_dir, open_attempt_text, read_regular_text
 from .identity import _credential, _transport, recheck_credentials
 from .profile import snowflake
 
@@ -21,6 +22,26 @@ ARCHIVE_SECONDS = 10
 
 class RateLimited(InstanceError):
     pass
+
+
+def thread_name(manifest):
+    return 'adk-test-'+manifest['instance_id']
+
+
+def lock_thread_records(manifest, deadline):
+    descriptor = _open_dir(Path(manifest['root'])/'outputs', raise_missing=True)
+    try:
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return descriptor
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise InstanceError('test thread records are busy') from None
+                time.sleep(.02)
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 class Client:
@@ -55,21 +76,27 @@ class Client:
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             raise InstanceError('Discord REST request unavailable') from None
 
-    def create_thread(self, parent, name):
+    def create_thread(self, parent):
         if parent not in self.admission.manifest['profile']['channels']:
             raise InstanceError('thread parent is outside the test allowlist')
+        records = lock_thread_records(self.admission.manifest, self.deadline)
+        try:
+            return self._create_recorded_thread(parent)
+        finally:
+            os.close(records)
+
+    def _create_recorded_thread(self, parent):
         manifest = self.admission.manifest
         with open_attempt_text(Path(manifest['root']), f'outputs/{CREATED_THREAD}{uuid.uuid4().hex}.json') as record:
             result = self._request('notify','POST',f'/channels/{snowflake(parent)}/threads',
-                                   {'name':name,'type':11,'auto_archive_duration':60})
+                                   {'name':thread_name(manifest),'type':11,'auto_archive_duration':60})
             if (type(result) is not dict or result.get('type') != 11 or result.get('parent_id') != parent
                     or result.get('owner_id') != manifest['profile']['bots']['driver']):
                 raise InstanceError('created thread identity mismatch')
             thread = snowflake(result.get('id'))
             if thread in manifest['profile']['channels']:
                 raise InstanceError('created thread identity mismatch')
-            json.dump({'instance_id':manifest['instance_id'], 'parent_id':parent, 'id':thread,
-                       'name':result.get('name')}, record)
+            json.dump({'instance_id':manifest['instance_id'], 'parent_id':parent, 'id':thread}, record)
         self.prompt_targets.add(thread)
         return thread
 
@@ -142,7 +169,7 @@ def _created_thread(manifest, name):
     record = json.loads(read_regular_text(Path(manifest['root'])/'outputs'/name))
     if record['instance_id'] != manifest['instance_id']:
         raise InstanceError('created thread record belongs to another instance')
-    return {'id':snowflake(record['id']), 'parent_id':record['parent_id'], 'name':record['name']}
+    return {'id':snowflake(record['id']), 'parent_id':record['parent_id'], 'name':thread_name(manifest)}
 
 
 def _archive_refusal(client, record):
@@ -186,7 +213,7 @@ def archive_created_threads(manifest, observed):
         try:
             record = _created_thread(manifest, name)
             threads[record['id']] = record
-        except (InstanceError, OSError, ValueError, KeyError, TypeError):
+        except (InstanceError, OSError, ValueError, KeyError, TypeError, RecursionError):
             report['kept'][name] = 'unconfirmed'
     pending = sorted(threads)
     client = Client(SimpleNamespace(manifest=manifest, observed=observed), time.monotonic()+ARCHIVE_SECONDS)
