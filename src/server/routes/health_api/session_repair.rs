@@ -21,22 +21,6 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
     repair: impl FnOnce(Option<ChannelSessionState>, E) -> F,
 ) -> Response {
     let lookup = lookup.await;
-    if let Ok(Some(session)) = &lookup
-        && session
-            .active_dispatch_id
-            .as_deref()
-            .is_some_and(|dispatch_id| !dispatch_id.trim().is_empty())
-    {
-        let mut body = skipped(
-            FixSafety::ExplicitRestartRequired,
-            "active_dispatch_present",
-            "session record still has active dispatch evidence",
-            before,
-            before_watcher_inflight,
-        );
-        body["pre_repair_session"] = json!(session);
-        return (StatusCode::CONFLICT, Json(body)).into_response();
-    }
     // Measured refusals keep their reason and audit record even if session lookup failed.
     let evidence = match measured_gate() {
         Ok(evidence) => evidence,
@@ -173,14 +157,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_observation_gates_actual_repair_calls() {
-        for case in [
-            "query failure",
-            "decode failure",
-            "absent",
-            "null",
-            "blank",
-            "active",
-        ] {
+        for case in ["query failure", "decode failure", "absent", "null"] {
             let lookup = match case {
                 "query failure" | "decode failure" => Err(case.to_owned()),
                 "absent" => Ok(None),
@@ -188,11 +165,6 @@ mod tests {
                     agent_id: None,
                     provider: None,
                     status: Some("working".into()),
-                    active_dispatch_id: match case {
-                        "active" => Some(" dispatch-1 ".into()),
-                        "blank" => Some(" \t ".into()),
-                        _ => None,
-                    },
                     thread_channel_id: Some("77".into()),
                 })),
             };
@@ -201,12 +173,6 @@ mod tests {
                     StatusCode::SERVICE_UNAVAILABLE,
                     "measurement_unavailable",
                     "not_fixable",
-                    0,
-                ),
-                "active" => (
-                    StatusCode::CONFLICT,
-                    "active_dispatch_present",
-                    "explicit_restart_required",
                     0,
                 ),
                 _ => (

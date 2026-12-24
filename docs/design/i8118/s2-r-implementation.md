@@ -51,3 +51,5 @@
 | `queue_io/auto_queue_eligibility.rs` | 자동 대기열 진입 조건에서 checked 조회 사용 |
 
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/headless_turn/routine_result_process.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/queue_io/queued_head_inject.rs src/services/discord/queue_io/auto_queue_eligibility.rs -->

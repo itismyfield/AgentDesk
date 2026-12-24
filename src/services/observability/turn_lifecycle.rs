@@ -253,7 +253,6 @@ pub struct TurnLifecycleEmit {
     pub turn_id: String,
     pub channel_id: String,
     pub session_key: Option<String>,
-    pub dispatch_id: Option<String>,
     pub event: TurnEvent,
     pub summary: String,
 }
@@ -269,7 +268,6 @@ impl TurnLifecycleEmit {
             turn_id: turn_id.into(),
             channel_id: channel_id.into(),
             session_key: None,
-            dispatch_id: None,
             event,
             summary: summary.into(),
         }
@@ -277,11 +275,6 @@ impl TurnLifecycleEmit {
 
     pub fn session_key(mut self, session_key: impl Into<String>) -> Self {
         self.session_key = Some(session_key.into());
-        self
-    }
-
-    pub fn dispatch_id(mut self, dispatch_id: impl Into<String>) -> Self {
-        self.dispatch_id = Some(dispatch_id.into());
         self
     }
 }
@@ -310,18 +303,16 @@ pub async fn emit_turn_lifecycle(
             turn_id,
             channel_id,
             session_key,
-            dispatch_id,
             kind,
             severity,
             summary,
             details_json
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb))
+         ) VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb))
          RETURNING id, kind, severity",
     )
     .bind(&event.turn_id)
     .bind(&event.channel_id)
     .bind(&event.session_key)
-    .bind(&event.dispatch_id)
     .bind(meta.kind)
     .bind(meta.severity.as_str())
     .bind(&event.summary)
@@ -569,8 +560,7 @@ mod tests {
                     }),
                     "context compacted",
                 )
-                .session_key("agentdesk-new")
-                .dispatch_id("dispatch-123"),
+                .session_key("agentdesk-new"),
             )
             .await?
             .expect("event should persist");
@@ -581,23 +571,19 @@ mod tests {
             assert_eq!(persisted.notification_enqueued, Some(true));
 
             let row = sqlx::query(
-            "SELECT turn_id, channel_id, session_key, dispatch_id, kind, severity, summary, details_json
+                "SELECT turn_id, channel_id, session_key, kind, severity, summary, details_json
              FROM turn_lifecycle_events
              WHERE id = $1",
-        )
-        .bind(persisted.id)
-        .fetch_one(&pool)
-        .await?;
+            )
+            .bind(persisted.id)
+            .fetch_one(&pool)
+            .await?;
 
             assert_eq!(row.try_get::<String, _>("turn_id")?, "discord:42:420");
             assert_eq!(row.try_get::<String, _>("channel_id")?, "42");
             assert_eq!(
                 row.try_get::<Option<String>, _>("session_key")?,
                 Some("agentdesk-new".to_string())
-            );
-            assert_eq!(
-                row.try_get::<Option<String>, _>("dispatch_id")?,
-                Some("dispatch-123".to_string())
             );
             assert_eq!(row.try_get::<String, _>("kind")?, "context_compacted");
             assert_eq!(row.try_get::<String, _>("severity")?, "info");

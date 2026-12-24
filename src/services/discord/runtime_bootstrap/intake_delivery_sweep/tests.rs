@@ -92,19 +92,13 @@ async fn seed_clocked(
     seed(pool, key, status, Some(at)).await
 }
 
-async fn seed_inflight(
-    pool: &PgPool,
-    channel: &str,
-    heartbeat: Option<DateTime<Utc>>,
-    active_dispatch_id: Option<&str>,
-) {
+async fn seed_inflight(pool: &PgPool, channel: &str, heartbeat: Option<DateTime<Utc>>) {
     sqlx::query(
-        "INSERT INTO public.sessions(session_key,status,active_dispatch_id,last_heartbeat,channel_id)
-         VALUES($1,'turn_active',$3,$2,$1)",
+        "INSERT INTO public.sessions(session_key,status,last_heartbeat,channel_id)
+         VALUES($1,'turn_active',$2,$1)",
     )
     .bind(channel)
     .bind(heartbeat)
-    .bind(active_dispatch_id)
     .execute(pool)
     .await
     .expect("seed durable inflight signal");
@@ -310,7 +304,7 @@ async fn sweep_skips_live_interactive_turn_without_dispatch_binding_pg() {
     let (db, pool) = setup().await;
     let now = Utc::now();
     let id = seed_clocked(&pool, "live", S, now - Duration::hours(1)).await;
-    seed_inflight(&pool, "live", Some(now), None).await;
+    seed_inflight(&pool, "live", Some(now)).await;
     let stats = sweep_once(&pool, cutoffs(now), 200).await.unwrap();
     assert_eq!((stats.settled, stats.skipped_live), (0, 1));
     assert_eq!(status(&pool, id).await, S);
@@ -323,7 +317,7 @@ async fn heartbeat_writer_serializes_before_unknown_settlement_pg() {
         let (db, pool) = setup().await;
         let now = Utc::now();
         let id = seed_clocked(&pool, key, row_status, now - Duration::hours(2)).await;
-        seed_inflight(&pool, key, Some(now - Duration::hours(2)), None).await;
+        seed_inflight(&pool, key, Some(now - Duration::hours(2))).await;
 
         let mut heartbeat = pool.begin().await.unwrap();
         let heartbeat_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -362,13 +356,7 @@ async fn heartbeat_writer_lock_timeout_skips_row_and_continues_tick_pg() {
         now - Duration::hours(1),
     )
     .await;
-    seed_inflight(
-        &pool,
-        "heartbeat-timeout",
-        Some(now - Duration::hours(2)),
-        None,
-    )
-    .await;
+    seed_inflight(&pool, "heartbeat-timeout", Some(now - Duration::hours(2))).await;
 
     let mut heartbeat = pool.begin().await.unwrap();
     sqlx::query("UPDATE public.sessions SET last_heartbeat=$2 WHERE channel_id=$1")
@@ -455,7 +443,7 @@ async fn sweep_liveness_scope_and_boundaries_match_cas_pg() {
         for (label, heartbeat, extra_active, expected) in cases {
             let key = format!("scope-{}-{label}", row_status.as_str());
             let id = seed_clocked(&pool, &key, row_status, now - Duration::hours(2)).await;
-            seed_inflight(&pool, &key, heartbeat, None).await;
+            seed_inflight(&pool, &key, heartbeat).await;
             if let Some(active) = extra_active {
                 sqlx::query(
                     "INSERT INTO public.sessions(session_key,channel_id,status,last_heartbeat)

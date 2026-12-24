@@ -393,7 +393,6 @@ pub mod projection {
                         channel_id: Some(&channel_text),
                         agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
                         provider: Some(ProviderKind::Antigravity.as_str()),
-                        dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
                         events: &events,

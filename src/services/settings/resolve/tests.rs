@@ -39,7 +39,6 @@ fn blob(key: &RuntimeSetting<impl Copy>, case: &str, kv: Value, default: Value) 
     }
 }
 
-/// Every kv/YAML combination against the values the pre-resolve readers returned.
 fn assert_table<T: Copy + PartialEq + std::fmt::Debug + Serialize>(
     key: &RuntimeSetting<T>,
     kv: T,
@@ -170,7 +169,6 @@ fn missing_yaml_snapshot_falls_back_to_the_default() {
     );
 }
 
-/// A row key, its stored rows, the YAML snapshot and the expected value and source.
 type RowCase<'a> = (
     &'a RowSetting,
     &'a [(&'a str, &'a str)],
@@ -216,15 +214,12 @@ fn row_settings_resolve_row_then_yaml_then_default() {
     }
 }
 
-/// One key-table row for the generated docs and the census.
 struct KeyRow {
     kv_key: &'static str,
-    /// An individual `kv_meta` row rather than a `runtime-config` field.
     row_key: bool,
     yaml_field: &'static str,
     default: String,
     rule: &'static str,
-    /// Whether a non-default `yaml_sample` at `yaml_field` reaches the resolver as YAML.
     yaml_is_read: bool,
 }
 
@@ -235,7 +230,6 @@ fn yaml_sample(yaml_field: &str, yaml_sample: &str) -> Config {
     config
 }
 
-/// `yaml_field` is checked against the key's accessor, so the docs cannot name another field.
 fn row<T: Copy + PartialEq + std::fmt::Display>(
     key: &RuntimeSetting<T>,
     yaml_field: &'static str,

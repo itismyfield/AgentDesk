@@ -14,7 +14,7 @@ use super::{
 #[cfg(any(test, feature = "test-support"))]
 use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
 
-fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(), &'static str> {
+fn close_if_idle_verdict(state: &ChannelMailboxState) -> Result<(), &'static str> {
     if state.cancel_token.is_some() {
         return Err("live_cancel_token");
     }
@@ -30,9 +30,6 @@ fn close_if_idle_verdict(state: &mut ChannelMailboxState) -> Result<(), &'static
     // fallbacks. Refuse, like any other live-work evidence.
     if state.pending_user_dispatch.is_some() {
         return Err("pending_user_dispatch");
-    }
-    if super::injected_inputs::holds_order(state) {
-        return Err("injection_reserved");
     }
     Ok(())
 }
@@ -54,9 +51,7 @@ pub(super) fn gate_closed_arm(
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
         | M::CancelToken { .. }
-        | M::CloseIfIdle { .. }
-        // Clears only its own reservation, which a closed actor cannot hold.
-        | M::Injection(super::injected_inputs::InjectionMsg::Abandon { .. }) => return Some(msg),
+        | M::CloseIfIdle { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
@@ -86,8 +81,9 @@ pub(super) fn gate_closed_arm(
         }
         // Reply dropped: the handle's offline fallback is the refusal, and what an idle closed
         // actor would answer anyway; finish wrappers read `mailbox_online: false` and stop.
-        M::CancelActiveTurn { .. }
-        | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => "CancelActiveTurn",
+        M::CancelActiveTurn { .. } | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => {
+            "CancelActiveTurn"
+        }
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",
         M::HasPendingSoftQueue { .. } => "HasPendingSoftQueue",
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",

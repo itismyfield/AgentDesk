@@ -409,7 +409,6 @@ fn run() {
         for path in (
             "src/services/claude_tui/busy_inject.rs",
             "src/services/claude_tui/host_input/busy.rs",
-            "src/services/discord/health/turn_deliver/inject/names.rs",
         ):
             with self.subTest(path=path):
                 source = (root / path).read_text(encoding="utf-8")

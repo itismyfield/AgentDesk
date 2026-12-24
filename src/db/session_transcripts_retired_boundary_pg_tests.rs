@@ -58,7 +58,6 @@ fn entry(turn_id: &str) -> PersistSessionTranscript<'_> {
         channel_id: Some(CHANNEL),
         agent_id: None,
         provider: Some("claude"),
-        dispatch_id: None,
         user_message: "fresh input",
         assistant_message: "fresh answer",
         events: &[],

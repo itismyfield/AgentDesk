@@ -33,7 +33,7 @@ pub(super) async fn query_index(
                    jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
                        s.discord_token_hash, s.channel_id, s.thread_channel_id, s.status,
                        s.closed_at, s.claude_session_id, s.raw_provider_session_id,
-                       s.active_turn_nonce, s.active_dispatch_id,
+                       s.active_turn_nonce,
                        s.hosted_execution IS NULL, s.hosted_execution, a.session_key)::text
             FROM sessions s LEFT JOIN session_key_aliases a ON a.session_id = s.id
             WHERE $1::text[] IS NULL OR s.channel_id = ANY($1) OR s.thread_channel_id = ANY($1)

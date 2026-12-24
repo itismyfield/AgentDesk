@@ -556,7 +556,7 @@ mod tests {
         ] {
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, last_heartbeat, created_at,
-                 raw_provider_session_id, hosted_execution, active_dispatch_id)
+                 raw_provider_session_id, hosted_execution, active_children)
                  VALUES ($1, 'codex', $2, NOW() - make_interval(days => $3), NOW() - make_interval(days => 90), $4, $5, $6)",
             )
             .bind(key)
@@ -567,7 +567,7 @@ mod tests {
                 "schema":1,"state":if id == hosted { "pending" } else if id == closed_hosted { "bound" } else { "retired" },
                 "owner":{"owner_node":"unix-fixture"},"source_ref":{"initial_source":archive(id)}
             })))
-            .bind((id == occupied).then_some("fixture-dispatch"))
+            .bind(i32::from(id == occupied))
             .execute(&pool)
             .await
             .unwrap();
@@ -585,7 +585,6 @@ mod tests {
                     model: None,
                     tokens: None,
                     cwd: None,
-                    active_dispatch_id: None,
                     thread_channel_id: None,
                     channel_id: None,
                     claude_session_id: None,

@@ -57,7 +57,6 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
                     crate::services::observability::InvariantViolation {
                         provider: Some(claimed.scope.provider.as_str()),
                         channel_id: Some(claimed.scope.channel_id),
-                        dispatch_id: None,
                         session_key: Some(claimed.scope.session_key.as_str()),
                         turn_id: Some(claimed.scope.event_key.as_str()),
                         invariant: "task_card_post_delivery_ambiguous",

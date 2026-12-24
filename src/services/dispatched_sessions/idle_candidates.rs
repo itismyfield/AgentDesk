@@ -271,7 +271,7 @@ async fn cleanup_with_context(
     };
     let primary = current_key == session_key;
     let session_key = current_key.as_str();
-    let (active_dispatch_id, _, runtime_channel_id, _, owner_instance_id) = session;
+    let (_, runtime_channel_id, _, owner_instance_id) = session;
     let owner = owner_instance_id.as_deref();
     match resolve_forwarded_session(forward_context, headers, owner, pool).await {
         Ok(ForwardResolution::Forward(target)) => {
@@ -289,7 +289,7 @@ async fn cleanup_with_context(
     }
     let channel = runtime_channel_id.as_deref().unwrap_or(session_key);
     let preserve = |reason| preserved(pool, session_key, channel, reason);
-    if !primary || active_dispatch_id.is_some() {
+    if !primary {
         return preserve("session_occupied_or_recent").await;
     }
     let guard = match confirm_idle_cleanup_key_pg(
@@ -533,7 +533,6 @@ async fn read_scan_page(
            CROSS JOIN LATERAL (SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen, {} AS minutes) latest
           WHERE s.status = 'idle'
             AND s.provider IN ('claude', 'codex')
-            AND s.active_dispatch_id IS NULL
             AND s.hosted_execution->>'state' = 'bound'
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
             AND EXTRACT(EPOCH FROM latest.seen) <= EXTRACT(EPOCH FROM NOW()) - latest.minutes * 60

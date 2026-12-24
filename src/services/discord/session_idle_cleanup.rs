@@ -51,7 +51,7 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
 
     let _ = sqlx::query(
         "UPDATE sessions
-         SET status = 'disconnected', active_dispatch_id = NULL
+         SET status = 'disconnected'
          WHERE session_key = $1 AND hosted_execution IS NULL",
     )
     .bind(session_key)
@@ -389,7 +389,7 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
         "SELECT channel_id, hosted_execution->>'execution_nonce' FROM sessions
          WHERE provider='antigravity' AND identity_kind='discord_channel'
            AND channel_id IS NOT NULL AND discord_token_hash=$1 AND instance_id=$2
-           AND status IN ('idle','disconnected') AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL
+           AND status IN ('idle','disconnected') AND active_turn_nonce IS NULL
            AND hosted_execution->>'state'='bound'
            AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'",
@@ -590,7 +590,7 @@ async fn idle_agy_selector(
          WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
-           AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL
+           AND active_turn_nonce IS NULL
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
          FOR UPDATE NOWAIT",
     )

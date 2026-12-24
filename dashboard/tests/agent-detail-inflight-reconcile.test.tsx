@@ -86,7 +86,6 @@ function globalSessions(...sessions: DispatchedSession[]) {
   const rows = sessions.map((session): DashboardDispatchedSession => {
     const heartbeat = session.last_seen_at === null ? null : new Date(session.last_seen_at).toISOString();
     const identifiers = {
-      active_dispatch_id: session.active_dispatch_id ?? null,
       session_key: session.session_key,
       thread_channel_id: session.thread_channel_id ?? null,
       tmux_session: null,
