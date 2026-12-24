@@ -58,7 +58,7 @@ fn legacy_owns(
     channel: u64,
     kind: RuntimeHandoffKind,
 ) -> Result<bool, crate::services::tui_o::cutover::IdentityError> {
-    crate::services::tui_o::cutover::o_owns_tui_output_for_channel(channel, Some(kind))
+    crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(channel, Some(kind))
         .map(|owned| !owned)
 }
 
@@ -102,7 +102,7 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         legacy_owns(48, ClaudeTui),
         Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
     ));
-    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (0, 0)));
+    assert_eq!(late.peek(), Adoption::Deferred);
     #[cfg(unix)]
     check_fresh_child_permit();
     // A thread whose parent O does not select stays an ordinary Legacy channel.
@@ -111,7 +111,6 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     // The parent and the sibling keep their own state throughout.
     assert_eq!(legacy_owns(43, ClaudeTui), Ok(false));
     assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
-    assert_eq!(boot.candidate(42).unwrap().sends(), (0, 0));
 
     let mut config = config();
     config.cluster.enabled = true;

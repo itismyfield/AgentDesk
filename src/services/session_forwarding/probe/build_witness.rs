@@ -1,5 +1,3 @@
-//! Running build per node for the cluster listing; rows from older binaries are filled from the
-//! peer's own detailed health, and only when it answers for the boot the row was registered by.
 use super::super::trusted_target::build_trusted_target;
 use super::super::{ForwardCallerContext, trusted_request};
 use serde_json::{Value, json};
@@ -47,7 +45,6 @@ async fn running_build(context: &ForwardCallerContext, node: &Value, local: Opti
 }
 
 fn from_detail(detail: &Value, boot_id: &str) -> Value {
-    // An earlier or later boot's proof says nothing about the process this row registered.
     if detail["boot_incarnation"].as_str() != Some(boot_id) {
         return unverified("peer_boot_mismatch");
     }

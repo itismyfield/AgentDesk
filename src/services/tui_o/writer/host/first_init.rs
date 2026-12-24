@@ -323,14 +323,14 @@ fn activate_external<I: HostIo>(
     };
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     admitted(channel, gate, None, || {
-        activation::activate_takeover_proved(
+        activation::activate_takeover(
             store,
             channel,
             (activation::ActivationFacts::default(), 0),
             local,
             candidate,
             bound,
-            (InitOrigin::ExternalAdopted, None),
+            InitOrigin::ExternalAdopted,
         )
     })
     .unwrap_or_else(|| Err("execution gate closed before init".into()))
@@ -512,8 +512,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         if dead_pending && !only_dead_pending(&current, channel, absent.as_deref()) {
             return Err("the pending launch or its settlement changed".into());
         }
-        Ok(io.local_custody(channel, provider)? != Custody::Free
-            || (fresh_thread && candidate.sends().0 != 0))
+        Ok(io.local_custody(channel, provider)? != Custody::Free)
     };
     let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(log, channel);
     let settled = || {

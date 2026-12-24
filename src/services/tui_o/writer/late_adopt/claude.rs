@@ -1,5 +1,5 @@
 use super::codex::prefix::Verdict;
-use super::codex::{Baseline, Taken, Takeover, bound_after};
+use super::codex::{Taken, Takeover, bound_after};
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -33,7 +33,7 @@ pub mod thread {
     };
     use crate::services::tui_prompt_dedupe::binding_events::{self as p5, claude_fold};
 
-    use super::super::codex::prefix::{Prefix, PrefixClass, Verdict};
+    use super::super::codex::prefix::{Prefix, Verdict};
 
     pub(in crate::services::tui_o::writer) fn is_protected(events: &[BindingEvent]) -> bool {
         events.first().is_some_and(|event| {
@@ -193,10 +193,8 @@ pub mod thread {
     pub(super) fn source(source: &SourceId) -> Verdict {
         match source_id_for(&source.session_id, &source.path) {
             Ok(actual) if same_file(&actual, source) => Verdict::Eligible(Prefix {
-                class: PrefixClass::OutputFree,
                 len: 0,
                 sha256: hex::encode(Sha256::digest(b"")),
-                prompt_digest: None,
                 prompt_end: None,
             }),
             Ok(_) => Verdict::Refuse("the reserved transcript was replaced".into()),
@@ -215,14 +213,6 @@ pub mod thread {
         }
         Ok(())
     }
-}
-
-/// Only a transcript bound above `seq` is taken, and only while no Legacy body send started since
-/// `sends` was read; `sends` is read before the binding log so no bind precedes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::tui_o::writer) struct Floor {
-    pub(in crate::services::tui_o::writer) seq: u64,
-    pub(in crate::services::tui_o::writer) sends: (u64, u64),
 }
 
 /// What one takeover look found.
@@ -254,9 +244,6 @@ pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str 
         "no record of the bound session yet",
         "the transcript ends inside a record",
         "the reserved transcript was replaced",
-        "a Legacy body send started since the baseline",
-        "a Legacy body send started while O fenced the takeover",
-        "a Legacy body send finished while O fenced the takeover",
         "gateway ownership changed before O activation",
         "the binding moved while O fenced the takeover",
         "the rollout grew while O fenced the takeover",
@@ -318,18 +305,18 @@ pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEve
 pub(super) async fn look<I: HostIo>(
     at: &Channel<'_, I>,
     events: &[BindingEvent],
-    floor: Floor,
+    floor: u64,
 ) -> Look {
     let protected_parent = at.candidate.child_surface().map(|surface| surface.parent());
     let bound = if let Some(parent) = protected_parent {
         thread::plan(events, parent).map(|(bound, _)| bound)
     } else {
-        takeover_binding(events, floor.seq)
+        takeover_binding(events, floor)
     };
     let Some(bound) = bound else {
         return Look::Pass("no unique transcript bound since the floor".into());
     };
-    let prior = predecessor_log(events, floor.seq);
+    let prior = predecessor_log(events, floor);
     let snapshot = if protected_parent.is_none()
         && prior.iter().any(|event| bound_source(event).is_some())
     {
@@ -347,20 +334,16 @@ pub(super) async fn look<I: HostIo>(
 pub(super) async fn look_first_successor<I: HostIo>(
     at: &Channel<'_, I>,
     events: &[BindingEvent],
-    sends: (u64, u64),
 ) -> Option<Look> {
-    let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events, sends)?;
-    let floor = Floor {
-        seq: proof.after(),
-        sends,
-    };
+    let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events)?;
     let bound = proof.bound();
-    Some(commit(at, floor, bound, None, Some(Predecessor::First(&proof))).await)
+    let predecessor = Some(Predecessor::First(&proof));
+    Some(commit(at, proof.after(), bound, None, predecessor).await)
 }
 
 async fn commit<I: HostIo>(
     at: &Channel<'_, I>,
-    floor: Floor,
+    floor: u64,
     bound: (SourceId, u64),
     protected_parent: Option<u64>,
     predecessor: Option<Predecessor<'_>>,
@@ -387,23 +370,11 @@ async fn commit<I: HostIo>(
         Verdict::Wait(detail) => return Look::Wait(detail),
         Verdict::Refuse(detail) => return Look::Pass(detail),
     };
-    let at = Baseline {
-        sends: if protected_parent.is_some() {
-            at.candidate.sends()
-        } else {
-            floor.sends
-        },
-        seq: floor.seq,
-        order: 0,
-        turn_mark: false,
-    };
-    match takeover.commit(at, &bound, &prefix).await {
+    match takeover.commit(floor, &bound, &prefix).await {
         Ok(()) => Look::Committed,
         Err(Taken::Final(detail)) => Look::Final(detail),
         Err(Taken::Skip(detail)) => Look::Pass(detail),
-        Err(Taken::Retry(detail) | Taken::Soon(detail) | Taken::Again(detail)) => {
-            Look::Wait(detail)
-        }
+        Err(Taken::Retry(detail) | Taken::Again(detail)) => Look::Wait(detail),
     }
 }
 

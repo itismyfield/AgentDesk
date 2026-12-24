@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 import unittest
@@ -7,8 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_tui_o_admission import (
-    ADOPTION,
-    CLAIMS,
     IDLE_RELAY_SOURCES,
     source_problems,
 )
@@ -53,13 +52,13 @@ class AdmissionTest(unittest.TestCase):
                     restored = source + f"\nfn retired() {{ {producer}(); }}\n"
                     self.assertIn("retired idle producer", "\n".join(self.errors(path, restored)))
 
-    def test_claim_reasons_follow_the_decision_under_the_adoption_lock(self):
-        source = (ROOT / CLAIMS).read_text(encoding="utf-8")
-        self.assertEqual(self.errors(CLAIMS, source), [])
-        changed = source.replace("ClaimReason::EmptySelection", "ClaimReason::NonMember", 1)
-        self.assertNotEqual(changed, source)
-        self.assertIn("claim gate reasons", "\n".join(self.errors(CLAIMS, changed)))
-        adoption = (ROOT / ADOPTION).read_text(encoding="utf-8")
-        self.assertEqual(self.errors(ADOPTION, adoption), [])
-        unlocked = adoption.replace("let reason = state.claim_reason();", "let reason = ClaimReason::NoClaim;", 1)
-        self.assertIn("same adoption lock", "\n".join(self.errors(ADOPTION, unlocked)))
+    def test_retired_first_turn_custody_stays_deleted(self):
+        retired = re.compile(
+            r"\b(?:LegacySends|FirstProof|TurnMark|invalidate_codex_first|o_owns_tui_output_for_channel_reserving)\b"
+        )
+        restored = [
+            path.relative_to(ROOT).as_posix()
+            for path in sorted((ROOT / "src").rglob("*.rs"))
+            if retired.search(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(restored, [])
