@@ -190,7 +190,7 @@ class HerdrInterrupt(HerdrCase):
                 cold_run.idle({**cold_idle, **changes})
         for label, verdict in (("mock live end-to-end", "PASS"),
                                               ("unknown diagnosed exit", "UNEVALUABLE"),
-                                              ("preflight writer held", None)):
+                                              ("preflight writer held", None), ("preflight target held", None)):
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 log = root / "logs/dcserver.stdout.log"
@@ -207,7 +207,10 @@ class HerdrInterrupt(HerdrCase):
                 observe.fetch_messages.side_effect = lambda *_a, **_k: list(messages)
                 detail = dict(health(), boot_incarnation="boot-same", mailboxes=[mailbox],
                               tui_o_writer_readiness=[{**writer_rows[0], "hold_reason": "busy"}
-                                                     if verdict is None else writer_rows[0]])
+                                                     if label == "preflight writer held" else writer_rows[0]])
+                detail["herdr"]["input_holds"] = 1
+                hold = {"channel": "41" if label == "preflight target held" else "99", "provider": "claude",
+                        "state": "retired", "input_hold": {"recorded_at": "now"}}
                 context = SimpleNamespace(scenario=declared, channel_id="41", root=root,
                                           cell=SimpleNamespace(base_url=args.base_url), discord=observe,
                                           boot_incarnation="boot-same", provider_bot_id=bot_id,
@@ -243,6 +246,7 @@ class HerdrInterrupt(HerdrCase):
                      patch.object(driver.os, "kill", side_effect=AssertionError("offline only")), \
                      patch.object(driver.time, "sleep", side_effect=AssertionError("offline fixtures must not poll")), \
                      patch.object(herdr_interrupt, "admit", return_value=context), \
+                     patch.object(herdr_interrupt, "read_status", return_value={"executions": [hold], "other_input_holds": []}), \
                      patch.object(herdr_interrupt, "_lease", return_value=(1, 2, 3, 4)), \
                      patch.object(herdr_interrupt, "_transcript",
                                   return_value=("local-session", "session-key", transcript, file_id)), \
@@ -306,7 +310,8 @@ class HerdrInterrupt(HerdrCase):
 
         row = {"channel": "41", "provider": "claude", "input_hold": None}
         status = {"other_input_holds": [], "executions": [dict(row, state="retired", nonce="old"),
-                                                          dict(row, state="pending")]}
+                                                          dict(row, state="pending"),
+                                                          dict(row, channel="99", state="retired", input_hold={})]}
         context = SimpleNamespace(verify=Mock(), channel_id="41", root=Path("/fixture"),
                                   cell=SimpleNamespace(binary=Path("/fixture/agentdesk"), environment={}))
         with patch.object(herdr_interrupt, "_lease", return_value=(1, 2, 3, 4)), \

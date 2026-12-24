@@ -455,26 +455,23 @@ def _transcript(context):
     return session_id, session_key, path, (info.st_dev, info.st_ino)
 
 
-def _collect(driver, args, context, run_id, start_message_id):
-    from . import herdr
-
-    context.verify()
-    lease_identity = _lease(args, run_id)
+def read_status(context):
     proc = subprocess.run([str(context.cell.binary), "herdr", "status"], cwd=context.root,
                           env=context.cell.environment, stdin=subprocess.DEVNULL, capture_output=True,
                           text=True, timeout=8)
     if proc.returncode != 0:
         raise Refused("private agentdesk herdr status failed")
-    status = json.loads(proc.stdout)
-    executions = status.get("executions")
-    if (isinstance(executions, list) and all(isinstance(row, dict) and row.get("input_hold") is None for row in executions)
-            and not status.get("other_input_holds")):
-        live = [row for row in executions if str(row.get("channel")) == context.channel_id and row.get("state") != "retired"]
-        if len(live) == 1 and live[0].get("provider") == "claude" and live[0].get("state") == "pending":
-            raise NotRunningYet("the private Claude provider is still launching")
-    row = herdr.current_row(status, channel=context.channel_id, provider="claude", cold=True)
+    return json.loads(proc.stdout)
+
+
+def _collect(driver, args, context, run_id, start_message_id):
+    from . import herdr
+
+    context.verify()
+    lease_identity = _lease(args, run_id)
+    row = herdr.current_row(read_status(context), channel=context.channel_id, provider="claude", cold=True, wait_pending=True)
     if row is None:
-        raise NotRunningYet("no current execution row for the test channel")
+        raise NotRunningYet("no running execution yet for the test channel")
     nonce = row["nonce"]
     if not re.fullmatch(r"[0-9A-Fa-f]{32}", nonce):
         raise Refused("invalid execution nonce")
