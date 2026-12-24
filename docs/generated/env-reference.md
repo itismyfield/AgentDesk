@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 56
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 55
 - Platform and third-party variables: 26
 
 ## AgentDesk variables
@@ -57,7 +57,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs` | Optional explicit prompt source. Missing configuration leaves the deployed prompt mirror unchanged. |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/skills_manifest_audit.rs` | Optional explicit skill source for connector and manifest checks. |
 | `AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS` | `src/services/discord/runtime_bootstrap/framework_setup.rs` |  |
-| `AGENTDESK_QUEUE_EXIT_CLEAR_RETRY_SECS` | `src/services/discord/runtime_bootstrap/spawns.rs` |  |
 | `AGENTDESK_RELEASE_TMUX_SESSION` | `src/cli/dcserver.rs` |  |
 | `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
 | `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |

@@ -3,7 +3,7 @@ title: tool_use 이후 후속 텍스트 head-to-tail 완결성
 agent_mode: real_live
 coverage_class: live
 # Manual execution specification; not run in CI. Conditional post-deploy subset (E-1/E-35/E-50/E-51): see README.md.
-cells: [claude-pipe, claude-herdr]
+cells: [claude-herdr]
 isolation: required
 acceptance_criteria:
   - Emit visible pre-tool assistant text.

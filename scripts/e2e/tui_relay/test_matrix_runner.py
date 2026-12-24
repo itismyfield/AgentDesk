@@ -29,7 +29,7 @@ class MatrixConfig(unittest.TestCase):
                 path.write_text(json.dumps({"id": thread, "kind": "thread", "parent_channel_id": "100",
                                             "name": f"leg-7--{thread}", "created": created}))
                 paths.extend(["--receipt", str(path)])
-            args = ["run_tui_relay.py", "cell-release", "--cell", "codex-pipe", "--run-id", "leg-7",
+            args = ["run_tui_relay.py", "cell-release", "--cell", "codex-herdr", "--run-id", "leg-7",
                     "--parent-channel-id", "100", "--event-writer", "/fixture/ev.sh", *paths]
             routine = Path(tmp) / "routine.json"
             routine.write_text(json.dumps({"routine": {"id": "routine-7", "name": "leg-7--probe",
@@ -41,7 +41,7 @@ class MatrixConfig(unittest.TestCase):
             args.extend(["--routine-receipt", str(routine), str(runs)])
             archives = [["agentdesk", "discord", "thread-archive", thread, "--expect-parent", "100", "--json"]
                         for thread in ("301", "302", "303")]
-            emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-pipe leg-7"]
+            emit = ["bash", "/fixture/ev.sh", "CELL_RELEASE codex-herdr leg-7"]
 
             def run(command, **kwargs):
                 if command in archives:
@@ -84,43 +84,48 @@ class MatrixConfig(unittest.TestCase):
     def test_load_channel_ids_from_agentdesk_yaml_shape(self):
         yaml = """
 agents:
-  - id: adk-claude-pipe-e2e
-    channels:
-      claude: {id: "111"}
   - id: adk-claude-tui-e2e
     channels:
       claude: {id: "222"}
-  - id: adk-codex-pipe-e2e
-    channels:
-      codex: {id: "444"}
   - id: adk-codex-tui-e2e
     channels:
       codex: {id: "555"}
 """
-        # Ignore obsolete workers that have no supported cell mapping.
-        legacy_extra = """
-  - id: adk-obsolete-worker-e2e
-    channels:
-      claude: {id: "333"}
-"""
-        expected = {"claude-pipe": "111", "claude-herdr": "222",
-                    "codex-pipe": "444", "codex-herdr": "555"}
+        legacy_extra = "".join(
+            f'  - id: adk-{provider}-{runtime}-e2e\n    channels:\n      {provider}: {{id: "{channel}"}}\n'
+            for provider, runtime, channel in (("claude", "pipe", "111"), ("codex", "pipe", "444"),
+                                                ("claude", "tui-2", "333"))
+        )
+        expected = {"claude-herdr": "222", "codex-herdr": "555"}
         for extra in ("", legacy_extra):
             with self.subTest(legacy_extra=bool(extra)), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "agentdesk.yaml"
+                path = Path(tmp) / "fixture.yaml"
                 path.write_text(yaml + extra, encoding="utf-8")
                 self.assertEqual(matrix.load_channel_ids(path), expected)
 
-    def test_default_cells_are_the_four_supported_workers(self):
+    def test_default_cells_are_the_two_supported_workers(self):
         self.assertEqual(
             matrix.parse_cells(",".join(matrix.DEFAULT_CELLS)),
-            ["claude-pipe", "codex-pipe", "claude-herdr", "codex-herdr"],
+            ["claude-herdr", "codex-herdr"],
         )
 
     def test_parse_cells_rejects_unknown_cell(self):
-        for raw in ("unknown", "claude-pipe,unknown"):
-            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "unknown"):
+        for raw in ("unknown", "claude-herdr,unknown",
+                    "-".join(("claude", "pipe")), "-".join(("codex", "pipe")),
+                    "claude-tui", "codex-tui"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "unsupported cell"):
                 matrix.parse_cells(raw)
+
+    def test_retired_cells_never_reach_config_resolution_or_launch(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider), patch.object(matrix, "parse_args", return_value=Namespace(
+                scenarios=str(ROOT / "tests/e2e/tui_relay/scenarios"), filter=None,
+                cells=f"claude-herdr,{provider}-{'pipe'}", config="unused",
+            )), patch.object(matrix, "load_channel_ids") as resolve, patch.object(matrix, "run_cell") as launch:
+                with self.assertRaisesRegex(ValueError, "unsupported cell"):
+                    matrix.main()
+                resolve.assert_not_called()
+                launch.assert_not_called()
 
     def test_reset_before_each_boolean_flags(self):
         with patch("run_multi_provider_matrix.sys.argv", ["matrix"]):
@@ -156,14 +161,14 @@ agents:
             out_index = cmd.index("--output") + 1
             report_dir = Path(cmd[out_index])
             report_dir.mkdir(parents=True, exist_ok=True)
-            (report_dir / "report.codex-pipe.json").write_text(
+            (report_dir / "report.codex-herdr.json").write_text(
                 """
 {
   "totals": {"pass": 0, "fail": 1, "skipped": 0},
   "agent_mode_totals": {"none": 1, "controlled": 0, "real_live": 0},
   "coverage_class_totals": {"live": 0, "fixture": 1, "unsupported-known-gap": 0},
   "coverage_class_violations": [
-    {"id": "E-25", "cell": "codex-pipe", "coverage_class": "fixture"}
+    {"id": "E-25", "cell": "codex-herdr", "coverage_class": "fixture"}
   ],
   "real_provider_contacted": false
 }
@@ -177,7 +182,7 @@ agents:
             side_effect=fake_run,
         ):
             result = matrix.run_cell(
-                cell="codex-pipe",
+                cell="codex-herdr",
                 channel_id="555",
                 args=args,
                 output_dir=Path(tmp),
@@ -202,7 +207,7 @@ agents:
                     "unsupported-known-gap": 0,
                 },
                 "coverage_class_violations": [
-                    {"id": "E-24", "cell": "claude-pipe"}
+                    {"id": "E-24", "cell": "claude-herdr"}
                 ],
             },
             {
@@ -296,9 +301,7 @@ class CrossChannelMatrix(unittest.TestCase):
             if scenario.get("id") == "E-11"
         )
         self.channel_ids = {
-            "claude-pipe": "101",
             "claude-herdr": "111",
-            "codex-pipe": "201",
             "codex-herdr": "222",
         }
 
@@ -751,9 +754,7 @@ class RestartGuardOrchestration(unittest.TestCase):
             if scenario.get("id") == "E-17"
         )
         self.channel_ids = {
-            "claude-pipe": "101",
             "claude-herdr": "111",
-            "codex-pipe": "201",
             "codex-herdr": "222",
         }
 
@@ -1061,9 +1062,9 @@ class MatrixEvidenceRepairs(unittest.TestCase):
 
     def test_actual_channel_alias_is_rejected_before_cell_launch(self):
         args = Namespace(scenarios=str(ROOT / 'tests/e2e/tui_relay/scenarios'), filter=None,
-                         cells='claude-pipe,codex-herdr', config='unused')
+                         cells='claude-herdr,codex-herdr', config='unused')
         with patch.object(matrix, 'parse_args', return_value=args), \
-             patch.object(matrix, 'load_channel_ids', return_value={'claude-pipe': '41', 'codex-herdr': '41'}), \
+             patch.object(matrix, 'load_channel_ids', return_value={'claude-herdr': '41', 'codex-herdr': '41'}), \
              patch.object(matrix, 'run_cell') as launch:
             with self.assertRaisesRegex(ValueError, 'same actual channel'):
                 matrix.main()

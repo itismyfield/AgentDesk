@@ -243,8 +243,8 @@ class FeatureMapTests(unittest.TestCase):
         self.scenario["feature_coverage"]["claims"][0]["provider"] = "codex"
         self.rejected("cells")
 
-    def test_pipe_and_empty_cells_do_not_imply_tui_coverage(self):
-        for cells in (["claude-pipe"], []):
+    def test_unknown_and_empty_cells_do_not_imply_tui_coverage(self):
+        for cells in (["claude-unknown"], []):
             with self.subTest(cells=cells):
                 self.scenario["cells"] = cells
                 self.rejected("cells")

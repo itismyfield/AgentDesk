@@ -5,10 +5,6 @@ pub mod text_reply;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, super::Data, Error>;
-/// Invisible marker appended to newly-rendered placeholder cards so probes can
-/// distinguish status surfaces from delivered answers that happen to start
-/// with the same handoff header text.
-pub(super) const PLACEHOLDER_PROBE_MARKER: &str = "\u{2063}\u{2062}\u{2063}\u{2062}";
 
 #[path = "formatting/tool_markdown.rs"]
 mod tool_markdown;
@@ -35,8 +31,7 @@ use self::streaming_status::char_count;
 #[allow(unused_imports)]
 pub use {
     self::streaming_status::{
-        build_processing_status_block, build_queued_placeholder, floor_char_boundary,
-        preserve_previous_tool_status,
+        build_processing_status_block, floor_char_boundary, preserve_previous_tool_status,
     },
     crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units},
 };

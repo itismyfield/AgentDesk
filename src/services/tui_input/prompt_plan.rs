@@ -43,17 +43,6 @@ pub fn plan_prompt_submit(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     Ok(actions)
 }
 
-pub(crate) fn debug_tail(pane: &str, count: usize) -> String {
-    let mut lines = pane
-        .lines()
-        .rev()
-        .take(count)
-        .map(|line| line.trim_end_matches('\r'))
-        .collect::<Vec<_>>();
-    lines.reverse();
-    lines.join("\n").trim().to_string()
-}
-
 pub(crate) fn validate_prompt_text(input: &str) -> Result<(), String> {
     if input
         .chars()

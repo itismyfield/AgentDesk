@@ -43,33 +43,6 @@ impl ChannelMailboxRegistry {
         snapshots
     }
 
-    /// Observe existing actors and required channels without creating actors or defaulting failures.
-    pub async fn try_snapshot_all_observed(
-        &self,
-        required_channels: impl IntoIterator<Item = ChannelId>,
-    ) -> HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>> {
-        let handles: HashMap<_, _> = self
-            .handles
-            .iter()
-            .map(|entry| (*entry.key(), entry.value().clone()))
-            .collect();
-        let mut snapshots: HashMap<_, _> = required_channels
-            .into_iter()
-            .filter(|channel| !handles.contains_key(channel))
-            .map(|channel| (channel, Err(MailboxObservationFailure::Missing)))
-            .collect();
-        for (channel, handle) in handles {
-            snapshots.insert(
-                channel,
-                handle
-                    .try_snapshot()
-                    .await
-                    .map_err(|_| MailboxObservationFailure::Unreachable),
-            );
-        }
-        snapshots
-    }
-
     /// `/api/health`'s read: every existing actor at once, each cut at `deadline`, without
     /// creating actors or defaulting failures.
     pub async fn try_snapshot_all_for_health(
