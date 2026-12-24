@@ -8,17 +8,29 @@ use futures::{Stream, StreamExt, stream};
 use serde_json::json;
 
 use super::tool::Runner;
-use super::{ACTOR, Engine, cancel, decision, end, threaded, working};
+use super::{ACTOR, Engine, agent, cancel, decision, end, threaded, working};
 use crate::config::Config;
+use crate::db::projects::events::{Place, record};
 use crate::db::projects::items::Priority;
 use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
-use crate::db::projects::{Control, StopMode, evals};
+use crate::db::projects::{Control, Project, StopMode, evals};
+use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, Run, Stage, State};
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
+use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::provider_usage::{policy, snapshots};
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
+const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
+     JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
+     WHERE e.project_id = $1 AND e.kind = 'item_status' AND e.payload->>'status' = 'done'
+       AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND status = 'active')
+       AND NOT EXISTS (SELECT 1 FROM project_items WHERE project_id = $1 AND eval IS NULL
+                       AND status NOT IN ('done', 'cancelled'))
+     HAVING MAX(e.seq) > COALESCE((SELECT MAX(seq) FROM project_events
+                                   WHERE project_id = $1 AND kind = 'project_done'), 0)";
 
 #[derive(Default)]
 struct Room {
@@ -144,8 +156,48 @@ impl Engine {
         }
         let next = self.plan(config, &opened, &mut room).await;
         evals::conclude(&self.pool, &opened).await?;
-        self.close_sessions(&opened).await?;
+        let projects = crate::db::projects::list(&self.pool).await?;
+        for project in &projects {
+            if let Err(error) = self.tell_finished(config, project).await {
+                tracing::warn!(project = %project.id, %error, "finished project not told");
+            }
+        }
+        self.close_sessions(&opened, &projects).await?;
         Ok(next)
+    }
+
+    async fn tell_finished(&self, config: &Config, project: &Project) -> Result<()> {
+        let finished = || sqlx::query_scalar::<_, i64>(FINISHED).bind(&project.id);
+        if finished().fetch_optional(&self.pool).await?.is_none() {
+            return Ok(());
+        }
+        let owner = decision::asker(config, project);
+        let (_, channel) = agent::parent_of(&self.pool, owner, None).await?;
+        let mut tx = self.pool.begin().await?;
+        let lock = sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE");
+        lock.bind(&project.id).execute(&mut *tx).await?;
+        let Some(seq) = finished().fetch_optional(&mut *tx).await? else {
+            return Ok(());
+        };
+        let at = Place {
+            project: &project.id,
+            item: None,
+            run: None,
+        };
+        record(&mut tx, at, "project_done", ACTOR, json!({})).await?;
+        let (id, name) = (&project.id, &project.name);
+        let session = format!("project:{id}:done:{seq}");
+        let message = OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &format!("프로젝트 {name}의 모든 일감이 끝났습니다. ({id})"),
+            bot: UtilityBotRole::Notify.alias(),
+            source: "system",
+            reason_code: Some("project_done"),
+            session_key: Some(&session),
+        };
+        enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn offline(&self, config: &Config) -> Result<BTreeSet<String>> {
@@ -314,8 +366,7 @@ impl Engine {
         seated
     }
 
-    async fn close_sessions(&self, opened: &[Open]) -> Result<()> {
-        let projects = crate::db::projects::list(&self.pool).await?;
+    async fn close_sessions(&self, opened: &[Open], projects: &[Project]) -> Result<()> {
         for project in projects.iter().filter(|by| by.control == Control::Stopping) {
             let busy = |open: &Open| open.project.id == project.id;
             if opened.iter().any(busy) {
