@@ -1758,7 +1758,9 @@ async fn an_input_routed_before_the_release_is_not_kept_after_it_pg() {
         AdoptRow, adopt_external_pg, load_external_by_thread_pg,
     };
     use crate::services::cluster::intake_router_hook::owner_record::{
-        custody, output::tests::payload, plan::retire_external,
+        AdmissionOutcome, custody,
+        output::tests::payload,
+        plan::{Plan, retire_external},
     };
 
     const SID: &str = "82650000-0000-4000-8000-000000000093";
@@ -1788,22 +1790,23 @@ async fn an_input_routed_before_the_release_is_not_kept_after_it_pg() {
         .unwrap()
         .unwrap();
     let thread = THREAD.to_string();
-    let stage = |message: &'static str| {
+    let forward = |message: &'static str| {
         let (pool, thread) = (pool.clone(), thread.clone());
         async move {
             let input = payload(&thread, message, EXTERNAL_NODE);
-            let request = custody::StageRequest {
-                payload: &input,
-                home_revision: 0,
-                wait_generation: Some(1),
-                grace_seconds: 0,
+            let plan = Plan {
+                version: 1,
+                home: EXTERNAL_NODE.into(),
+                target: EXTERNAL_NODE.into(),
+                home_proof: serde_json::json!({}),
+                expected: None,
             };
-            custody::stage(&pool, request).await
+            custody::forward_adopted(&pool, &input, &plan).await
         }
     };
     let kept = || {
         sqlx::query_as::<_, (i64, i64)>(
-            "SELECT count(*) FILTER (WHERE routing_state = 'held'),
+            "SELECT count(*) FILTER (WHERE status = 'pending'),
                     count(*) FILTER (WHERE user_msg_id = '90002')
              FROM intake_outbox WHERE channel_id = $1",
         )
@@ -1811,7 +1814,10 @@ async fn an_input_routed_before_the_release_is_not_kept_after_it_pg() {
         .fetch_one(&pool)
     };
 
-    stage("90001").await.unwrap();
+    assert!(matches!(
+        forward("90001").await.unwrap(),
+        AdmissionOutcome::Inserted { .. }
+    ));
     assert_eq!(kept().await.unwrap(), (1, 0), "a bound thread takes input");
     let observed = load_external_by_thread_pg(&pool, &thread)
         .await
@@ -1821,7 +1827,7 @@ async fn an_input_routed_before_the_release_is_not_kept_after_it_pg() {
         retire_external(&pool, &observed, NONCE_P, "unbound").await,
         Ok(true)
     );
-    assert!(stage("90002").await.is_err());
+    assert!(forward("90002").await.is_err());
     assert_eq!(kept().await.unwrap(), (0, 0), "nothing waits for a release");
     pool.close().await;
     db.drop().await;
