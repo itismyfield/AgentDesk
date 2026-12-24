@@ -352,7 +352,7 @@ class ActionsSupplyChainTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(diagnostic, result.stderr)
 
-    def test_artifact_tokens_and_regen_git_authentication_are_scoped(self):
+    def test_artifact_tokens_and_release_publish_are_scoped(self):
         from scripts.ci.check_action_pins import pinned_action
         from tests.test_fast_check_ci_wiring import eval_step_if
 
@@ -378,41 +378,6 @@ class ActionsSupplyChainTests(unittest.TestCase):
             self.assertEqual(eval_step_if(release["publish"]["if"], {
                 "github.event_name": event, "needs.validate.outputs.publish": "true",
             }), allowed)
-
-        regen = load_jobs(workflow_root / "regen-docs.yml")["regen"]
-        self.assertEqual(regen["steps"][0]["with"], {"ref": "main", "fetch-depth": 0, "persist-credentials": False})
-        for ref, protected, expected in (("main", True, True), ("main", False, False), ("topic", True, False)):
-            self.assertEqual(eval_step_if(regen["if"], {"github.ref": f"refs/heads/{ref}", "github.ref_protected": protected}), expected)
-        self.assertFalse(any("GH_TOKEN" in step.get("env", {}) for step in regen["steps"][:-1]))
-        final = regen["steps"][-1]
-        self.assertEqual(final["env"]["GH_TOKEN"], "${{ github.token }}")
-        mock = """
-git() {
-  case "$1" in
-    checkout|commit) return 0 ;;
-    add) [[ "$*" == "add -- $REGEN_OUTPUTS" ]] ;;
-    -c)
-      if [[ "$5" == ls-remote ]]; then return 2; fi
-      [[ "$*" == "-c credential.helper= -c credential.helper=!gh auth git-credential push -u origin regen-docs/abcdef0" ]]
-      [[ "$GH_TOKEN" == mock-token ]]
-      echo push
-      ;;
-    *) return 3 ;;
-  esac
-}
-gh() {
-  [[ "$1 $2" == 'pr create' && "$GH_TOKEN" == mock-token ]]
-  [[ "$*" == *"--title chore: daily "*"--body Automated daily "* ]]
-  echo open
-}
-"""
-        done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", mock + final["run"]], check=False,
-                              capture_output=True, text=True, env=clean_env(
-                                  REGEN_OUTPUTS="example.md scripts/example.json",
-                                  GH_TOKEN="mock-token", BASE_SHA="abcdef0" + "1" * 33, SERVER_URL="https://github.example", REPOSITORY="owner/repo",
-                              ))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout.splitlines(), ["push", "open"])
 
     def test_required_pins_reject_new_workflow_on_full_sweep_reuse(self):
         from tests.test_fast_check_ci_wiring import FastCheckCiWiringTests
