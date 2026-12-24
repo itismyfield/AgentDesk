@@ -1415,7 +1415,7 @@
     "params": {
       "channel_kind": {
         "default": "cc",
-        "description": "Target mailbox: cc (default) or cdx",
+        "description": "Target mailbox: cc (default) or cdx; ignored when a delegation targets the requester itself",
         "enum": [
           "cc",
           "cdx"
@@ -1426,7 +1426,7 @@
       },
       "delegation": {
         "default": false,
-        "description": "Delegation: returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "description": "Delegation: when from_agent_id is also the target id, the work runs in a new public thread under the requester's channel with the same identity (channel_kind thread in the response) and a retried origin_id reuses that thread; a thread worker cannot delegate (403 delegation_worker_cannot_delegate). Returns the supplied origin_id or mints one when omitted, posts an accept card with [상태]/[중단] in requester_channel_id or the requester's primary channel (accept_card.message_id or accept_card.error), and stages one result card there through message_outbox once the execution's terminal receipt commits. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -1522,7 +1522,7 @@
         "type": "string"
       },
       "requester_channel_id": {
-        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required.",
+        "description": "Delegation only. Channel or thread of the requester that receives the cards, notices and wakes instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required. Required while a thread worker of the requester is unfinished: 409 requester_channel_id_required.",
         "location": "body",
         "required": false,
         "type": "string"

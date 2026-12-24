@@ -11,6 +11,8 @@ use crate::services::discord::session_runtime::timed_channel_read;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 
+const START_READY_CAP: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(super) enum ThreadHost {
     Live,
     Cold { channel_name: String },
@@ -73,6 +75,28 @@ impl ThreadTurnRuntime {
                 channel,
             },
         ))
+    }
+
+    pub(crate) async fn startable(
+        registry: &HealthRegistry,
+        parent: ChannelId,
+        provider: &ProviderKind,
+        channel: ChannelId,
+    ) -> Result<Self, String> {
+        let prepare = async {
+            let (observed, mut thread) = Self::read(registry, parent, provider, channel).await?;
+            if observed != Some(parent.get()) || thread.archived_or_locked {
+                return Err("thread_parent_unverified".to_owned());
+            }
+            if thread.start_allowed().await != Ok(true) {
+                return Err("thread_start_not_permitted".to_owned());
+            }
+            thread.wait_start_ready().await?;
+            Ok(thread)
+        };
+        tokio::time::timeout(START_READY_CAP, prepare)
+            .await
+            .map_err(|_| "thread_readiness_timed_out".to_owned())?
     }
 
     pub(super) fn scope_metadata(&self, metadata: Option<serde_json::Value>) -> serde_json::Value {
