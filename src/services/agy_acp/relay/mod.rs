@@ -88,8 +88,12 @@ impl State {
         let observed_ms = (self.idle.dialect() == super::dialect::Dialect::Agy
             && matches!(record, Record::Inbound { .. })
             && frame.as_ref().is_some_and(|frame| {
+                let update = &frame["params"]["update"];
                 frame["method"] == "session/update"
-                    && frame["params"]["update"]["sessionUpdate"] == "tool_call"
+                    && (update["sessionUpdate"] == "tool_call"
+                        || update["sessionUpdate"] == "tool_call_update"
+                            && super::wire::tool_open(false, update["status"].as_str())
+                                == Some(false))
             }))
         .then(|| chrono::Utc::now().timestamp_millis());
         let pos = self.log.append_at(&record, observed_ms)?;

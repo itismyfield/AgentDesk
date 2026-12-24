@@ -177,6 +177,7 @@ impl TranscriptMetadata<'_> {
                 tool_name: Some(span.tool_name.clone()),
                 span_id: Some(span.call_id.clone()),
                 offset_ms: span.offset_ms,
+                exec_ms: span.exec_ms,
                 status: span.status.clone(),
                 is_error: span.status.as_deref() == Some("failed"),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
