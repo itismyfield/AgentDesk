@@ -330,6 +330,7 @@ pub mod services {
         pub use discord_io::{send_file_to_channel, send_message_to_channel};
         #[cfg(any(unix, test, feature = "test-support"))]
         pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
+        pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::{
             mailbox_clear_channel, mailbox_finish_judged_turn, mailbox_finish_turn,
